@@ -64,6 +64,19 @@
   (no Boxes section, no box endpoints) — boxing lives in the
   [Pack](../pack/ai-scope.md) flow; the boxes field on the detail DTO is
   read-only and ignored here.
+- Internal-transfer-sourced allocations (spec
+  `docs/superpowers/specs/2026-11-21-transfer-allocation-source-display-design.md`):
+  a promise on a confirmed transfer item
+  (`allocations.internal_transfer_item_id`) surfaces as
+  `transfer: { orderId, orderNo, status }` — the PDA planned section renders
+  "Internal transfer <order_no>" (collapsed chip `IT <orderNo>`), the admin
+  tooltip links to the transfer order. Promises are not scannable:
+  `consumeAllocationSource` rejects them with a structured 409
+  `transfer_source_pending` naming the transfer order, and the reel FIFO walk
+  skips them so an older promise never blocks a real lot/receiving source.
+  The promise becomes pickable when the transfer finishes — the promised qty
+  materializes as unshelved lots at the promised order's pair and the
+  per-order re-allocation swaps the promise for lot allocations.
 - Shelf warnings: an allocation lot carries `shelfWarning` (`shelves.warning`
   of the lot's shelf — admin-editable free text, e.g. outdated-stock shelves;
   spec `docs/superpowers/specs/2026-09-17-shelf-warning-design.md`). Display

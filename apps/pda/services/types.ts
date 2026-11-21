@@ -547,7 +547,9 @@ export interface PickingAllocationLot {
 }
 
 /** One allocation row (qty > 0). `lot` null = receiving-area source
- *  (receivingInvoiceItemId / receivingOrderId; boxId from the invoice item). */
+ *  (receivingInvoiceItemId / receivingOrderId; boxId from the invoice item)
+ *  or an internal-transfer promise (`transfer` set — stock physically still
+ *  on the transfer until its finish materializes the lots). */
 export interface PickingAllocation {
   id: string;
   qty: number;
@@ -555,6 +557,14 @@ export interface PickingAllocation {
   receivingInvoiceItemId: string | null;
   receivingOrderId: string | null;
   boxId: string | null;
+  /** Internal-transfer promise (spec 2026-11-17): the allocation is promised
+   *  against a confirmed transfer item; it becomes pickable when the transfer
+   *  finishes and the re-allocate swaps this row for the materialized lots. */
+  transfer: {
+    orderId: string;
+    orderNo: string;
+    status: string;
+  } | null;
   /** Source date code (canonical YYWW) older than the outdatedStockYears
    *  threshold (spec 2026-10-20). */
   outdated: boolean;

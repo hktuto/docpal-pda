@@ -135,6 +135,13 @@
               <DetailRow v-if="showAllocQty" :label="$t('picking.itemsSection.allocatedQty')" :value="allocation.qty" />
             </template>
 
+            <template v-else-if="allocation.transfer">
+              <DetailRow v-if="showAllocSource" :label="$t('picking.itemsSection.source')">
+                {{ $t('picking.itemsSection.internalTransfer', { orderNo: allocation.transfer.orderNo }) }}
+              </DetailRow>
+              <DetailRow v-if="showAllocQty" :label="$t('picking.itemsSection.allocatedQty')" :value="allocation.qty" />
+            </template>
+
             <template v-else>
               <DetailRow v-if="showAllocSource" :label="$t('picking.itemsSection.source')">
                 {{ $t('picking.itemsSection.receivingArea') }}
@@ -208,12 +215,13 @@ const showAllocSource = computed(() => detailConfig.value.expandedFields.include
 
 /** Display form of an allocation row: identical for a single line and for a
  *  merged part group — merged rows carry the summed qty of every allocation
- *  fed by the same source (same stock lot, or the same receiving
- *  invoice item / receiving-order pool / carton). */
+ *  fed by the same source (same stock lot, same receiving
+ *  invoice item / receiving-order pool / carton, or same transfer order). */
 interface MergedAllocation {
   key: string;
   lot: PickingItem['allocations'][number]['lot'];
   boxId: string | null;
+  transfer: PickingItem['allocations'][number]['transfer'];
   qty: number;
   outdated: boolean;
 }
@@ -224,13 +232,15 @@ function mergeAllocations(allocations: PickingItem["allocations"]): MergedAlloca
     if (a.qty <= 0) continue;
     const key = a.lot
       ? `lot:${a.lot.id}`
-      : `src:${a.receivingInvoiceItemId ?? ""}:${a.receivingOrderId ?? ""}:${a.boxId ?? ""}`;
+      : a.transfer
+        ? `transfer:${a.transfer.orderId}`
+        : `src:${a.receivingInvoiceItemId ?? ""}:${a.receivingOrderId ?? ""}:${a.boxId ?? ""}`;
     const g = groups.get(key);
     if (g) {
       g.qty += a.qty;
       g.outdated = g.outdated || a.outdated;
     } else {
-      groups.set(key, { key, lot: a.lot ?? null, boxId: a.boxId ?? null, qty: a.qty, outdated: a.outdated });
+      groups.set(key, { key, lot: a.lot ?? null, boxId: a.boxId ?? null, transfer: a.transfer ?? null, qty: a.qty, outdated: a.outdated });
     }
   }
   return [...groups.values()];

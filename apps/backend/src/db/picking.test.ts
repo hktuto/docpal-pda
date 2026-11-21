@@ -139,6 +139,29 @@ async function insertPickingItem(orderId: string, partNo: string, qty: number): 
   return id;
 }
 
+/** Confirmed internal transfer order with one item (display/scan fixture). */
+async function insertTransferOrder(orderNo: string, partNo: string, qty: number): Promise<{ orderId: string; itemId: string }> {
+  const orderId = randomUUID();
+  const itemId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO internal_transfer_orders (id, order_no, from_org_id, from_sub_inventory_code, to_org_id, status, priority_seq, created_date, last_update_date)
+    VALUES (${orderId}, ${orderNo}, 2, 'STORE1', 5, 'allocated', 1, now(), now())`);
+  await client.db.execute(sql`
+    INSERT INTO internal_transfer_items (id, transfer_order_id, part_no, qty, line_number, created_date, last_update_date)
+    VALUES (${itemId}, ${orderId}, ${partNo}, ${qty}, 1, now(), now())`);
+  return { orderId, itemId };
+}
+
+/** Manual picking promise on a transfer item — backdated so the reel FIFO
+ *  walk meets it BEFORE any engine-built lot allocation. */
+async function insertTransferPromise(pickingItemId: string, transferItemId: string, qty: number): Promise<string> {
+  const id = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO allocations (id, picking_item_id, internal_transfer_item_id, qty, manual, created_date, last_update_date)
+    VALUES (${id}, ${pickingItemId}, ${transferItemId}, ${qty}, true, '2026-01-01', now())`);
+  return id;
+}
+
 // --- list ----------------------------------------------------------------------
 
 test("list: seeded order with item/qty counts; status filter", async () => {
@@ -799,6 +822,71 @@ test("scan-reel: one scan = one unbound package row, per-part room check, finish
   // the part totals are the completion truth.
   const picked = await queryGet<{ pickedQty: number }>(client.db, sql`SELECT picked_qty AS "pickedQty" FROM picking_items WHERE id = ${item}`);
   assert.equal(picked!.pickedQty, 0);
+});
+
+// --- internal-transfer promise sources (2026-11-21) ---------------------------
+
+test("detail: transfer-sourced allocations carry the transfer order identity", async () => {
+  await reseed(client);
+  const orderId = await insertPickingOrder("SO-DETAIL-IT", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  const transfer = await insertTransferOrder("ITO-DETAIL-1", "RK73H1JTTD1002F", 500);
+  await insertTransferPromise(itemId, transfer.itemId, 500);
+
+  const detail = await getPickingOrderDetail(client.db, orderId);
+  const alloc = detail.items[0].allocations.find((a) => a.transfer);
+  assert.ok(alloc, "transfer promise should be exposed on the detail payload");
+  assert.equal(alloc.lot, null);
+  assert.deepEqual(alloc.transfer, { orderId: transfer.orderId, orderNo: "ITO-DETAIL-1", status: "allocated" });
+});
+
+test("scan-reel: transfer promise skipped FIFO — the real lot source is consumed", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const orderId = await insertPickingOrder("SO-REEL-IT", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 1000);
+  const transfer = await insertTransferOrder("ITO-REEL-1", "RK73H1JTTD1002F", 500);
+  const promiseId = await insertTransferPromise(itemId, transfer.itemId, 500);
+  // manual pin reserves 500 → the engine tops up the remaining 500 from the lot
+  await allocateForPickingOrder(client.db, orderId);
+
+  // The backdated promise is FIRST in the FIFO walk — it must be skipped, not
+  // block a scan the real lot allocation can satisfy.
+  const scan = await scanPickingOrderReel(client.db, orderId, { actorId, qty: 500, partNo: "RK73H1JTTD1002F" });
+  assert.equal(scan.packageIds.length, 1);
+
+  // promise untouched; the lot allocation was consumed to zero
+  const promise = await queryGet<{ qty: number }>(client.db, sql`SELECT qty FROM allocations WHERE id = ${promiseId}`);
+  assert.equal(promise!.qty, 500);
+  const lotAlloc = await queryGet<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM allocations WHERE picking_item_id = ${itemId} AND inventory_lot_id IS NOT NULL`
+  );
+  assert.equal(lotAlloc!.qty, 0);
+});
+
+test("scan: promise-only part — 409 transfer_source_pending naming the transfer order", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const orderId = await insertPickingOrder("SO-REEL-IT2", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  const transfer = await insertTransferOrder("ITO-REEL-2", "RK73H1JTTD1002F", 500);
+  const promiseId = await insertTransferPromise(itemId, transfer.itemId, 500);
+  await allocateForPickingOrder(client.db, orderId); // pin covers full demand → no lot rows
+
+  // order-level reel scan
+  const reel = await catchHttp(scanPickingOrderReel(client.db, orderId, { actorId, qty: 100, partNo: "RK73H1JTTD1002F" }));
+  assert.equal(reel.status, 409);
+  const reelBody = await reel.res!.text();
+  assert.ok(reelBody.includes("transfer_source_pending"));
+  assert.ok(reelBody.includes("ITO-REEL-2"));
+
+  // item-bound scan against the promise itself
+  const direct = await catchHttp(scanPickingItem(client.db, itemId, { actorId, allocationId: promiseId, qty: 100 }));
+  assert.equal(direct.status, 409);
+  const directBody = await direct.res!.text();
+  assert.ok(directBody.includes("transfer_source_pending"));
+  assert.ok(directBody.includes("ITO-REEL-2"));
 });
 
 test("scan race: two orders draining one lot — guarded decrement, lot never negative", async () => {

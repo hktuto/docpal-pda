@@ -611,6 +611,7 @@ export default {
       location: "Location",
       source: "Source",
       receivingArea: "Receiving area",
+      internalTransfer: "Internal transfer {orderNo}",
       allocatedQty: "Allocated qty",
       unboxedPackages: "Unboxed packages",
       scannedBreakdown: "Scanned breakdown (by date/lot)",
@@ -1074,6 +1075,7 @@ export default {
     no_stock_at_location: "No stock of this part at the scanned location",
     receiving_source_qty_not_available: "Quantity no longer available on the receiving order",
     allocation_has_no_source: "Allocation has no source",
+    transfer_source_pending: "Stock is still on internal transfer {transferOrderNo} — finish that transfer first",
     no_orders_selected: "No orders selected",
     select_at_least_two_orders_to_merge: "Select at least two orders to request a merge",
     actual_quantity_required: "Actual quantity is required",
@@ -2062,6 +2064,7 @@ export default {
         allocLot: "Lot {shelf}{box}-{dc}",
         allocReceivingBox: "Receiving box {box}",
         allocReceivingOrder: "Receiving order",
+        allocTransfer: "Internal transfer {orderNo}",
         boxed: "boxed",
         unboxed: "unboxed",
         verified: "verified",
@@ -2158,7 +2161,9 @@ export default {
         qty: "Qty",
         receivedQty: "Received qty",
         ctnNo: "Carton no",
-        status: "Status"
+        status: "Status",
+        transferOrder: "Internal transfer",
+        transferStatus: "Transfer status"
       },
       reorder: {
         title: "Reorder Picking Priority",

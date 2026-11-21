@@ -100,11 +100,11 @@ async function rejects(fn: () => Promise<unknown>, message: string): Promise<voi
 }
 
 /** Insert a picking promise on a transfer item (allocations.internal_transfer_item_id). */
-async function insertPromise(pickingItemId: string, transferItemId: string, qty: number): Promise<string> {
+async function insertPromise(pickingItemId: string, transferItemId: string, qty: number, manual = false): Promise<string> {
   const id = randomUUID();
   await client.db.execute(sql`
     INSERT INTO allocations (id, picking_item_id, internal_transfer_item_id, qty, manual, created_date, last_update_date)
-    VALUES (${id}, ${pickingItemId}, ${transferItemId}, ${qty}, false, now(), now())`);
+    VALUES (${id}, ${pickingItemId}, ${transferItemId}, ${qty}, ${manual}, now(), now())`);
   return id;
 }
 
@@ -261,6 +261,43 @@ test("finish promised: lots land at each promised order's pair, feed its allocat
   assert.equal(task.length, 0);
   const queue = await listInternalTransferQueue(client.db);
   assert.equal(queue.some((r) => r.id === transferId), false);
+});
+
+test("finish clears manual transfer pins (RESERVE-release ledger), re-allocation rebuilds from the materialized lot", async () => {
+  const transferId = await insertTransfer("ITO-FINISH-MANUAL-PIN");
+  const itemId = await insertTransferItem(transferId, "RK73H1JTTD1002F", 100);
+  await allocateForInternalTransferOrder(client.db, transferId);
+  await overrideInternalTransferStatus(client.db, { transferOrderId: transferId, status: "allocated", actorId: ACTOR });
+  const promised = await insertPickingOrder("SO-PIN", 5, "RK73H1JTTD1002F", 100, "CHECKING");
+  // A MANUAL pin (🔍 availability dialog) — these survive the allocation
+  // engine's wipe/rebuild, so finish must clear them itself.
+  const pinId = await insertPromise(promised.itemId, itemId, 100, true);
+  await pickFully(transferId, itemId);
+
+  const result = await finishInternalTransferOrder(client.db, transferId, ACTOR);
+  assert.equal(result.status, "finished");
+
+  // the stale manual pin is gone …
+  const pin = await client.db.execute(sql`SELECT id FROM allocations WHERE id = ${pinId}`);
+  assert.equal(pin.length, 0);
+  // … with a RESERVE-release ledger row naming the finish
+  const release = await client.db.execute(sql`
+    SELECT qty_delta, part_no FROM inventory_transactions
+    WHERE txn_type = 'RESERVE' AND txn_reason = 'internal transfer: finish (release manual pin)'
+      AND reference_id = ${pinId}`);
+  assert.equal(release.length, 1);
+  assert.equal(Number((release[0] as any).qty_delta), -100);
+  assert.equal((release[0] as any).part_no, "RK73H1JTTD1002F");
+
+  // … and the re-allocation rebuilt against the materialized lot
+  assert.ok(result.allocations[promised.orderId]);
+  const rebuilt = await client.db.execute(sql`
+    SELECT inventory_lot_id AS lot, internal_transfer_item_id AS iti, qty
+    FROM allocations WHERE picking_item_id = ${promised.itemId}`);
+  assert.equal(rebuilt.length, 1);
+  assert.ok((rebuilt[0] as any).lot);
+  assert.equal((rebuilt[0] as any).iti, null);
+  assert.equal(Number((rebuilt[0] as any).qty), 100);
 });
 
 test("finish partially promised: remainder packages go to the put-away task", async () => {

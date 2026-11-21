@@ -610,6 +610,7 @@ export default {
       location: "位置",
       source: "来源",
       receivingArea: "收货区",
+      internalTransfer: "内部转货 {orderNo}",
       allocatedQty: "已分配数量",
       unboxedPackages: "未装箱包裹",
       scannedBreakdown: "扫描分布（按日期/批号）",
@@ -1073,6 +1074,7 @@ export default {
     no_stock_at_location: "已扫描位置没有此零件的库存",
     receiving_source_qty_not_available: "收货单上的数量不再可用",
     allocation_has_no_source: "分配没有来源",
+    transfer_source_pending: "货物仍在内部转货单 {transferOrderNo} 上——请先完成该转货单",
     no_orders_selected: "未选择订单",
     select_at_least_two_orders_to_merge: "请选择至少两个订单以申请合并",
     actual_quantity_required: "实际数量为必填项",
@@ -2060,6 +2062,7 @@ export default {
         allocLot: "批次 {shelf}{box}-{dc}",
         allocReceivingBox: "收货箱 {box}",
         allocReceivingOrder: "收货单",
+        allocTransfer: "内部转货 {orderNo}",
         boxed: "已装箱",
         unboxed: "未装箱",
         verified: "已核对",
@@ -2156,7 +2159,9 @@ export default {
         qty: "数量",
         receivedQty: "收货数量",
         ctnNo: "箱号",
-        status: "状态"
+        status: "状态",
+        transferOrder: "内部转货",
+        transferStatus: "转货状态"
       },
       reorder: {
         title: "调整拣货优先级",

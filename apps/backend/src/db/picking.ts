@@ -745,6 +745,16 @@ export interface PickingAllocationDetail {
     receivedQty: number | null;
     dateCode: string | null;
   } | null;
+  /** Internal-transfer promise (spec
+   *  2026-11-17-internal-transfer-allocation-supply-design.md): the
+   *  allocation is promised against a confirmed transfer item — physically
+   *  still on the transfer until its finish materializes the lots and the
+   *  re-allocate swaps this row for them. Null for every other source. */
+  transfer: {
+    orderId: string;
+    orderNo: string;
+    status: string;
+  } | null;
   /** Source date code (WWYY, coalesced lot → receiving item) is older than the
    *  flow-config outdatedStockYears threshold (spec 2026-10-20); invalid/null
    *  codes are never flagged. */
@@ -862,6 +872,10 @@ interface AllocationQueryRow {
   recvPoNo: string | null;
   recvReceivedQty: number | null;
   recvDateCode: string | null;
+  internalTransferItemId: string | null;
+  transferOrderId: string | null;
+  transferOrderNo: string | null;
+  transferStatus: string | null;
 }
 
 /** Complete nested read: order + items (allocations, packages) + boxes.
@@ -960,13 +974,18 @@ export async function getPickingOrderDetail(
             ro.batch_no AS "recvBatchNo", ri.invoice_no AS "recvInvoiceNo",
             ri.receiving_order_id AS "recvOrderId",
             rii.part_no AS "recvPartNo", rii.po_no AS "recvPoNo",
-            rii.received_qty AS "recvReceivedQty", rii.date_code AS "recvDateCode"
+            rii.received_qty AS "recvReceivedQty", rii.date_code AS "recvDateCode",
+            a.internal_transfer_item_id AS "internalTransferItemId",
+            ito.id AS "transferOrderId", ito.order_no AS "transferOrderNo",
+            ito.status AS "transferStatus"
           FROM allocations a
           LEFT JOIN inventory_lots il ON il.id = a.inventory_lot_id
           LEFT JOIN shelves sh ON sh.code = il.shelf_code
           LEFT JOIN receiving_invoice_items rii ON rii.id = a.receiving_invoice_item_id
           LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
           LEFT JOIN receiving_orders ro ON ro.id = COALESCE(a.receiving_order_id, ri.receiving_order_id)
+          LEFT JOIN internal_transfer_items iti ON iti.id = a.internal_transfer_item_id
+          LEFT JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
           WHERE ${inArray(sql`a.picking_item_id`, itemIds)} AND a.qty > 0
           ORDER BY a.created_date, a.id
         `
@@ -1121,6 +1140,13 @@ export async function getPickingOrderDetail(
                 dateCode: a.recvDateCode,
               }
             : null,
+          transfer: a.internalTransferItemId
+            ? {
+                orderId: a.transferOrderId ?? "",
+                orderNo: a.transferOrderNo ?? "",
+                status: a.transferStatus ?? "",
+              }
+            : null,
           outdated: isOutdatedSource(a.lotDateCode ?? toCanonicalDateCode(a.recvDateCode, dateCodeFormat())),
         })),
       packages: packages
@@ -1191,6 +1217,7 @@ interface AllocationRow {
   inventoryLotId: string | null;
   receivingInvoiceItemId: string | null;
   receivingOrderId: string | null;
+  internalTransferItemId: string | null;
 }
 
 interface SourceLine {
@@ -1209,6 +1236,35 @@ interface PackagePortion extends Omit<SourceLine, "id"> {
   inventoryLotId: string | null;
   shelfCode: string | null;
   receivingInvoiceItemId: string | null;
+}
+
+/** 409 for scans that hit an internal-transfer promise (spec
+ *  2026-11-17-internal-transfer-allocation-supply-design.md): the promised
+ *  stock is physically still on the transfer — it becomes pickable when the
+ *  transfer finishes (materialized lots + re-allocate). The structured body
+ *  names the transfer order so the PDA can point the operator at it. */
+async function throwTransferSourcePending(
+  tx: DbOrTx,
+  internalTransferItemId: string
+): Promise<never> {
+  const src = await queryGet<{ orderId: string; orderNo: string }>(
+    tx,
+    sql`SELECT ito.id AS "orderId", ito.order_no AS "orderNo"
+        FROM internal_transfer_items iti
+        JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
+        WHERE iti.id = ${internalTransferItemId}`
+  );
+  throw new HTTPException(409, {
+    res: new Response(
+      JSON.stringify({
+        error: "transfer_source_pending",
+        message: "transfer_source_pending",
+        transferOrderId: src?.orderId ?? null,
+        transferOrderNo: src?.orderNo ?? null,
+      }),
+      { status: 409, headers: { "content-type": "application/json" } }
+    ),
+  });
 }
 
 /** The scanned shelf/box equals the lot's location: every provided field must
@@ -1495,6 +1551,10 @@ async function consumeAllocationSource(
       left -= take;
     }
     if (left > 0) throw new HTTPException(409, { message: "receiving_source_qty_not_available" });
+  } else if (alloc.internalTransferItemId) {
+    // Transfer promise: not physically consumable — the transfer's own
+    // picking/finish materializes the lots. Pinned scans get a clear 409.
+    await throwTransferSourcePending(tx, alloc.internalTransferItemId);
   } else {
     throw new HTTPException(409, { message: "allocation_has_no_source" });
   }
@@ -1531,7 +1591,8 @@ export async function scanPickingItem(
       tx,
       sql`SELECT id, picking_item_id AS "pickingItemId", qty,
                  inventory_lot_id AS "inventoryLotId", receiving_invoice_item_id AS "receivingInvoiceItemId",
-                 receiving_order_id AS "receivingOrderId"
+                 receiving_order_id AS "receivingOrderId",
+                 internal_transfer_item_id AS "internalTransferItemId"
           FROM allocations WHERE id = ${input.allocationId}`
     );
     if (!alloc || alloc.pickingItemId !== item.id) {
@@ -1794,7 +1855,8 @@ export async function scanPickingOrderReel(
       tx,
       sql`SELECT a.id, a.picking_item_id AS "pickingItemId", a.qty,
                 a.inventory_lot_id AS "inventoryLotId", a.receiving_invoice_item_id AS "receivingInvoiceItemId",
-                a.receiving_order_id AS "receivingOrderId"
+                a.receiving_order_id AS "receivingOrderId",
+                a.internal_transfer_item_id AS "internalTransferItemId"
           FROM allocations a
           JOIN picking_items pi ON pi.id = a.picking_item_id
           WHERE pi.picking_order_id = ${orderId}
@@ -1805,9 +1867,18 @@ export async function scanPickingOrderReel(
     const shelfScanMode = pickingShelfScan();
     const portions: PackagePortion[] = [];
     const consumedItemIds: string[] = [];
+    // Transfer promises are not physically consumable before the transfer
+    // finishes (the finish materializes the lots and the re-allocate swaps
+    // the promise for them) — skip them so older promise rows never block
+    // scans that real lot/receiving sources can satisfy.
+    let skippedTransferItemId: string | null = null;
     let left = input.qty;
     for (const alloc of allocs) {
       if (left <= 0) break;
+      if (alloc.internalTransferItemId) {
+        skippedTransferItemId ??= alloc.internalTransferItemId;
+        continue;
+      }
       const take = Math.min(alloc.qty, left);
       const allocItem = partItems.find((it) => it.id === alloc.pickingItemId);
       if (!allocItem) continue;
@@ -1825,6 +1896,11 @@ export async function scanPickingOrderReel(
       left -= take;
     }
     if (left > 0) {
+      // The remaining room is covered only by transfer promises → the stock
+      // is still on the transfer; name it so the operator can finish it.
+      if (skippedTransferItemId) {
+        await throwTransferSourcePending(tx, skippedTransferItemId);
+      }
       // Part-level room exists but the allocations cannot cover it — the
       // admin must re-allocate (manual-only recompute policy).
       throw new HTTPException(409, {

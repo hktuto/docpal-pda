@@ -92,6 +92,13 @@ export interface PickingItemRow {
       receivedQty: number | null;
       dateCode: string | null;
     } | null;
+    /** Internal-transfer promise (spec 2026-11-17): the stock is physically
+     *  still on the transfer until its finish materializes the lots. */
+    transfer: {
+      orderId: string;
+      orderNo: string;
+      status: string;
+    } | null;
     /** Source date code (canonical YYWW) older than the outdatedStockYears
      *  threshold (spec 2026-10-20). */
     outdated: boolean;

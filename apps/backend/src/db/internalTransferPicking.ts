@@ -1,5 +1,5 @@
 import { newId } from "./id.js";
-import { sql } from "drizzle-orm";
+import { sql, inArray } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { AppDb } from "../db.js";
 import { queryAll, queryGet, queryRun, type DbOrTx } from "./query.js";
@@ -1107,6 +1107,45 @@ export async function finishInternalTransferOrder(
       for (const p of promises.filter((x) => x.pickingOrderId === poId)) {
         const taken = await takeTransferPackages(tx, order.id, p.itemId, p.qty);
         await materializePackages(tx, taken, pair.orgId, pair.subInventoryCode, order.id, at, actorId, txnRows);
+      }
+    }
+
+    // Manual picking pins on this transfer's items (🔍 availability dialog)
+    // survive the wipe/rebuild of the post-finish re-allocate — their promise
+    // is fulfilled by the materialization above, so delete them here
+    // (RESERVE-release ledger rows, mirroring the engine's wipe in
+    // allocate.ts) instead of leaving them stale against the consumed item.
+    const manualPins = await queryAll<{ id: string; qty: number; partNo: string }>(
+      tx,
+      sql`SELECT a.id, a.qty, iti.part_no AS "partNo"
+          FROM allocations a
+          JOIN internal_transfer_items iti ON iti.id = a.internal_transfer_item_id
+          WHERE a.manual AND iti.transfer_order_id = ${order.id}`
+    );
+    if (manualPins.length > 0) {
+      await queryRun(
+        tx,
+        sql`DELETE FROM allocations WHERE ${inArray(sql`id`, manualPins.map((p) => p.id))}`
+      );
+      for (const p of manualPins) {
+        txnRows.push({
+          id: newId(),
+          inventoryLotId: null,
+          partNo: p.partNo,
+          txnType: "RESERVE",
+          qtyType: "reserved",
+          qtyDelta: -p.qty,
+          dateCode: null,
+          lotCode: null,
+          coo: null,
+          cow: null,
+          referenceType: "allocation",
+          referenceId: p.id,
+          receivingInvoiceItemId: null,
+          actorId,
+          txnReason: "internal transfer: finish (release manual pin)",
+          txnAt: at,
+        });
       }
     }
     if (txnRows.length > 0) await tx.insert(inventoryTransactions).values(txnRows);

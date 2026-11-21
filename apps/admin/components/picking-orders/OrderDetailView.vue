@@ -177,6 +177,8 @@ function allocationGroupKey(a: PickingItemRow["allocations"][number]): string {
     // Lot source: location = shelf + box, plus date code and COO.
     return ["lot", a.lot.shelfCode ?? "", a.lot.boxId ?? "", a.lot.dateCode ?? "", a.lot.coo ?? ""].join("|");
   }
+  // Transfer promise: one bucket per transfer order.
+  if (a.transfer) return ["transfer", a.transfer.orderId].join("|");
   // Receiving source: the source order + carton box and its date code.
   return ["rec", a.receivingOrderId ?? a.receiving?.orderId ?? "", a.boxId ?? "", a.receiving?.dateCode ?? ""].join("|");
 }
@@ -618,6 +620,7 @@ function allocationSource(a: PickingOrderDetail["items"][number]["allocations"][
     });
   if (a.receivingInvoiceItemId) return t("admin.pages.pickingOrders.allocReceivingBox", { box: a.boxId ?? "" });
   if (a.receivingOrderId) return t("admin.pages.pickingOrders.allocReceivingOrder");
+  if (a.transfer) return t("admin.pages.pickingOrders.allocTransfer", { orderNo: a.transfer.orderNo });
   return "—";
 }
 
@@ -897,6 +900,18 @@ defineExpose({
               <AllocationsAllocationDetail :a="a" />
             </template>
           </AllocationsStockAllocationRow>
+          <AllocationsTransferAllocationRow
+            v-else-if="a.transfer"
+            :qty="a.qty"
+            :removing="!!removingAlloc[a.id]"
+            :remove-title="$t('admin.pages.pickingOrders.removeAllocation')"
+            @remove="removeAllocation(row, a)"
+          >
+            {{ allocationSource(a) }}
+            <template #tooltip>
+              <AllocationsAllocationDetail :a="a" />
+            </template>
+          </AllocationsTransferAllocationRow>
           <AllocationsReceivingAllocationRow
             v-else
             :qty="a.qty"
@@ -916,12 +931,12 @@ defineExpose({
         <template v-else>
           <AllocationsTooltip v-for="a in row.allocations" :key="a.id">
             <div class="alloc-readonly">
-              <AllocationsDot :source="a.lot ? 'stock' : 'receiving'" />
+              <AllocationsDot :source="a.lot ? 'stock' : a.transfer ? 'transfer' : 'receiving'" />
               <span>{{ a.qty }} × {{ allocationSource(a) }}</span>
               <span v-if="a.lot?.shelfWarning" class="shelf-warning" :title="a.lot.shelfWarning">⚠️</span>
               <span v-if="a.outdated" class="shelf-warning" :title="$t('stockAgeWarning.tooltip')">⚠️</span>
             </div>
-            <template v-if="a.lot || a.receiving" #popup>
+            <template v-if="a.lot || a.receiving || a.transfer" #popup>
               <AllocationsAllocationDetail :a="a" />
             </template>
           </AllocationsTooltip>

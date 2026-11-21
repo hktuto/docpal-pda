@@ -1,11 +1,11 @@
 <script setup lang="ts">
-defineProps<{ source: "stock" | "receiving" }>();
+defineProps<{ source: "stock" | "receiving" | "transfer" }>();
 </script>
 
 <template>
   <span
     class="alloc-dot"
-    :class="source === 'stock' ? 'dot-stock' : 'dot-receiving'"
+    :class="source === 'stock' ? 'dot-stock' : source === 'transfer' ? 'dot-transfer' : 'dot-receiving'"
     aria-hidden="true"
   />
 </template>
@@ -22,5 +22,8 @@ defineProps<{ source: "stock" | "receiving" }>();
 }
 .dot-receiving {
   background: #1a6fc4;
+}
+.dot-transfer {
+  background: #9333ea;
 }
 </style>

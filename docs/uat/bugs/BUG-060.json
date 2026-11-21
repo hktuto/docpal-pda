@@ -1,0 +1,14 @@
+{
+ "id": "BUG-060",
+ "dateFound": "2026-11-21",
+ "functionId": "PDA-014",
+ "description": "Internal transfer items can be allocated to picking orders (2026-11-17 supply-pool feature), but the allocation was invisible and unscannable: the picking-order detail payload never joined the transfer columns, so the admin allocation tooltip showed the source as \"—\" with no popup (ADM-026) and the PDA planned-allocations section showed the rows as \"receiving area\" with no box — misleading, the goods are still on the transfer. Scanning failed with a bare 409 allocation_has_no_source, and the order-level reel scan consumes allocations FIFO by created_date, so an older transfer promise blocked scans even when a real lot allocation could satisfy them — users could not pick the goods",
+ "reproSteps": "1. Create + confirm an internal transfer for part X and allocate a picking order so it promises the transfer item (admin Re-allocate). 2. Open the picking order in admin → the allocation tooltip shows \"—\". 3. Open the order on the PDA → the planned section shows \"receiving area\" with no box. 4. Reel-scan part X → 409 even when a real lot allocation exists further down the FIFO list",
+ "severity": "Major",
+ "status": "Fixed",
+ "retestResult": "",
+ "owner": "dev",
+ "closedDate": "",
+ "tester": "",
+ "remarks": "Fix commit 6994572e; spec docs/superpowers/specs/2026-11-21-transfer-allocation-source-display-design.md. Detail payload now exposes transfer { orderId, orderNo, status }; admin tooltip + PDA planned show \"Internal transfer <order_no>\"; scans against a promise fail with a localized transfer_source_pending naming the transfer order; the reel FIFO skips promises so real sources still scan; finishInternalTransferOrder clears manual transfer pins so they can't go stale"
+}

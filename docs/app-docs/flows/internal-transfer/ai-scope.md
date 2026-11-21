@@ -54,3 +54,9 @@
 - `to_sub_inventory_code` is NULL on ~99.7% of synced orders — the org is the
   enforced gate for the picking-order link; the linked finish materializes
   at the delegated order's own pair for that reason.
+- Finish clears manual picking pins on the transfer's items
+  (`allocations` rows with `manual` + `internal_transfer_item_id`) with
+  RESERVE-release ledger rows before the post-finish per-order re-allocation —
+  manual pins survive the engine wipe and would otherwise point at the
+  already-consumed transfer item forever (spec
+  `docs/superpowers/specs/2026-11-21-transfer-allocation-source-display-design.md`).

@@ -90,4 +90,14 @@ const { format: formatDc, formatLabel: formatDcLabel } = useDateCodeDisplay();
       <span>{{ a.boxId }}</span>
     </div>
   </template>
+  <template v-else-if="a.transfer">
+    <div class="alloc-tip-row">
+      <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.transferOrder") }}</span>
+      <NuxtLink :to="`/internal-transfer-orders/${a.transfer.orderId}`">{{ a.transfer.orderNo }}</NuxtLink>
+    </div>
+    <div class="alloc-tip-row">
+      <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.transferStatus") }}</span>
+      <span>{{ $t(`internalTransfer.status.${a.transfer.status}`) }}</span>
+    </div>
+  </template>
 </template>
