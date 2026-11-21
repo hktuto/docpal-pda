@@ -185,26 +185,6 @@ export const entities: Record<string, EntityConfig> = {
       { key: "shortCode", label: "admin.fields.shortCode", type: "text" },
     ],
   },
-  "box-sizes": {
-    path: "box-sizes",
-    title: "admin.entities.boxSizes.title",
-    pk: "code",
-    fields: [
-      { key: "code", label: "admin.fields.code", type: "text", required: true, readonlyOnEdit: true },
-      { key: "description", label: "admin.fields.description", type: "text" },
-    ],
-  },
-  "net-weight-formulas": {
-    path: "net-weight-formulas",
-    title: "admin.entities.netWeightFormulas.title",
-    pk: "id",
-    serverPaging: true,
-    fields: [
-      { key: "partNo", label: "admin.fields.partNo", type: "text", required: true },
-      { key: "qty", label: "admin.fields.qtyPcs", type: "number", required: true },
-      { key: "weight", label: "admin.fields.weightGrams", type: "number", required: true },
-    ],
-  },
   labelPrintRules: {
     path: "label-print-rules",
     title: "admin.entities.labelPrintRules.title",
@@ -395,8 +375,6 @@ export const navSections: { title: string; links: { route: string; title: string
   {
     title: "admin.nav.dropdownPolicy",
     links: [
-      { route: "/net-weight-formulas", title: "admin.navLinks.netWeight" },
-      { route: "/box-sizes", title: "admin.navLinks.boxSizes" },
       { route: "/countries", title: "admin.navLinks.countries" },
       { route: "/label-print-rules", title: "admin.navLinks.labelPrintRules" },
       { route: "/custom-print-label", title: "admin.navLinks.customPrintLabel" },

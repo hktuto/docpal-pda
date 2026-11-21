@@ -295,10 +295,6 @@ export interface ReceivingPickingLog {
 
 export interface ReceivingPickingBox {
   id: string;
-  status: string;
-  boxSize: string | null;
-  grossWeight: number | null;
-  netWeight: number | null;
 }
 
 // ------------------------------------------------------------------
@@ -373,9 +369,6 @@ export interface ScanPickingItemResult {
   outdatedWarning: OutdatedScanWarning | null;
 }
 
-/** POST /shipping-boxes/:id/scan response — same shape as the item scan. */
-export type ScanIntoShippingBoxResult = ScanPickingItemResult;
-
 /** POST /receiving-orders/:id/put-away-scans response. */
 export type PutAwayScanResult = PutAwayScan & {
   outdatedWarning: OutdatedScanWarning | null;
@@ -385,7 +378,7 @@ export type PutAwayScanResult = PutAwayScan & {
 // Picking — DTOs matching apps/backend (:3002), see
 // docs/backend/api-design.md §Picking. All reads are nested (no client
 // joins); statuses are plain strings (pending | allocated | picking |
-// picking_finished | measuring_finished | issue | shipped | skip). NOTE: after each scan the backend's allocateAll rebuilds an
+// picking_finished | issue | shipped | skip). NOTE: after each scan the backend's allocateAll rebuilds an
 // item's allocation rows with NEW ids until its packages are boxed —
 // pages must re-fetch the detail after scan/box mutations instead of
 // caching allocation ids.
@@ -485,8 +478,8 @@ export interface PartOption {
 }
 
 // ------------------------------------------------------------------
-// Labeling (待贴标签) — the stage between picking finish and
-// measuring/verify (spec 2026-10-28-picking-labeling-step-design.md).
+// Labeling (待贴标签) — the stage between picking finish and the pack
+// queue (spec 2026-10-28-picking-labeling-step-design.md).
 // GET /labeling-orders lists picking_finished orders with
 // labeling_pending; labelMatches are the LIVE rule matches per row.
 // ------------------------------------------------------------------
@@ -621,31 +614,27 @@ export interface PickingItem {
 export interface PickingBox {
   id: string;
   status: string;
-  boxSize: string | null;
-  grossWeight: number | null;
-  netWeight: number | null;
-  destinationCountry: string | null;
   packageCount: number;
   shippedAt: string | null;
   shippedBy: string | null;
 }
 
-/** GET /shipping-boxes row — an open shipping box, any picking order
- *  (orderId/orderNo = the creator order, informational only). */
-export interface OpenShippingBox {
+/** GET /shipping-boxes row (pack-at-verify box switcher): an unshipped box
+ *  with ≥1 package, any picking order. */
+export interface ShippingBoxListRow {
   id: string;
-  orderId: string | null;
-  orderNo: string | null;
+  /** The box's creator order (informational; a box may hold other orders' packages). */
+  creatorOrderId: string | null;
+  creatorOrderNo: string | null;
   packageCount: number;
-  boxSize: string | null;
-  netWeight: number | null;
-  grossWeight: number | null;
-  destinationCountry: string | null;
-  createdDate: string;
+  /** Distinct non-empty COOs of the box's packages. */
+  coos: string[];
+  lastActivityAt: string | null;
 }
 
-/** Whole-box claim hint on GET /picking-orders/:id — a fully-claimable shelf
- *  box whose current contents exactly equal the order's remaining demand. */
+/** Whole-box exact-match claim hint (removed 2026-11-20 pack-at-verify): kept
+ *  on the detail type for backwards-compatible parsing — the backend may still
+ *  serialize the field; the picking page ignores it. */
 export interface SuggestedShelfBox {
   id: string;
   shelfCode: string | null;
@@ -713,7 +702,7 @@ export interface ScanPickingItemInput {
    *  the created package rows for verify re-scan label matching. */
   barcode?: string | null;
   /** Scanned part identity: the label's itemId / wclItemNo groups as scanned,
-   *  stored on the package rows so measuring/verify show + match the scanned
+   *  stored on the package rows so pack shows + matches the scanned
    *  part rather than the picking item's (allocated) part. */
   scannedPartNo?: string | null;
   scannedWclItemNo?: string | null;
@@ -755,7 +744,6 @@ export interface ScanPickingOrderReelInput {
   scannedCoo?: string | null;
   scannedCow?: string | null;
   scannedDrawingNo?: string | null;
-  shippingBoxId?: string | null;
   shelfCode?: string | null;
   boxId?: string | null;
 }
@@ -781,13 +769,6 @@ export interface PickingShelfStockQuery {
    *  scope server-side from the order + item (transfer orders convert to the
    *  from_subinventory source location). */
   orderId?: string;
-}
-
-/** PATCH /shipping-boxes/:id fields (weights in kg, decimals allowed). */
-export interface ShippingBoxUpdateInput {
-  boxSize?: string | null;  netWeightKg?: number | string | null;
-  grossWeightKg?: number | string | null;
-  destinationCountry?: string | null;
 }
 
 /** POST /picking-orders/report-issues — per-order entries (the dialog's
@@ -1321,112 +1302,153 @@ export interface Shelf {
 }
 
 // ------------------------------------------------------------------
-// Measuring — box-scoped (docs/backend/api-design.md §Measuring). There
-// are no measuring tasks anymore: GET /measuring-boxes lists the open
-// boxes with ≥1 package (a box may hold packages from several picking
-// orders), and closing the box — after measurements via the shared
-// picking verbs (verifyPackage / updateShippingBox / closeShippingBox) —
-// IS the measuring completion. Weights are kilograms (decimals).
+// Pack (裝箱, spec docs/superpowers/specs/2026-11-20-pack-at-verify-
+// design.md) — boxing moved from picking to the reworked verify
+// stage. The queue is derived (pick-finished, label-clear orders with
+// remaining pack work); the pack page scan credits rescanned_qty AND
+// writes shipping_box_id in one server tx. Cross-order boxes: any
+// unshipped box with ≥1 package is a valid scan target.
 // ------------------------------------------------------------------
 
-/** GET /measuring-boxes row — an open box with ≥1 package. */
-export interface MeasuringBoxListRow {
-  boxId: string;
-  status: string;
-  /** Order numbers of every picking order with packages in the box. */
-  orderNos: string[];
-  packageCount: number;
-  verifiedCount: number;
-  createdDate: string;
-  /** Username this box is assigned to; null/absent = unassigned. */
-  assignee?: string | null;
-}
-
-/** GET /measuring-boxes group — boxes whose picking orders are ALL
- *  picking-complete (picking_finished/measuring_finished/shipped), grouped
- *  by picking order. A cross-order box appears under each of its orders. */
-export interface MeasuringOrderGroup {
-  orderId: string;
+/** GET /pack-orders row — one picking order with remaining pack work. */
+export interface PackOrderListRow {
+  id: string;
   orderNo: string;
-  boxes: MeasuringBoxListRow[];
+  pickingOrderType: string | null;
+  customerCode: string | null;
+  shipTo: string | null;
+  deliveryDate: string | null;
+  /** Username this order's pack task is assigned to (picking_tasks step='pack'). */
+  assignee: string | null;
+  packageCount: number;
+  totalQty: number;
+  rescannedQty: number;
+  /** Packages not fully packed (rescanned < qty or not boxed yet). */
+  remainingCount: number;
+  workingBy: string | null;
+  workingByName: string | null;
+  workingAt: string | null;
+  lastUpdateDate: string;
 }
 
-/** Package row inside a measuring box. partNo/wclItemNo are the SCANNED label
- *  identity when the pick scan recorded it (2026-10-05), falling back to the
- *  picking item's part for legacy rows. */
-export interface MeasuringPackage {
+/** One package row inside a pack detail group. */
+export interface PackPackageRow {
   id: string;
   qty: number;
+  rescannedQty: number;
+  shippingBoxId: string | null;
+  labelVerified: boolean;
+  labelBarcode: string | null;
+  coo: string | null;
+}
+
+/** Pick-truth group per part + batch anchor (scanned_* fallback snapshot). */
+export interface PackGroupRow {
+  partNo: string;
+  wclItemNo: string | null;
   dateCode: string | null;
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
-  verified: boolean;
-  /** Verify-step re-scan flag (set by verifyPackage during a pending verify task). */
-  verifyVerified: boolean;
-  /** Re-scan credit (mode-agnostic): completion when rescannedQty >= qty. */
+  qty: number;
   rescannedQty: number;
-  /** Raw scan string of the source label (traceability/display only). */
-  labelBarcode?: string | null;
-  /** Pick-time scanned batch fields (2026-10-14) — the aggregate re-scan
-   *  match anchors to these when present (same physical label), falling back
-   *  to the stored source snapshot (dateCode/lotCode/coo/cow) for legacy rows. */
-  scannedDateCode?: string | null;
-  scannedLotCode?: string | null;
-  scannedCoo?: string | null;
-  scannedCow?: string | null;
+  packages: PackPackageRow[];
+}
+
+/** One of the order's boxes holding ≥1 of its packages (contents summary). */
+export interface PackBoxRow {
+  id: string;
+  creatorOrderNo: string | null;
+  /** Total packages in the box (any order). */
+  packageCount: number;
+  /** The order's packages in the box. */
+  orderPackageCount: number;
+  coos: string[];
+  shippedAt: string | null;
+  lastActivityAt: string | null;
+}
+
+/** GET /pack-orders/:id — order header + totals + groups + boxes. */
+export interface PackOrderDetail {
+  order: {
+    id: string;
+    orderNo: string;
+    status: string;
+    customerCode: string | null;
+    shipTo: string | null;
+    deliveryDate: string | null;
+    assignee: string | null;
+    /** Label mode (≥1 active internal label rule): inner-label orders scan
+     *  the printed label — handled server-side per scan. */
+    labelMode: boolean;
+    /** Active carton rule matching this order (pack-at-verify): powers the
+     *  per-box "Print outer label" action; null when none matches. */
+    cartonRule: { ruleId: string; name: string } | null;
+    /** Operator-confirmed completion (null = still in progress / ready). */
+    packConfirmedAt: string | null;
+    workingBy: string | null;
+    workingByName: string | null;
+    workingAt: string | null;
+  };
+  totals: {
+    packageCount: number;
+    totalQty: number;
+    rescannedQty: number;
+    remainingCount: number;
+  };
+  groups: PackGroupRow[];
+  boxes: PackBoxRow[];
+  /** This order's pack-scan rows — the box contents display + move/remove
+   *  targets. Batch fields are what the scan carried (may differ from the
+   *  pick-time anchor). */
+  scans: PackScanRow[];
+}
+
+/** One accepted pack scan (POST /pack-orders/:orderId/scan → one row per
+ *  credited portion). */
+export interface PackScanRow {
+  id: string;
+  packageId: string;
+  boxId: string | null;
+  raw: string;
   partNo: string;
   wclItemNo: string | null;
-  /** Label mode (spec 2026-10-30): the package's order matched ≥1 active
-   *  internal label rule — its printed labels are verify requirements on top
-   *  of the qty re-scan. Absent/false = aggregate mode. */
-  labelMode?: boolean;
-  /** The package's printed item/item_box label has been scanned (scan-label). */
-  labelVerified?: boolean;
+  dateCode: string | null;
+  lotCode: string | null;
+  coo: string | null;
+  cow: string | null;
+  qty: number;
+  createdDate: string;
 }
 
-/** GET /measuring-boxes/:id — the box plus its packages. */
-export interface MeasuringBoxDetail {
+/** Client-side label decode result shape (POST /scan/decode, utils/labelDecode)
+ *  as accepted by the pack scan's `identity` field. */
+export interface PackScanIdentity {
+  parsed?: {
+    itemId?: string | null;
+    qty?: number | null;
+    coo?: string | null;
+    dateCode?: string | null;
+    lotCode?: string | null;
+    cow?: string | null;
+    wclItemNo?: string | null;
+  };
+}
+
+/** POST /pack-orders/:orderId/scan result. */
+export interface PackScanResult {
+  orderId: string;
   boxId: string;
-  /** Informational "created for" order (boxes may span orders). */
-  pickingOrderId: string;
-  status: string;
-  boxSize: string | null;
-  /** Kilograms (decimals). */
-  grossWeight: number | null;
-  /** Kilograms (decimals). */
-  netWeight: number | null;
-  /** Auto-calculated net weight suggestion from the net-weight formula master (kg), null when no part has a formula. */
-  suggestedNetWeightKg?: number | null;
-  destinationCountry: string | null;
-  shippedAt: string | null;
-  createdDate: string;
-  /** Carton label gate (spec 2026-10-30): a carton print record exists for
-   *  this box, so completion needs cartonLabelVerified. */
-  cartonLabelRequired?: boolean;
-  cartonLabelVerified?: boolean;
-  packages: MeasuringPackage[];
+  credited: { packageId: string; qty: number }[];
+  /** True when the page order is now fully packed (the server released the
+   *  work-lock; the order drops off the pack queue). */
+  orderComplete: boolean;
 }
 
-// ------------------------------------------------------------------
-// Verify — the second measuring pass (picking → measuring → verify →
-// shipping). One verify task per shipping box (GET /verify-tasks* is
-// box-keyed: the list row carries the box id + its order numbers).
-// ------------------------------------------------------------------
-
-/** GET /verify-tasks?status= row. */
-export interface VerifyTaskListRow {
-  taskId: string;
-  status: string;
-  shippingBoxId: string;
-  boxStatus: string;
-  orderNos: string[];
-  destinationCountry: string | null;
-  packageCount: number;
-  verifyVerifiedCount: number;
-  createdDate: string;
-  /** Username this task is assigned to; null/absent = unassigned. */
-  assignee?: string | null;
+/** POST /shipping-boxes/:id/print-carton result. */
+export interface PrintCartonLabelResult {
+  labelCount: number;
+  jobs: PrintJob[];
 }
 
 // ------------------------------------------------------------------
@@ -1445,8 +1467,6 @@ export interface PackagingOrderRow {
   poNo: string | null;
   boxCount: number;
   packageCount: number;
-  /** Σ gross_weight of the order's boxes — display hint only. */
-  grossWeightHint: number | null;
   assignee: string | null;
   packagedAt: string | null;
   packagedBy: string | null;
@@ -1466,10 +1486,6 @@ export interface PackagingOrderDetail extends PackagingOrderRow {
   boxes: {
     id: string;
     status: string;
-    grossWeight: number | null;
-    netWeight: number | null;
-    boxSize: string | null;
-    destinationCountry: string | null;
     packageCount: number;
     closedAt: string;
   }[];
@@ -1489,71 +1505,6 @@ export interface ConfirmPackagingResult {
   boxCount: number;
 }
 
-/** GET /verify-tasks/:id — task + box + packages. */
-export interface VerifyTaskDetail {
-  task: {
-    id: string;
-    status: string;
-    shippingBoxId: string;
-    createdDate: string;
-  };
-  box: {
-    id: string;
-    pickingOrderId: string;
-    status: string;
-    boxSize: string | null;
-    grossWeight: number | null;
-    netWeight: number | null;
-    destinationCountry: string | null;
-    shippedAt: string | null;
-    suggestedNetWeightKg?: number | null;
-    /** Carton label gate (spec 2026-10-30). */
-    cartonLabelRequired?: boolean;
-    cartonLabelVerified?: boolean;
-  };
-  packages: MeasuringPackage[];
-}
-
-/** GET /verify-tasks/lookup-by-label?raw= 200 (spec 2026-10-30): the raw scan
- *  matched a recorded carton label print for a box with a pending verify task
- *  / open measuring box. Side effect: stamps the box's carton_label_verified.
- *  404 label_print_not_found → the adapter returns null. */
-export interface VerifyLabelLookup {
-  /** Null when the box is still open (measuring pass — no verify task yet). */
-  taskId: string | null;
-  shippingBoxId: string;
-}
-
-/** POST /verify-tasks/:id/scan-label 200 (spec 2026-10-30). Carton matches
- *  stamp the box; item/item_box matches mark the package label_verified and
- *  return the label's anchored expectations. 404 → adapter returns null. */
-export interface ScanVerifyTaskLabelResult {
-  kind: "carton" | "item";
-  packageId?: string;
-  expectations?: {
-    partNo: string;
-    wclItemNo: string | null;
-    coo: string | null;
-    dateCode: string | null;
-    qty: number;
-  };
-}
-
-/** Optional batch fields on POST /packages/:id/verify (spec 2026-10-30) —
- *  hard-compared server-side when the package is label_verified
- *  (409 label_item_mismatch). */
-export interface VerifyPackageBatch {
-  partNo?: string;
-  wclItemNo?: string;
-  coo?: string;
-  dateCode?: string;
-  lotCode?: string;
-  /** Raw pick-time scan string — exact physical-label proof; when the
-   *  package's labelBarcode matches a DIFFERENT label, the backend rejects
-   *  (409 label_item_mismatch). */
-  barcode?: string;
-}
-
 // ------------------------------------------------------------------
 // Flow config — GET /config, driven by the backend's warehouse_config row
 // "flow" (FLOW_CONFIG env override; legacy FLOW_STEPS_DISABLED deprecated).
@@ -1568,7 +1519,6 @@ export type FlowStep =
   | "label-printing"
   | "labeling"
   | "goods-verify"
-  | "measuring"
   | "verify"
   | "packaging"
   | "shipping"
@@ -1590,10 +1540,10 @@ export interface FlowConfig {
    *  only put-away stock allocates — receiving and picking are decoupled. */
   pickingAllocation: { allowDockStock: boolean };
   /** Resolved pdaListTemplates section: per-list {title, meta} display
-   *  templates for the six PDA list pages. Optional — backends predating the
+   *  templates for the five PDA list pages. Optional — backends predating the
    *  feature omit it and the defaults render. */
   listTemplates?: Partial<
-    Record<"receiving" | "picking" | "put-away" | "goods-verify" | "verify" | "measuring", { title?: string; meta?: string }>
+    Record<"receiving" | "picking" | "put-away" | "goods-verify" | "verify", { title?: string; meta?: string }>
   >;
   /** Org partitions this warehouse accepts ([] = all). Informational — the
    *  backend filters list/detail queries server-side. */

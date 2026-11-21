@@ -505,6 +505,34 @@
       "when": 1795092834274,
       "tag": "0072_square_squadron_supreme",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1795190382237,
+      "tag": "0073_conscious_madame_hydra",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1795233969545,
+      "tag": "0074_sparkling_tigra",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1795235628523,
+      "tag": "0075_dry_mattie_franklin",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1795239563651,
+      "tag": "0076_daffy_outlaw_kid",
+      "breakpoints": true
     }
   ]
 }

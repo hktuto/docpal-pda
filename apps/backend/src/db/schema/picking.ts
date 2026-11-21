@@ -34,7 +34,7 @@ export const pickingOrders = pgTable(
     issueRemark: text("issue_remark"),
     issueReportedAt: timestamp("issue_reported_at", { mode: "date" }),
     issueReportedBy: text("issue_reported_by").references(() => users.id),
-    status: text("status").notNull().default("pending"), // pending | allocated | skip | picking | issue | picking_finished | measuring_finished | shipped
+    status: text("status").notNull().default("pending"), // pending | allocated | skip | picking | issue | picking_finished | shipped
     // Allocation coverage of the order's open items, maintained by allocateAll:
     // unallocated | partial | allocated (Σ allocated_qty vs Σ open qty).
     allocationStatus: text("allocation_status").notNull().default("unallocated"),
@@ -53,13 +53,19 @@ export const pickingOrders = pgTable(
     labelPrintingPending: boolean("label_printing_pending").notNull().default(false),
     labelPrintingDoneAt: timestamp("label_printing_done_at", { mode: "date" }),
     labelPrintingDoneBy: text("label_printing_done_by"),
+    // Pack completion (operator feedback 2026-11-21): all units packed is only
+    // READY — the operator confirms on the pack page; confirmed stamps here.
+    // Correcting a scan after confirmation (remove) re-opens the order.
+    packConfirmedAt: timestamp("pack_confirmed_at", { mode: "date" }),
+    packConfirmedBy: text("pack_confirmed_by"),
     // Packaging stage (打包, spec 2026-11-10-packaging-shipping-steps-design.md):
-    // confirmed per order once every box holding its packages is closed (+ its
-    // verify task completed when the verify step is on). packaged_at IS the
-    // packaged truth (status stays 'measuring_finished' until shipped);
-    // packed_box_count is recomputed server-side at confirm; packed_pallet_count
+    // confirmed per order once every picked package has a shipping_box_id and
+    // rescanned_qty >= qty (pack completion, spec 2026-11-20-pack-at-verify).
+    // packaged_at IS the packaged truth (status stays 'picking_finished'
+    // until shipped); packed_box_count is recomputed server-side at confirm;
+    // packed_pallet_count
     // non-NULL = pallet mode (boxes still counted). Weights in kg, ≤3 dp like
-    // shipping_boxes.gross_weight. No status-column changes.
+    // shipping_boxes gross_weight (dropped in phase 2). No status-column changes.
     // Box/cart input modes (spec 2026-11-16-packaging-box-cart-modes-design.md):
     // packed_input_box_count = operator-entered 打包記錄 box count (box mode) or
     // Σ cart box counts (cart mode); packed_carts = cart-mode array
@@ -81,26 +87,27 @@ export const pickingOrders = pgTable(
   })
 );
 
-// Per-step assignee side table for the labeling / label-printing / packaging
-// queues (CR-048, plan 2026-11-06-uat-open-items.md; packaging per spec
-// 2026-11-10-packaging-shipping-steps-design.md): picking_orders is upstream-
-// synced, so these queue steps can't get a column — their assignee lives
-// here, keyed by (order, step). Absent row = unassigned = visible to everyone
-// (same convention as the queue assignees). The picking step keeps using
+// Per-step assignee side table for the labeling / label-printing / pack /
+// packaging queues (CR-048, plan 2026-11-06-uat-open-items.md; packaging per
+// spec 2026-11-10-packaging-shipping-steps-design.md; pack per spec
+// 2026-11-20-pack-at-verify-design.md): picking_orders is upstream-synced,
+// so these queue steps can't get a column — their assignee lives here, keyed
+// by (order, step). Absent row = unassigned = visible to everyone (same
+// convention as the queue assignees). The picking step keeps using
 // picking_orders.assignee.
 export const pickingTasks = pgTable(
   "picking_tasks",
   {
     id: text("id").primaryKey(),
     pickingOrderId: text("picking_order_id").notNull().references(() => pickingOrders.id, { onDelete: "cascade" }),
-    step: text("step").notNull(), // labeling | label-printing | packaging
+    step: text("step").notNull(), // labeling | label-printing | pack | packaging
     assignee: text("assignee"), // optional assignee username, no FK — NULL = visible to everyone
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
     lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
   },
   (t) => ({
     orderStepUq: uniqueIndex("idx_picking_tasks_order_step").on(t.pickingOrderId, t.step),
-    stepCheck: check("chk_picking_tasks_step", sql`step IN ('labeling', 'label-printing', 'packaging')`),
+    stepCheck: check("chk_picking_tasks_step", sql`step IN ('labeling', 'label-printing', 'pack', 'packaging')`),
   })
 );
 
@@ -128,25 +135,6 @@ export const pickingItems = pgTable(
   })
 );
 
-// Verify tasks bind to the shipping box (2026-08-11 box-scoped design): one
-// pending task per closed box, created by closeShippingBox when the verify
-// step is enabled. measuring_tasks is gone — closing a box IS the measuring
-// completion.
-export const verifyTasks = pgTable(
-  "verify_tasks",
-  {
-    id: text("id").primaryKey(),
-    shippingBoxId: text("shipping_box_id").notNull().references(() => shippingBoxes.id, { onDelete: "cascade" }),
-    status: text("status").notNull().default("pending"), // pending | completed
-    assignee: text("assignee"), // optional assignee username — NULL = visible to everyone
-    createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
-    lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
-  },
-  (t) => ({
-    shippingBoxUq: uniqueIndex("idx_verify_tasks_shipping_box").on(t.shippingBoxId),
-  })
-);
-
 export const shippingBoxes = pgTable(
   "shipping_boxes",
   {
@@ -154,23 +142,13 @@ export const shippingBoxes = pgTable(
     // Informational "created for" order only — a box may hold packages from
     // any open picking order (cross-order packing).
     pickingOrderId: text("picking_order_id").references(() => pickingOrders.id),
-    status: text("status").notNull().default("open"), // open | closed
-    grossWeight: real("gross_weight"),
-    netWeight: real("net_weight"),
-    destinationCountry: text("destination_country"),
-    boxSize: text("box_size"),
+    // No open/close status (pack-at-verify, spec 2026-11-20): a box is "a
+    // carton with contents" until shipped. Corrections move packages; empty
+    // unshipped boxes are deletable. Phase 2 (2026-11-21) dropped the inert
+    // size/weight/destination/source-shelf-box/assignee columns.
     // Per-box shipping: stamped by shipShippingBox (admin).
     shippedAt: timestamp("shipped_at", { mode: "date" }),
     shippedBy: text("shipped_by").references(() => users.id),
-    // Whole-box claim: the reused shelf carton this box was created from.
-    sourceShelfBoxId: text("source_shelf_box_id").references(() => shelfBoxes.id),
-    // Carton label verification (2026-10-30 label-aware verify): stamped when
-    // the printed carton label is scanned (box entry or verify scan).
-    cartonLabelVerified: boolean("carton_label_verified").notNull().default(false),
-    cartonLabelVerifiedAt: timestamp("carton_label_verified_at", { mode: "date" }),
-    cartonLabelVerifiedBy: text("carton_label_verified_by"),
-    // Measuring queue assignee (username, no FK) — NULL = visible to everyone.
-    assignee: text("assignee"),
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
     lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
   },
@@ -203,10 +181,10 @@ export const pickingPackages = pgTable(
     // Raw scan string of the physical label this package (portion) came from;
     // NULL for legacy rows and camera/OCR scans — those keep qty matching.
     labelBarcode: text("label_barcode"),
-    // Scanned part identity (2026-10-05 measuring scan-truth): the label's
+    // Scanned part identity (2026-10-05 scan-truth): the label's
     // itemId / wclItemNo groups as scanned, verbatim. NULL for legacy rows and
     // paths without a parsed label — consumers fall back to the picking item's
-    // part (measuring/verify detail + aggregate matcher).
+    // part (pack detail + aggregate matcher).
     scannedPartNo: text("scanned_part_no"),
     scannedWclItemNo: text("scanned_wcl_item_no"),
     // Pick-time scanned batch fields (2026-10-14): the label's parsed
@@ -241,6 +219,39 @@ export const pickingPackages = pgTable(
     orderIdx: index("idx_picking_packages_order").on(t.pickingOrderId),
     boxIdx: index("idx_picking_packages_box").on(t.shippingBoxId),
     orderPartIdx: index("idx_picking_packages_order_part").on(t.pickingOrderId, t.pickingPartNo),
+  })
+);
+
+// Pack scan record (operator feedback 2026-11-21): one row per credited scan
+// portion — the pack page lists these per box (summary on top, one row per
+// scan below), moves/removes operate on them. The raw carries the pack-time
+// batch fields (they may differ from the pick-time anchor) and the unique
+// (order, raw) pair is the duplicate-scan guard.
+export const packScans = pgTable(
+  "pack_scans",
+  {
+    id: text("id").primaryKey(),
+    pickingOrderId: text("picking_order_id").notNull().references(() => pickingOrders.id, { onDelete: "cascade" }),
+    pickingPackageId: text("picking_package_id").notNull().references(() => pickingPackages.id, { onDelete: "cascade" }),
+    // Nullable: a scan moved "out of a box" (package-level correction) has no
+    // box; deletion is the other way out.
+    shippingBoxId: text("shipping_box_id").references(() => shippingBoxes.id),
+    raw: text("raw").notNull(),
+    partNo: text("part_no").notNull(),
+    wclItemNo: text("wcl_item_no"),
+    dateCode: text("date_code"),
+    lotCode: text("lot_code"),
+    coo: text("coo"),
+    cow: text("cow"),
+    qty: integer("qty").notNull(),
+    actorId: text("actor_id"),
+    createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+    lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+  },
+  (t) => ({
+    orderIdx: index("idx_pack_scans_order").on(t.pickingOrderId),
+    boxIdx: index("idx_pack_scans_box").on(t.shippingBoxId),
+    orderRawUq: uniqueIndex("idx_pack_scans_order_raw").on(t.pickingOrderId, t.raw),
   })
 );
 

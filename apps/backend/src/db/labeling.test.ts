@@ -17,7 +17,7 @@ import {
   overridePickingOrderStatus,
   scanPickingItem,
 } from "./picking.js";
-import { listMeasuringBoxes } from "./measuring.js";
+import { listPackOrders } from "./pack.js";
 import { _setFlowStepsDisabledForTests, type FlowStep } from "../config.js";
 import type { RuleConditions } from "../routes/admin/crud.js";
 import type { UserScopeEntry } from "./user-scope.js";
@@ -118,17 +118,15 @@ async function labelingStateOf(orderId: string): Promise<LabelingState> {
   return row!;
 }
 
-async function verifyTaskOf(boxId: string): Promise<{ id: string; status: string } | undefined> {
-  return queryGet<{ id: string; status: string }>(
-    client.db,
-    sql`SELECT id, status FROM verify_tasks WHERE shipping_box_id = ${boxId}`
-  );
+async function packQueueIds(): Promise<string[]> {
+  const { rows } = await listPackOrders(client.db);
+  return rows.map((r) => r.id);
 }
 
 /** The seeded pending order driven through pack: allocate → scan all three
  *  items in full → box all (box left OPEN). Returns before the explicit
  *  finish so tests can finish under different configs. */
-async function packedOrder(): Promise<{ orderId: string; actorId: string; boxId: string }> {
+async function packedOrder(): Promise<{ orderId: string; actorId: string }> {
   const actorId = await actorIdOf();
   await allocateAll(client.db);
   const orderId = await orderIdOf(ORDER_NO);
@@ -138,17 +136,13 @@ async function packedOrder(): Promise<{ orderId: string; actorId: string; boxId:
   await scanPickingItem(client.db, item1, { actorId, allocationId: await allocationIdOf(item1), qty: 1000 });
   await scanPickingItem(client.db, item2, { actorId, allocationId: await allocationIdOf(item2), qty: 500 });
   await scanPickingItem(client.db, item3, { actorId, allocationId: await allocationIdOf(item3), qty: 300 });
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, actorId });
-  return { orderId, actorId, boxId: box.id };
+  return { orderId, actorId };
 }
 
-test("finish with a matching internal rule: label-printing queue first, then labeling; no verify task, box held from measuring", async () => {
+test("finish with a matching internal rule: label-printing queue first, then labeling; pack-ready only when both stages clear", async () => {
   const ruleId = await insertRule({ name: "carton", labelType: "carton" });
-  const { orderId, actorId, boxId } = await packedOrder();
+  const { orderId, actorId } = await packedOrder();
 
-  // measuring OFF + verify ON: without the label stages the finish would spawn the task
-  _setFlowStepsDisabledForTests(["measuring"]);
   const result = await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
   // internal rule (default label_source) + label-printing step on (default) →
   // the printing queue comes first (spec 2026-11-02-label-printing-step-design.md)
@@ -159,7 +153,7 @@ test("finish with a matching internal rule: label-printing queue first, then lab
   assert.equal(state.labelingPending, false);
   assert.equal(state.labelingDoneAt, null);
   assert.equal(state.labelingDoneBy, null);
-  assert.equal(await verifyTaskOf(boxId), undefined); // deferred to the label stages
+  assert.ok(!(await packQueueIds()).includes(orderId)); // label-pending → not pack-ready
 
   const printLog = await queryGet<{ fromState: string; toState: string; metadata: { ruleIds?: string[] } }>(
     client.db,
@@ -178,7 +172,7 @@ test("finish with a matching internal rule: label-printing queue first, then lab
   assert.equal(state.labelPrintingPending, false);
   assert.ok(state.labelPrintingDoneAt);
   assert.equal(state.labelingPending, true);
-  assert.equal(await verifyTaskOf(boxId), undefined); // still deferred to labeling finish
+  assert.ok(!(await packQueueIds()).includes(orderId)); // still label-pending
 
   const labelLog = await queryGet<{ fromState: string; toState: string; metadata: { ruleIds?: string[] } }>(
     client.db,
@@ -188,10 +182,8 @@ test("finish with a matching internal rule: label-printing queue first, then lab
   assert.equal(labelLog!.fromState, "label_printing_done");
   assert.deepEqual(labelLog!.metadata.ruleIds, [ruleId]);
 
-  // measuring ON: the same flag keeps the box out of the measuring queue
-  _setFlowStepsDisabledForTests([]);
-  const measuring = await listMeasuringBoxes(client.db);
-  assert.equal(measuring.some((g) => g.boxes.some((b) => b.boxId === boxId)), false);
+  // after labeling finish the order is pack-ready (nothing spawns at finish —
+  // the pack queue derives readiness from the label flags)
 
   const detail = await getPickingOrderDetail(client.db, orderId);
   assert.equal(detail.labelPrintingPending, false);
@@ -201,40 +193,38 @@ test("finish with a matching internal rule: label-printing queue first, then lab
   assert.equal(detail.labelingDoneByName, null);
 });
 
-test("finish with no matching rule: old behavior (flags false, verify task spawned when measuring off)", async () => {
-  const { orderId, actorId, boxId } = await packedOrder();
-  _setFlowStepsDisabledForTests(["measuring"]);
+test("finish with no matching rule: flags false, order is pack-ready immediately", async () => {
+  const { orderId, actorId } = await packedOrder();
   const result = await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
   assert.deepEqual(result, { id: orderId, status: "picking_finished", labelPrintingPending: false, labelingPending: false });
   assert.equal((await labelingStateOf(orderId)).labelingPending, false);
-  assert.equal((await verifyTaskOf(boxId))!.status, "pending");
+  assert.ok((await packQueueIds()).includes(orderId));
 });
 
 test("finish with the label stages disabled: rule matches but the flags stay false", async () => {
   await insertRule({ name: "carton", labelType: "carton" });
   const { orderId, actorId, boxId } = await packedOrder();
-  _setFlowStepsDisabledForTests(["measuring", "label-printing", "labeling"]);
+  _setFlowStepsDisabledForTests(["label-printing", "labeling"]);
   const result = await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
   assert.equal(result.labelPrintingPending, false);
   assert.equal(result.labelingPending, false);
   const state = await labelingStateOf(orderId);
   assert.equal(state.labelPrintingPending, false);
   assert.equal(state.labelingPending, false);
-  assert.equal((await verifyTaskOf(boxId))!.status, "pending");
+  assert.ok((await packQueueIds()).includes(orderId));
 });
 
-test("finishLabeling: happy path stamps done at/by and spawns the deferred verify task", async () => {
+test("finishLabeling: happy path stamps done at/by and makes the order pack-ready", async () => {
   await insertRule({ name: "carton", labelType: "carton" });
-  const { orderId, actorId, boxId } = await packedOrder();
-  _setFlowStepsDisabledForTests(["measuring"]);
+  const { orderId, actorId } = await packedOrder();
   await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
   assert.equal((await labelingStateOf(orderId)).labelPrintingPending, true);
-  assert.equal(await verifyTaskOf(boxId), undefined);
+  assert.ok(!(await packQueueIds()).includes(orderId));
 
   // through the printing stage into labeling
   const printed = await finishLabelPrinting(client.db, { pickingOrderId: orderId, actorId });
   assert.equal(printed.labelingPending, true);
-  assert.equal(await verifyTaskOf(boxId), undefined);
+  assert.ok(!(await packQueueIds()).includes(orderId));
 
   const result = await finishLabeling(client.db, { pickingOrderId: orderId, actorId });
   assert.deepEqual(result, { id: orderId, status: "picking_finished", labelingPending: false });
@@ -243,7 +233,7 @@ test("finishLabeling: happy path stamps done at/by and spawns the deferred verif
   assert.equal(state.labelingPending, false);
   assert.ok(state.labelingDoneAt);
   assert.equal(state.labelingDoneBy, actorId);
-  assert.equal((await verifyTaskOf(boxId))!.status, "pending");
+  assert.ok((await packQueueIds()).includes(orderId));
 
   const detail = await getPickingOrderDetail(client.db, orderId);
   assert.equal(detail.labelingPending, false);
@@ -270,7 +260,7 @@ test("finishLabelPrinting: 404 unknown order, 409 when not printing-pending", as
 
   // finished without any rule → never entered label printing
   const { orderId } = await packedOrder();
-  _setFlowStepsDisabledForTests(["measuring"]);
+  _setFlowStepsDisabledForTests([]);
   await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
   const notPending = await catchHttp(finishLabelPrinting(client.db, { pickingOrderId: orderId, actorId }));
   assert.equal(notPending.status, 409);
@@ -285,7 +275,7 @@ test("finishLabeling: 404 unknown order, 409 when not labeling-pending", async (
 
   // finished without any rule → never entered labeling
   const { orderId } = await packedOrder();
-  _setFlowStepsDisabledForTests(["measuring"]);
+  _setFlowStepsDisabledForTests([]);
   await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
   const notPending = await catchHttp(finishLabeling(client.db, { pickingOrderId: orderId, actorId }));
   assert.equal(notPending.status, 409);
@@ -302,8 +292,8 @@ async function crossOrderBox(): Promise<{ orderA: string; orderB: string; boxId:
   await client.db.execute(sql`INSERT INTO picking_orders (id, order_no, status, labeling_pending, created_date, last_update_date)
       VALUES (${orderA}, 'SO-LABEL-A', 'picking_finished', true, now(), now()),
              (${orderB}, 'SO-LABEL-B', 'picking_finished', true, now(), now())`);
-  await client.db.execute(sql`INSERT INTO shipping_boxes (id, picking_order_id, status, created_date, last_update_date)
-      VALUES (${boxId}, ${orderA}, 'open', now(), now())`);
+  await client.db.execute(sql`INSERT INTO shipping_boxes (id, picking_order_id, created_date, last_update_date)
+      VALUES (${boxId}, ${orderA}, now(), now())`);
   for (const [orderId, itemId, pkgId] of [
     [orderA, randomUUID(), randomUUID()],
     [orderB, randomUUID(), randomUUID()],
@@ -316,25 +306,21 @@ async function crossOrderBox(): Promise<{ orderA: string; orderB: string; boxId:
   return { orderA, orderB, boxId, actorId };
 }
 
-test("cross-order box: verify task waits for BOTH orders' labeling", async () => {
-  const { orderA, orderB, boxId, actorId } = await crossOrderBox();
-  _setFlowStepsDisabledForTests(["measuring"]);
+test("cross-order box: pack queue is per-order — each order enters when its own labels clear", async () => {
+  const { orderA, orderB, actorId } = await crossOrderBox();
 
-  // box held out of the measuring queue while both are labeling-pending
-  _setFlowStepsDisabledForTests([]);
-  let groups = await listMeasuringBoxes(client.db);
-  assert.equal(groups.some((g) => g.boxes.some((b) => b.boxId === boxId)), false);
+  // pack readiness is ORDER-scoped (pack-at-verify): the shared box does not
+  // couple the orders — each enters the pack queue once ITS label stages clear.
+  let queue = await packQueueIds();
+  assert.ok(!queue.includes(orderA) && !queue.includes(orderB));
 
-  _setFlowStepsDisabledForTests(["measuring"]);
   await finishLabeling(client.db, { pickingOrderId: orderA, actorId });
-  assert.equal(await verifyTaskOf(boxId), undefined); // orderB still pending
+  queue = await packQueueIds();
+  assert.ok(queue.includes(orderA) && !queue.includes(orderB)); // orderB still pending
 
   await finishLabeling(client.db, { pickingOrderId: orderB, actorId });
-  assert.equal((await verifyTaskOf(boxId))!.status, "pending");
-
-  _setFlowStepsDisabledForTests([]);
-  groups = await listMeasuringBoxes(client.db);
-  assert.equal(groups.some((g) => g.boxes.some((b) => b.boxId === boxId)), true);
+  queue = await packQueueIds();
+  assert.ok(queue.includes(orderA) && queue.includes(orderB));
 });
 
 test("admin status override clears the label-stage flags (keeps done at/by)", async () => {

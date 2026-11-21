@@ -17,15 +17,13 @@ import {
   unresolvedOutdatedWarningCount,
 } from "./outdated.js";
 import {
-  addAllUnboxedToShippingBox,
-  addPackageToBox,
-  createShippingBox,
+  acquireWorkLock,
   finishPickingOrder,
   getPickingOrderDetail,
   listPickingOrders,
-  scanIntoShippingBox,
   scanPickingItem,
 } from "./picking.js";
+import { createPackBox, scanPack } from "./pack.js";
 import {
   commitPendingScansToShelf,
   getPutAwayAggregate,
@@ -255,34 +253,19 @@ test("picking scan: outdated label warns (response + row + event + order surface
   assert.equal(noCode.outdatedWarning, null);
   assert.equal((await warningsOf("picking", orderId)).length, 1);
 
-  // scan-into-box path warns too when the caller threads the label date code
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  const boxed = await scanIntoShippingBox(client.db, {
-    shippingBoxId: box.id,
-    barcode: "RK73H1JTTD2202F",
-    qty: 5,
-    actorId,
-    dateCode: OLD_CODE,
-  });
-  assert.deepEqual(boxed.outdatedWarning, { supplierCode: "KOA", dateCode: OLD_CODE, limitMonths: 12 });
-  assert.equal(await unresolvedOutdatedWarningCount(client.db, "picking", orderId), 2);
+  assert.equal(await unresolvedOutdatedWarningCount(client.db, "picking", orderId), 1);
 });
 
 test("picking finish: 409 unresolved_outdated_warnings while unresolved; succeeds after resolve; resolve idempotent", async () => {
   await reseed(client);
   const actorId = await actorIdOf();
-  // A fully boxed single-item order built by hand (direct SQL — no
+  // A fully picked single-item order built by hand (direct SQL — no
   // auto-finish), so finishPickingOrder itself is the finisher.
   const orderId = await insertPickingOrder("SO-OUTDATED-FINISH", "pending");
   const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 5);
-  const boxId = randomUUID();
   await client.db.execute(
-    sql`INSERT INTO shipping_boxes (id, picking_order_id, status, created_date, last_update_date)
-        VALUES (${boxId}, ${orderId}, 'open', now(), now())`
-  );
-  await client.db.execute(
-    sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, shipping_box_id, created_date, last_update_date)
-        VALUES (${randomUUID()}, ${itemId}, (SELECT part_no FROM picking_items WHERE id = ${itemId}), ${orderId}, 'inventory_lot', 'test-lot', 5, ${boxId}, now(), now())`
+    sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${itemId}, (SELECT part_no FROM picking_items WHERE id = ${itemId}), ${orderId}, 'inventory_lot', 'test-lot', 5, now(), now())`
   );
   await client.db.execute(sql`UPDATE picking_items SET picked_qty = 5 WHERE id = ${itemId}`);
 
@@ -345,9 +328,7 @@ test("picking manual finish: held while a warning is unresolved; resolve + expli
     await scanPickingItem(client.db, itemId, { actorId, allocationId: await allocationIdOf(itemId), qty, dateCode });
   }
 
-  // boxing everything never finishes the order — it stays in 'picking'
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, actorId });
+  // scanning everything never finishes the order by itself — it stays in 'picking'
   const held = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM picking_orders WHERE id = ${orderId}`);
   assert.equal(held!.status, "picking");
 
@@ -487,9 +468,9 @@ test("put-away scan: supplier without a profile passes silently", async () => {
   assert.equal((await warningsOf("putaway", orderId)).length, 0);
 });
 
-// addPackageToBox import kept exercised: boxing the warned package is not
-// blocked (only order completion — finish / auto-clear — is).
-test("picking: boxing a warned package is allowed (only completion is blocked)", async () => {
+// Packing the warned package at the pack stage is not blocked either (only
+// order completion — finish — is gated on the warning).
+test("picking: pack-scanning a warned package is allowed (only completion is blocked)", async () => {
   await reseed(client);
   await allocateAll(client.db);
   const actorId = await actorIdOf();
@@ -503,8 +484,24 @@ test("picking: boxing a warned package is allowed (only completion is blocked)",
     dateCode: OLD_CODE,
   });
   assert.ok(res.outdatedWarning);
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  await addPackageToBox(client.db, { shippingBoxId: box.id, packageId: res.packageIds[0], actorId });
+
+  // finish the rest of the order so it is pack-ready, then pack the package
+  await scanPickingItem(client.db, itemId, { actorId, allocationId: await allocationIdOf(itemId), qty: 990 });
+  for (const [partNo, qty] of [["RK73H1JTTD2202F", 500], ["RK73B1JTTD181G", 300]] as const) {
+    const other = await pickingItemIdOf(orderId, partNo);
+    await scanPickingItem(client.db, other, { actorId, allocationId: await allocationIdOf(other), qty });
+  }
+  await resolveOrderOutdatedWarnings(client.db, { orderKind: "picking", orderId, actorId });
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  await acquireWorkLock(client.db, { orderId, actorId, openStatuses: ["picking_finished"] });
+  const { id: boxId } = await createPackBox(client.db, { orderId, actorId });
+  await scanPack(client.db, {
+    orderId,
+    raw: "RAW-OUTDATED-1",
+    boxId,
+    identity: { parsed: { itemId: "RK73H1JTTD1002F", qty: 10 } },
+    actorId,
+  });
   const detail = await getPickingOrderDetail(client.db, orderId);
-  assert.equal(detail.items.find((i) => i.id === itemId)!.packages[0].shippingBoxId, box.id);
+  assert.equal(detail.items.find((i) => i.id === itemId)!.packages[0].shippingBoxId, boxId);
 });

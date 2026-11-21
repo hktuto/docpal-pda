@@ -90,7 +90,7 @@ export interface ScanQueueRow {
   allocationId: string;
   partNo: string;
   /** The label's part keys as scanned (before normalization to the item's
-   *  part) — sent to the backend so measuring/verify show + match the scanned
+   *  part) — sent to the backend so pack shows + matches the scanned
    *  part, not the allocated item's part. */
   scannedPartNo: string;
   scannedWclItemNo: string | null;

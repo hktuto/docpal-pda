@@ -86,7 +86,7 @@ pages/<flow>/[id].vue (详情/作业)      ──→ composables/* ──→ use
 Postgres:业务表 + transaction_logs/inventory_transactions(账本,必须同事务写入)
 ```
 
-- 每个业务流一个路由文件 + 一个 db 模块:`receiving.ts`、`picking.ts`、`putaway.ts`、`measuring.ts`、`verify.ts`…(`ls apps/backend/src/routes apps/backend/src/db`)。
+- 每个业务流一个路由文件 + 一个 db 模块:`receiving.ts`、`picking.ts`、`putaway.ts`、`pack.ts`…(verify.ts / measuring.ts 已删除)(`ls apps/backend/src/routes apps/backend/src/db`)。
 -  mutation 请求体必须带 `actorId`(来自 JWT,永远不信任 body)。
 - 列表页用 `useVisibleReload(load, topics)` 模式:挂载 + 页面可见 + SSE topic 变化时重拉(客户端无缓存)。
 
@@ -99,7 +99,7 @@ Postgres:业务表 + transaction_logs/inventory_transactions(账本,必须同事
 | 解码权威在后端 | 标签 QR 解析统一走 `POST /scan/decode`(supplier 模板 + 月码周期 + dateCodeFormat);PDA 本地 OCR 启发式只是 `matched:false` 兜底 | `docs/superpowers/specs/2026-11-03-backend-scan-decode-design.md` |
 | 料号业务键 | `parts.part_no` **不唯一**,业务键是 `wcl_item_no`;NCC 标签印的是图号,经外部表 `wcl_part_drawno` 解析 | `docs/backend/schema-conventions.md` |
 | 任务可见性三段过滤 | `assignee`(NULL=全员可见)+ 用户 sub-inventory 范围 + `allowedOrgIds`,全部服务端过滤(`src/db/user-scope.ts`),前端不做权限判断 | spec `2026-11-01-task-assignee-design.md` |
-| 重扫完成口径 | 完成 = `picking_packages.rescanned_qty >= qty`,匹配是**客户端聚合**(按料号总量 + 批次字段,FIFO 部分记账) | `docs/backend/verify-measuring.md` |
+| 重扫完成口径 | 完成 = `rescanned_qty >= qty AND shipping_box_id IS NOT NULL`,匹配是**服务端聚合**(`src/db/pack.ts` `matchCandidates`,按料号+批次权益,FIFO 部分记账;扫描同时记箱;旧 verify/measuring 已移除,2026-11-20 pack-at-verify) | `docs/backend/verify-measuring.md` |
 | 上游同步外部完成 | 外部服务直接读 `sync_events` 表变更 feed、直接写业务表;本仓库**没有**入站同步端点 | AGENTS.md "Upstream sync" |
 | 账本不可拆 | `transaction_logs` + `inventory_transactions` 必须与业务写同一事务 | AGENTS.md "Layering" |
 | **WebView 只到 Chrome 101** | T23X 设备 ROM 钉死 WebView 101:禁用 `AbortSignal.timeout` 等新 Web API(曾致所有 fetch 报网络错误,BUG-043)。引入新浏览器 API 前查 caniuse | AGENTS.md "Fleet WebView" |
@@ -118,8 +118,7 @@ Postgres:业务表 + transaction_logs/inventory_transactions(账本,必须同事
 | 贴标签 Labeling | ✅ [flows/labeling.md](./flows/labeling.md) | `/labeling` | — |
 | 打印标签 | ✅ [flows/label-printing.md](./flows/label-printing.md) | `/label-printing` | `pages/label-print-rules` |
 | 自訂列印標籤 | ⧗ [flows/custom-print-label.md](./flows/custom-print-label.md)(交接中:只有佔位頁) | — | `pages/custom-print-label.vue` |
-| 称重量方 Measuring | ✅ [flows/measuring.md](./flows/measuring.md) | `/measuring` | `pages/shipping` |
-| 复核 Verify | ✅ [flows/verify.md](./flows/verify.md) | `/verify` | — |
+| 装箱 Pack | ✅ [flows/pack.md](./flows/pack.md) | `/pack` | — |
 | 打包 Packaging(可选) | ✅ [flows/packaging.md](./flows/packaging.md) | `/packaging` | — |
 | 货物校验 Goods verify | ✅ [flows/goods-verify.md](./flows/goods-verify.md)(注意:该流 2026-10 已重设计为货架盘点摘要) | `/goods-verify` | — |
 | 库存查询 Stock search | ✅ [flows/stock-search.md](./flows/stock-search.md) | `/stock-search` | `pages/stock-search.vue` |

@@ -7,15 +7,11 @@ import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
 import { queryGet } from "./query.js";
 import { allocateAll } from "./allocate.js";
 import {
-  addAllUnboxedToShippingBox,
-  closeShippingBox,
-  createShippingBox,
+  acquireWorkLock,
   finishPickingOrder,
   scanPickingItem,
-  updateShippingBox,
-  verifyPackage,
 } from "./picking.js";
-import { completeVerifyTask } from "./verify.js";
+import { createPackBox, scanPack } from "./pack.js";
 import { confirmPackaging, getPackagingOrderDetail, listPackagingOrders } from "./packaging.js";
 import { getShippingOrderDetail, listShippingOrders, shipShippingBox } from "./shipping.js";
 import { listTaskAssignments, setTaskAssignee } from "./taskAssignments.js";
@@ -76,12 +72,11 @@ interface PackagedFixture {
   actorId: string;
   boxId: string;
   packageIds: string[];
-  verifyTaskId: string;
 }
 
 /** The seeded pending order (SO-DEMO-0001) driven all the way through:
- *  allocate → scan all three items → box → finish → measure-verify → close →
- *  verify re-scan + complete verify task (order → measuring_finished). */
+ *  allocate → scan all three items → finish → pack every package into one box
+ *  (pack-at-verify: rescanned_qty credited + shipping_box_id written). */
 async function verifiedOrder(): Promise<PackagedFixture> {
   const actorId = await actorIdOf();
   await allocateAll(client.db);
@@ -92,20 +87,24 @@ async function verifiedOrder(): Promise<PackagedFixture> {
   const p1 = (await scanPickingItem(client.db, item1, { actorId, allocationId: await allocationIdOf(item1), qty: 1000 })).packageIds[0];
   const p2 = (await scanPickingItem(client.db, item2, { actorId, allocationId: await allocationIdOf(item2), qty: 500 })).packageIds[0];
   const p3 = (await scanPickingItem(client.db, item3, { actorId, allocationId: await allocationIdOf(item3), qty: 300 })).packageIds[0];
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, actorId });
   await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  await acquireWorkLock(client.db, { orderId, actorId, openStatuses: ["picking_finished"] });
+  const { id: boxId } = await createPackBox(client.db, { orderId, actorId });
   const packageIds = [p1, p2, p3];
-  for (const packageId of packageIds) await verifyPackage(client.db, { packageId, actorId });
-  await updateShippingBox(client.db, box.id, { actorId, boxSize: "26 X 20 X 20", netWeightKg: 0.5, grossWeightKg: 0.8 });
-  await closeShippingBox(client.db, { shippingBoxId: box.id, actorId });
-  const vt = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM verify_tasks WHERE shipping_box_id = ${box.id}`);
-  if (vt) {
-    // verify on: the close reset the re-scan credit — re-scan + complete (order → measuring_finished)
-    for (const packageId of packageIds) await verifyPackage(client.db, { packageId, actorId });
-    await completeVerifyTask(client.db, { taskId: vt.id, actorId });
+  for (const packageId of packageIds) {
+    const pkg = await queryGet<{ partNo: string; qty: number }>(
+      client.db,
+      sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${packageId}`
+    );
+    await scanPack(client.db, {
+      orderId,
+      raw: `RAW-${packageId}`,
+      boxId,
+      identity: { parsed: { itemId: pkg!.partNo, qty: pkg!.qty } },
+      actorId,
+    });
   }
-  return { orderId, actorId, boxId: box.id, packageIds, verifyTaskId: vt?.id ?? "" };
+  return { orderId, actorId, boxId, packageIds };
 }
 
 /** Raw second order whose packages ride in an existing box (cross-order packing). */
@@ -116,8 +115,10 @@ async function orderInBox(orderNo: string, boxId: string, status = "picking_fini
       VALUES (${orderId}, ${orderNo}, ${status}, now(), now())`);
   await client.db.execute(sql`INSERT INTO picking_items (id, picking_order_id, part_no, qty, created_date, last_update_date)
       VALUES (${itemId}, ${orderId}, 'RK73B1JTTD181G', 100, now(), now())`);
-  await client.db.execute(sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, shipping_box_id, created_date, last_update_date)
-      VALUES (${randomUUID()}, ${itemId}, (SELECT part_no FROM picking_items WHERE id = ${itemId}), ${orderId}, 'inventory_lot', 'x-order-src', 100, ${boxId}, now(), now())`);
+  // rescanned_qty = qty: the fixture rides in the box as a pack-credited
+  // package (pack-at-verify truth) so the order can complete packaging.
+  await client.db.execute(sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, rescanned_qty, shipping_box_id, created_date, last_update_date)
+      VALUES (${randomUUID()}, ${itemId}, (SELECT part_no FROM picking_items WHERE id = ${itemId}), ${orderId}, 'inventory_lot', 'x-order-src', 100, 100, ${boxId}, now(), now())`);
   return orderId;
 }
 
@@ -142,7 +143,7 @@ async function packagedRow(orderId: string): Promise<PackagedCols> {
 
 // --- queue derivation --------------------------------------------------------------
 
-test("queue: verified order appears with auto box/package counts; unboxed/open/pending-verify/labeling states are excluded", async () => {
+test("queue: fully-packed order appears with auto box/package counts; unboxed/partial/unpacked-credit/labeling states are excluded", async () => {
   await reset({ packaging: true });
   const fx = await verifiedOrder();
   const rows = await listPackagingOrders(client.db);
@@ -158,15 +159,12 @@ test("queue: verified order appears with auto box/package counts; unboxed/open/p
   assert.equal((await listPackagingOrders(client.db)).find((r) => r.id === fx.orderId), undefined);
   await client.db.execute(sql`UPDATE picking_packages SET shipping_box_id = ${fx.boxId} WHERE id = ${fx.packageIds[0]}`);
 
-  // box reopened → excluded
-  await client.db.execute(sql`UPDATE shipping_boxes SET status = 'open' WHERE id = ${fx.boxId}`);
+  // a pack credit rolled back (re-scan qty dropped) → excluded
+  await client.db.execute(sql`UPDATE picking_packages SET rescanned_qty = 0 WHERE id = ${fx.packageIds[0]}`);
   assert.equal((await listPackagingOrders(client.db)).find((r) => r.id === fx.orderId), undefined);
-  await client.db.execute(sql`UPDATE shipping_boxes SET status = 'closed' WHERE id = ${fx.boxId}`);
-
-  // pending verify task (the order-keyed guard when another box is pending) → excluded
-  await client.db.execute(sql`UPDATE verify_tasks SET status = 'pending' WHERE id = ${fx.verifyTaskId}`);
-  assert.equal((await listPackagingOrders(client.db)).find((r) => r.id === fx.orderId), undefined);
-  await client.db.execute(sql`UPDATE verify_tasks SET status = 'completed' WHERE id = ${fx.verifyTaskId}`);
+  await client.db.execute(
+    sql`UPDATE picking_packages SET rescanned_qty = qty WHERE id = ${fx.packageIds[0]}`
+  );
 
   // labeling stage still open → excluded
   await client.db.execute(sql`UPDATE picking_orders SET labeling_pending = true WHERE id = ${fx.orderId}`);
@@ -176,11 +174,11 @@ test("queue: verified order appears with auto box/package counts; unboxed/open/p
   assert.equal((await listPackagingOrders(client.db)).find((r) => r.id === fx.orderId)?.boxCount, 1);
 });
 
-test("queue: verify step off — closed box alone qualifies (no verify task exists)", async () => {
-  await reset({ packaging: true, disabled: ["verify"] });
+test("queue: fully-packed order qualifies (per-package check, no box status gate)", async () => {
+  await reset({ packaging: true });
   const fx = await verifiedOrder();
   const row = (await listPackagingOrders(client.db)).find((r) => r.id === fx.orderId);
-  assert.ok(row, "closed-box order queues without verify");
+  assert.ok(row, "fully-packed order queues");
 });
 
 test("detail: boxes listed; unknown order 404", async () => {
@@ -216,7 +214,7 @@ test("confirm: box mode stamps the 打包記錄 box count + auto count, ledger +
     client.db,
     sql`SELECT status, packaged_by AS "packagedBy" FROM picking_orders WHERE id = ${fx.orderId}`
   );
-  assert.equal(order!.status, "measuring_finished", "status untouched");
+  assert.equal(order!.status, "picking_finished", "status untouched (pack never flips it)");
   assert.equal(order!.packagedBy, fx.actorId);
 
   const log = await queryGet<{ from: string; to: string }>(
@@ -282,12 +280,13 @@ test("confirm guards: not-ready 409, double-confirm 409, unknown 404, bad payloa
   const fx = await verifiedOrder();
   const bad = () => ({ orderId: fx.orderId, actorId: fx.actorId });
 
-  await client.db.execute(sql`UPDATE verify_tasks SET status = 'pending' WHERE id = ${fx.verifyTaskId}`);
+  // unbox one package → not ready
+  await client.db.execute(sql`UPDATE picking_packages SET shipping_box_id = NULL WHERE id = ${fx.packageIds[0]}`);
   assert.equal(
     (await catchHttp(confirmPackaging(client.db, { ...bad(), input: { mode: "box", weight: 1, boxCount: 1 } }))).message,
     "packaging_not_ready"
   );
-  await client.db.execute(sql`UPDATE verify_tasks SET status = 'completed' WHERE id = ${fx.verifyTaskId}`);
+  await client.db.execute(sql`UPDATE picking_packages SET shipping_box_id = ${fx.boxId} WHERE id = ${fx.packageIds[0]}`);
 
   assert.equal(
     (await catchHttp(confirmPackaging(client.db, { orderId: "nope", input: { mode: "box", weight: 1, boxCount: 1 }, actorId: fx.actorId }))).message,
@@ -377,7 +376,7 @@ test("assignee: picking_tasks side row drives the admin picker + queue visibilit
   const rows = await listTaskAssignments(client.db, "packaging");
   assert.deepEqual(
     rows.find((r) => r.id === fx.orderId),
-    { id: fx.orderId, label: "SO-DEMO-0001", orderNo: "SO-DEMO-0001", status: "measuring_finished", assignee: "operator" }
+    { id: fx.orderId, label: "SO-DEMO-0001", orderNo: "SO-DEMO-0001", status: "picking_finished", assignee: "operator" }
   );
 
   assert.equal((await listPackagingOrders(client.db, { username: "operator" })).find((r) => r.id === fx.orderId)?.assignee, "operator");

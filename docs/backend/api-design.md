@@ -74,7 +74,7 @@ from the JWT middleware (see §Auth).
 Optional PDA task assignee (spec
 `docs/superpowers/specs/2026-11-01-task-assignee-design.md`): an `assignee`
 username on the PDA-queue rows (`receiving_orders_cn`, `picking_orders`,
-`put_away_tasks`, `put_away_tasks_cn`, `shipping_boxes`, `verify_tasks`,
+`put_away_tasks`, `put_away_tasks_cn`, `shipping_boxes`,
 `put_back_tasks` — no FK); the `labeling` / `label-printing` flows are the
 exception — their assignee is stored as `picking_tasks` step rows keyed by
 `(picking_order_id, step)`, independent of `picking_orders.assignee` (CR-048).
@@ -83,7 +83,7 @@ the PDA list + detail reads (detail 404s). Managed here; there is no self-claim.
 
 | Endpoint | Body → Response | Note |
 |---|---|---|
-| `GET /admin/task-assignments?flow=` | — → `[{id, label, status, assignee}]` (+ flow-specific keys, e.g. `batchNo`/`orderNo`/`boxId`) | open tasks of one flow (`receiving-cn` \| `picking` \| `label-printing` \| `labeling` \| `put-away` \| `put-away-cn` \| `measuring` \| `verify` \| `put-back` — `TASK_ASSIGNMENT_FLOWS` in `src/db/taskAssignments.ts`) for the picker UI; includes every assignee regardless of the caller |
+| `GET /admin/task-assignments?flow=` | — → `[{id, label, status, assignee}]` (+ flow-specific keys, e.g. `batchNo`/`orderNo`/`boxId`) | open tasks of one flow (`receiving-cn` \| `picking` \| `label-printing` \| `labeling` \| `put-away` \| `put-away-cn` \| `pack` \| `put-back` — `TASK_ASSIGNMENT_FLOWS` in `src/db/taskAssignments.ts`) for the picker UI; includes every assignee regardless of the caller |
 | `PATCH /admin/task-assignment` | `{flow, id, assignee}` → `{ok, flow, id, assignee}` | set one task's assignee; `null`/empty clears. The username is NOT validated against `users` (an assignment may pre-exist the user row, same as `user_profiles`). 400 `unknown_flow: must be one of …`/`id must be a non-empty string`/`assignee must be a string or null`, 404 `task_not_found`; writes a `transaction_logs` audit row (from/to = the old/new assignee) |
 
 ### Admin: manual allocation
@@ -98,7 +98,7 @@ the PDA list + detail reads (detail 404s). Managed here; there is no self-claim.
 | `DELETE /admin/picking-orders/:id/items/:itemId/allocations/:allocationId` | — → `{removed: 1, qty}` | deletes ONE allocation row (`removePickingAllocation`): releases the lot's `allocated_qty`, RESERVE-release ledger row, audit log, `allocation.computed` event; 404 `picking_order_not_found` / `picking_item_not_found` / `allocation_not_found`, 409 `lock_held`; **no order-status check**. Transient — the next recompute may re-allocate the item. Spec `docs/superpowers/specs/2026-09-15-admin-picking-item-actions-design.md` |
 | `POST /admin/picking-orders/:id/items/:itemId/allocations` | `{qty, inventoryLotId}` or `{qty, receivingInvoiceItemId}`, optional `override: true` → `{allocationId, qty}` | pins a MANUAL allocation (`allocations.manual = true`, any location) from the availability modal; the engine preserves pinned rows and auto-allocates only the remaining open demand. 400 `invalid_qty`/`source_required`, 404 `inventory_lot_not_found`/`receiving_invoice_item_not_found`, 409 `lock_held`/`insufficient_available`/`over_allocation` (Σ allocations may not exceed open qty). No order-status check. With `override: true` a qty above the source's availability reclaims the shortfall from OTHER items' **non-manual** allocations on that source (oldest first; locked victim orders skipped, manual pins never stolen) — per-victim RESERVE-release ledger (`txn_reason: "admin: override steal"`), victim-order audit (`action: "allocation_stolen"`) + `allocation.computed` SSE event. Same spec + `docs/superpowers/specs/2026-10-06-admin-availability-dialog-improvements-design.md` |
 | `POST /admin/picking-orders/:id/items/:itemId/allocate-form` | `{rows: [{inventoryLotId? \| receivingInvoiceItemId?, qty, override?}]}` → `{pickingItemId, openQty, allocated, changed}` | ONE Confirm for the whole availability modal (`allocatePickingItemFromSources` in `apps/backend/src/db/pickingAllocateForm.ts`): applies every row of the picking item's allocate form in a single all-or-nothing transaction. Each `qty` is the DESIRED FINAL total from that source (0 releases it); sources ABSENT from the body keep their current value, so the dialog's date-code / `matched` filters can never silently release stock the admin can't see. Releases run before growth, and the per-item guard is checked once against the final total (`allocated <= openQty = qty − Σ packages`). Growing a row AMENDS its existing allocation line (forced `manual = true`) rather than inserting a second one — one picking item + one source stays one line. 400 `invalid_qty`/`source_required`/`duplicate_source`, 404 `picking_order_not_found`/`picking_item_not_found`/`inventory_lot_not_found`/`receiving_invoice_item_not_found`, 409 `lock_held`/`over_allocation` (`{openQty, allocated}`)/`allocate_rejected` (`{rows: [{key, reason}]}` where `key` is `l:<lotId>` \| `r:<receivingItemId>` and reason is `insufficient_available`). `override: true` on a row reclaims the shortfall above the source's availability from other orders' non-manual allocations via the shared `stealAllocationsOnSource` helper; its reachability is pre-validated so an impossible row is rejected with a per-row reason instead of failing mid-apply. No order-status check; no engine recompute scheduled (the pins survive one). Spec `2026-10-12-admin-receiving-reallocate-form-design.md` § picking-side form |
-| `PATCH /admin/picking-orders/:id/status` | `{status, reason?}` → `{id, orderNo, status, previousStatus, changed}` | admin status override (`overridePickingOrderStatus`) to any of `pending`/`allocated`/`skip`/`picking`/`issue`/`picking_finished`/`measuring_finished`/`shipped`/`cancelled` — all 9 `PICKING_ORDER_STATUSES` (spec `docs/superpowers/specs/2026-10-22-picking-status-split-design.md`, `cancelled` added by `docs/superpowers/specs/2026-11-07-cancel-invoice-putback-design.md`) — no transition guards; a live PDA work lock is force-cleared; leaving an allocation-holding status (`pending`/`picking`/`allocated`) for a non-holding one releases ALL the order's leftover allocations with RESERVE-release ledger rows (moving between holding statuses — e.g. `pending → allocated`, the lock action — preserves them); leaving `shipped` clears `shipped_at`/`shipped_by` (entering stamps them), leaving `issue` clears the issue fields. any picking status override also clears `labeling_pending` (the labeling-stage escape hatch; `labeling_done_at/by` stay as audit — spec 2026-10-28). 400 `invalid_status`, 404 `picking_order_not_found`; `changed: false` no-op when already the target. On change: audit transition log, `picking_order.updated` SSE event, background recompute scheduled. The list page's batch action loops this route per id. Specs `docs/superpowers/specs/2026-09-17-admin-picking-status-override-design.md`, `docs/superpowers/specs/2026-09-22-picking-allocated-skip-status-design.md` |
+| `PATCH /admin/picking-orders/:id/status` | `{status, reason?}` → `{id, orderNo, status, previousStatus, changed}` | admin status override (`overridePickingOrderStatus`) to any of `pending`/`allocated`/`skip`/`picking`/`issue`/`picking_finished`/`shipped`/`cancelled` — all 8 `PICKING_ORDER_STATUSES` (spec `docs/superpowers/specs/2026-10-22-picking-status-split-design.md`, `cancelled` added by `docs/superpowers/specs/2026-11-07-cancel-invoice-putback-design.md`) — no transition guards; a live PDA work lock is force-cleared; leaving an allocation-holding status (`pending`/`picking`/`allocated`) for a non-holding one releases ALL the order's leftover allocations with RESERVE-release ledger rows (moving between holding statuses — e.g. `pending → allocated`, the lock action — preserves them); leaving `shipped` clears `shipped_at`/`shipped_by` (entering stamps them), leaving `issue` clears the issue fields. any picking status override also clears `labeling_pending` (the labeling-stage escape hatch; `labeling_done_at/by` stay as audit — spec 2026-10-28). 400 `invalid_status`, 404 `picking_order_not_found`; `changed: false` no-op when already the target. On change: audit transition log, `picking_order.updated` SSE event, background recompute scheduled. The list page's batch action loops this route per id. Specs `docs/superpowers/specs/2026-09-17-admin-picking-status-override-design.md`, `docs/superpowers/specs/2026-09-22-picking-allocated-skip-status-design.md` |
 | `POST /admin/picking-orders/:id/reset` | — → `{id, orderNo, status, previousStatus, packagesRemoved, boxesRemoved}` | admin "Reset order" (`resetPickingOrderProgress`) for re-testing the flow: every `picking_packages` row is reversed through the unguarded `reverseScannedPackageTx` core of `removeScannedPackage` (source qty restored — `inventory_lots.total_qty` / `receiving_invoice_items.picked_qty`, allocation bumped back via `bumpAllocation`, reverse PICK ledger rows with `txn_reason: "admin order reset"`) and deleted; the order's `shipping_boxes` (+ cascading `verify_tasks`, + `shipping_box_items`) are deleted after unboxing any foreign packages; `picking_items.picked_qty` zeroed while `allocated_qty` and allocation rows are KEPT; order → `pending` with work lock, labeling/label-printing flags and done stamps, shipped stamps and issue fields cleared. 404 `picking_order_not_found`, 409 `picking_order_shipped`. Audit transition log (`metadata {reset: true, packagesRemoved, boxesRemoved}`) + `picking_order.updated` SSE. Spec `docs/superpowers/specs/2026-11-07-admin-order-reset-design.md` |
 | `GET /admin/part-availability?partNo=&wclItemNo=&orgId=&subInventoryCode=` | — → `{stock: [{lotId, orgId, subInventoryCode, shelfCode, shelfDisplayName, boxId, partNo, wclItemNo, dateCode, lotCode, coo, cow, totalQty, allocatedQty, availableQty, matched}], receiving: [{receivingOrderId, batchNo, supplierCode, status, invoiceNo, receivingInvoiceItemId, lineQty, receivedQty, putAwayQty, pickedQty, orgId, subInventoryCode, ctnNo, dateCode, matched}], dockStockAllowed}` | exact part_no / wcl_item_no match across ALL org/sub-inventory locations (rows are never filtered — the dialogs hide the non-applicable ones); powers the admin picking-detail per-item availability modal and the receiving-detail search modal; 400 `part_no_required`. Optional `orgId`+`subInventoryCode` context marks each row `matched` with the allocation engine's own location rule (same org, and the same sub-inventory or a sibling in the same `sub_inventory_share_members` group); no context → every row matches. `receiving` is empty and `dockStockAllowed: false` when `steps.picking.allocation.allowDockStock` is off (dock stock is not allocatable). Repeated `pickingItemId` / `transferItemId` params resolve the dialog context SERVER-side instead: tn picking lines via `resolveDemandLocation` (additional_data.from_subinventory → org), internal transfer items via `transferFromScope` (the order's tn-converted from_ pair — foreign from_org_id re-scoped when a `pickingFromSubinventoryOrgs` group lists the code, already-local pairs kept raw); the resolved pair is echoed as `context`. Same spec |
 | `GET /admin/part-demand?partNo=&wclItemNo=&orgId=&subInventoryCode=&fromReceivingItemId=` | — → `{demand: [{pickingOrderId, orderNo, orderStatus, deliveryDate, orgId, subInventoryCode, pickingItemId, partNo, qty, pickedQty, allocatedQty, remainingQty, matched, fromItemQty, locked, workingByName}]}` | open (pending/picking/allocated) picking items needing the part with uncovered qty > 0; powers the receiving-detail re-allocate form; 400 `part_no_required`. Same optional context pair / `matched` flag as part-availability. `fromReceivingItemId` adds the per-row qty held from that receiving item (the final-state form needs the current value to diff against); `locked`/`workingByName` flag rows the form must not edit. Spec `2026-10-12-admin-receiving-reallocate-form-design.md` |
@@ -267,9 +267,7 @@ their flow sections below.
 | `supplier-profiles` | 5 CRUD (pk `id`) | scan-template lookup + label-decode source (`qrTemplate`/`qrTemplateConfig`/`qtyEncoding`/`dateCodeEncoding`/`barcodeTypes`, `outdatedLimitMonths` default 12); writes invalidate the decode cache |
 | `parts` | 5 CRUD (pk `id`, list sorted `partNo`) | ~100k upstream-synced rows — `part_no` NOT unique (`wcl_item_no` is the business key); paged list (`q` ILIKEs part_no/wcl_item_no/description/brand, single-value `?brand=` ILIKE filter); `brand`/`partNo`/`wclItemNo` required |
 | `countries` | 5 CRUD (**pk = `code`**) | `country_list` COO/COW master; create `code`+`name` (`shortCode?`), PATCH edits only `name`/`shortCode` |
-| `box-sizes` | 5 CRUD (**pk = `code`**) | `box_size_list`; PATCH edits only `description` |
 | `date-code-periods` | 5 CRUD (pk `id`) | `date_code_counter_periods` month-counter cycles (`encoding`, `direction` `forward\|backward`, `counterFrom`/`counterTo`, `periodStart` `YYYY-MM-01`); writes invalidate the decode cache; public read = `GET /date-code-periods` (§Scan support) |
-| `net-weight-formulas` | 5 CRUD (pk `id`) | per-`partNo` `qty`→`weight` pairs (all required); paged/searchable list (`q` ILIKEs `part_no`) |
 | `shelf-boxes` | GET · GET `/:id` · POST · PATCH `/:id` · DELETE `/:id` | custom admin editor over `shelf_boxes` (list carries `itemCount`/`totalQty`; status `open\|closed\|verified`) — the PDA put-away box routes are the un-prefixed `/shelf-boxes*` (§Put-away) |
 | `sub-inventories` | GET · GET `/:id` · POST · PATCH `/:id` · DELETE `/:id` | `org_info` store rows addressed **`orgId:code`** (the composite business key, not the id PK); POST needs `orgId`+`code`, PATCH edits `subinvDescription`/`officeCode`/`organizationId` |
 | `sub-inventory-share-groups` | GET · PUT `/:id` · DELETE `/:id` | `sub_inventory_share_members`, id = **`orgId:code`**; PUT upserts a membership (empty/null `shareGroup` removes it instead) |
@@ -334,7 +332,7 @@ Implemented: `GET /scan-templates` + `GET /date-code-periods` (see
 `docs/superpowers/specs/2026-11-03-backend-scan-decode-design.md`) and the
 cross-flow `GET /boxes` lookup (`src/routes/boxes.ts`).
 Receiving scans parse server-side, and since the 2026-11-03 cutover picking /
-put-away / measuring / shelf-exchange scans decode through `POST /scan/decode`
+put-away / pack / shelf-exchange scans decode through `POST /scan/decode`
 (`utils/labelDecode.ts`) — `GET /scan-templates` now mainly feeds the hardware
 scanner symbology whitelist (`barcodeTypes`) and the admin supplier editor. `POST /scan/decode` is the new DB-backed decode authority
 (templates + `date_code_counter_periods` + flow-config `dateCodeFormat`); the
@@ -465,7 +463,7 @@ are created by the `jobs/cancelInvoiceSync.ts` cron (watches the externally-mana
 | `GET /internal-transfer-orders` | PDA queue: pickable orders (`allocated`/`picking`/`issue`) + finished unlinked orders with unshelved packages (put-away pending), per-order progress + work-lock holder. |
 | `GET /internal-transfer-orders/:id` | PDA detail: order + items (remaining allocations as pick guidance) + packages. |
 | `POST`/`DELETE /internal-transfer-orders/:id/work-lock` | 10-min work lock (conditional-claim mirror of picking). |
-| `POST /internal-transfer-items/:id/scan` | Allocation-capped pick scan (mirror of `POST /picking-items/:id/scan` minus box/verify): package row + `PICK` ledger pair, allocation shrunk in-tx, no recompute. Body `{allocationId, qty, dateCode?, lotCode?, coo?, cow?, shelfCode?, boxId?}`. |
+| `POST /internal-transfer-items/:id/scan` | Allocation-capped pick scan (mirror of `POST /picking-items/:id/scan`): package row + `PICK` ledger pair, allocation shrunk in-tx, no recompute. Body `{allocationId, qty, dateCode?, lotCode?, coo?, cow?, shelfCode?, boxId?}`. |
 | `POST /internal-transfer-items/:id/scan-label` | Item-QR-label scan — the label's qty IS the pick qty (no prompt): consumes the item's remaining allocation rows FIFO, **spanning rows** when one label crosses two lots (50000 as two 25000 labels over 30000+20000 reservations). Body `{qty, dateCode?, lotCode?, coo?, cow?, shelfCode?, boxId?}`; 409 `scanned_qty_exceeds_allocation` when the reservations cannot cover the label. |
 | `DELETE /internal-transfer-packages/:id` | Un-pick one package (restores source + allocation + ledger). 409 `package_already_shelved`. |
 | `POST /internal-transfer-orders/:id/report-issue` | `{reason: insufficient_stock\|cannot_divide\|other, qty?, note?}` — issue_* columns, status `issue` (informational: picking continues, a recorded issue satisfies the finish guard). |
@@ -606,16 +604,6 @@ target. Allocated stock is not movable (409 `insufficient_available_qty`).
 
 Implemented: `GET /picking-orders`, `GET /picking-orders/:id`,
 `POST /picking-items/:id/scan`, `DELETE /packages/:id`,
-`POST /picking-orders/:id/claim-shelf-box`,
-`POST /packages/:id/verify`, `POST /picking-orders/:id/boxes`,
-`POST /picking-orders/:id/box-each-unboxed`,
-`GET /shipping-boxes`,
-`PATCH /shipping-boxes/:id`, `POST /shipping-boxes/:id/packages`,
-`DELETE /shipping-boxes/:id/packages/:packageId`,
-`POST /shipping-boxes/:id/add-all-unboxed`,
-`POST /shipping-boxes/:id/scan`,
-`POST /shipping-boxes/:id/cancel`, `POST /shipping-boxes/:id/close`,
-`POST /shipping-boxes/:id/reopen`,
 `POST /picking-orders/:id/finish`,
 `POST /picking-orders/:id/labeling-finish`, `GET /labeling-orders`,
 `POST /picking-orders/report-issues` (see
@@ -623,12 +611,14 @@ Implemented: `GET /picking-orders`, `GET /picking-orders/:id`,
 allocation's source — lot `total_qty`/`allocated_qty`, receiving
 `picked_qty`, or FIFO distribution across an order-level receiving source —
 into `picking_packages` + two PICK ledger rows (reserved −qty / on_hand −qty)
-per portion, removal reverses; `picked_qty` tracks boxed packages — boxing
-NEVER finishes the order since 2026-10-16 (the operator's explicit
-`POST /picking-orders/:id/finish` is the only finisher; one COO per box:
-add-to-box / scan-into-box reject a mismatched non-null COO with 409
-`box_coo_mismatch`, add-all is exempt and the PDA flags mixed-COO boxes) —
-no next-step task is created (box-scoped design; see "Measuring"/"Verify"
+per portion, removal reverses; `picked_qty` tracks ALL picked packages —
+boxing happens at the PACK stage since pack-at-verify 2026-11-20, so pick
+scans create UNBOXED packages and the picking page carries no box UI; the
+operator's explicit `POST /picking-orders/:id/finish` is the only finisher
+(409 `not_all_items_fully_boxed` until every part's scanned qty covers its
+demand — a legacy message name, boxing is not required); the one-COO-per-box
+rule moved to the pack scan + package move (409 `box_coo_mismatch`); no
+next-step task is created at finish (the pack queue is derived; see "Pack"
 below); scan/removal consume the reserved rows in-tx — no recompute (manual-only)).
 
 | Endpoint | Description |
@@ -636,20 +626,9 @@ below); scan/removal consume the reserved rows in-tx — no recompute (manual-on
 | `GET /picking-orders?status=&allocation=&type=&search=&limit=&offset=&sort=&dir=` | Paged list → `{rows, total}`. Rows: `{id, refNo, status, allocationStatus, allocatedQty, poNo, shipTo, customerCode, destinationCountry, deliveryDate, warehouseCode, warehouseSectionCode, subInventoryCode, itemCount, totalQty, pickedQty, outdatedWarningCount}`. `allocationStatus` is the persisted order-level summary (`unallocated`/`partial`/`allocated`, recomputed by `allocateAll`); `allocatedQty` = Σ item `allocated_qty`; `outdatedWarningCount` = unresolved `outdated_scan_warnings` rows on the order (see §Admin: outdated warnings). `?status=`, `?allocation=` and `?type=` accept comma-separated lists (`?status=shipped` still works); `type` filters `picking_order_type` (e.g. `invoice,tn,vmi` — `vmi` rows come from the admin "New VMI" Excel upload); `search` = case-insensitive substring on `orderNo`/`poNo`/`customerCode`/`shipTo`; `limit`/`offset` page the result (omit `limit` for all rows); `total` = full match count. `sort` is a whitelist of the admin picking-list column keys (`orderNo`, `status`, `pickingOrderType`, `customerCode`, `poNo`, `shipTo`, `deliveryDate`, `itemCount`, `pickedRatio`, `allocation`, `workingByName`, `remark`, `prioritySeq`, `createdDate`, `lastUpdateDate`) with `dir` `asc`/`desc`; unknown keys fall back to the default priority order, which is also the tiebreaker tail. Visibility is the type-split org filter in `src/db/picking.ts` `pickingOrderOrgFilter` (spec `docs/superpowers/specs/2026-10-27-picking-tn-org-aware-visibility-design.md`): `invoice`/`vmi` orders require the flow-config `allowedOrgIds` AND (see §Auth) the caller's exact `(org_id, sub_inventory_code)` scope pairs — a NULL `sub_inventory_code` acts as every sub-inventory of the order's org; `tn` transfers are org-aware (visible when the caller's scope covers ANY sub-inventory of the order's org, or ANY sub-inventory of org 143 — NCI's global transfer view; NULL-org tn is visible to every scoped caller; unscoped callers see all transfers); NULL-type orders (freshly synced, and admin test-create without a type) bypass the filter. Rows also carry `assignee`; the list (and `GET /picking-orders/:id`) are filtered by it — NULL visible to all, set = only that username, out-of-assignee detail = 404 (spec `docs/superpowers/specs/2026-11-01-task-assignee-design.md`). |
 | `GET /picking-orders/:id` | Nested detail: `{order..., labelingPending, labelingDoneAt, labelingDoneBy, labelingDoneByName, outdatedWarningCount, items[{..., allocations[{..., lot|receivingItem, boxId}], packages[]}], boxes[{..., packageCount}], suggestedBox}`. No parallel arrays. The `labeling*` fields describe the labeling stage (spec 2026-10-28, see the finish row below): `labelingPending` while the order waits in the labeling queue, `labelingDoneAt/By(+Name)` the audit of who cleared it. `packaged*` fields (`packagedAt/By(+Name)`, `packedWeight`, `packedBoxCount` auto, `packedPalletCount`, `packedInputBoxCount`, `packedCarts`) carry the packaging stage state + the recorded figures (specs 2026-11-10 + 2026-11-16) — the admin detail page shows the 打包 row once packaged. Allocation `lot` carries `shelfWarning` (`shelves.warning` of the lot's shelf, null when none) — advisory ⚠ for operators (spec 2026-09-17-shelf-warning-design.md). `outdatedWarningCount` = unresolved outdated date-code scan warnings on the order (spec 2026-10-07). Per-user scope: 404 when the order's `(org_id, sub_inventory_code)` pair is out of the caller's scope. `suggestedBox` (null when none or the order is not active) is the whole-box claim hint: a fully-claimable shelf box whose current `inventory_lots` contents exactly equal the order's remaining demand `{id, shelfCode, orgId, subInventoryCode, contents[{partNo, qty}]}`. |
 | `POST /picking-orders/:id/ship` | `{}` → `{shippedBoxIds, failed[{boxId, message}]}` — per-order ship (admin picking-order detail button, spec 2026-11-16): ships EVERY ready-to-ship box holding the order's packages, one tx per box via the per-box ship core (shared boxes with other unpackaged orders 409 `box_not_ready_to_ship` per box and are reported in `failed`); 404 `picking_order_not_found`, 409 `nothing_to_ship` when the order has no ready boxes (all shipped / gates open). |
-| `POST /picking-orders/:id/claim-shelf-box` | `{shelfBoxId}` (actor from the token) → `{shippingBoxId, packageIds}`, 201. Whole-box exact-match claim (spec `docs/superpowers/specs/2026-07-29-whole-box-picking-claim-design.md`): the shelf box's current contents must exactly equal the order's full remaining open demand (409 `box_not_exact_match`) with no other order reserving any piece (409 `box_not_fully_available`). The carton is reused as the shipping box — created prefilled with `box_size`/`net_weight`/`gross_weight` summed from the source receiving lines' `additional_data` (g→kg via `weightUnit`, default kg), `source_shelf_box_id` recorded — with one boxed package per (item, lot) portion and the order's allocations released. Boxing never finishes the order (2026-10-16) — the operator confirms with the explicit finish. |
 | `POST /picking-items/:id/scan` | `{allocationId|source, qty, raw?}` → `{packageIds, outdatedWarning}`. The one canonical scan-to-pick route; OCR/receiving-source picking folds in here (old `ocr-pick` path dies). `outdatedWarning` = `{supplierCode, dateCode, limitMonths} | null` — set when the scanned label's date code is older than the supplier's `outdated_limit_months` (the scan still succeeds and a warning row is recorded; spec 2026-10-07, see §Admin: outdated warnings). |
 | `DELETE /packages/:id` | `{}` → removes an unboxed (unverified) package. |
-| `POST /packages/:id/verify` | `{qty?}` — package must be boxed (409 `package_not_in_box`). Credits `qty` (default: the package's remaining) onto `rescanned_qty`, capped at `qty` (400 `qty_must_be_positive_integer`; 409 `package_already_verified` when fully credited). Measuring pass: the box is **open** and the measuring step is enabled (or no verify task exists yet), sets `verified` on first credit. Verify pass: pending verify task + (box **closed**, or box open when the measuring step is disabled — the finish spawned the task; 409 `no_pending_measure_or_verify_task` without a task), sets `verified` + `verify_verified` on first credit. |
-| `POST /picking-orders/:id/boxes` | `{}` → box. |
-| `POST /picking-orders/:id/box-each-unboxed` | `{}` → `{created, boxIds}`, 201. One new open box per scanned-but-unboxed package of the order, each packed with its package in one tx (spec 2026-11-01-picking-box-operations-design.md). `{created: 0}` when nothing is unboxed. |
-| `GET /shipping-boxes` | → `{boxes}`: every `status = 'open'` shipping box, oldest first, each `{id, orderId, orderNo, packageCount, boxSize, netWeight, grossWeight, destinationCountry, createdDate}` — `orderId`/`orderNo` are the creator order's (`picking_order_id` is informational; a box may hold packages from any open picking order). Powers the PDA picking page's choose-box dialog (cross-order scan-into-box). |
-| `PATCH /shipping-boxes/:id` | `{boxSize?, netWeightKg?, grossWeightKg?, destinationCountry?}` (kilograms, one unit everywhere — decimals allowed, rounded to 3 dp; 400 `invalid_net_weight_kg` / `invalid_gross_weight_kg`). |
-| `POST /shipping-boxes/:id/packages {packageId}` · `DELETE /shipping-boxes/:id/packages/:packageId` | Box membership. Cross-order packing: any open picking order's unboxed package may be added to the box (the old 409 `different_picking_orders` guard is gone; `shipping_boxes.picking_order_id` stays as the informational "created for" order only). One COO per box (2026-10-16): adding a package whose non-null COO differs from the box's existing non-null COO set is rejected with 409 `box_coo_mismatch`; a null COO never conflicts. |
-| `POST /shipping-boxes/:id/scan` | `{barcode, qty?, dateCode?}` → `{packageIds, outdatedWarning}`, 201. Scan-to-box across orders: resolves the barcode to the one open picking item it could mean across **all** orders (part_no or `wcl_item_no` match on an item of a pending/picking/allocated order with open qty and a remaining allocation; 404 `no_matching_picking_item`, 409 `ambiguous_picking_item`), then picks it straight into this box via the scan path (default qty = the item's open qty capped by the allocation's remaining). The optional `dateCode` (the label's decoded code, label format — WWYY for `dateCodeFormat=wwyy`; canonicalized to YYWW for the check) feeds the outdated date-code check — same `outdatedWarning` response field as `POST /picking-items/:id/scan`. |
-| `POST /shipping-boxes/:id/add-all-unboxed` | `{}` → `{packed}`. Stays scoped to the box's creator order. |
-| `POST /shipping-boxes/:id/cancel` · `/close` | `{}`. Close guards: non-empty; with the measuring step **enabled** also every package fully rescanned (`rescanned_qty >= qty`), box size and positive weights (gross ≥ net); with measuring **disabled** those guards are skipped (there is no measuring re-scan — the measuring-off verify completion closes boxes the same way, `verify.ts` completeVerifyTask) so the PDA picking page can close a freshly packed box directly (spec 2026-11-01-picking-box-operations-design.md). The destination falls back to the creator order's ship_to in both modes. Closing IS the measuring completion — and, when the verify step is enabled, spawns the box's pending verify task in the same tx (`ON CONFLICT DO NOTHING`, idempotent on re-close) and resets the packages' rescanned credit for the verify pass. |
-| `POST /shipping-boxes/:id/reopen` | `{}` — verify-step re-measure, box-scoped: the box's own pending verify task is required (409 `verify_task_not_pending`); closed box → `open` + packages un-verified (both `verified` and `verify_verified`, and `rescanned_qty` reset; 409 `shipping_box_not_closed`). |
-| `POST /picking-orders/:id/finish` | `{}` → `{id, status, labelPrintingPending, labelingPending}` — the ONLY way an order finishes since 2026-10-16 (boxing/claim/close never auto-finish): flips the order to `picking_finished` from pending/picking/allocated (409 `picking_order_could_not_be_finished` from other writable states), releasing the work lock; 409 `not_all_items_fully_boxed` until every item is fully picked/boxed. 409 `unresolved_outdated_warnings` with a JSON body `{"error":"unresolved_outdated_warnings","count":N}` while the order has unresolved outdated date-code scan warnings (spec 2026-10-07) — after an admin resolves the warnings the operator re-runs this finish. Label stages (specs 2026-11-02-label-printing-step-design.md, 2026-10-28-picking-labeling-step-design.md): matches are resolved once against the active `label_print_rules` (`resolveLabelPrintRulesForOrder`, first match per label type). When the `label-printing` flow step is enabled and ≥ 1 match has `labelSource = "internal"`, the finish sets `label_printing_pending = true` (+ a `label_printing_pending` transition log with the matched internal rule ids), returns `labelPrintingPending: true`, and DEFERS the measuring-off verify-task spawn until the label-printing finish. Else, when the `labeling` flow step is enabled and ≥ 1 match of any source exists, the finish sets `labeling_pending = true` (+ a `labeling_pending` transition log with the matched rule ids), returns `labelingPending: true`, and defers the progression to the labeling finish. Next-step task: with the measuring step enabled none — closing a box is the measuring completion, and the box's verify task comes from `closeShippingBox` (a label-stage-pending order's boxes are excluded from `GET /measuring-boxes` until the stage clears). With measuring **disabled** and verify enabled, the finish itself spawns the pending verify task on each of the order's still-open boxes (a cross-order box waits until every order in it is finished AND has cleared both label stages — the same gate as `GET /measuring-boxes`) and resets the packages' rescanned credit; the verify pass then runs on the open box and completing it closes the box. |
+| `POST /picking-orders/:id/finish` | `{}` → `{id, status, labelPrintingPending, labelingPending}` — the ONLY way an order finishes since 2026-10-16 (boxing/claim/close never auto-finish): flips the order to `picking_finished` from pending/picking/allocated (409 `picking_order_could_not_be_finished` from other writable states), releasing the work lock; 409 `not_all_items_fully_boxed` until every item is fully picked/boxed. 409 `unresolved_outdated_warnings` with a JSON body `{"error":"unresolved_outdated_warnings","count":N}` while the order has unresolved outdated date-code scan warnings (spec 2026-10-07) — after an admin resolves the warnings the operator re-runs this finish. Label stages (specs 2026-11-02-label-printing-step-design.md, 2026-10-28-picking-labeling-step-design.md): matches are resolved once against the active `label_print_rules` (`resolveLabelPrintRulesForOrder`, first match per label type). When the `label-printing` flow step is enabled and ≥ 1 match has `labelSource = "internal"`, the finish sets `label_printing_pending = true` (+ a `label_printing_pending` transition log with the matched internal rule ids) and returns `labelPrintingPending: true`; else, when the `labeling` flow step is enabled and ≥ 1 match of any source exists, the finish sets `labeling_pending = true` (+ a `labeling_pending` transition log with the matched rule ids) and returns `labelingPending: true`. Nothing spawns at finish (pack-at-verify 2026-11-20) — the order becomes pack-ready once both label stages clear; carton-type rules are filtered out of the finish print prompt (they print per box at the pack stage). |
 | `POST /picking-orders/:id/label-printing-finish` | `{}` → `{id, status: "picking_finished", labelPrintingPending: false, labelingPending}` — clears the order's label-printing stage (spec 2026-11-02): 404 `picking_order_not_found`, 409 `label_printing_not_pending` unless `status = picking_finished AND label_printing_pending` (the PDA treats that 409 as already-done). Clears `label_printing_pending`, stamps `label_printing_done_at/by` + a `label_printing_done` transition log, then with the `labeling` step enabled hands the order to the labeling queue (`labeling_pending = true` + a `labeling_pending` transition log with the live matched rule ids — entry guaranteed by the finish-time internal-match snapshot), otherwise runs the deferred post-finish progression. Emits SSE `picking.label_printing_finished` (topics `/picking-orders` + `/label-printing-orders` + `/labeling-orders`). |
 | `POST /picking-orders/:id/labeling-finish` | `{}` → `{id, status: "picking_finished", labelingPending: false}` — clears the order's labeling stage (spec 2026-10-28): 404 `picking_order_not_found`, 409 `labeling_not_pending` unless `status = picking_finished AND labeling_pending` (the PDA treats that 409 as already-done). Clears `labeling_pending`, stamps `labeling_done_at/by` + a `labeling_done` transition log, then runs the deferred post-finish progression (the measuring-off verify-task spawn, cross-order gate included). Emits SSE `picking.labeling_finished` (topics `/picking-orders` + `/labeling-orders`). |
 | `GET /label-printing-orders?search=&limit=&offset=` | The label-printing queue → `{rows, total}`: orders with `status = picking_finished AND label_printing_pending`, org-scoped + user-scoped like `GET /picking-orders` (assignee-filtered on `picking_tasks(step='label-printing').assignee`, CR-048), ordered `last_update_date` DESC. Rows identical to `GET /labeling-orders` (`labelMatches` = live matches). Same 50-row load-more convention. |
@@ -660,74 +639,83 @@ below); scan/removal consume the reserved rows in-tx — no recompute (manual-on
 | `POST /picking-orders/:id/work-lock` · `DELETE /picking-orders/:id/work-lock` | Page-driven work lock: acquire/refresh while the order page is open (PDA refreshes every 3 min, server expiry 10 min; 409 `lock_held` + holder info when another user holds a fresh lock) / best-effort release on leave (`sendBeacon`, no body). While held, allocation runs skip the order; single-order Re-allocate 409s `lock_held`. |
 | `GET /picking-shelf-stock?partNo=&wclItemNo=&shelfCode=&boxId=&orderId=` | Shelf/box stock lookup for the Pick-from-box dialog (server-side scoped from the order + item, transfer-aware; `orgId`/`subInventoryCode` are legacy client-supplied scope params). |
 | `GET /picking-orders/:id/label-print-rules` | → `{matches: [{ruleId, name, labelType, printTemplateId, labelCount}]}` — the order resolved against the active `label_print_rules` (JS evaluation of the admin preview's condition semantics in `src/db/labelPrint.ts`; first active rule by ascending priority per `label_type`, so ≤ 3 matches; 404 `picking_order_not_found`). `labelCount` = the converted param-row count per match, computed in the route handler only (`labelCountForMatch` in `src/db/labelPrintParams.ts`) — `listLabelingOrders` calls `resolveLabelPrintRulesForOrder` directly so the labeling list never pays converter cost. Drives the PDA picking-finish print prompt + the detail-page reprint (spec 2026-10-27). |
-| `POST /picking-orders/:id/label-print` | `{ruleId, serviceId?, deviceKey?}` → `{jobs, labelCount}` — server-side label print (spec 2026-10-29): loads the rule (404 `label_print_rule_not_found`, 409 `label_print_rule_inactive`), re-validates it against the order's live matches (409 `label_rule_no_longer_matches`; 404 `picking_order_not_found` via the resolver), loads the order detail with the caller's user scope, converts to `printingParams` (per-`print_template_id` converter registry in `src/db/labelPrintParams.ts`, default superset builder keyed by `label_type`; 400 `printing_params_required` on empty), then `dynamicPrint({templateId, printingParams, copies: 1, mode: "auto"})` via `src/print.ts` (upstream failure → 502). `serviceId`/`deviceKey` are the caller-picked agent printer from `GET /print/printers` (both-or-neither, 400 `printer_incomplete`; also forwarded as `printerName = deviceKey`) — absent = the template's default printer. `jobs` = the print-service job list; the PDA polls `GET /print/jobs/:jobId`. |
+| `POST /picking-orders/:id/label-print` | `{ruleId, serviceId?, deviceKey?}` → `{jobs, labelCount}` — server-side label print (spec 2026-10-29): loads the rule (404 `label_print_rule_not_found`, 409 `label_print_rule_inactive`), re-validates it against the order's live matches (409 `label_rule_no_longer_matches`; 404 `picking_order_not_found` via the resolver), loads the order detail with the caller's user scope, converts to `printingParams` (per-`print_template_id` converter registry in `src/db/labelPrintParams.ts`, default superset builder keyed by `label_type`; 400 `printing_params_required` on empty), then `dynamicPrint({templateId, printingParams, copies: 1, mode: "auto"})` via `src/print.ts` (upstream failure → 502). A `labelType = 'carton'` ruleId is rejected with 409 `carton_rule_mismatch` — carton labels print per box via `POST /shipping-boxes/:id/print-carton` (see §Pack). `serviceId`/`deviceKey` are the caller-picked agent printer from `GET /print/printers` (both-or-neither, 400 `printer_incomplete`; also forwarded as `printerName = deviceKey`) — absent = the template's default printer. `jobs` = the print-service job list; the PDA polls `GET /print/jobs/:jobId`. |
 
 Changes vs old: flat-by-id mutations only (nested twins die); polymorphic
 `DELETE /packages/:id` split into remove vs box-membership `DELETE`; one
 weight unit (kilograms); nested detail kills client joins.
 
-## Measuring
+## Pack (裝箱 — boxing at the reworked verify stage)
 
-Implemented: `GET /measuring-boxes`, `GET /measuring-boxes/:id` (see
-`apps/backend/src/routes/measuring.ts` + `src/db/measuring.ts`; spec
-`docs/superpowers/specs/2026-08-11-box-scoped-measuring-verify-design.md`).
-`measuring_tasks` is gone: closing a shipping box already requires non-empty
-contents, every package `verified`, a destination, a box size and positive
-weights (gross ≥ net) — closing *is* the measuring completion, so no pending
-measuring task exists. The measuring work list is therefore the open shipping
-boxes that contain packages **whose picking orders are all picking-complete**
-(status `picking_finished`/`measuring_finished`/`shipped` — the order's explicit Finish plus the measuring pass, spec
-`docs/superpowers/specs/2026-10-20-measuring-post-picking-list-design.md`);
-a box may hold packages from several picking orders (cross-order packing), so
-order numbers are aggregated per box and the list is grouped by picking order.
-Box measurement itself reuses the picking routes: `PATCH /shipping-boxes/:id`,
-`POST /packages/:id/verify`, `POST /shipping-boxes/:id/close`.
+Implemented: `GET /pack-orders`, `GET /pack-orders/:id`,
+`POST /pack-orders/:id/lock`, `DELETE /pack-orders/:id/lock`,
+`POST /pack-orders/:orderId/scan`, `GET /shipping-boxes`,
+`POST /shipping-boxes`, `DELETE /shipping-boxes/:id`,
+`POST /packages/:id/move`, `POST /shipping-boxes/:id/print-carton` (see
+`apps/backend/src/routes/pack.ts` + `src/db/pack.ts`; spec
+`docs/superpowers/specs/2026-11-20-pack-at-verify-design.md`). Picking
+creates UNBOXED packages; the pack stage is where boxing happens: every
+accepted pack scan credits `rescanned_qty` AND writes
+`shipping_boxes_id` atomically, so the verify double-check and the box record
+are one operation. The old box-scoped verify/measuring flow (verify_tasks
+table, close/reopen, measuring pass, carton-label verify scan) is removed
+outright — no flow-config mode, one flow for all warehouses.
 
-| Endpoint | Description |
-|---|---|
-| `GET /measuring-boxes` | The work list, grouped by picking order (a cross-order box appears under each of its orders), newest box first — `[{orderId, orderNo, boxes: [{boxId, status, orderNos[], packageCount, verifiedCount, createdDate}]}]`. Only open boxes with at least one package whose every related picking order is `picking_finished`/`measuring_finished`/`shipped` AND has cleared both label stages (`labeling_pending = false` AND `label_printing_pending = false` — a pending order keeps its boxes off this list, specs 2026-10-28, 2026-11-02). Rows carry `assignee` (`shipping_boxes.assignee`); the list (and detail) are filtered by it — NULL visible to all, set = only that username (spec 2026-11-01). |
-| `GET /measuring-boxes/:id` | Box detail: `{boxId, pickingOrderId, status, boxSize, grossWeight, netWeight, destinationCountry, shippedAt, createdDate, suggestedNetWeightKg, packages[{..., partNo, wclItemNo, verified, verifyVerified}]}` (404 `shipping_box_not_found` — also when the box is assigned to another user). `suggestedNetWeightKg` = Σ over the box's packages of `(formula.weight / formula.qty) × pkg.qty` grams from `net_weight_formula`, in kg (3 dp; parts without a formula contribute 0, `null` when none have one). |
+The queue is derived (no task table): `status = picking_finished`, both label
+stages clear, and at least one non-cancelled package with `rescanned_qty <
+qty OR shipping_box_id IS NULL`. Pack completion = every non-cancelled
+package `rescanned_qty >= qty AND shipping_box_id IS NOT NULL` — the same
+predicate the packaging queue uses (packaging now follows the pack stage).
+One session per order: the pack page holds the picking work-lock
+(`working_by/working_at`, 10-min expiry, `acquireWorkLock` with
+`openStatuses` accepting picking_finished orders); the completing scan
+releases it. Scans persist immediately, so an interrupted session resumes
+after lock expiry.
 
-Changes vs old: `GET /measuring-tasks*` and
-`POST /measuring-tasks/:id/complete` are deleted — the box-keyed read
-supersedes the consolidated task detail (packages carry `partNo`/`wclItemNo`
-— no second request, no client-side matching).
-
-## Verify
-
-Implemented: `GET /verify-tasks`, `GET /verify-tasks/:id`,
-`GET /verify-tasks/lookup-by-label`, `POST /verify-tasks/:id/scan-label`,
-`POST /verify-tasks/:id/complete` (see `apps/backend/src/routes/verify.ts` +
-`src/db/verify.ts`; spec
-`docs/superpowers/specs/2026-08-11-box-scoped-measuring-verify-design.md`).
-Verify tasks are keyed on the shipping box (`verify_tasks.shipping_box_id`,
-unique — one task per box), created when the verify step is enabled either by
-`closeShippingBox` (measuring step on; `ON CONFLICT DO NOTHING` keeps a
-re-close idempotent) or by `POST /picking-orders/:id/finish` on the still-open
-box (measuring step off — the box never goes through the measuring close).
-Verify is a second full re-scan pass over that one box: the worker re-scans
-every package (`rescanned_qty` credit — reset to zero by the close/finish that
-spawned the task; scanning works on the closed box — checking
-contents against the sealed box is the normal pass, and on the open box when
-measuring is disabled), then completes.
-Completion guards: pending task → (box closed when the measuring step is on)
-→ every package fully re-scanned (`rescanned_qty >= qty`) →
-`completed` + transition log; when measuring is disabled and the box is still
-open the completion also closes the box (no weights/size required, destination
-resolved from the creator order's ship_to like `closeShippingBox`) so it can
-enter the shipping feed, then flips every `picking_finished` order with packages in the box to `measuring_finished` when no other pending verify task remains for it (spec `2026-10-22-picking-status-split-design.md`); no stock movement. Box re-work reuses the
-picking verbs, including the verify-only `POST /shipping-boxes/:id/reopen`
-(returns a closed box to `open` with its packages un-verified on both flags
-and the credit reset,
-requires the box's pending verify task).
+The scan (`POST /pack-orders/:orderId/scan`) is the aggregate matcher moved
+server-side (port of the retired client `measuringAggregateMatch`): totals
+per part + batch anchor (pick-time `scanned_*` values falling back to the
+source snapshot), WCL-item-no preference, both-sides batch constraints
+(scanned date codes canonicalized per `dateCodeFormat`), FIFO partial
+credits capped at the remaining (a qty beyond the remaining rejects the
+whole scan), and the exact-label raw gate (a raw equal to a package's
+`label_barcode` credits only that package and hard-compares the decoded
+batch fields — 409 `label_item_mismatch`). The page order is matched first;
+on no match every OTHER pack-ready order (picking_finished + label-clear) is
+tried — one match credits cross-order into the current box (cross-order
+boxes are required), matches in two or more orders 409 `ambiguous_pack_match`.
+Label mode (the credited order matches ≥ 1 active internal label rule):
+when the raw equals a param value of the order's recorded `label_prints`
+item/item_box rows, the credit pins to that row's linked package (one
+physical inner label = one package) and stamps `label_verified`; a raw
+matching no print row falls back to plain aggregate matching (damaged/missing
+inner label path); a used-label re-scan 409s `label_already_used`. One COO
+per box (`box_coo_mismatch` rolls the scan back). Emits
+`packing.scan_credited`.
 
 | Endpoint | Description |
 |---|---|
-| `GET /verify-tasks?status=` | List: `{taskId, status, shippingBoxId, boxStatus, orderNos[], destinationCountry, packageCount, verifyVerifiedCount, createdDate}`. Rows carry `assignee` (`verify_tasks.assignee`); the list (and detail) are filtered by it — NULL visible to all, set = only that username (spec 2026-11-01). |
-| `GET /verify-tasks/:id` | Detail: `{task{id, status, shippingBoxId, createdDate}, box{..., suggestedNetWeightKg}, packages[{..., partNo, wclItemNo, verified, verifyVerified}]}` (404 `verify_task_not_found` — also when the task is assigned to another user). Same per-box shape as the measuring detail. |
-| `GET /verify-tasks/lookup-by-label?raw=` | Carton-label box entry: the raw scan matched against recorded carton `label_prints` rows for a pending task's box → `{taskId, shippingBoxId}` + stamps `carton_label_verified`; 400 `raw_required`, 404 `label_print_not_found`. Registered BEFORE `GET /verify-tasks/:id` (route order). |
-| `POST /verify-tasks/:id/scan-label` | `{raw}` — label-mode verify: carton print rows match first (stamp `carton_label_verified`), then item/item_box rows (mark the package `label_verified`, return its expectations for the server-side hard compare); 404 `label_print_not_found`, 400 `raw_required` (spec 2026-10-30-label-source-and-label-verify-design.md). |
-| `POST /verify-tasks/:id/complete` | `{}` — 404 `verify_task_not_found`, 409 `verify_task_not_pending`, 409 `shipping_box_not_closed` (only when the measuring step is enabled — with measuring off the open box is closed by the completion), 409 `packages_not_all_rescanned` until every package is fully re-scanned (`rescanned_qty >= qty`), 409 `labels_not_all_verified` when label-mode rows exist without their label scans (see `docs/backend/verify-measuring.md`). |
+| `GET /pack-orders?search=&limit=&offset=` | The derived pack queue → `{rows, total}`. Rows: `{id, orderNo, pickingOrderType, customerCode, shipTo, deliveryDate, assignee, packageCount, totalQty, rescannedQty, remainingCount, workingBy, workingByName, workingAt, lastUpdateDate}` — org-scoped like the picking list, assignee-filtered on `picking_tasks(step='pack').assignee` (NULL visible to all). |
+| `GET /pack-orders/:id` | Order header + pick-truth groups + boxes: `{order{id, orderNo, status, customerCode, shipTo, deliveryDate, assignee, labelMode, workingBy(+Name), workingAt}, totals{packageCount, totalQty, rescannedQty, remainingCount}, groups[{partNo, wclItemNo, dateCode, lotCode, coo, cow, qty, rescannedQty, packages[{id, qty, rescannedQty, shippingBoxId, labelVerified, labelBarcode, coo}]}], boxes[{id, creatorOrderNo, packageCount, orderPackageCount, coos[], shippedAt, lastActivityAt}]}` (404 `pack_order_not_found` — also out of assignee/scope). |
+| `POST /pack-orders/:id/lock` · `DELETE /pack-orders/:id/lock` | Acquire/release the pack work-lock — same mechanism/expiry as picking (`acquireWorkLock` accepting `picking_finished` orders); 409 `picking_order_not_open` when the order is not finished, 409 `lock_held` + holder info when another user holds a fresh lock. |
+| `POST /pack-orders/:id/complete` | `{}` → `{id, orderNo}` — operator-confirmed completion (feedback 2026-11-21): every picked unit must be packed (409 `pack_not_ready` otherwise); stamps `pack_confirmed_at/by`, releases the work-lock, the order drops off the pack queue. Until this confirm, an all-packed order is READY only — the queue keeps it listed (`pack_confirmed_at IS NULL`). Correcting a scan after confirmation (remove) re-opens the order. |
+| `POST /pack-orders/:orderId/scan` | `{raw, boxId, identity, qty?}` → `{orderId, boxId, credited[{packageId, qty}], orderComplete}` — one transaction: lock assert (409 `pack_lock_required` / `lock_held`), box exists + unshipped (404 `box_not_found` / 409 `box_already_shipped`), page order finished + label-clear (409 `pack_order_not_ready` / `pack_order_labels_pending`), match + credit + box write + COO check + completion (lock released on the completing scan) + SSE. 409s per the matcher: `no_pack_match`, `pack_already_done`, `ambiguous_pack_match`, `label_already_used`, `label_print_not_found`, `label_item_mismatch` (JSON body `{"error","fields[]"}`), `box_coo_mismatch`. 400 `qty_must_be_positive_integer` / `raw_required` / `box_id_required`. |
+| `GET /shipping-boxes` | → `{boxes}`: unshipped boxes with ≥1 package, newest activity first — `{id, creatorOrderId, creatorOrderNo, packageCount, coos[], lastActivityAt}` — powers the pack page's box switcher (list selection only, no QR — spec decision 2). |
+| `POST /shipping-boxes` | `{orderId}` → `{id}`, 201 — create an empty box (creator = the pack order; no status, no prefill). |
+| `DELETE /shipping-boxes/:id` | Empty + unshipped only (409 `box_not_empty`, 404 `box_not_found`); the delete is logged so the daily seq is never reused. |
+| `POST /packages/:id/move` | `{boxId \| null}` — the correction path: move a package between boxes / out of a box without touching its pack credits; one COO per box enforced when boxing; a move that leaves the order pack-incomplete re-queues it. Emits `packing.box_updated`. |
+| `POST /pack-scans/:id/move` · `DELETE /pack-scans/:id` | Pack-scan corrections (operator feedback 2026-11-21): one `pack_scans` row records each credited scan portion (raw, the SCANNED batch — may differ from pick truth, qty, package, box). `POST …/move {boxId}` moves the scan row to another unshipped box (the package's box follows its latest scan); `DELETE` removes it — the package's `rescanned_qty` is rolled back (floored at 0), its box resets to its latest remaining scan (NULL when none), the raw frees for a re-scan. Emits `packing.box_updated`. |
+| `POST /shipping-boxes/:id/print-carton` | `{ruleId, serviceId?, deviceKey?}` → `{labelCount, jobs}` — the per-box outer (carton) label: box must have ≥1 package and be unshipped (409 `box_empty` / `box_already_shipped`); the rule must be active, `labelType = 'carton'` and match the box's creator order (409 `carton_rule_mismatch` / `label_rule_no_longer_matches`); param rows are the existing `buildLabelPrintParams` carton branch filtered to this box; print via `/print/*`; recorded in `label_prints` with the `shippingBoxId` link; reprints allowed. Emits `packing.carton_printed`. |
+
+Changes vs the retired verify/measuring flow: `verify_tasks` (table dropped,
+migration 0073) and the measuring pass are gone; boxes have no open/close
+status (a box is "a carton with contents" until shipped — the
+`shipping_boxes.status` and `carton_label_verified*` columns are dropped);
+there is no box size/weight entry (the outer carton label carries none);
+corrections are package moves, not reopens; `rescanned_qty` is monotonic
+within a pack session (no close/reopen resets). `measuring_finished` is
+retired (phase 2, 2026-11-21): migration 0076 flipped any remaining rows to
+`picking_finished` and the enum value is gone.
 
 ## Packaging (打包 — opt-in stage after verify)
 
@@ -738,10 +726,11 @@ Implemented: `GET /packaging-orders`, `GET /packaging-orders/:orderId`,
 The `packaging` flow step (default off — opt-in like `receiving-cn`, flipped on
 per warehouse via `PUT /admin/flow-config`) inserts an ORDER-keyed stage after
 verify. The queue is fully derived (no task table, no `*_pending` flag): an
-order is ready when it is picking-complete (`picking_finished`/
-`measuring_finished`), has no labeling stages pending, every package is boxed,
-every box holding its packages is closed (+ its verify task `completed` when
-the verify step is on) and `packaged_at IS NULL`. The confirm records the shipment figures per the box/cart input modes (spec
+order is ready when it is picking-complete (`picking_finished`),
+has no labeling stages pending, every non-cancelled
+package has a `shipping_box_id` AND `rescanned_qty >= qty` (pack completion,
+pack-at-verify 2026-11-20 — the old "every box closed + verify task
+completed" check is gone with the box status) and `packaged_at IS NULL`. The confirm records the shipment figures per the box/cart input modes (spec
 `docs/superpowers/specs/2026-11-16-packaging-box-cart-modes-design.md`):
 box mode stores the operator's 打包記錄 box count (`packed_input_box_count`) +
 total weight — the auto box count stays server-recomputed and is never
@@ -751,7 +740,7 @@ scalars derived server-side (`packed_pallet_count` = row count, weights/box
 counts = sums), stamps `packaged_at`/`packaged_by`, writes a
 `transaction_logs` row (`packaging_pending → packaged`) and emits
 `picking.packaged`. No stock movement; the order status is untouched (stays
-`measuring_finished` until the per-box ship derives `shipped`). While the step
+`picking_finished` until the per-box ship derives `shipped`). While the step
 is on, the shipping feed additionally requires every non-cancelled order with
 packages in the box to be packaged. Queue assignee rides the `picking_tasks`
 side rows (`step = 'packaging'`, the labeling/CR-048 pattern) — managed via
@@ -866,14 +855,15 @@ in `src/db/dateCode.ts`) and clients still POST label-format scanned codes.
 Validated at boot, admin-editable on the flow-config page via
 `GET/PUT /admin/flow-config`, served on `GET /config`.
 The shipping feed is per-box: the list reads closed, unshipped boxes — gated
-on the box's completed verify task when the verify step is enabled
-("measured" ≡ closed) and, while the packaging step is on, on every
+on pack completion for every non-cancelled order holding packages
+in the box (pack-at-verify 2026-11-20 — the old box-closed + verify-task gate
+is gone) and, while the packaging step is on, on every
 non-cancelled order holding packages in the box being packaged
 (`packaged_at` set). Shipping is a pure workflow transition (stock already
 left inventory at pick-scan time): `POST /shipping-orders/:boxId/ship` stamps
 the box `shipped_at`/`shipped_by` + transition log and then derives order
 `shipped` for every order in the box (source orders are in
-`picking_finished` or `measuring_finished`) whose items are all boxed, has nothing
+`picking_finished`) whose items are all boxed, has nothing
 unboxed, and has every box holding its packages shipped. The ship event is
 `shipping_box.shipped` (topics `/shipping-orders` + `/picking-orders`).
 Shipped boxes drop out of the feed; shipped orders stay visible via

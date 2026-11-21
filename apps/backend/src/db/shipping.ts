@@ -23,39 +23,54 @@ export interface ShippingOrderRow {
   boxId: string;
   orderNos: string[];
   shipTos: string[];
-  destinationCountry: string | null;
-  boxSize: string | null;
-  grossWeight: number | null;
-  netWeight: number | null;
   packageCount: number;
   /** Packaging step: every non-cancelled order holding packages in this box
    *  has been packaged (spec 2026-11-10-packaging-shipping-steps-design.md). */
   packaged: boolean;
+  /** Last box activity (label kept for API compatibility — was "closed at"). */
   closedAt: Date;
 }
 
 /** SQL predicate shared by the feed and shipShippingBox's readiness re-check.
- *  While the packaging step is on, every non-cancelled order holding packages
- *  in the box must be packaged first (spec
- *  2026-11-10-packaging-shipping-steps-design.md). */
+ *  Pack-at-verify (spec 2026-11-20): a box ships when it holds ≥1 package and
+ *  is unshipped — no close/verify gates. While the packaging step is on, every
+ *  non-cancelled order holding packages in the box must be packaged first
+ *  (spec 2026-11-10-packaging-shipping-steps-design.md).
+ *  Box contents = pack_scans ∪ the packages.shipping_box_id pointer: a
+ *  package's credited qty can span several boxes via scans, so the pointer
+ *  alone is last-write-wins (2026-11-21). */
 function readyToShipWhere() {
-  return sql`sb.status = 'closed' AND sb.shipped_at IS NULL
-    AND (${!isStepEnabled("verify")} OR EXISTS (
-      SELECT 1 FROM verify_tasks vt WHERE vt.shipping_box_id = sb.id AND vt.status = 'completed'))
+  return sql`sb.shipped_at IS NULL
+    AND EXISTS (
+      SELECT 1 FROM (
+        SELECT ps.picking_package_id AS pid FROM pack_scans ps WHERE ps.shipping_box_id = sb.id
+        UNION
+        SELECT pe.id FROM picking_packages pe WHERE pe.shipping_box_id = sb.id
+      ) box_pkgs)
     AND (${!isStepEnabled("packaging")} OR NOT EXISTS (
-      SELECT 1 FROM picking_packages px
-      JOIN picking_items ix ON ix.id = px.picking_item_id
-      JOIN picking_orders ox ON ox.id = ix.picking_order_id
-      WHERE px.shipping_box_id = sb.id AND ox.packaged_at IS NULL AND ox.status <> 'cancelled'))`;
+      SELECT 1 FROM (
+        SELECT ps.picking_package_id AS pid FROM pack_scans ps WHERE ps.shipping_box_id = sb.id
+        UNION
+        SELECT px.id FROM picking_packages px WHERE px.shipping_box_id = sb.id
+      ) box_pkgs
+      JOIN picking_packages pp ON pp.id = box_pkgs.pid
+      JOIN picking_items pi ON pi.id = pp.picking_item_id
+      JOIN picking_orders ox ON ox.id = pi.picking_order_id
+      WHERE ox.packaged_at IS NULL AND ox.status <> 'cancelled'))`;
 }
 
 /** Box-level "every order in it packaged" flag (feed column; data-truth
- *  regardless of step enablement). */
+ *  regardless of step enablement). Same scans ∪ pointer contents. */
 const PACKAGED_FLAG = sql`NOT EXISTS (
-  SELECT 1 FROM picking_packages px
-  JOIN picking_items ix ON ix.id = px.picking_item_id
-  JOIN picking_orders ox ON ox.id = ix.picking_order_id
-  WHERE px.shipping_box_id = sb.id AND ox.packaged_at IS NULL AND ox.status <> 'cancelled')`;
+  SELECT 1 FROM (
+    SELECT ps.picking_package_id AS pid FROM pack_scans ps WHERE ps.shipping_box_id = sb.id
+    UNION
+    SELECT px.id FROM picking_packages px WHERE px.shipping_box_id = sb.id
+  ) box_pkgs
+  JOIN picking_packages pp ON pp.id = box_pkgs.pid
+  JOIN picking_items pi ON pi.id = pp.picking_item_id
+  JOIN picking_orders ox ON ox.id = pi.picking_order_id
+  WHERE ox.packaged_at IS NULL AND ox.status <> 'cancelled')`;
 
 /** Shipping feed: closed, unshipped boxes (verify-gated when the step is on). */
 export async function listShippingOrders(db: AppDb): Promise<ShippingOrderRow[]> {
@@ -66,15 +81,17 @@ export async function listShippingOrders(db: AppDb): Promise<ShippingOrderRow[]>
         sb.id AS "boxId",
         COALESCE(array_agg(DISTINCT po.order_no) FILTER (WHERE po.order_no IS NOT NULL), '{}') AS "orderNos",
         COALESCE(array_agg(DISTINCT po.ship_to) FILTER (WHERE po.ship_to IS NOT NULL), '{}') AS "shipTos",
-        sb.destination_country AS "destinationCountry",
-        sb.box_size AS "boxSize", sb.gross_weight AS "grossWeight", sb.net_weight AS "netWeight",
-        COUNT(pp.id)::int AS "packageCount",
+        COUNT(DISTINCT bp.pid)::int AS "packageCount",
         ${PACKAGED_FLAG} AS "packaged",
         sb.last_update_date AS "closedAt"
       FROM shipping_boxes sb
-      LEFT JOIN picking_packages pp ON pp.shipping_box_id = sb.id
-      LEFT JOIN picking_items pi ON pi.id = pp.picking_item_id
-      LEFT JOIN picking_orders po ON po.id = pi.picking_order_id
+      LEFT JOIN (
+        SELECT ps.shipping_box_id AS bid, ps.picking_package_id AS pid FROM pack_scans ps
+        UNION
+        SELECT pp.shipping_box_id, pp.id FROM picking_packages pp
+      ) bp ON bp.bid = sb.id
+      LEFT JOIN picking_packages pp ON pp.id = bp.pid
+      LEFT JOIN picking_orders po ON po.id = pp.picking_order_id
       WHERE ${readyToShipWhere()}
       GROUP BY sb.id
       ORDER BY sb.last_update_date DESC, sb.id DESC
@@ -114,7 +131,7 @@ export async function listShippingOrderGroups(db: AppDb): Promise<ShippingOrderG
         po.order_no AS "orderNo",
         po.customer_code AS "customerCode", po.ship_to AS "shipTo", po.po_no AS "poNo",
         COUNT(DISTINCT sb.id)::int AS "boxCount",
-        COUNT(pp.id)::int AS "packageCount",
+        COUNT(DISTINCT bp.pid)::int AS "packageCount",
         COALESCE(
           CASE WHEN po.packed_carts IS NOT NULL THEN jsonb_array_length(po.packed_carts) END,
           po.packed_pallet_count) AS "cartCount",
@@ -122,9 +139,13 @@ export async function listShippingOrderGroups(db: AppDb): Promise<ShippingOrderG
         array_agg(DISTINCT sb.id) AS "boxIds",
         MAX(sb.last_update_date) AS "lastUpdateDate"
       FROM shipping_boxes sb
-      JOIN picking_packages pp ON pp.shipping_box_id = sb.id
-      JOIN picking_items pi ON pi.id = pp.picking_item_id
-      JOIN picking_orders po ON po.id = pi.picking_order_id
+      JOIN (
+        SELECT ps.shipping_box_id AS bid, ps.picking_package_id AS pid FROM pack_scans ps
+        UNION
+        SELECT pp.shipping_box_id, pp.id FROM picking_packages pp
+      ) bp ON bp.bid = sb.id
+      JOIN picking_packages pp ON pp.id = bp.pid
+      JOIN picking_orders po ON po.id = pp.picking_order_id
       WHERE ${readyToShipWhere()}
       GROUP BY po.id
       ORDER BY MAX(sb.last_update_date) DESC, po.order_no
@@ -150,9 +171,13 @@ export async function shipPickingOrder(
     sql`
       SELECT DISTINCT sb.id
       FROM shipping_boxes sb
-      JOIN picking_packages pp ON pp.shipping_box_id = sb.id
-      JOIN picking_items pi ON pi.id = pp.picking_item_id
-      WHERE pi.picking_order_id = ${orderId} AND ${readyToShipWhere()}`
+      JOIN (
+        SELECT ps.shipping_box_id AS bid, ps.picking_package_id AS pid FROM pack_scans ps
+        UNION
+        SELECT pp.shipping_box_id, pp.id FROM picking_packages pp
+      ) bp ON bp.bid = sb.id
+      JOIN picking_packages pp ON pp.id = bp.pid
+      WHERE pp.picking_order_id = ${orderId} AND ${readyToShipWhere()}`
   );
   if (boxes.length === 0) throw new HTTPException(409, { message: "nothing_to_ship" });
   const shippedBoxIds: string[] = [];
@@ -171,11 +196,6 @@ export async function shipPickingOrder(
 export interface ShippingOrderDetailBoxRow {
   boxId: string;
   pickingOrderId: string | null;
-  status: string;
-  boxSize: string | null;
-  grossWeight: number | null;
-  netWeight: number | null;
-  destinationCountry: string | null;
   shippedAt: Date | null;
   shippedBy: string | null;
   createdDate: Date;
@@ -218,9 +238,7 @@ export interface ShippingOrderDetail {
 export async function getShippingOrderDetail(db: AppDb, boxId: string): Promise<ShippingOrderDetail> {
   const box = await queryGet<ShippingOrderDetailBoxRow>(
     db,
-    sql`SELECT id AS "boxId", picking_order_id AS "pickingOrderId", status,
-               box_size AS "boxSize", gross_weight AS "grossWeight", net_weight AS "netWeight",
-               destination_country AS "destinationCountry",
+    sql`SELECT id AS "boxId", picking_order_id AS "pickingOrderId",
                shipped_at AS "shippedAt", shipped_by AS "shippedBy", created_date AS "createdDate"
         FROM shipping_boxes WHERE id = ${boxId}`
   );
@@ -234,11 +252,15 @@ export async function getShippingOrderDetail(db: AppDb, boxId: string): Promise<
         pp.date_code AS "dateCode", pp.lot_code AS "lotCode", pp.coo, pp.cow, pp.verified,
         pi.part_no AS "partNo", p.wcl_item_no AS "wclItemNo"
       FROM picking_packages pp
+      JOIN (
+        SELECT ps.picking_package_id AS pid FROM pack_scans ps WHERE ps.shipping_box_id = ${boxId}
+        UNION
+        SELECT p2.id FROM picking_packages p2 WHERE p2.shipping_box_id = ${boxId}
+      ) box_pkgs ON box_pkgs.pid = pp.id
       JOIN picking_items pi ON pi.id = pp.picking_item_id
       -- parts wcl_item_no is no longer unique on upstream-synced DBs: join
       -- the deduped master (partsMaster.ts) to avoid fan-out per package.
       JOIN ${partsMasterByWcl} p ON p.wcl_item_no = pi.part_no
-      WHERE pp.shipping_box_id = ${boxId}
       ORDER BY pp.created_date, pp.id
     `
   );
@@ -254,7 +276,11 @@ export async function getShippingOrderDetail(db: AppDb, boxId: string): Promise<
         po.packed_input_box_count AS "packedInputBoxCount", po.packed_carts AS "packedCarts"
       FROM picking_orders po
       JOIN picking_packages pp ON pp.picking_order_id = po.id
-      WHERE pp.shipping_box_id = ${boxId}
+      JOIN (
+        SELECT ps.picking_package_id AS pid FROM pack_scans ps WHERE ps.shipping_box_id = ${boxId}
+        UNION
+        SELECT p2.id FROM picking_packages p2 WHERE p2.shipping_box_id = ${boxId}
+      ) box_pkgs ON box_pkgs.pid = pp.id
       ORDER BY po.order_no
     `
   );
@@ -296,7 +322,7 @@ export async function shipShippingBox(
       id: newId(),
       entityType: "shipping_box",
       entityId: box.id,
-      fromState: "closed",
+      fromState: "packed",
       toState: "shipped",
       actorId,
       metadata: {},
@@ -304,10 +330,16 @@ export async function shipShippingBox(
     });
 
     // Derive order 'shipped': every item fully boxed, nothing unboxed, and no
-    // package left in an unshipped box.
+    // package left in an unshipped box. Box contents = pack_scans ∪ pointer.
     const orderIds = await queryAll<{ id: string }>(
       tx,
-      sql`SELECT DISTINCT picking_order_id AS id FROM picking_packages WHERE shipping_box_id = ${box.id}`
+      sql`SELECT DISTINCT pp.picking_order_id AS id
+          FROM (
+            SELECT ps.picking_package_id AS pid FROM pack_scans ps WHERE ps.shipping_box_id = ${box.id}
+            UNION
+            SELECT pe.id FROM picking_packages pe WHERE pe.shipping_box_id = ${box.id}
+          ) box_pkgs
+          JOIN picking_packages pp ON pp.id = box_pkgs.pid`
     );
     const shippedOrderIds: string[] = [];
     for (const { id: orderId } of orderIds) {
@@ -328,9 +360,16 @@ export async function shipShippingBox(
       if (unboxed) continue;
       const unshippedBox = await queryGet<{ id: string }>(
         tx,
-        sql`SELECT sb.id FROM picking_packages pp
-            JOIN shipping_boxes sb ON sb.id = pp.shipping_box_id
-            WHERE pp.picking_order_id = ${order.id} AND sb.shipped_at IS NULL LIMIT 1`
+        sql`SELECT sb.id FROM (
+            SELECT ps.shipping_box_id AS bid FROM pack_scans ps
+             WHERE ps.shipping_box_id IS NOT NULL
+               AND ps.picking_package_id IN (SELECT id FROM picking_packages WHERE picking_order_id = ${order.id})
+            UNION
+            SELECT pp.shipping_box_id FROM picking_packages pp
+             WHERE pp.picking_order_id = ${order.id} AND pp.shipping_box_id IS NOT NULL
+          ) order_boxes
+          JOIN shipping_boxes sb ON sb.id = order_boxes.bid
+          WHERE sb.shipped_at IS NULL LIMIT 1`
       );
       if (unshippedBox) continue;
 

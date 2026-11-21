@@ -26,7 +26,7 @@ const logsKey = ref(0);
 // one yet fall back to the `detail` placeholder.
 const stageViews = { detail: OrderDetailView, pickingFinished: PickingFinishedView } as const;
 const viewForStatus = (status: string): keyof typeof stageViews =>
-  status === "picking_finished" || status === "measuring_finished" ? "pickingFinished" : "detail";
+  status === "picking_finished" ? "pickingFinished" : "detail";
 const activeView = computed(() => stageViews[viewForStatus(order.value?.status ?? "")]);
 
 // Progress header: stages filtered by the warehouse flow config (mirrored
@@ -128,7 +128,7 @@ async function downloadPickingList() {
 }
 
 // "Override status" modal (spec 2026-09-17): admin sets the order to any of
-// pending/picking/issue/picking_finished/measuring_finished/shipped — no
+// pending/picking/issue/picking_finished/shipped — no
 // transition guards; a live PDA work lock is force-cleared and leftover
 // allocations released when closing.
 const overrideOpen = ref(false);
@@ -203,7 +203,7 @@ const {
           {{ $t("admin.pages.pickingOrders.downloadPickingList") }}
         </button>
         <button
-          v-if="order && (order.status === 'picking_finished' || order.status === 'measuring_finished')"
+          v-if="order && order.status === 'picking_finished'"
           class="btn"
           :disabled="downloadingScanExcel"
           @click="downloadScanExcel"
@@ -262,7 +262,7 @@ const {
         :status="order.status"
         :label-printing-enabled="flowSteps['label-printing'] !== false"
         :labeling-enabled="flowSteps.labeling !== false"
-        :verify-enabled="flowSteps.measuring !== false || flowSteps.verify !== false"
+        :verify-enabled="flowSteps.verify !== false"
         :packaging-enabled="flowSteps.packaging !== false"
         :label-printing-done="!order.labelPrintingPending"
         :labeling-done="!order.labelingPending"

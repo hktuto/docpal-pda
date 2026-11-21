@@ -127,7 +127,6 @@ async function confirmPackaging() {
         <div><div class="dt">{{ $t("admin.pages.packaging.poNo") }}</div><div class="dd">{{ detail.poNo ?? "—" }}</div></div>
         <div><div class="dt">{{ $t("admin.pages.packaging.boxes") }}</div><div class="dd">{{ detail.boxCount }}</div></div>
         <div><div class="dt">{{ $t("admin.pages.packaging.packages") }}</div><div class="dd">{{ detail.packageCount }}</div></div>
-        <div v-if="detail.grossWeightHint !== null"><div class="dt">{{ $t("admin.pages.packaging.grossHint") }}</div><div class="dd">{{ detail.grossWeightHint }}</div></div>
         <div v-if="detail.assignee"><div class="dt">{{ $t("admin.pages.packaging.assignee") }}</div><div class="dd">{{ detail.assignee }}</div></div>
       </div>
 
@@ -136,19 +135,13 @@ async function confirmPackaging() {
         <thead>
           <tr>
             <th>{{ $t("admin.pages.shipping.boxId") }}</th>
-            <th>{{ $t("admin.pages.shipping.size") }}</th>
             <th>{{ $t("admin.pages.shipping.packages") }}</th>
-            <th>{{ $t("admin.pages.shipping.grossWeight") }}</th>
-            <th>{{ $t("admin.pages.shipping.destination") }}</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="b in detail.boxes" :key="b.id">
             <td>{{ b.id }}</td>
-            <td>{{ b.boxSize ?? "—" }}</td>
             <td>{{ b.packageCount }}</td>
-            <td>{{ b.grossWeight ?? "—" }}</td>
-            <td>{{ b.destinationCountry ?? "—" }}</td>
           </tr>
         </tbody>
       </table>

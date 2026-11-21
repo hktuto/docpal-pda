@@ -6,13 +6,11 @@
   `*_pending` flag): `listPackagingOrders` (`apps/backend/src/db/packaging.ts`)
   behind `GET /packaging-orders?status=pending|completed`
   (`apps/backend/src/routes/packaging.ts`); pending rows require the
-  `packagingPendingWhere()` predicate — `status IN ('picking_finished',
-  'measuring_finished')`, no `labeling_pending`/`label_printing_pending`,
-  `packaged_at IS NULL`, no unboxed package, every box
-  `closed` (+ every box's verify task `completed` when the `verify` step is
-  enabled — mirroring `readyToShipWhere` in `src/db/shipping.ts`). Rows carry
-  the auto `boxCount`, `packageCount`, `grossWeightHint` (Σ box gross — display
-  only), and `packaged_*` fields. Org/user partition via the shared
+  `packagingPendingWhere()` predicate — `status = 'picking_finished'`,
+  no `labeling_pending`/`label_printing_pending`,
+  `packaged_at IS NULL`, and every non-cancelled package boxed +
+  `rescanned_qty >= qty` (pack completion, pack-at-verify 2026-11-20). Rows carry
+  the auto `boxCount`, `packageCount`, and `packaged_*` fields. Org/user partition via the shared
   `pickingOrderOrgFilter` (exported from `src/db/picking.ts`) + assignee
   visibility via `assigneeFilter` (`src/db/user-scope.ts`) over the
   `picking_tasks` step row, like the labeling queue.

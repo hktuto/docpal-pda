@@ -117,18 +117,7 @@
         <p class="menu-card__title">{{ $t('home.menu.labeling.title') }}</p>
       </NuxtLink>
 
-      <NuxtLink v-if="flowSteps.measuring" to="/measuring" class="menu-card">
-        <div class="menu-card__icon menu-card__icon--measuring">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16Z"/>
-            <path d="M12 7v6"/>
-            <path d="M9 10h6"/>
-          </svg>
-        </div>
-        <p class="menu-card__title">{{ $t('home.menu.measuring.title') }}</p>
-      </NuxtLink>
-
-      <NuxtLink v-if="flowSteps.verify" to="/verify" class="menu-card">
+      <NuxtLink v-if="flowSteps.verify" to="/pack" class="menu-card">
         <div class="menu-card__icon menu-card__icon--verify2">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="8" y="2" width="8" height="4" rx="1"/>
@@ -297,7 +286,6 @@ const { flowSteps, cnReceiving } = useFlowSteps();
 .menu-card__icon--putaway { background: linear-gradient(135deg, #f59e0b, #d97706); }
 .menu-card__icon--putback { background: linear-gradient(135deg, #8b5cf6, #7c3aed); }
 .menu-card__icon--verify { background: linear-gradient(135deg, #10b981, #059669); }
-.menu-card__icon--measuring { background: linear-gradient(135deg, #8b5cf6, #7c3aed); }
 .menu-card__icon--verify2 { background: linear-gradient(135deg, #06b6d4, #0891b2); }
 .menu-card__icon--packaging { background: linear-gradient(135deg, #a16207, #ca8a04); }
 .menu-card__icon--stock-search { background: linear-gradient(135deg, #ec4899, #db2777); }

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Packaging is the **opt-in stage between verify and shipping** (spec
+Packaging is the **opt-in stage between pack and shipping** (spec
 `docs/superpowers/specs/2026-11-10-packaging-shipping-steps-design.md` +
 `2026-11-16-packaging-box-cart-modes-design.md`, CN warehouses). Once an
 order's goods are fully boxed and verified, an operator records the shipment
@@ -13,7 +13,7 @@ shipment weighs and how it is packed — no stock moves.
 
 ## Entry point
 
-Home tile → **Packaging / 打包** (`/packaging`), between Verify and Shipping.
+Home tile → **Packaging / 打包** (`/packaging`), between Pack and Shipping.
 Hidden when the `packaging` flow step is disabled (default — enable per
 warehouse on the admin flow-config page). The same queue + form also exist on
 the admin console (`/packaging`).
@@ -24,9 +24,9 @@ the admin console (`/packaging`).
   order (all its boxes together), not per box. One confirm per order.
 - **The queue is derived, never created** — an order appears when it is
   picking-complete, no labeling stages are pending, every package is boxed,
-  every box holding its packages is closed (+ its verify task completed when
-  the verify step is on) and it has never been packaged. Nothing to miss: a
-  box reopened or a late verify completion moves the order back out.
+  every package has a box and a full pack re-scan (`rescanned_qty >= qty`)
+  and it has never been packaged. Nothing to miss: a
+  a package moved out of its box moves the order back out.
 - **Auto box count** — the detail page shows the scanned box count; at confirm
   the server counts again and stores THAT number as the auto count. The
   operator's packing-record box count (box mode) is stored NEXT TO it, never
@@ -47,5 +47,5 @@ the admin console (`/packaging`).
 
 ## Related flows
 
-- [Verify](../verify/overview.md) — the preceding stage whose completion queues packaging
+- [Pack](../pack/overview.md) — the preceding stage whose completion queues packaging
 - [Shipping (admin)](../../../admin/TOC.md) — the per-box ship feed + packaging review (admin console; 寄出 is admin-only)

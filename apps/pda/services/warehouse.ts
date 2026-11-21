@@ -26,8 +26,6 @@ import type {
   ScanPickingOrderReelInput,
   ScanPickingOrderReelResult,
   PickingShelfStockQuery,
-  ShippingBoxUpdateInput,
-  OpenShippingBox,
   ReportPickingIssueEntry,
   ReportPickingIssuesResult,
   PutAwayCandidate,
@@ -51,20 +49,17 @@ import type {
   CnScanTaskItem,
   CnScanTaskListRow,
   ScanPickingItemResult,
-  ScanIntoShippingBoxResult,
   Shelf,
-  MeasuringBoxListRow,
-  MeasuringBoxDetail,
-  MeasuringOrderGroup,
-  VerifyTaskListRow,
+  PackOrderListRow,
+  PackOrderDetail,
+  PackScanIdentity,
+  PackScanResult,
+  ShippingBoxListRow,
+  PrintCartonLabelResult,
   PackagingOrderRow,
   PackagingOrderDetail,
   ConfirmPackagingResult,
   ConfirmPackagingPayload,
-  VerifyTaskDetail,
-  VerifyLabelLookup,
-  ScanVerifyTaskLabelResult,
-  VerifyPackageBatch,
   FlowConfig,
   GoodsVerifyTaskListRow,
   GoodsVerifyTaskDetail,
@@ -138,46 +133,9 @@ export interface WarehouseService {
   // require-match scan-time presence check: stock of the part at the shelf.
   getPickingShelfStock(query: PickingShelfStockQuery): Promise<{ qty: number }>;
   removeScannedPackage(packageId: string): Promise<void>;
-  // Whole-box exact-match claim: reuse a shelf carton as the shipping box.
-  claimShelfBox(orderId: string, shelfBoxId: string): Promise<{ shippingBoxId: string; packageIds: string[] }>;
-  // Measuring/verify package re-scan credit. `batch` (spec 2026-10-30) rides
-  // along when the package is label_verified — the server hard-compares it
-  // against the printed label (409 label_item_mismatch).
-  verifyPackage(packageId: string, qty?: number, batch?: VerifyPackageBatch): Promise<void>;
-  createShippingBoxForPickingOrder(pickingOrderId: string, boxId?: string): Promise<void>;
-  // One new box per scanned-but-unboxed package of the order (201
-  // {created, boxIds}; created: 0 when nothing is unboxed).
-  createBoxPerUnboxedPackage(pickingOrderId: string): Promise<{ created: number; boxIds: string[] }>;
-  // All open shipping boxes (any picking order), oldest first — feeds the
-  // choose-box dialog for cross-order scan-into-box.
-  listOpenShippingBoxes(): Promise<OpenShippingBox[]>;
-  updateShippingBox(id: string, fields: ShippingBoxUpdateInput): Promise<void>;
-  addPackageToBox(packageId: string, boxId: string): Promise<void>;
-  removePackageFromBox(boxId: string, packageId: string): Promise<void>;
-  // Add all unboxed packages of ONE order into an open shipping box. A chosen
-  // cross-order box is a valid target; `pickingOrderId` = the calling page's
-  // order (the box may belong to another order).
-  addAllUnboxedPackagesToBox(boxId: string, pickingOrderId: string): Promise<number>;
-  cancelShippingBox(id: string): Promise<void>;
-  closeShippingBox(id: string): Promise<void>;
-  // Cross-order packing: scan ANY order's item barcode straight into this
-  // open box (404 no_matching_picking_item / 409 ambiguous_picking_item).
-  // dateCode = the label's parsed date code (drives the backend's outdated
-  // date-code warning on this path). shelfCode/boxId = the sticky shelf-scan
-  // context for the pickingShelfScan require-* modes — required by the
-  // backend when the barcode resolves to a lot-sourced allocation.
-  scanIntoShippingBox(
-    shippingBoxId: string,
-    input: {
-      barcode: string;
-      qty?: number;
-      dateCode?: string | null;
-      shelfCode?: string | null;
-      boxId?: string | null;
-    }
-  ): Promise<ScanIntoShippingBoxResult>;
-  // Explicit finish: all items fully boxed → order finished. Boxing the
-  // last package also auto-finishes (no task is created either way).
+  // Explicit finish: all items picked → order finished (boxing moved to the
+  // pack stage — spec 2026-11-20-pack-at-verify; `not_all_items_fully_boxed`
+  // is a legacy message name). Boxing is not required to finish.
   // labelPrintingPending/labelingPending (specs 2026-11-02 / 2026-10-28):
   // true when the order entered the label-printing / labeling stage.
   finishPickingOrder(id: string): Promise<FinishPickingOrderResult>;
@@ -308,40 +266,44 @@ export interface WarehouseService {
   removeCnScanEvent(taskId: string, eventId: string): Promise<CnScanTaskDetail>;
   finalizeCnScanTask(taskId: string, input?: CnScanFinalizeInput): Promise<CnScanFinalizeResult>;
 
-  // Measuring — box-scoped (no tasks): the list is the open boxes with
-  // ≥1 package whose picking orders are ALL picking-complete (the order's
-  // explicit Finish), grouped by picking order; the detail is one box plus
-  // its packages. Box measurement reuses the shared picking verbs above
-  // (verifyPackage / updateShippingBox / closeShippingBox) — closing IS
-  // completion. Scanned labels are matched to packages client-side.
-  getMeasuringBoxes(): Promise<MeasuringOrderGroup[]>;
-  getMeasuringBox(boxId: string): Promise<MeasuringBoxDetail>;
-  // Quick item scan (spec 2026-11-18): one order's boxes; the single
-  // remaining part's box gets fully credited when no label-mode/carton
-  // matching applies. orderKey = orderId (measuring) / orderNo (verify).
-  scanItemCompleteBox(input: {
-    mode: "measuring" | "verify";
-    orderKey: string;
-    partNo?: string;
-    wclItemNo?: string;
-    /** Raw scan string — exact physical-label proof (one QR cannot finish
-     *  multiple boxes). */
-    raw?: string;
-  }): Promise<{ boxId: string; creditedPackages: number; taskCompleted: boolean }>;
-
-  // Verify — the second measuring pass, one task per shipping box
-  // (GET /verify-tasks* is box-keyed). Reopen flips a closed box back to
-  // open (packages un-verified) so the worker can re-measure during a
-  // pending verify task.
-  getVerifyTasks(status?: string): Promise<VerifyTaskListRow[]>;
-  getVerifyTask(id: string): Promise<VerifyTaskDetail>;
-  // Label-aware verify (spec 2026-10-30): resolve a box by scanning its
-  // printed carton label (stamps carton_label_verified; null on 404), and the
-  // label-mode label scan inside a task's box (null on 404).
-  lookupVerifyTaskByLabel(raw: string): Promise<VerifyLabelLookup | null>;
-  scanVerifyTaskLabel(taskId: string, raw: string): Promise<ScanVerifyTaskLabelResult | null>;
-  completeVerifyTask(id: string): Promise<void>;
-  reopenShippingBox(boxId: string): Promise<void>;
+  // Pack (裝箱, spec 2026-11-20-pack-at-verify) — the reworked verify stage:
+  // order-scoped queue + per-order pack page. The scan is matched and
+  // credited server-side (aggregate per part + batch anchor, FIFO partial
+  // credits, label-mode dedupe, one-COO-per-box) — the client only decodes
+  // the label (POST /scan/decode via utils/labelDecode) and posts the raw +
+  // identity + current box. Work-lock: same mechanism/expiry as picking
+  // (acquire on page mount, refresh, keepalive release on leave); the
+  // completing scan releases the lock server-side.
+  getPackOrders(opts?: { search?: string; limit?: number; offset?: number }): Promise<ListPage<PackOrderListRow>>;
+  getPackOrder(id: string): Promise<PackOrderDetail>;
+  // 409 {error: "lock_held", holderName} when another operator holds the
+  // order; 409 picking_order_not_open when the order left the pack stage.
+  lockPackOrder(id: string): Promise<PickingWorkLock>;
+  // Best-effort release on page leave (keepalive DELETE, fire-and-forget).
+  unlockPackOrder(id: string): void;
+  scanPack(
+    orderId: string,
+    input: { raw: string; boxId: string; identity?: PackScanIdentity; qty?: number }
+  ): Promise<PackScanResult>;
+  // Unshipped boxes with ≥1 package (any order) — the box switcher list.
+  listShippingBoxes(): Promise<ShippingBoxListRow[]>;
+  // Create an empty box (creator = the pack order) and select it.
+  createShippingBox(orderId: string): Promise<{ id: string }>;
+  // Only empty + unshipped boxes are deletable (409 box_not_empty).
+  deleteShippingBox(boxId: string): Promise<void>;
+  // Correction path: move a package between boxes / out of a box (boxId
+  // null); credits untouched; the one-COO-per-box rule applies (409
+  // box_coo_mismatch).
+  movePackage(packageId: string, boxId: string | null): Promise<void>;
+  confirmPackComplete(orderId: string): Promise<{ id: string; orderNo: string }>;
+  movePackScan(scanId: string, boxId: string): Promise<void>;
+  removePackScan(scanId: string): Promise<void>;
+  // Per-box outer (carton) label from the pack page (spec §10): the box's
+  // creator order's active carton rule; reprints allowed.
+  printCartonLabel(
+    boxId: string,
+    input: { ruleId: string; serviceId?: string; deviceKey?: string }
+  ): Promise<PrintCartonLabelResult>;
 
   // Packaging stage (打包, spec 2026-11-10 + 2026-11-16 box/cart modes):
   // order-keyed queue after verify; confirm takes the box-mode payload

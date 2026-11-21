@@ -25,8 +25,6 @@ import type {
   ScanPickingItemInput,
   ScanPickingOrderReelInput,
   PickingShelfStockQuery,
-  ShippingBoxUpdateInput,
-  OpenShippingBox,
   ReportPickingIssueEntry,
   ReportPickingIssuesResult,
   PutAwayCandidate,
@@ -35,19 +33,19 @@ import type {
   PutAwayTaskListRow,
   PutBackTaskDetail,
   PutBackTaskListRow,
+  InternalTransferQueueRow,
+  InternalTransferPickingDetail,
   Shelf,
-  MeasuringBoxListRow,
-  MeasuringBoxDetail,
-  MeasuringOrderGroup,
-  VerifyTaskListRow,
+  PackOrderListRow,
+  PackOrderDetail,
+  PackScanIdentity,
+  PackScanResult,
+  ShippingBoxListRow,
+  PrintCartonLabelResult,
   PackagingOrderRow,
   PackagingOrderDetail,
   ConfirmPackagingResult,
   ConfirmPackagingPayload,
-  VerifyTaskDetail,
-  VerifyLabelLookup,
-  ScanVerifyTaskLabelResult,
-  VerifyPackageBatch,
   FlowConfig,
   GoodsVerifyTaskListRow,
   GoodsVerifyTaskDetail,
@@ -65,7 +63,6 @@ import type {
   PartOption,
   ScanPickingItemResult,
   ScanPickingOrderReelResult,
-  ScanIntoShippingBoxResult,
   PutAwayScanResult,
   CnPutAwayCompleteItem,
   CnManualReceiptOrder,
@@ -86,15 +83,7 @@ import type {
 } from "../types";
 import type { WarehouseService, BugReportInput } from "../warehouse";
 import { createApiClient, ApiError } from "../apiClient";
-import { I18nError } from "~/composables/i18nError";
 import { emitOutdatedWarning } from "../scanWarningBus";
-
-/** 404 label_print_not_found surfaces as a plain-text I18nError; anything
- *  structured/else as an ApiError — treat both as "no label match" → null. */
-function isLabelNotFound(e: unknown): boolean {
-  if (e instanceof I18nError && e.code === "label_print_not_found") return true;
-  return e instanceof ApiError && e.status === 404;
-}
 
 export interface CreateBackendWarehouseServiceOptions {
   apiBaseUrl?: string;
@@ -167,21 +156,18 @@ interface CnPutAwayTaskDetailRaw {
  * picking section, server-side receiving scans, the item-keyed mismatch
  * lifecycle, and scan templates are real HTTP calls. Step 3 (put-away flow):
  * candidates, the one aggregate detail read, staging-scan recording, box
- * membership/lifecycle verbs, and the shelf list are real HTTP calls.
+ * membership verbs, and the shelf list are real HTTP calls.
  * Step 4 (picking flow): list/detail reads, scan-to-pick, package removal,
- * the shared shipping-box verbs (create/update/membership/add-all/cancel/
- * close), package verification, finish, and batch issue reports are real
- * HTTP calls. Step 5 (measuring flow): box-scoped — the open-boxes list
- * and the per-box detail are real HTTP calls (box measurement itself
- * reuses the step-4 verbs; closing the box is the completion). Step 6
- * (goods verify flow):
+ * finish, and batch issue reports are real HTTP calls (boxing moved to the
+ * pack stage — spec 2026-11-20-pack-at-verify). Step 5 (goods verify flow):
  * day-end task generation, the task queue reads, and per-task verify are
  * real HTTP calls. Step 7 (stock search): the one aggregate
  * `/stock-search` read plus the admin suppliers dropdown list are real
  * HTTP calls — every flow is now migrated (see docs/backend/api-design.md).
- * Step 8 (verify flow): box-keyed task list/detail/complete plus the
- * closed-box reopen are real HTTP calls, and GET /config exposes the
- * env-driven flow-step toggles.
+ * Step 8 (pack flow): the derived pack queue, the order detail, the
+ * work-lock, the one-call pack scan (server-side matching), and the box
+ * verbs (list/create/delete/move/carton print) are real HTTP calls, and
+ * GET /config exposes the env-driven flow-step toggles.
  *
  * Auth: every request carries `Authorization: Bearer <token>` (wired in
  * apiClient via the shared token getter); the server derives the actor from
@@ -364,7 +350,6 @@ export function createBackendWarehouseService(
         scannedCoo: input.scannedCoo ?? undefined,
         scannedCow: input.scannedCow ?? undefined,
         scannedDrawingNo: input.scannedDrawingNo ?? undefined,
-        shippingBoxId: input.shippingBoxId ?? undefined,
         shelfCode: input.shelfCode ?? undefined,
         boxId: input.boxId ?? undefined,
       });
@@ -386,96 +371,6 @@ export function createBackendWarehouseService(
     async removeScannedPackage(packageId: string): Promise<void> {
       await client.del(`/packages/${packageId}`);
     },
-    // Whole-box exact-match claim: the shelf carton becomes the (prefilled)
-    // shipping box with all packages already inside.
-    async claimShelfBox(
-      orderId: string,
-      shelfBoxId: string
-    ): Promise<{ shippingBoxId: string; packageIds: string[] }> {
-      return client.post(`/picking-orders/${orderId}/claim-shelf-box`, { shelfBoxId });
-    },
-    // Measuring/verify package re-scan: credits `qty` (default: the
-    // package's remaining) onto rescanned_qty.
-    async verifyPackage(packageId: string, qty?: number, batch?: VerifyPackageBatch): Promise<void> {
-      await client.post(`/packages/${packageId}/verify`, {
-        ...(qty === undefined ? {} : { qty }),
-        ...(batch ?? {}),
-      });
-    },
-    async createShippingBoxForPickingOrder(
-      pickingOrderId: string,
-      boxId?: string
-    ): Promise<void> {
-      await client.post(`/picking-orders/${pickingOrderId}/boxes`, {
-        boxId: boxId?.trim() || undefined,
-      });
-    },
-    // One new box per scanned-but-unboxed package (spec 2026-11-01).
-    async createBoxPerUnboxedPackage(
-      pickingOrderId: string
-    ): Promise<{ created: number; boxIds: string[] }> {
-      return client.post(`/picking-orders/${pickingOrderId}/box-each-unboxed`, {});
-    },
-    // All open shipping boxes, oldest first (choose-box dialog).
-    async listOpenShippingBoxes(): Promise<OpenShippingBox[]> {
-      const res = await client.get<{ boxes: OpenShippingBox[] }>("/shipping-boxes");
-      return res.boxes;
-    },
-    // Box size / weights (kg) / destination country; open boxes only.
-    async updateShippingBox(
-      id: string,
-      fields: ShippingBoxUpdateInput
-    ): Promise<void> {
-      await client.patch(`/shipping-boxes/${id}`, { ...fields });
-    },
-    async addPackageToBox(packageId: string, boxId: string): Promise<void> {
-      await client.post(`/shipping-boxes/${boxId}/packages`, { packageId });
-    },
-    async removePackageFromBox(boxId: string, packageId: string): Promise<void> {
-      await client.del(`/shipping-boxes/${boxId}/packages/${packageId}`);
-    },
-    async addAllUnboxedPackagesToBox(boxId: string, pickingOrderId: string): Promise<number> {
-      const result = await client.post<{ packed: number }>(
-        `/shipping-boxes/${boxId}/add-all-unboxed`,
-        { pickingOrderId }
-      );
-      return result.packed;
-    },
-    async cancelShippingBox(id: string): Promise<void> {
-      await client.post(`/shipping-boxes/${id}/cancel`, {});
-    },
-    async closeShippingBox(id: string): Promise<void> {
-      await client.post(`/shipping-boxes/${id}/close`, {});
-    },
-    // Cross-order packing: resolve the barcode to an open picking item +
-    // allocation across all orders and pick it straight into this box
-    // (404 no_matching_picking_item / 409 ambiguous_picking_item /
-    // shipping_box_not_open). The label's parsed date code rides along so the
-    // backend's outdated date-code check can warn on this path too.
-    async scanIntoShippingBox(
-      shippingBoxId: string,
-      input: {
-        barcode: string;
-        qty?: number;
-        dateCode?: string | null;
-        shelfCode?: string | null;
-        boxId?: string | null;
-      }
-    ): Promise<ScanIntoShippingBoxResult> {
-      const result = await client.post<ScanIntoShippingBoxResult>(`/shipping-boxes/${shippingBoxId}/scan`, {
-        barcode: input.barcode,
-        qty: input.qty ?? undefined,
-        dateCode: input.dateCode ?? undefined,
-        shelfCode: input.shelfCode ?? undefined,
-        boxId: input.boxId ?? undefined,
-      });
-      emitOutdatedWarning(result.outdatedWarning);
-      return result;
-    },
-    // Explicit finish: all items fully boxed → order finished. Boxing the
-    // last package also auto-finishes (no task is created either way).
-    // labelPrintingPending (spec 2026-11-02) wins over labelingPending — the
-    // PDA routes the operator to /label-printing/[id] first.
     async finishPickingOrder(id: string): Promise<FinishPickingOrderResult> {
       return client.post(`/picking-orders/${id}/finish`, {});
     },
@@ -762,64 +657,58 @@ export function createBackendWarehouseService(
       return client.post(`/receiving-cn/scan-tasks/${taskId}/finalize`, input);
     },
 
-    // Measuring — box-scoped reads (no tasks): open boxes with ≥1 package
-    // whose picking orders are all picking-complete, grouped by picking
-    // order; the detail one box plus its packages. Box measurement reuses
-    // the shared picking verbs above (verifyPackage / updateShippingBox /
-    // closeShippingBox); scanned labels are matched to packages client-side
-    // from the box detail.
-    async getMeasuringBoxes(): Promise<MeasuringOrderGroup[]> {
-      return client.get("/measuring-boxes");
+    // Pack (裝箱, spec 2026-11-20-pack-at-verify) — the derived queue, the
+    // order detail, the work-lock, the one-call scan (server-side matching),
+    // and the box verbs (switcher list / create / delete / move / carton
+    // print). Boxing happens here, never at picking.
+    async getPackOrders(opts?: { search?: string; limit?: number; offset?: number }): Promise<ListPage<PackOrderListRow>> {
+      return client.get("/pack-orders", {
+        search: opts?.search,
+        limit: opts?.limit,
+        offset: opts?.offset,
+      });
     },
-    async getMeasuringBox(boxId: string): Promise<MeasuringBoxDetail> {
-      return client.get(`/measuring-boxes/${boxId}`);
+    async getPackOrder(id: string): Promise<PackOrderDetail> {
+      return client.get(`/pack-orders/${id}`);
     },
-    // Quick item scan (spec 2026-11-18) — POST /measuring-boxes/scan-item.
-    async scanItemCompleteBox(input: {
-      mode: "measuring" | "verify";
-      orderKey: string;
-      partNo?: string;
-      wclItemNo?: string;
-      /** Raw scan string — exact physical-label proof (one QR cannot
-       *  finish multiple boxes). */
-      raw?: string;
-    }): Promise<{ boxId: string; creditedPackages: number; taskCompleted: boolean }> {
-      return client.post("/measuring-boxes/scan-item", input);
+    async lockPackOrder(id: string): Promise<PickingWorkLock> {
+      return client.post(`/pack-orders/${id}/lock`);
     },
-
-    // Verify — box-keyed list/detail reads plus completion. Reopen is the
-    // verify-step-only escape hatch: closed box → open, packages
-    // un-verified, so the worker can re-measure and re-close.
-    async getVerifyTasks(status?: string): Promise<VerifyTaskListRow[]> {
-      return client.get("/verify-tasks", { status });
+    unlockPackOrder(id: string): void {
+      client.keepaliveDel(`/pack-orders/${id}/lock`);
     },
-    async getVerifyTask(id: string): Promise<VerifyTaskDetail> {
-      return client.get(`/verify-tasks/${id}`);
+    async scanPack(
+      orderId: string,
+      input: { raw: string; boxId: string; identity?: PackScanIdentity; qty?: number }
+    ): Promise<PackScanResult> {
+      return client.post<PackScanResult>(`/pack-orders/${orderId}/scan`, {
+        raw: input.raw,
+        boxId: input.boxId,
+        identity: input.identity,
+        ...(input.qty === undefined ? {} : { qty: input.qty }),
+      });
     },
-    // Label-aware verify (spec 2026-10-30): box resolution by printed carton
-    // label (stamps carton_label_verified) and the label-mode label scan
-    // inside a task's box; both return null on 404 label_print_not_found.
-    async lookupVerifyTaskByLabel(raw: string): Promise<VerifyLabelLookup | null> {
-      try {
-        return await client.get("/verify-tasks/lookup-by-label", { raw });
-      } catch (e) {
-        if (isLabelNotFound(e)) return null;
-        throw e;
-      }
+    async listShippingBoxes(): Promise<ShippingBoxListRow[]> {
+      const res = await client.get<{ boxes: ShippingBoxListRow[] }>("/shipping-boxes");
+      return res.boxes;
     },
-    async scanVerifyTaskLabel(taskId: string, raw: string): Promise<ScanVerifyTaskLabelResult | null> {
-      try {
-        return await client.post(`/verify-tasks/${taskId}/scan-label`, { raw });
-      } catch (e) {
-        if (isLabelNotFound(e)) return null;
-        throw e;
-      }
+    async createShippingBox(orderId: string): Promise<{ id: string }> {
+      return client.post<{ id: string }>("/shipping-boxes", { orderId });
     },
-    async completeVerifyTask(id: string): Promise<void> {
-      await client.post(`/verify-tasks/${id}/complete`, {});
+    async deleteShippingBox(boxId: string): Promise<void> {
+      await client.del(`/shipping-boxes/${boxId}`);
     },
-    async reopenShippingBox(boxId: string): Promise<void> {
-      await client.post(`/shipping-boxes/${boxId}/reopen`, {});
+    async movePackage(packageId: string, boxId: string | null): Promise<void> {
+      await client.post(`/packages/${packageId}/move`, { boxId });
+    },
+    async printCartonLabel(
+      boxId: string,
+      input: { ruleId: string; serviceId?: string; deviceKey?: string }
+    ): Promise<PrintCartonLabelResult> {
+      return client.post<PrintCartonLabelResult>(`/shipping-boxes/${boxId}/print-carton`, {
+        ruleId: input.ruleId,
+        ...(input.serviceId ? { serviceId: input.serviceId, deviceKey: input.deviceKey! } : {}),
+      });
     },
 
     // Packaging queue (打包, spec 2026-11-10): the derived post-verify queue;
@@ -1016,5 +905,17 @@ export function createBackendWarehouseService(
     async reportBug(input: BugReportInput): Promise<{ id: string }> {
       return client.post("/bug-reports", input);
     },
-  };
+
+    async confirmPackComplete(orderId: string): Promise<{ id: string; orderNo: string }> {
+      return client.post(`/pack-orders/${orderId}/complete`, {});
+    },
+
+    async movePackScan(scanId: string, boxId: string): Promise<void> {
+      return client.post(`/pack-scans/${scanId}/move`, { boxId });
+    },
+
+    async removePackScan(scanId: string): Promise<void> {
+      return client.del(`/pack-scans/${scanId}`);
+    },
+  }
 }

@@ -15,7 +15,7 @@ const deliveryDateFrom = ref("");
 const deliveryDateTo = ref("");
 const selected = ref<Set<string>>(new Set());
 
-const STATUSES = ["pending", "allocated", "skip", "picking", "picking_finished", "measuring_finished", "issue", "shipped", "cancelled"];
+const STATUSES = ["pending", "allocated", "skip", "picking", "picking_finished", "issue", "shipped", "cancelled"];
 const ORDER_TYPES = ["invoice", "tn", "vmi"];
 
 const statusOptions = computed<SearchableSelectOption[]>(() =>

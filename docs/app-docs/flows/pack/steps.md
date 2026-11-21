@@ -1,0 +1,22 @@
+# Pack — steps
+
+1. **Queue** (`/pack`) — pick-finished, label-clear orders with remaining
+   pack work; progress + lock holder per row.
+2. **Order pack page** (`/pack/:id`) — work-lock acquired on open
+   (409 `lock_held` shows the holder).
+   1. Progress header (packed/total, remaining count).
+   2. Current-box banner — switch from the box list (new or existing),
+      create a new empty box.
+   3. Scan stream — hardware scanner or ScanFab; each raw is decoded
+      client-side and sent with `{raw, boxId, identity}`; the server
+      credits + boxes atomically (409 messages rendered as-is).
+   4. Pick-truth groups per part + batch with per-package rows (box,
+      credited qty) — the double-check display.
+   5. Box cards with contents; per package: move to another box / out of
+      the box; per box: print outer label, (empty boxes: delete).
+   6. Completion — when every package is packed the scan reports
+      `orderComplete`, the lock releases, the order leaves the queue; the
+      page shows the done state.
+3. **Label mode** — inner-label orders need no separate label step: the one
+   scan verifies the printed label (already-used labels reject), hard-compares
+   part/COO/date code, and packs.

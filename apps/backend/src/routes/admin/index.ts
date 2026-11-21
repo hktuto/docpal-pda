@@ -9,10 +9,8 @@ import {
   supplierProfiles,
   parts,
   countryList,
-  boxSizeList,
   dateCodeCounterPeriods,
   customerAccounts,
-  netWeightFormula,
   labelPrintRules,
   inventoryLabels,
 } from "../../db/schema/index.js";
@@ -222,18 +220,6 @@ adminRoute.route(
   })
 );
 
-adminRoute.route(
-  "/box-sizes",
-  createCrudRouter({
-    table: boxSizeList,
-    pk: boxSizeList.code,
-    create: (b) => ({ id: optId(b), code: reqStr(b, "code"), description: optStr(b, "description") }),
-    update: (b) => ({
-      ...(b.description !== undefined && { description: optStr(b, "description") }),
-    }),
-  })
-);
-
 // Label date-code month-counter periods (KOA rolling 10→99 counter; one row
 // per 90-month cycle — a counter rotation is a new row, not a code change).
 // periodStart is the YYYY-MM-DD the counterFrom value represents.
@@ -318,33 +304,6 @@ adminRoute.route("/sub-inventories", adminSubInventoriesRoute);
 
 // Sub-inventory share groups (which stores may serve each other's demands).
 adminRoute.route("/sub-inventory-share-groups", adminSubInventoryShareGroupsRoute);
-
-adminRoute.route(
-  "/net-weight-formulas",
-  createCrudRouter({
-    table: netWeightFormula,
-    pk: netWeightFormula.id,
-    orderBy: netWeightFormula.partNo,
-    // Large master table — server-side paging/search/sort (?page=&q=&sort=&dir=).
-    search: (q) => ilike(netWeightFormula.partNo, `%${q}%`),
-    sorts: {
-      partNo: netWeightFormula.partNo,
-      qty: netWeightFormula.qty,
-      weight: netWeightFormula.weight,
-    },
-    create: (b) => ({
-      id: optId(b),
-      partNo: reqStr(b, "partNo"),
-      qty: reqInt(b, "qty"),
-      weight: reqNum(b, "weight"),
-    }),
-    update: (b) => ({
-      ...(b.partNo !== undefined && { partNo: reqStr(b, "partNo") }),
-      ...(b.qty !== undefined && { qty: reqInt(b, "qty") }),
-      ...(b.weight !== undefined && { weight: reqNum(b, "weight") }),
-    }),
-  })
-);
 
 adminRoute.route("/shelf-boxes", shelfBoxesRoute);
 

@@ -21,9 +21,8 @@ Start with [Concepts → Overview](./concepts/overview.md) and the [User Menu](.
 2. [Labeling](./flows/labeling/overview.md)
 3. [Receiving](./flows/receiving/overview.md)
 4. [Put-away](./flows/put-away/overview.md)
-5. [Measuring](./flows/measuring/overview.md)
-6. [Verify](./flows/verify/overview.md)
-7. [Packaging](./flows/packaging/overview.md) (opt-in 打包 stage)
+5. [Pack](./flows/pack/overview.md)
+6. [Packaging](./flows/packaging/overview.md) (opt-in 打包 stage)
 8. [Goods verify](./flows/goods-verify/overview.md)
 9. [Stock Search](./flows/stock-search/overview.md)
 

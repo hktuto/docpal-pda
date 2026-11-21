@@ -1,7 +1,7 @@
 // Route-level tests for PATCH /admin/picking-orders/:id/status (spec
 // 2026-09-17-admin-picking-status-override-design.md): admin override of a
 // picking order's status to any of pending/allocated/skip/picking/issue/
-// picking_finished/measuring_finished/shipped — no transition guards, work lock force-cleared, leaving
+// picking_finished/shipped — no transition guards, work lock force-cleared, leaving
 // the allocation-holding statuses (pending/picking/allocated) for a
 // non-holding one releases the order's allocations with RESERVE-release
 // ledger rows, audit transition log, picking_order.updated SSE event, and no
@@ -103,7 +103,7 @@ test("status override: 400 for an invalid status value", async () => {
   assert.match(await res.text(), /invalid_status/);
 
   // the retired 'finished' status is invalid too (split into
-  // picking_finished/measuring_finished, spec 2026-10-22)
+  // picking_finished, spec 2026-10-22)
   const retired = await patchStatus(orderId, "finished");
   assert.equal(retired.status, 400);
   assert.match(await retired.text(), /invalid_status/);

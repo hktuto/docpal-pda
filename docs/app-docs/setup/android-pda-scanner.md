@@ -72,7 +72,7 @@ Notes:
   configuration.)
 - Scanning only does something on pages that listen for hardware scans —
   most scan-capable screens: receiving and receiving-cn-scan detail, picking
-  detail, manual-receiving, put-away, put-back, ad-hoc put-away, measuring,
+  detail, manual-receiving, put-away, put-back, ad-hoc put-away, pack,
   verify, shelf-exchange, print-product-label and login (plus the order-link
   QR navigation that works from any page). On a page without a listener a
   scan is ignored, same as before.

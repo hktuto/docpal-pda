@@ -172,21 +172,7 @@ export interface PickingOrderDetail extends Omit<PickingOrderRow, "itemCount" | 
   packedInputBoxCount?: number | null;
   packedCarts?: { boxCount: number; weight: number }[] | null;
   items: PickingItemRow[];
-  boxes: {
-    id: string;
-    status: string;
-    boxSize: string | null;
-    grossWeight: number | null;
-    netWeight: number | null;
-    destinationCountry: string | null;
-    packageCount: number;
-    shippedAt: string | null;
-    /** Measuring-step assignee (shipping_boxes.assignee, spec 2026-11-01). */
-    assignee?: string | null;
-    /** The box's verify task (CR-048 per-step picker); null when none yet. */
-    verifyTaskId?: string | null;
-    verifyAssignee?: string | null;
-  }[];
+  boxes: { id: string; packageCount: number }[];
   /** Order-level scan record (2026-11-19 aggregate scan-record): unbound
    *  reel-scan packages — one row per scan, independent of line items.
    *  Optional — backends predating the endpoint omit it. */
@@ -403,7 +389,7 @@ export interface ReceivingRelatedPickingOrder {
   status: string;
   shipTo: string | null;
   customerCode: string | null;
-  boxes: { id: string; status: string; boxSize: string | null; grossWeight: number | null; netWeight: number | null }[];
+  boxes: { id: string }[];
   items: ReceivingRelatedItem[];
 }
 
@@ -463,10 +449,6 @@ export interface ShippingBoxRow {
   boxId: string;
   orderNos: string[];
   shipTos: string[];
-  destinationCountry: string | null;
-  boxSize: string | null;
-  grossWeight: number | null;
-  netWeight: number | null;
   packageCount: number;
   /** Packaging step: every non-cancelled order in the box is packaged
    *  (spec 2026-11-10-packaging-shipping-steps-design.md). */
@@ -511,7 +493,6 @@ export interface PackagingOrderRow {
   poNo: string | null;
   boxCount: number;
   packageCount: number;
-  grossWeightHint: number | null;
   assignee: string | null;
   packagedAt: string | null;
   packagedBy: string | null;
@@ -527,16 +508,7 @@ export interface PackagingOrderRow {
 }
 
 export interface PackagingOrderDetail extends PackagingOrderRow {
-  boxes: {
-    id: string;
-    status: string;
-    grossWeight: number | null;
-    netWeight: number | null;
-    boxSize: string | null;
-    destinationCountry: string | null;
-    packageCount: number;
-    closedAt: string;
-  }[];
+  boxes: { id: string; packageCount: number; lastActivityAt: string }[];
 }
 
 // ---- stock search ----
@@ -740,8 +712,7 @@ export type TaskAssignmentFlow =
   | "labeling"
   | "put-away"
   | "put-away-cn"
-  | "measuring"
-  | "verify"
+  | "pack"
   | "packaging"
   | "put-back";
 
@@ -1670,7 +1641,7 @@ export function useFlowApi() {
     updatePickingOrder: (id: string, fields: PickingOrderEditFields) =>
       api.patch(`/admin/picking-orders/${id}`, fields),
     // Admin status override (spec 2026-09-17-admin-picking-status-override-design.md):
-    // any of pending/picking/issue/picking_finished/measuring_finished/shipped,
+    // any of pending/picking/issue/picking_finished/shipped,
     // no transition guards; a live PDA work lock is force-cleared. changed=false
     // when already the target.
     overridePickingOrderStatus: (id: string, status: string, reason?: string) =>

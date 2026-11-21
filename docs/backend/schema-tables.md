@@ -106,34 +106,6 @@ Country lookup: short code → display name (destination country, COO, etc.).
 | created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
 | last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
 
-## box_size_list
-
-Default box sizes offered at measuring/packing.
-
-| Field | Type | Description |
-| --- | --- | --- |
-| id | text PK | Row id (UUID v7) |
-| code | text NOT NULL UNIQUE | Size code, "L X W X H" in cm, e.g. "26 X 20 X 20" |
-| description | text | Optional description |
-| created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
-| last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
-
-## net_weight_formula
-
-Net-weight reference per item: `qty` units weigh `weight` grams → unit net =
-weight / qty. Stays in grams; the measuring/verify box reads convert it to
-kg for the per-box `suggestedNetWeightKg` auto-calc (shipping-box weights are
-kg — see `shipping_boxes`).
-
-| Field | Type | Description |
-| --- | --- | --- |
-| id | text PK | Row id (UUID) |
-| part_no | text NOT NULL UNIQUE | Part the formula applies to (plain text — no FK, parts.part_no is not unique) |
-| qty | integer NOT NULL | Reference quantity |
-| weight | real NOT NULL | Grams per `qty` units |
-| created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
-| last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
-
 ## customer_profiles
 
 Per-customer requirements, PDA-local (not synced upstream). One profile
@@ -502,7 +474,7 @@ upstream database — the sync/dedup key is the caller-supplied UUID `id`
 | issue_reported_at | timestamp | When the issue was reported |
 | issue_reported_by | text FK → users(id) | User who reported the issue |
 | status | text NOT NULL DEFAULT 'pending' | Order status |
-| allocation_status | text NOT NULL DEFAULT 'unallocated' | Order-level allocation summary: `unallocated` / `partial` / `allocated` — recomputed at the end of every `allocateAll` tx for `pending`/`picking`/`allocated` orders from Σ `allocated_qty` vs Σ open (`qty` − Σ `picking_packages.qty`); `allocated` includes the fully-picked (Σ open = 0) edge; `skip`/`issue`/`picking_finished`/`measuring_finished`/`shipped` keep their last value |
+| allocation_status | text NOT NULL DEFAULT 'unallocated' | Order-level allocation summary: `unallocated` / `partial` / `allocated` — recomputed at the end of every `allocateAll` tx for `pending`/`picking`/`allocated` orders from Σ `allocated_qty` vs Σ open (`qty` − Σ `picking_packages.qty`); `allocated` includes the fully-picked (Σ open = 0) edge; `skip`/`issue`/`picking_finished`/`shipped` keep their last value |
 | shipped_at | timestamp | When the order was marked shipped |
 | shipped_by | text FK → users(id) | User who marked the order shipped |
 | labeling_pending | boolean NOT NULL DEFAULT false | Labeling stage (spec `docs/superpowers/specs/2026-10-28-picking-labeling-step-design.md`): set at picking finish when the `labeling` step is enabled and the order matches ≥ 1 active `label_print_rules` row; cleared by `POST /picking-orders/:id/labeling-finish` or an admin status override; holds the order's boxes out of measuring/verify |
@@ -511,9 +483,9 @@ upstream database — the sync/dedup key is the caller-supplied UUID `id`
 | label_printing_pending | boolean NOT NULL DEFAULT false | Label-printing stage (spec `docs/superpowers/specs/2026-11-02-label-printing-step-design.md`): set at picking finish when the `label-printing` step is enabled and the order matches ≥ 1 active `label_print_rules` row with `label_source = 'internal'`; cleared by `POST /picking-orders/:id/label-printing-finish` (which then enters the order into labeling when the `labeling` step is enabled) or an admin status override; holds the order's boxes out of measuring/verify, runs before labeling |
 | label_printing_done_at | timestamp | When the label-printing stage was cleared (NULL while pending / never queued) |
 | label_printing_done_by | text | User who cleared the label-printing stage |
-| packaged_at | timestamp | Packaging stage (打包, spec `docs/superpowers/specs/2026-11-10-packaging-shipping-steps-design.md`): set by `POST /packaging-orders/:orderId/confirm` once every box holding the order's packages is closed (+ its verify task completed when the `verify` step is on); non-NULL = packaged (the queue derives from it — no `*_pending` flag); the order status is NOT extended (stays `measuring_finished` until ship derives `shipped`) |
+| packaged_at | timestamp | Packaging stage (打包, spec `docs/superpowers/specs/2026-11-10-packaging-shipping-steps-design.md`): set by `POST /packaging-orders/:orderId/confirm` once every non-cancelled package is boxed and fully rescanned (pack completion, spec 2026-11-20); non-NULL = packaged (the queue derives from it — no `*_pending` flag); the order status is NOT extended (stays `picking_finished` until ship derives `shipped`) |
 | packaged_by | text FK → users(id) | User who confirmed packaging |
-| packed_weight | real | Recorded total weight (kg, ≤3 dp — same unit rule as `shipping_boxes.gross_weight`); cart mode = Σ cart weights |
+| packed_weight | real | Recorded total weight (kg, ≤3 dp); cart mode = Σ cart weights |
 | packed_box_count | integer | Box count auto-recomputed server-side at confirm (never overridden by the operator input) |
 | packed_pallet_count | integer | Pallet/cart mode count (cart mode = `packed_carts` row count; NULL = boxes mode) |
 | packed_input_box_count | integer | Operator-entered 打包記錄 box count (box mode, spec `2026-11-16-packaging-box-cart-modes-design.md`) or Σ cart box counts (cart mode); NULL = legacy confirm |
@@ -522,7 +494,7 @@ upstream database — the sync/dedup key is the caller-supplied UUID `id`
 | created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
 | last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
 
-Note: status values `pending` | `allocated` | `skip` | `picking` | `issue` | `picking_finished` | `measuring_finished` | `shipped` (split from the retired `finished`, spec `docs/superpowers/specs/2026-10-22-picking-status-split-design.md`)
+Note: status values `pending` | `allocated` | `skip` | `picking` | `issue` | `picking_finished` | `shipped` (split from the retired `finished`, spec `docs/superpowers/specs/2026-10-22-picking-status-split-design.md`; `measuring_finished` retired 2026-11-21 — migration 0076 flipped remaining rows to `picking_finished`)
 (`allocated` = operator-confirmed allocation lock, excluded from recompute; `skip` = never
 allocatable, reference-only — spec
 `docs/superpowers/specs/2026-09-22-picking-allocated-skip-status-design.md`);
@@ -550,54 +522,28 @@ Picking order lines.
 
 Note: indexes on `picking_order_id` and `part_no`.
 
-## verify_tasks
-
-Verify (second-pass re-scan) task keyed on the shipping box (spec
-`docs/superpowers/specs/2026-08-11-box-scoped-measuring-verify-design.md`):
-one task per box, created by `closeShippingBox` when the verify step is
-enabled (flow config, `warehouse_config` row `"flow"`). The old order-keyed
-`measuring_tasks` table is dropped — closing a box IS the measuring
-completion.
-
-| Field | Type | Description |
-| --- | --- | --- |
-| id | text PK | Task id (UUID) |
-| shipping_box_id | text NOT NULL FK → shipping_boxes(id) ON DELETE CASCADE | Box being verified |
-| status | text NOT NULL DEFAULT 'pending' | Task status |
-| assignee | text | Optional PDA task assignee (username, no FK; spec `docs/superpowers/specs/2026-11-01-task-assignee-design.md`) — NULL = visible to every user; set = only that user sees the task in the PDA verify list/detail |
-| created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
-| last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
-
-Note: status values `pending` | `completed`; unique index
-`idx_verify_tasks_shipping_box` on `shipping_box_id` (one verify task per
-box).
-
 ## shipping_boxes
 
-Shipping cartons used at picking and measuring.
+Shipping cartons created and filled at the PACK stage (spec
+`docs/superpowers/specs/2026-11-20-pack-at-verify-design.md`) — since
+pack-at-verify a box is simply "a carton with contents" until shipped: no
+open/close status, no measuring weights, no carton-label-verify columns
+(dropped in migration 0073; the inert size/weight/destination/source-shelf-box/
+assignee columns were dropped in 0076, phase 2).
 
 | Field | Type | Description |
 | --- | --- | --- |
 | id | text PK | Box id (server-generated `BOX-S-<YYYYMMDD>-<seq>`) |
-| picking_order_id | text FK → picking_orders(id) | Informational "created for" order only — a box may hold packages from any open picking order (cross-order packing) |
-| status | text NOT NULL DEFAULT 'open' | Box status |
-| gross_weight | real | Gross weight (kilograms, decimals ≤ 3 dp) |
-| net_weight | real | Net weight (kilograms, decimals ≤ 3 dp) |
-| destination_country | text | Destination country code |
-| box_size | text | Box size code (see box_size_list) |
+| picking_order_id | text FK → picking_orders(id) | Informational "created for" order only — a box may hold packages from any finished picking order (cross-order packing) |
 | shipped_at | timestamp | Per-box shipping: when the box was marked shipped (admin) |
 | shipped_by | text FK → users(id) | User who marked the box shipped |
-| source_shelf_box_id | text FK → shelf_boxes(id) | Whole-box claim: the reused shelf carton this box was created from (migration 0008) |
-| carton_label_verified | boolean NOT NULL DEFAULT false | Printed carton label has been scanned (2026-10-30 label-aware verify; box entry via `GET /verify-tasks/lookup-by-label` or `POST /verify-tasks/:id/scan-label`) |
-| carton_label_verified_at | timestamp | When the carton label was verified |
-| carton_label_verified_by | text | Who verified the carton label (username, no FK) |
-| assignee | text | Optional PDA task assignee (username, no FK; spec `docs/superpowers/specs/2026-11-01-task-assignee-design.md`) — NULL = visible to every user; set = only that user sees the box in the PDA measuring list/detail |
 | created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
 | last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
 
-Note: status values `open` | `closed`; index on `picking_order_id`. The dead
-`measuring_task_id` column was dropped with `measuring_tasks`. Weights are
-kilograms end-to-end (API, PDA, admin) — the `real` columns are unchanged;
+Note: no status column (dropped 0073); index on `picking_order_id`. Boxing
+happens at the pack stage — every pack scan writes
+`picking_packages.shipping_box_id`; empty unshipped boxes are deletable and
+never appear in the shipping feed (which requires ≥1 package).
 only the unit semantics moved from grams to kg.
 
 ## picking_packages
@@ -627,7 +573,7 @@ Picked units per source — the packing truth for what went into which box.
 | verified | boolean NOT NULL DEFAULT false | Package verified (measuring pass; set on first re-scan credit) |
 | verify_verified | boolean NOT NULL DEFAULT false | Package re-scanned during the verify pass (migration 0004; set with `verified` by `POST /packages/:id/verify` under a pending verify task, reset by box reopen) |
 | rescanned_qty | integer NOT NULL DEFAULT 0 | Mode-agnostic re-scan credit (migration 0021) — completion is `rescanned_qty >= qty` (verify task completion + box close); reset to 0 when the close spawns the verify task and on box reopen; backfilled to `qty` where either verified flag was set |
-| label_verified | boolean NOT NULL DEFAULT false | This package's printed item/item-box label has been scanned (2026-10-30 label-aware verify; gate on `POST /verify-tasks/:id/complete`) |
+| label_verified | boolean NOT NULL DEFAULT false | This package's printed item/item-box label has been scanned (2026-10-30 label-aware verify; since pack-at-verify 2026-11-20 stamped by the pack scan itself — one inner-label scan does dedupe + hard-compare + credit + box) |
 | label_verified_at | timestamp | When the printed label was verified |
 | label_verified_by | text | Who verified it (username, no FK) |
 | created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |

@@ -42,7 +42,7 @@
 <script setup lang="ts">
 // Labeling detail (spec 2026-10-28): the order's live label-print-rule
 // matches with the shared print panel, plus the explicit Finish labeling
-// action that releases the order into measuring/verify.
+// action that releases the order into the pack queue.
 import EmptyState from "~/components/EmptyState.vue";
 import DetailRow from "~/components/DetailRow.vue";
 import InlineSpinner from "~/components/InlineSpinner.vue";

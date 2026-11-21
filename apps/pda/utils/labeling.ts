@@ -9,18 +9,18 @@ import type { FinishLabelPrintingResult } from "~/services/types";
 /** Where the operator goes after picking finish (once the label-print prompt
  *  closes, when it opens): the label-printing detail when the order entered
  *  the printing stage (spec 2026-11-02 — printing wins over labeling), then
- *  the labeling detail, then today's measuring-off → /verify jump, else stay. */
+ *  the labeling detail, then the /pack jump (the pack queue replaced the
+ *  verify list — spec 2026-11-20), else stay. */
 export function resolvePickingFinishRoute(input: {
   /** Optional — callers/tests predating the printing stage omit it. */
   labelPrintingPending?: boolean;
   labelingPending: boolean;
-  measuringEnabled: boolean;
   verifyEnabled: boolean;
   orderId: string;
 }): string | null {
   if (input.labelPrintingPending) return `/label-printing/${input.orderId}`;
   if (input.labelingPending) return `/labeling/${input.orderId}`;
-  if (!input.measuringEnabled && input.verifyEnabled) return "/verify";
+  if (input.verifyEnabled) return "/pack";
   return null;
 }
 

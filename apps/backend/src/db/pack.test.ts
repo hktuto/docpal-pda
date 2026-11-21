@@ -1,0 +1,595 @@
+import { test, before } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { HTTPException } from "hono/http-exception";
+import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
+import { _setFlowStepsDisabledForTests } from "../config.js";
+import { queryAll, queryGet } from "./query.js";
+import { allocateAll } from "./allocate.js";
+import {
+  acquireWorkLock,
+  finishPickingOrder,
+  scanPickingItem,
+} from "./picking.js";
+import {
+  confirmPackComplete,
+  createPackBox,
+  deletePackBox,
+  getPackOrderDetail,
+  listPackOrders,
+  listShippingBoxes,
+  movePackage,
+  movePackScan,
+  removePackScan,
+  scanPack,
+} from "./pack.js";
+import { resolveLabelPrintRulesForOrder } from "./labelPrint.js";
+import { printOrderLabel } from "./labelPrintParams.js";
+
+let client: TestDb;
+
+before(async () => {
+  client = await setupTestDb();
+});
+
+/** Reseed with the label stages off — these tests exercise the pack domain,
+ *  not the label queues (covered in labeling.test.ts). */
+async function reset(): Promise<void> {
+  await reseed(client);
+  _setFlowStepsDisabledForTests(["label-printing", "labeling"]);
+  // reseed does not truncate label_print_rules — clear for a deterministic world.
+  await client.db.execute(sql`DELETE FROM label_print_rules`);
+}
+
+async function actorIdOf(username = "operator"): Promise<string> {
+  const row = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM users WHERE username = ${username}`);
+  return row!.id;
+}
+
+async function pickingOrderIdOf(orderNo: string): Promise<string> {
+  const row = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM picking_orders WHERE order_no = ${orderNo}`);
+  return row!.id;
+}
+
+async function pickingItemIdOf(orderId: string, partNo: string): Promise<string> {
+  const row = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_items WHERE picking_order_id = ${orderId} AND part_no = ${partNo}`
+  );
+  return row!.id;
+}
+
+async function allocationIdOf(pickingItemId: string): Promise<string> {
+  const row = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM allocations WHERE picking_item_id = ${pickingItemId}`);
+  return row!.id;
+}
+
+async function catchHttp(p: Promise<unknown>): Promise<HTTPException> {
+  try {
+    await p;
+  } catch (err) {
+    assert.ok(err instanceof HTTPException, `expected HTTPException, got ${err}`);
+    return err;
+  }
+  assert.fail("expected HTTPException");
+}
+
+interface PackedFixture {
+  orderId: string;
+  actorId: string;
+  boxId: string;
+  packageIds: string[];
+}
+
+/** Scan all three seeded items in full, finish, lock, create a box. Caller
+ *  drives the pack scans (or uses packAll). */
+async function packReadyOrder(): Promise<PackedFixture> {
+  const actorId = await actorIdOf();
+  await allocateAll(client.db);
+  const orderId = await pickingOrderIdOf("SO-DEMO-0001");
+  const packageIds: string[] = [];
+  for (const [partNo, qty] of [["RK73H1JTTD1002F", 1000], ["RK73H1JTTD2202F", 500], ["RK73B1JTTD181G", 300]] as const) {
+    const itemId = await pickingItemIdOf(orderId, partNo);
+    const { packageIds: ids } = await scanPickingItem(client.db, itemId, {
+      actorId,
+      allocationId: await allocationIdOf(itemId),
+      qty,
+    });
+    packageIds.push(...ids);
+  }
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  await acquireWorkLock(client.db, { orderId, actorId, openStatuses: ["picking_finished"] });
+  const { id: boxId } = await createPackBox(client.db, { orderId, actorId });
+  return { orderId, actorId, boxId, packageIds };
+}
+
+async function pkgOf(packageId: string): Promise<{ rescannedQty: number; shippingBoxId: string | null; labelVerified: boolean }> {
+  return (await queryGet<{ rescannedQty: number; shippingBoxId: string | null; labelVerified: boolean }>(
+    client.db,
+    sql`SELECT rescanned_qty AS "rescannedQty", shipping_box_id AS "shippingBoxId", label_verified AS "labelVerified"
+        FROM picking_packages WHERE id = ${packageId}`
+  ))!;
+}
+
+function identity(partNo: string, qty: number, extra: Record<string, unknown> = {}) {
+  return { parsed: { itemId: partNo, qty, ...extra } };
+}
+
+// --- queue ---------------------------------------------------------------------
+
+test("queue: finished orders with remaining pack work appear; fully packed drop off", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  let rows = (await listPackOrders(client.db)).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, fx.orderId);
+  assert.equal(rows[0].remainingCount, 3);
+  assert.equal(rows[0].totalQty, 1800);
+
+  // pack one package → still queued with progress
+  const pkg = await queryGet<{ partNo: string; qty: number }>(
+    client.db,
+    sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[0]}`
+  );
+  await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-1", boxId: fx.boxId, identity: identity(pkg!.partNo, pkg!.qty), actorId: fx.actorId });
+  rows = (await listPackOrders(client.db)).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].remainingCount, 2);
+
+  // pack the rest → READY, but the order stays on the queue until the
+  // operator CONFIRMS (feedback 2026-11-21)
+  for (const packageId of fx.packageIds.slice(1)) {
+    const p = await queryGet<{ partNo: string; qty: number }>(
+      client.db,
+      sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${packageId}`
+    );
+    await scanPack(client.db, { orderId: fx.orderId, raw: `RAW-${packageId}`, boxId: fx.boxId, identity: identity(p!.partNo, p!.qty), actorId: fx.actorId });
+  }
+  assert.equal((await listPackOrders(client.db)).rows.length, 1, "ready-but-unconfirmed stays queued");
+  await confirmPackComplete(client.db, { orderId: fx.orderId, actorId: fx.actorId });
+  assert.equal((await listPackOrders(client.db)).rows.length, 0, "confirmed drops off");
+});
+
+// --- scan: aggregate credit + box write -----------------------------------------
+
+test("scan: aggregate credit writes rescanned_qty + shipping_box_id; FIFO spanning; remaining cap", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  // item1 was scanned in ONE package of 1000 — split it into two scans:
+  // 400 then 700 (capped at remaining 600).
+  const r1 = await scanPack(client.db, {
+    orderId: fx.orderId, raw: "RAW-A", boxId: fx.boxId,
+    identity: identity("RK73H1JTTD1002F", 400), actorId: fx.actorId,
+  });
+  assert.equal(r1.orderReady, false);
+  assert.deepEqual(r1.credited, [{ packageId: fx.packageIds[0], qty: 400 }]);
+  assert.deepEqual(await pkgOf(fx.packageIds[0]), { rescannedQty: 400, shippingBoxId: fx.boxId, labelVerified: false });
+
+  // qty beyond the remaining is rejected whole (client matcher semantics):
+  const over = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-OVER", boxId: fx.boxId, identity: identity("RK73H1JTTD1002F", 700), actorId: fx.actorId })
+  );
+  assert.equal(over.status, 409);
+  assert.equal(over.message, "no_pack_match");
+
+  const r2 = await scanPack(client.db, {
+    orderId: fx.orderId, raw: "RAW-B", boxId: fx.boxId,
+    identity: identity("RK73H1JTTD1002F", 600), actorId: fx.actorId,
+  });
+  assert.deepEqual(r2.credited, [{ packageId: fx.packageIds[0], qty: 600 }]);
+
+  // fully credited now → pack_already_done
+  const again = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-C", boxId: fx.boxId, identity: identity("RK73H1JTTD1002F", 10), actorId: fx.actorId })
+  );
+  assert.equal(again.status, 409);
+  assert.equal(again.message, "pack_already_done");
+});
+
+test("scan: part-level matching — a different batch on the scan no longer rejects; the scan row records what was scanned", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  // Pack-time batch may differ from pick truth (operator decision 2026-11-21):
+  // a scan carrying a lot/date the packages do not have still credits by part.
+  await client.db.execute(sql`UPDATE picking_packages SET scanned_lot_code = 'LOT-1', scanned_date_code = '2647' WHERE id = ${fx.packageIds[0]}`);
+  const credited = await scanPack(client.db, {
+    orderId: fx.orderId, raw: "RAW-BATCH-DIFF", boxId: fx.boxId,
+    identity: identity("RK73H1JTTD1002F", 10, { lotCode: "NO-SUCH-LOT", dateCode: "9999", coo: "XX" }),
+    actorId: fx.actorId,
+  });
+  assert.deepEqual(credited.credited, [{ packageId: fx.packageIds[0], qty: 10 }]);
+  // no part match at all still rejects
+  const noMatch = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-NO-PART", boxId: fx.boxId, identity: identity("NO-SUCH-PART", 10), actorId: fx.actorId })
+  );
+  assert.equal(noMatch.status, 409);
+  assert.equal(noMatch.message, "no_pack_match");
+
+  // the scan row keeps the SCAN-TIME batch for display
+  const detail = await getPackOrderDetail(client.db, fx.orderId);
+  const row = detail.scans.find((r) => r.raw === "RAW-BATCH-DIFF")!;
+  assert.equal(row.lotCode, "NO-SUCH-LOT");
+  assert.equal(row.coo, "XX");
+  assert.equal(row.qty, 10);
+});
+
+test("scan: duplicate raw rejects (pack_scan_duplicate); scan rows move between boxes and remove frees the credit", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  const actorId = fx.actorId;
+  const p0 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
+
+  const first = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-1", boxId: fx.boxId, identity: identity(p0!.partNo, 100), actorId });
+  assert.equal(first.credited[0].qty, 100);
+  const dup = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-1", boxId: fx.boxId, identity: identity(p0!.partNo, 100), actorId })
+  );
+  assert.equal(dup.status, 409);
+  assert.equal(dup.message, "pack_scan_duplicate");
+
+  // move the scan row to a second box (package box follows)
+  const { id: box2 } = await createPackBox(client.db, { orderId: fx.orderId, actorId });
+  const scanRow = (await getPackOrderDetail(client.db, fx.orderId)).scans.find((r) => r.raw === "RAW-DUP-1")!;
+  await movePackScan(client.db, { scanId: scanRow.id, boxId: box2, actorId });
+  const afterMove = await getPackOrderDetail(client.db, fx.orderId);
+  assert.equal(afterMove.scans.find((r) => r.id === scanRow.id)!.boxId, box2);
+  assert.equal(afterMove.boxes.find((b) => b.id === box2)!.orderPackageCount, 1);
+
+  // remove the scan: credit rolls back, the raw frees for a re-scan
+  await removePackScan(client.db, { scanId: scanRow.id, actorId });
+  const afterRemove = await getPackOrderDetail(client.db, fx.orderId);
+  assert.equal(afterRemove.scans.length, 0);
+  const pkg = await queryGet<{ rescannedQty: number; boxId: string | null }>(
+    client.db, sql`SELECT rescanned_qty AS "rescannedQty", shipping_box_id AS "boxId" FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
+  assert.equal(pkg!.rescannedQty, 0);
+  assert.equal(pkg!.boxId, null);
+  const again = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-1", boxId: fx.boxId, identity: identity(p0!.partNo, 100), actorId });
+  assert.equal(again.credited[0].qty, 100);
+});
+
+// --- lock -----------------------------------------------------------------------
+
+test("scan: requires the caller's work lock (pack_lock_required)", async () => {
+  await reset();
+  const actorId = await actorIdOf();
+  // hand-built picked order (no allocation/stock dependency)
+  const order2 = randomUUID();
+  const item2 = randomUUID();
+  await client.db.execute(sql`INSERT INTO picking_orders (id, order_no, status, created_date, last_update_date)
+      VALUES (${order2}, 'SO-PACK-LOCK', 'picking', now(), now())`);
+  await client.db.execute(sql`INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, created_date, last_update_date)
+      VALUES (${item2}, ${order2}, 'RK73H1JTTD1002F', 10, 10, now(), now())`);
+  await client.db.execute(sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
+      VALUES (${randomUUID()}, ${item2}, 'RK73H1JTTD1002F', ${order2}, 'inventory_lot', 'lock-src', 10, now(), now())`);
+  await finishPickingOrder(client.db, { pickingOrderId: order2, actorId });
+  const { id: box2 } = await createPackBox(client.db, { orderId: order2, actorId });
+  const noLock = await catchHttp(
+    scanPack(client.db, { orderId: order2, raw: "RAW-NL", boxId: box2, identity: identity("RK73H1JTTD1002F", 10), actorId })
+  );
+  assert.equal(noLock.status, 409);
+  assert.equal(noLock.message, "pack_lock_required");
+});
+
+// --- cross-order ------------------------------------------------------------------
+
+test("scan: credits another finished order's package; ambiguity rejects; unfinished orders are never touched", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  const actorId = fx.actorId;
+
+  async function seedFinished(orderNo: string, partNo: string, qty: number): Promise<string> {
+    const orderId = randomUUID();
+    const itemId = randomUUID();
+    await client.db.execute(sql`INSERT INTO picking_orders (id, order_no, status, created_date, last_update_date)
+        VALUES (${orderId}, ${orderNo}, 'picking_finished', now(), now())`);
+    await client.db.execute(sql`INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, created_date, last_update_date)
+        VALUES (${itemId}, ${orderId}, ${partNo}, ${qty}, ${qty}, now(), now())`);
+    await client.db.execute(sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${itemId}, ${partNo}, ${orderId}, 'inventory_lot', ${`src-${orderNo}`}, ${qty}, now(), now())`);
+    return orderId;
+  }
+
+  // two finished orders share CROSS-PART-A → ambiguous; C has its own part
+  await seedFinished("SO-PACK-B", "CROSS-PART-A", 250);
+  await seedFinished("SO-PACK-E", "CROSS-PART-A", 100);
+  const orderC = await seedFinished("SO-PACK-C", "CROSS-PART-C", 250);
+  // an unfinished order carrying the same part is never a candidate
+  const orderD = randomUUID();
+  const itemD = randomUUID();
+  await client.db.execute(sql`INSERT INTO picking_orders (id, order_no, status, created_date, last_update_date)
+      VALUES (${orderD}, 'SO-PACK-D', 'picking', now(), now())`);
+  await client.db.execute(sql`INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, created_date, last_update_date)
+      VALUES (${itemD}, ${orderD}, 'CROSS-PART-A', 7, 7, now(), now())`);
+  await client.db.execute(sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
+      VALUES (${randomUUID()}, ${itemD}, 'CROSS-PART-A', ${orderD}, 'inventory_lot', 'src-D', 7, now(), now())`);
+
+  // ambiguous: both finished orders match at part level
+  const ambiguous = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-AMBIG", boxId: fx.boxId, identity: identity("CROSS-PART-A", 100), actorId })
+  );
+  assert.equal(ambiguous.status, 409);
+  assert.equal(ambiguous.message, "ambiguous_pack_match");
+
+  // one finished order matches CROSS-PART-C → credited cross-order here
+  const cross = await scanPack(client.db, {
+    orderId: fx.orderId, raw: "RAW-CROSS", boxId: fx.boxId,
+    identity: identity("CROSS-PART-C", 250), actorId,
+  });
+  assert.equal(cross.orderId, fx.orderId, "page order hosts the session; the CREDIT is cross-order");
+  assert.equal(cross.credited.length, 1);
+  const creditedOrder = await queryGet<{ orderId: string }>(
+    client.db, sql`SELECT picking_order_id AS "orderId" FROM picking_packages WHERE id = ${cross.credited[0].packageId}`);
+  assert.equal(creditedOrder!.orderId, orderC);
+  const dQty = await queryGet<{ c: number }>(client.db, sql`SELECT COALESCE(SUM(rescanned_qty),0)::int AS c FROM picking_packages WHERE picking_order_id = ${orderD}`);
+  assert.equal(dQty!.c, 0, "unfinished order never credited");
+});
+
+// --- COO -------------------------------------------------------------------------
+
+test("scan: one COO per box (box_coo_mismatch rolls back); movePackage enforces the same rule, credits untouched", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  // give the two first packages distinct COOs
+  await client.db.execute(sql`UPDATE picking_packages SET coo = 'JP' WHERE id = ${fx.packageIds[0]}`);
+  await client.db.execute(sql`UPDATE picking_packages SET coo = 'CN' WHERE id = ${fx.packageIds[1]}`);
+
+  const p0 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
+  await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-JP", boxId: fx.boxId, identity: identity(p0!.partNo, p0!.qty, { coo: "JP" }), actorId: fx.actorId });
+
+  const p1 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[1]}`);
+  const mixed = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-CN", boxId: fx.boxId, identity: identity(p1!.partNo, p1!.qty, { coo: "CN" }), actorId: fx.actorId })
+  );
+  assert.equal(mixed.status, 409);
+  assert.equal(mixed.message, "box_coo_mismatch");
+  // rolled back: package1 still uncredited + unboxed
+  assert.deepEqual(await pkgOf(fx.packageIds[1]), { rescannedQty: 0, shippingBoxId: null, labelVerified: false });
+
+  // move package0 out of the box → order re-enters the queue (credits kept)
+  await movePackage(client.db, { packageId: fx.packageIds[0], boxId: null, actorId: fx.actorId });
+  const afterMove = await pkgOf(fx.packageIds[0]);
+  assert.equal(afterMove.shippingBoxId, null);
+  assert.equal(afterMove.rescannedQty, p0!.qty, "credits untouched by the move");
+  const rows = (await listPackOrders(client.db)).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, fx.orderId);
+
+  // moving it into a fresh box is fine (COO rule applies per target box)
+  const { id: box2 } = await createPackBox(client.db, { orderId: fx.orderId, actorId: fx.actorId });
+  await movePackage(client.db, { packageId: fx.packageIds[0], boxId: box2, actorId: fx.actorId });
+  assert.equal((await pkgOf(fx.packageIds[0])).shippingBoxId, box2);
+
+  // box list: only boxes with ≥1 package (box1 was emptied by the move-out)
+  const boxes = await listShippingBoxes(client.db);
+  assert.deepEqual(boxes.map((b) => ({ id: b.id, packageCount: b.packageCount })), [{ id: box2, packageCount: 1 }]);
+  const notEmpty = await catchHttp(deletePackBox(client.db, { boxId: box2, actorId: fx.actorId }));
+  assert.equal(notEmpty.status, 409);
+  assert.equal(notEmpty.message, "box_not_empty");
+  await deletePackBox(client.db, { boxId: fx.boxId, actorId: fx.actorId }); // empty → ok
+});
+
+// --- completion -------------------------------------------------------------------
+
+test("completion: all packed = READY only; confirm releases the lock; corrections re-open", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  for (const packageId of fx.packageIds) {
+    const p = await queryGet<{ partNo: string; qty: number }>(
+      client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${packageId}`);
+    const r = await scanPack(client.db, { orderId: fx.orderId, raw: `RAW-${packageId}`, boxId: fx.boxId, identity: identity(p!.partNo, p!.qty), actorId: fx.actorId });
+    if (packageId === fx.packageIds[2]) assert.equal(r.orderReady, true, "last scan reports READY");
+  }
+  // scans alone never complete: lock held, still queued
+  const held = await queryGet<{ workingBy: string | null }>(client.db, sql`SELECT working_by AS "workingBy" FROM picking_orders WHERE id = ${fx.orderId}`);
+  assert.equal(held!.workingBy, fx.actorId, "lock held until confirm");
+  assert.equal((await listPackOrders(client.db)).rows.length, 1);
+  // not-ready guard: removing one scan makes confirm reject
+  const scanRow = (await getPackOrderDetail(client.db, fx.orderId)).scans[0]!;
+  await removePackScan(client.db, { scanId: scanRow.id, actorId: fx.actorId });
+  const early = await catchHttp(confirmPackComplete(client.db, { orderId: fx.orderId, actorId: fx.actorId }));
+  assert.equal(early.status, 409);
+  assert.equal(early.message, "pack_not_ready");
+  // re-scan it, confirm → lock released, off the queue
+  const p0 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
+  await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-REDO", boxId: fx.boxId, identity: identity(p0!.partNo, scanRow.qty), actorId: fx.actorId });
+  await confirmPackComplete(client.db, { orderId: fx.orderId, actorId: fx.actorId });
+  const lock = await queryGet<{ workingBy: string | null }>(client.db, sql`SELECT working_by AS "workingBy" FROM picking_orders WHERE id = ${fx.orderId}`);
+  assert.equal(lock!.workingBy, null, "lock released on confirm");
+  assert.equal((await listPackOrders(client.db)).rows.length, 0);
+
+  // correction AFTER confirm: removing a scan re-opens the order
+  const after = (await getPackOrderDetail(client.db, fx.orderId)).scans[0]!;
+  await removePackScan(client.db, { scanId: after.id, actorId: fx.actorId });
+  const rows = (await listPackOrders(client.db)).rows;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, fx.orderId);
+});
+
+// --- label mode ---------------------------------------------------------------------
+
+async function insertItemRule(orderNoGlob: string): Promise<string> {
+  const id = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO label_print_rules
+      (id, name, label_type, conditions, print_template_id, priority, active, label_source)
+    VALUES
+      (${id}, ${`rule-${id}`}, 'item',
+       ${JSON.stringify({ combinator: "and", conditions: [{ field: "order_no", operator: "match", value: orderNoGlob }] })}::jsonb,
+       ${`tpl-${id}`}, 100, true, 'internal')
+  `);
+  return id;
+}
+
+async function insertPrint(orderId: string, ruleId: string, packageId: string, raw: string): Promise<void> {
+  await client.db.execute(sql`
+    INSERT INTO label_prints (id, picking_order_id, rule_id, label_type, print_template_id, expected_label_count, payload, printed_by, created_date, last_update_date)
+    VALUES (${randomUUID()}, ${orderId}, ${ruleId}, 'item', 'tpl-x', 1,
+            ${JSON.stringify([{ packageId, shippingBoxId: null, params: { barcodeValue: raw, serialNo: "S-1" } }])}::jsonb,
+            ${await actorIdOf()}, now(), now())
+  `);
+}
+
+test("label mode: one inner-label scan verifies + packs the linked package; dedupe rejects the second scan; fields hard-compare", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  const ruleId = await insertItemRule("SO-DEMO-*");
+  const target = fx.packageIds[1];
+  await insertPrint(fx.orderId, ruleId, target, "RAW-INNER-1");
+
+  // a raw matching NO print row falls back to plain aggregate (no label stamp)
+  const p1 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${target}`);
+  const fallback = await scanPack(client.db, {
+    orderId: fx.orderId, raw: "RAW-NOT-PRINTED", boxId: fx.boxId,
+    identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId,
+  });
+  assert.equal(fallback.credited.length, 1);
+  assert.equal((await pkgOf(fallback.credited[0].packageId)).labelVerified, false);
+
+  // roll back that credit so the labeled scan can pin the package
+  await client.db.execute(sql`UPDATE picking_packages SET rescanned_qty = 0, shipping_box_id = NULL WHERE id = ${fallback.credited[0].packageId}`);
+
+  // the printed inner label: one scan does label-verify + batch hard-compare + pack
+  const labeled = await scanPack(client.db, {
+    orderId: fx.orderId, raw: "RAW-INNER-1", boxId: fx.boxId,
+    identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId,
+  });
+  assert.deepEqual(labeled.credited, [{ packageId: target, qty: p1!.qty }]);
+  const stamped = await pkgOf(target);
+  assert.equal(stamped.labelVerified, true);
+  assert.equal(stamped.shippingBoxId, fx.boxId);
+  assert.equal(stamped.rescannedQty, p1!.qty);
+
+  // second scan of the same physical label → already used
+  const dup = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", boxId: fx.boxId, identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId })
+  );
+  assert.equal(dup.status, 409);
+  assert.equal(dup.message, "label_already_used");
+
+  // a DIFFERENT printed raw: the scan credits the package via its WCL key, but
+  // the decoded partNo disagrees with the package's anchored part → mismatch.
+  const wclPkg = fx.packageIds[0];
+  await client.db.execute(sql`UPDATE picking_packages SET scanned_wcl_item_no = 'WCL-ALT-1' WHERE id = ${wclPkg}`);
+  await insertPrint(fx.orderId, ruleId, wclPkg, "RAW-INNER-2");
+  const mismatch = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-INNER-2", boxId: fx.boxId, identity: identity("WCL-ALT-1", 300), actorId: fx.actorId })
+  );
+  assert.equal(mismatch.status, 409);
+  assert.equal((await mismatch.getResponse().json()).error, "label_item_mismatch");
+  // rolled back: the package stays uncredited/unboxed
+  assert.equal((await pkgOf(wclPkg)).rescannedQty, 0);
+  assert.equal((await pkgOf(wclPkg)).shippingBoxId, null);
+});
+
+// --- carton rules at finish ----------------------------------------------------------
+
+test("carton rules: filtered from the finish print rules; order-level print 409s; pack detail exposes label mode", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  await insertItemRule("SO-DEMO-*");
+  const cartonRuleId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO label_print_rules
+      (id, name, label_type, conditions, print_template_id, priority, active, label_source)
+    VALUES
+      (${cartonRuleId}, 'carton-rule', 'carton',
+       ${JSON.stringify({ combinator: "and", conditions: [{ field: "order_no", operator: "match", value: "SO-DEMO-*" }] })}::jsonb,
+       'tpl-carton', 100, true, 'internal')
+  `);
+
+  const { matches } = await resolveLabelPrintRulesForOrder(client.db, fx.orderId);
+  assert.deepEqual(matches.map((m) => m.labelType).sort(), ["carton", "item"]);
+
+  const err = await catchHttp(printOrderLabel(client.db, { orderId: fx.orderId, ruleId: cartonRuleId, actorId: fx.actorId }));
+  assert.equal(err.status, 409);
+  assert.equal(err.message, "carton_rule_mismatch");
+
+  const detail = await getPackOrderDetail(client.db, fx.orderId);
+  assert.equal(detail.order.labelMode, true);
+  assert.equal(detail.order.cartonRule?.ruleId, cartonRuleId);
+  assert.equal(detail.order.orderNo, "SO-DEMO-0001");
+  assert.equal(detail.groups.length, 3);
+  assert.equal(detail.totals.packageCount, 3);
+  // nothing packed yet → the order's packages sit in no box
+  assert.equal(detail.boxes.length, 0);
+
+  // pack one package → the box shows up in the detail with contents
+  const p0 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
+  await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DETAIL", boxId: fx.boxId, identity: identity(p0!.partNo, p0!.qty), actorId: fx.actorId });
+  const withBox = await getPackOrderDetail(client.db, fx.orderId);
+  assert.equal(withBox.boxes.length, 1);
+  assert.equal(withBox.boxes[0].id, fx.boxId);
+  assert.equal(withBox.boxes[0].orderPackageCount, 1);
+});
+
+test("scan: serialNo perfect-match attributes the exact reel (same date/lot siblings), rejects the duplicate, falls through otherwise", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  const actorId = fx.actorId;
+  // same part, same batch anchor — two reels distinguished only by their raw labels
+  const [pkg1, pkg2] = fx.packageIds;
+  await client.db.execute(sql`UPDATE picking_packages SET scanned_date_code = '2647', scanned_lot_code = '26476', label_barcode = 'QR-SERIAL-1' WHERE id = ${pkg1}`);
+  await client.db.execute(sql`UPDATE picking_packages SET scanned_date_code = '2647', scanned_lot_code = '26476', label_barcode = 'QR-SERIAL-2' WHERE id = ${pkg2}`);
+
+  // reel 2 scanned first: perfect match attributes package2 — NOT FIFO package1
+  const r2 = await scanPack(client.db, {
+    orderId: fx.orderId, raw: "QR-SERIAL-2", boxId: fx.boxId,
+    identity: { parsed: { itemId: "RK73H1JTTD2202F", qty: 500, serialNo: "S2" } },
+    actorId,
+  });
+  assert.deepEqual(r2.credited, [{ packageId: pkg2, qty: 500 }]);
+
+  // reel 1: perfect match attributes package1
+  const r1 = await scanPack(client.db, {
+    orderId: fx.orderId, raw: "QR-SERIAL-1", boxId: fx.boxId,
+    identity: { parsed: { itemId: "RK73H1JTTD1002F", qty: 1000, serialNo: "S1" } },
+    actorId,
+  });
+  assert.deepEqual(r1.credited, [{ packageId: pkg1, qty: 1000 }]);
+
+  // reel 1 again: perfect match + fully credited → reject
+  const dup = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "QR-SERIAL-1", boxId: fx.boxId, identity: { parsed: { itemId: "RK73H1JTTD1002F", qty: 1000, serialNo: "S1" } }, actorId })
+  );
+  assert.equal(dup.status, 409);
+  assert.equal(dup.message, "pack_already_done");
+
+  // serial scan with NO perfect match (raw not recorded at pick) → aggregate fallback
+  const rest = fx.packageIds[2];
+  const p3 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${rest}`);
+  const fallback = await scanPack(client.db, {
+    orderId: fx.orderId, raw: "QR-UNKNOWN-9", boxId: fx.boxId,
+    identity: { parsed: { itemId: p3!.partNo, qty: p3!.qty, serialNo: "S9" } },
+    actorId,
+  });
+  assert.equal(fallback.credited[0].packageId, rest);
+});
+
+// --- shipped box guard ------------------------------------------------------------
+
+test("scan: a shipped box rejects (box_already_shipped); unknown box 404s", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  const p0 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
+  await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-S1", boxId: fx.boxId, identity: identity(p0!.partNo, p0!.qty), actorId: fx.actorId });
+  await client.db.execute(sql`UPDATE shipping_boxes SET shipped_at = now() WHERE id = ${fx.boxId}`);
+  const shipped = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-S2", boxId: fx.boxId, identity: identity(p0!.partNo, 10), actorId: fx.actorId })
+  );
+  assert.equal(shipped.status, 409);
+  assert.equal(shipped.message, "box_already_shipped");
+  const missing = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-S3", boxId: "BOX-NOPE", identity: identity(p0!.partNo, 10), actorId: fx.actorId })
+  );
+  assert.equal(missing.status, 404);
+  assert.equal(missing.message, "box_not_found");
+});

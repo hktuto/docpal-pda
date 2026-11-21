@@ -2,8 +2,8 @@
 
 `composables/useScanMatchers.ts`
 
-Validates parsed label data client-side for the picking, put-away, and
-measuring scan flows. (Receiving scans are matched server-side — see
+Validates parsed label data client-side for the picking and put-away
+scan flows. (Receiving scans are matched server-side — see
 `composables/useReceivingScan.ts`.)
 
 ## When to use

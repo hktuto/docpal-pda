@@ -10,7 +10,7 @@ Use the Picking flow when a picking order is ready and stock has been allocated.
 
 1. The operator opens the Picking list. Only confirmed work appears here —
    orders an admin has marked `allocated`, plus orders already `picking`;
-   `picking_finished`/`measuring_finished` orders show when ticked in the
+   `picking_finished` orders show when ticked in the
    filter (pending/skipped/issue/shipped orders are managed in the admin
    console).
 
@@ -25,14 +25,21 @@ Use the Picking flow when a picking order is ready and stock has been allocated.
    carries the part name with its progress inline — scanned / required
    quantity, any scans being applied, and where the remaining stock
    is allocated from (lot or receiving area). Tapping a row expands it to
-   show the in-flight/failed scans, box assignment for each package, the line
-   breakdown and the planned allocations. The order's boxes are listed below
-   the item list.
+   show the in-flight/failed scans, each package row, the line breakdown and
+   the planned allocations. There is **no boxing on the picking page** since
+   pack-at-verify — scanned packages stay unboxed until the pack stage.
 4. The operator picks each line by scanning — every scan is recorded
    immediately (no Confirm step; the sticky footer holds the OCR/camera
-   button) — or by expanding a row and assigning packages to boxes by hand.
+   button).
 5. Optional: the operator can scan a supplier label to auto-match and apply a pick (OCR-assisted picking).
-6. When all lines are picked and packed, the operator confirms with the **Finish picking** button — only then does the picking order reach `picking_finished` and the packed boxes move on to measuring (whose completion sets `measuring_finished`). Orders matching an internal label print rule first pass through the [Label Printing](../label-printing/overview.md) stage, and orders matching any label print rule then pass through the [Labeling](../labeling/overview.md) stage — their boxes stay held until both stages are finished.
+6. When all lines are picked, the operator confirms with the **Finish
+   picking** button — only then does the picking order reach
+   `picking_finished`. Orders matching an internal label print rule first
+   pass through the [Label Printing](../label-printing/overview.md) stage,
+   and orders matching any label print rule then pass through the
+   [Labeling](../labeling/overview.md) stage; the order is then pack-ready
+   and appears in the [Pack](../pack/overview.md) queue, where scanning
+   packs it into boxes (the old measuring/verify stages are gone).
 
 **Outdated date-code warnings:** if a scanned label's date code is older than the supplier's outdated limit (set per supplier in the admin console), the scan still succeeds but the app shows an alert and flags the order with a warning chip. The order cannot finish — the manual **Finish** action is refused — until an admin resolves the order's warnings in the admin console; the operator then presses Finish again.
 

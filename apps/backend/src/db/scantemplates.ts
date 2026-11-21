@@ -5,7 +5,7 @@ import { queryAll } from "./query.js";
 // ---------------------------------------------------------------------------
 // Scan support: supplier QR templates for client-side label parsing. The
 // receiving scan parses server-side (codecs.ts), but picking / put-away /
-// measuring scans validate labels on the client against these templates.
+// picking/put-away scans validate labels on the client against these templates.
 // ---------------------------------------------------------------------------
 
 export interface ScanTemplateRow {

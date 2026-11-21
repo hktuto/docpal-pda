@@ -24,8 +24,9 @@ system; the current production demo (`apps/api` + `apps/web`) is documented in
   picking shelf scan, CN receiving.
 - [Allocation Engine](./allocation.md) — `allocateAll` semantics, manual pins,
   perfect-match pre-pass, admin per-item actions, scoped recompute.
-- [Verify / Measuring Re-scan](./verify-measuring.md) — aggregate re-scan
-  credit, labeling stage, measuring-off verify path.
+- [Verify / Measuring Re-scan](./verify-measuring.md) — pack-at-verify:
+  aggregate re-scan credit at the pack stage, box-content truth, labeling
+  stage.
 - [Label Printing](./label-printing.md) — print proxy, `label_print_rules`,
   picking-finish print prompt, `label_prints` records.
 
@@ -84,7 +85,7 @@ system; the current production demo (`apps/api` + `apps/web`) is documented in
   - `GET /scan-templates` — public read: `[{supplierCode, qrTemplate,
     qtyEncoding, dateCodeEncoding}]` for every supplier profile (null
     templates included, clients filter), ordered by supplier code. For
-    client-side label validation on picking / put-away / measuring scans.
+    client-side label validation on picking / put-away scans.
 - Put-away flow (`apps/backend/src/routes/putaway.ts`):
   - `GET /put-away-tasks?status=` — the task queue when flow config
     `steps.put-away.autoCreateTasks` is on: one `pending` task per receiving
@@ -158,45 +159,6 @@ system; the current production demo (`apps/api` + `apps/web`) is documented in
   - `DELETE /packages/:id` (no body) — remove an unboxed, unverified
     package, reversing source + allocation + ledger. Scan and removal consume
     the reserved rows in-tx — no recompute (allocation is manual-only).
-  - `POST /packages/:id/verify` (no body) — measuring/verify-time verification
-    (package must be boxed — 409 `package_not_in_box`). With the box **open**
-    (measuring pass) `verified` is set — no task involved; with the box
-    **closed** (verify pass — re-scan against the sealed box) a pending verify
-    task on the box is required (409 `no_pending_measure_or_verify_task`) and
-    both `verified` and the `verify_verified` re-scan flag are set (409
-    `package_already_verified` per the applicable flag).
-  - `POST /picking-orders/:id/boxes` (no body) /
-    `PATCH /shipping-boxes/:id` `{boxSize?, netWeightKg?,
-    grossWeightKg?, destinationCountry?}` (kilograms — decimals allowed,
-    rounded to 3 dp; 400 `invalid_net_weight_kg` /
-    `invalid_gross_weight_kg`) — create / measure boxes.
-  - `POST /shipping-boxes/:id/packages` `{packageId}` /
-    `DELETE /shipping-boxes/:id/packages/:packageId` (no body) /
-    `POST /shipping-boxes/:id/add-all-unboxed` (no body) → `{packed}` —
-    box membership; cross-order packing: any open order's unboxed package may
-    be added (the old `different_picking_orders` guard is gone;
-    `shipping_boxes.picking_order_id` stays as the informational creator
-    order; `add-all-unboxed` stays creator-order-scoped). `picked_qty` tracks
-    boxed packages — boxing NEVER finishes the order since 2026-10-16 (the
-    explicit `POST /picking-orders/:id/finish` is the only finisher; one COO
-    per box — 409 `box_coo_mismatch` on a mismatched non-null COO,
-    `add-all-unboxed` exempt so mixed-COO boxes get a PDA warning chip
-    instead) — no next-step task is created (box-scoped design).
-  - `POST /shipping-boxes/:id/scan` `{barcode, qty?}` → `{packageIds}`, 201 —
-    scan-to-box across orders: resolves the barcode to the one open picking
-    item it could mean across ALL orders (404 `no_matching_picking_item`,
-    409 `ambiguous_picking_item`) and picks it straight into this box.
-  - `POST /shipping-boxes/:id/cancel` (no body) (empty + open) /
-    `POST /shipping-boxes/:id/close` (no body) (non-empty, all packages
-    verified + destination/box-size/weights guards, transition log — closing
-    IS the measuring completion; when the verify step is enabled it also
-    spawns the box's pending verify task in the same tx, idempotent —
-    see the verify flow below) /
-    `POST /shipping-boxes/:id/reopen` (no body) — verify-step re-measure,
-    box-scoped: closed box → `open` + its packages un-verified (both
-    `verified` and `verify_verified` reset; 409
-    `shipping_box_not_closed`; 409 `verify_task_not_pending` — reopen requires
-    a pending verify task on THIS box).
   - `POST /picking-orders/:id/finish` (no body) → `{id, status}` — flips the
     order to `finished` (409 `not_all_items_fully_boxed` until every item is
     fully picked/boxed); no next-step task row is created anymore.
@@ -222,41 +184,14 @@ system; the current production demo (`apps/api` + `apps/web`) is documented in
     unknown/finished ids), emits `picking.reordered`; the new priority takes
     effect at the next recompute (manual-only).
     The list endpoint sorts by `priority_seq` (allocation order).
-- Measuring flow (`apps/backend/src/routes/measuring.ts`; spec
-  `docs/superpowers/specs/2026-08-11-box-scoped-measuring-verify-design.md`)
-  — box-scoped, no tasks: `measuring_tasks` is gone, closing a box IS the
-  measuring completion. A box may hold packages from several picking orders
-  (cross-order packing), so order numbers are aggregated per box.
-  - `GET /measuring-boxes` — the work list: open boxes with at least one
-    package, rows `{boxId, status, orderNos[], packageCount, verifiedCount,
-    createdDate}`.
-  - `GET /measuring-boxes/:id` — box detail `{boxId, ..., destinationCountry,
-    suggestedNetWeightKg, packages[]}`; packages carry `partNo`/`wclItemNo`
-    plus the `verified`/`verifyVerified` flags, and `suggestedNetWeightKg`
-    is Σ over the box's packages of `(formula.weight / formula.qty) × pkg.qty`
-    grams from `net_weight_formula`, converted to kg (3 dp; parts without a
-    formula contribute 0, `null` when none have one). 404
-    `shipping_box_not_found`. Box measurement itself reuses the picking
-    routes (`PATCH /shipping-boxes/:id`, `/packages/:id/verify`, `/close`).
-- Verify flow (`apps/backend/src/routes/verify.ts`, spec
-  `docs/superpowers/specs/2026-08-11-box-scoped-measuring-verify-design.md`)
-  — a second full re-scan pass over a closed shipping box; one
-  `verify_tasks` row per box (`shipping_box_id`, unique), created by
-  `closeShippingBox` when the verify step is enabled (`ON CONFLICT DO
-  NOTHING`):
-  - `GET /verify-tasks?status=` — list rows `{taskId, status, shippingBoxId,
-    boxStatus, orderNos[], destinationCountry, packageCount,
-    verifyVerifiedCount, createdDate}`.
-  - `GET /verify-tasks/:id` — `{task{id, status, shippingBoxId, createdDate},
-    box{..., suggestedNetWeightKg}, packages[]}` (same per-box shape as the
-    measuring detail). 404 `verify_task_not_found`.
-  - `POST /verify-tasks/:id/complete` (no body) — guards: 404
-    `verify_task_not_found`, 409 `verify_task_not_pending`, 409
-    `shipping_box_not_closed`, plus 409 `packages_not_all_rescanned` until
-    every package in the box carries the `verify_verified` re-scan flag; then
-    `completed` + transition log. No stock movement. Box re-work reuses the
-    picking routes, including the verify-only
-    `POST /shipping-boxes/:id/reopen` (see the picking flow above).
+- Pack flow (`apps/backend/src/routes/pack.ts`; spec
+  `docs/superpowers/specs/2026-11-20-pack-at-verify-design.md`) — the retired
+  measuring/verify box flow was replaced by pack-at-verify (2026-11-20):
+  boxing happens at the pack stage via the aggregate matcher, boxes have no
+  open/close status or size/weight entry. See
+  [api-design](./api-design.md) §Pack for `/pack-orders*` + `/shipping-boxes`
+  + `/pack-scans/:id` routes and [verify-measuring](./verify-measuring.md)
+  for the re-scan credit rules.
 - Shipping feed (`apps/backend/src/routes/shipping.ts`) — per-box read for
   the admin console: closed, unshipped boxes, gated on the box's completed
   verify task when the verify step is enabled ("measured" ≡ closed). Shipped
@@ -280,25 +215,25 @@ system; the current production demo (`apps/api` + `apps/web`) is documented in
   `docs/superpowers/specs/2026-08-10-flow-config-design.md`):
   - `GET /config` → `{flowSteps, pickingAllocation}` — `flowSteps` holds one
     boolean per step (`receiving`, `put-away`, `picking`, `goods-verify`,
-    `measuring`, `verify`, `stock-search`), `pickingAllocation.allowDockStock`
+    `verify` (the pack stage), `stock-search`), `pickingAllocation.allowDockStock`
     tells whether receiving dock stock may allocate to picking. Source: the
     `warehouse_config` row key `"flow"` — a JSON object merged over defaults,
     seeded per warehouse (edit the seed for fresh DBs, SQL UPDATE + backend
     restart for existing ones) and validated at boot (invalid JSON / unknown
-    keys / the put-away-off + dock-off deadlock fail startup; changes need a
+    keys / the put-away-off + dock-off deadlock fail startup — retired keys
+    (`measuring` in `steps`, `pdaListTemplates` and `pdaViewConfig.lists`)
+    left behind in stored rows are silently skipped; changes need a
     backend restart — the PDA fetches this once after login to hide disabled
     home tiles). The `FLOW_CONFIG` env var (same JSON shape) overrides the
     row when set. When `FLOW_CONFIG` is unset, the deprecated legacy
     `FLOW_STEPS_DISABLED` env (comma-separated step keys to turn off) still
     maps onto `flowSteps` on top of the row. Behavior-changing keys:
-    `verify` wires the close chain (closing a box spawns its pending verify
-    task, and the shipping feed is gated on completed verify tasks),
+    `verify` gates the pack stage (the PDA pack home tile and queue; pack-at-
+    verify 2026-11-20 — the old close-chain/verify-task wiring is gone),
     `goods-verify` makes task generation (manual + nightly
     job) a no-op, and `steps.picking.allocation.allowDockStock=false` makes
     put-away a hard gate — the allocation engine skips receiving dock stock
-    until put-away materializes lots; the other steps' endpoints stay
-    functional (`measuring` only hides the PDA tile — there is no measuring
-    task to gate).
+    until put-away materializes lots.
 - Goods verify flow (`apps/backend/src/routes/goodsverify.ts`, concept 7):
   - `POST /goods-verify-tasks/generate` `{date?}` → `{created,
     date}` — day-end generation: one pending task per lot moved in

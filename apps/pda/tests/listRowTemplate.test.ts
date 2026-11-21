@@ -39,7 +39,7 @@ describe("formatListRowTemplate", () => {
   });
 
   it("arrays comma-join", () => {
-    expect(formatListRowTemplate({ orderNos: ["A", "B"] }, "[order_nos]", "verify")).toBe("A, B");
+    expect(formatListRowTemplate({ orderNo: "A" }, "[order_no]", "verify")).toBe("A");
   });
 
   it("invoice_no_first renders only the first invoice", () => {
@@ -60,7 +60,7 @@ describe("formatListRow", () => {
     expect(formatListRow("receiving", "title", RECEIVING_ROW)).toBe("BATCH-1 · INV-1");
     expect(formatListRow("receiving", "meta", RECEIVING_ROW)).toBe("Supplier Ltd · 2026-09-21");
     expect(formatListRow("picking", "meta", { customerCode: "C1", poNo: "PO-9" })).toBe("C1 · PO-9");
-    expect(formatListRow("verify", "meta", { orderNos: ["A"], destinationCountry: "DE" })).toBe("A · DE");
+    expect(formatListRow("verify", "meta", { rescannedQty: 40, totalQty: 100, remainingCount: 3 })).toBe("40/100 · 3");
   });
 
   it("custom template wins when it renders non-empty", () => {

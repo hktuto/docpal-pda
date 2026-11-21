@@ -4,13 +4,6 @@ import type { Context } from "hono";
 import { db } from "../db.js";
 import {
   acquireWorkLock,
-  addAllUnboxedToShippingBox,
-  addPackageToBox,
-  boxEachUnboxedPackage,
-  cancelShippingBox,
-  claimShelfBox,
-  closeShippingBox,
-  createShippingBox,
   finishPickingOrder,
   finishLabeling,
   finishLabelPrinting,
@@ -18,20 +11,14 @@ import {
   getPickingShelfStock,
   listLabelingOrders,
   listLabelPrintingOrders,
-  listOpenShippingBoxes,
   listPickingOrders,
   releaseWorkLock,
-  removePackageFromBox,
   removeScannedPackage,
-  reopenShippingBox,
   reorderPickingOrders,
   reportPickingOrderIssues,
   resolvePickingOrderIssue,
-  scanIntoShippingBox,
   scanPickingItem,
   scanPickingOrderReel,
-  updateShippingBox,
-  verifyPackage,
   type PickingIssueEntry,
 } from "../db/picking.js";
 import { shipPickingOrder } from "../db/shipping.js";
@@ -135,8 +122,12 @@ pickingRoute.get("/picking-orders/:id/label-print-rules", async (c) => {
   const actor = actorFrom(c);
   const scope = await getUserScope(db, actor.username);
   const order = await getPickingOrderDetail(db, orderId, scope, visibilityUsername(c));
+  // Carton rules print per box at the pack stage (pack-at-verify) — never at
+  // picking finish, where no boxes exist yet.
   const withCounts = await Promise.all(
-    matches.map(async (match) => ({ ...match, labelCount: await labelCountForMatch(db, order, match) }))
+    matches
+      .filter((match) => match.labelType !== "carton")
+      .map(async (match) => ({ ...match, labelCount: await labelCountForMatch(db, order, match) }))
   );
   return c.json({ matches: withCounts }, 200);
 });
@@ -307,165 +298,10 @@ pickingRoute.post("/picking-orders/:id/scan-reel", async (c) => {
     scannedCoo: body.scannedCoo ?? null,
     scannedCow: body.scannedCow ?? null,
     scannedDrawingNo: body.scannedDrawingNo ?? null,
-    shippingBoxId: body.shippingBoxId,
     shelfCode: body.shelfCode ?? null,
     boxId: body.boxId ?? null,
   });
   return c.json(result, 201);
-});
-
-// Whole-box exact-match claim: reuse a shelf carton whose contents exactly
-// equal the order's remaining demand as the (prefilled) shipping box.
-pickingRoute.post("/picking-orders/:id/claim-shelf-box", async (c) => {
-  const body = await readJson<{ shelfBoxId?: string }>(c);
-  if (!body.shelfBoxId) throw new HTTPException(400, { message: "shelfBoxId is required" });
-  const result = await claimShelfBox(db, {
-    orderId: c.req.param("id"),
-    shelfBoxId: body.shelfBoxId,
-    actorId: actorFrom(c).id,
-  });
-  // The claim guard (box_not_fully_available) guarantees no other order
-  // reserves these lots, and the order's own allocations are released
-  // in-tx — no fleet recompute needed.
-  return c.json(result, 201);
-});
-
-// Package verify-scan: credits body.qty (default: the package's remaining)
-// onto rescanned_qty. Open box → measuring-time `verified`; closed box with
-// a pending verify task → verify-step `verify_verified`. When the measuring
-// step is disabled the verify pass runs on the still-open box (the finish
-// spawned the task; verify completion closes the box).
-pickingRoute.post("/packages/:id/verify", async (c) => {
-  const body = await readJson<{ qty?: number; partNo?: string; wclItemNo?: string; coo?: string; dateCode?: string; lotCode?: string; barcode?: string }>(c);
-  await verifyPackage(db, {
-    packageId: c.req.param("id"),
-    actorId: actorFrom(c).id,
-    qty: body.qty,
-    partNo: body.partNo,
-    wclItemNo: body.wclItemNo,
-    coo: body.coo,
-    dateCode: body.dateCode,
-    lotCode: body.lotCode,
-    barcode: body.barcode,
-  });
-  return c.json({ ok: true }, 200);
-});
-
-// Create an open shipping box for the order. Optional `boxId` adopts a
-// pre-printed label id (409 box_id_exists when taken).
-pickingRoute.post("/picking-orders/:id/boxes", async (c) => {
-  const body = await readJson<{ boxId?: string }>(c);
-  const box = await createShippingBox(db, {
-    pickingOrderId: c.req.param("id"),
-    actorId: actorFrom(c).id,
-    boxId: body.boxId,
-  });
-  return c.json(box, 201);
-});
-
-// One new open box per scanned-but-unboxed package of the order →
-// {created, boxIds} (spec 2026-11-01-picking-box-operations-design.md).
-pickingRoute.post("/picking-orders/:id/box-each-unboxed", async (c) => {
-  const result = await boxEachUnboxedPackage(db, {
-    pickingOrderId: c.req.param("id"),
-    actorId: actorFrom(c).id,
-  });
-  return c.json(result, 201);
-});
-
-// All open shipping boxes, newest first (the PDA choose-box dialog;
-// unscoped — cross-order packing means any open box is a valid target).
-pickingRoute.get("/shipping-boxes", async (c) => {
-  return c.json({ boxes: await listOpenShippingBoxes(db) }, 200);
-});
-
-// Edit box size / weights (kg) / destination country; open boxes only.
-pickingRoute.patch("/shipping-boxes/:id", async (c) => {
-  const body = await readJson<{
-    boxSize?: string | null;
-    netWeightKg?: number | string | null;
-    grossWeightKg?: number | string | null;
-    destinationCountry?: string | null;
-  }>(c);
-  const box = await updateShippingBox(db, c.req.param("id"), {
-    actorId: actorFrom(c).id,
-    boxSize: body.boxSize,
-    netWeightKg: body.netWeightKg,
-    grossWeightKg: body.grossWeightKg,
-    destinationCountry: body.destinationCountry,
-  });
-  return c.json(box, 200);
-});
-
-// Box membership: add one package / remove one package / add all unboxed.
-pickingRoute.post("/shipping-boxes/:id/packages", async (c) => {
-  const body = await readJson<{ packageId?: string }>(c);
-  if (!body.packageId) throw new HTTPException(400, { message: "packageId is required" });
-  await addPackageToBox(db, {
-    shippingBoxId: c.req.param("id"),
-    packageId: body.packageId,
-    actorId: actorFrom(c).id,
-  });
-  return c.json({ ok: true }, 200);
-});
-
-pickingRoute.delete("/shipping-boxes/:id/packages/:packageId", async (c) => {
-  await removePackageFromBox(db, {
-    shippingBoxId: c.req.param("id"),
-    packageId: c.req.param("packageId"),
-    actorId: actorFrom(c).id,
-  });
-  return c.json({ ok: true }, 200);
-});
-
-pickingRoute.post("/shipping-boxes/:id/add-all-unboxed", async (c) => {
-  // pickingOrderId = the order whose unboxed packages are packed (the calling
-  // PDA page). The box may belong to another order entirely.
-  const body = await readJson<{ pickingOrderId?: string }>(c);
-  if (!body.pickingOrderId) throw new HTTPException(400, { message: "picking_order_id_required" });
-  const result = await addAllUnboxedToShippingBox(db, {
-    shippingBoxId: c.req.param("id"),
-    pickingOrderId: body.pickingOrderId,
-    actorId: actorFrom(c).id,
-  });
-  return c.json(result, 200);
-});
-
-// Scan-into-box (cross-order packing): resolve the barcode to the one open
-// picking item + allocation it could mean across ALL orders, pick it straight
-// into this box (404 no_matching_picking_item / 409 ambiguous_picking_item).
-pickingRoute.post("/shipping-boxes/:id/scan", async (c) => {
-  const body = await readJson<{ barcode?: string; qty?: number; shelfCode?: string; boxId?: string; dateCode?: string }>(c);
-  if (!body.barcode) throw new HTTPException(400, { message: "barcode is required" });
-  const result = await scanIntoShippingBox(db, {
-    shippingBoxId: c.req.param("id"),
-    barcode: body.barcode,
-    qty: body.qty,
-    actorId: actorFrom(c).id,
-    shelfCode: body.shelfCode ?? null,
-    boxId: body.boxId ?? null,
-    dateCode: body.dateCode ?? null,
-  });
-  // Same as the pick scan: consumes only what the allocation reserved.
-  return c.json(result, 201);
-});
-
-// Cancel (empty + open, hard delete) / close (verified + measured) a box.
-pickingRoute.post("/shipping-boxes/:id/cancel", async (c) => {
-  await cancelShippingBox(db, { shippingBoxId: c.req.param("id"), actorId: actorFrom(c).id });
-  return c.json({ ok: true }, 200);
-});
-
-pickingRoute.post("/shipping-boxes/:id/close", async (c) => {
-  await closeShippingBox(db, { shippingBoxId: c.req.param("id"), actorId: actorFrom(c).id });
-  return c.json({ ok: true }, 200);
-});
-
-// Verify-step reopen: closed box → open + packages un-verified, so the worker
-// can re-measure (409 unless THIS box has a pending verify task).
-pickingRoute.post("/shipping-boxes/:id/reopen", async (c) => {
-  await reopenShippingBox(db, { shippingBoxId: c.req.param("id"), actorId: actorFrom(c).id });
-  return c.json({ ok: true }, 200);
 });
 
 // Admin resolve of an open issue: back to pending (issue fields cleared), so

@@ -30,7 +30,6 @@ const columnDefs = computed<AdminColumnDef<PackagingOrderRow>[]>(() => [
   { key: "poNo", label: t("admin.pages.packaging.poNo"), accessor: (r) => r.poNo ?? "" },
   { key: "boxCount", label: t("admin.pages.packaging.boxes"), size: 90 },
   { key: "packageCount", label: t("admin.pages.packaging.packages"), size: 100 },
-  { key: "grossWeightHint", label: t("admin.pages.packaging.grossHint"), size: 120 },
   { key: "assignee", label: t("admin.pages.packaging.assignee"), size: 120 },
 ]);
 
@@ -107,7 +106,6 @@ const {
       <template #cell-customerCode="{ row }">{{ row.customerCode ?? "—" }}</template>
       <template #cell-shipTo="{ row }">{{ row.shipTo ?? "—" }}</template>
       <template #cell-poNo="{ row }">{{ row.poNo ?? "—" }}</template>
-      <template #cell-grossWeightHint="{ row }">{{ row.grossWeightHint ?? "—" }}</template>
       <template #cell-assignee="{ row }">{{ row.assignee ?? "—" }}</template>
     </DataTable>
     <Pager v-model:page="page" v-model:page-size="pageSize" :total="total" />

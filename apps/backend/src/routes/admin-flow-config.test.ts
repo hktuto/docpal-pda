@@ -74,7 +74,7 @@ test("PUT /admin/flow-config: validates, persists, applies at runtime", async ()
   await reseed(client);
   try {
     const payload = {
-      steps: { "put-away": { autoCreateTasks: true, suggestShelf: "off" }, measuring: { enabled: false } },
+      steps: { "put-away": { autoCreateTasks: true, suggestShelf: "off" }, verify: { enabled: false } },
       allowedOrgIds: [2, 3],
     };
     const res = await req("/admin/flow-config", { method: "PUT", body: JSON.stringify(payload) });
@@ -83,7 +83,7 @@ test("PUT /admin/flow-config: validates, persists, applies at runtime", async ()
     assert.equal(body.applied, true);
     assert.equal(body.config.putAway.autoCreateTasks, true);
     assert.equal(body.config.putAway.suggestShelf, "off");
-    assert.equal(body.config.steps.measuring.enabled, false);
+    assert.equal(body.config.steps.verify.enabled, false);
     assert.deepEqual(body.config.allowedOrgIds, [2, 3]);
     // persisted to the row
     const row = await queryGet<{ value: unknown }>(

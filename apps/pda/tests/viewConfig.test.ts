@@ -98,8 +98,28 @@ describe('viewListChip', () => {
     });
   });
 
-  it('verify box_status uses the box label fn; allocation_status uses allocation', () => {
-    expect(viewListChip('verify', { boxStatus: 'closed' })).toEqual({ kind: 'status', status: 'closed', labelFn: 'box' });
+  it('pack progress chips hide at zero and render with params otherwise', () => {
+    const row = { rescannedQty: 40, totalQty: 100, remainingCount: 3 };
+    expect(viewListChip('verify', { ...row, remainingCount: 0 }, withChip('verify', 'remaining_count'))).toBeNull();
+    expect(viewListChip('verify', row, withChip('verify', 'remaining_count'))).toEqual({
+      kind: 'label',
+      labelKey: 'pack.chips.remaining',
+      params: { count: 3 },
+      cls: 'badge--pending',
+    });
+    expect(viewListChip('verify', row, withChip('verify', 'rescanned_qty'))).toEqual({
+      kind: 'label',
+      labelKey: 'pack.chips.progress',
+      params: { rescanned: 40, total: 100 },
+      cls: 'badge--pending',
+    });
+  });
+
+  it('verify list chip catalog is the pack-progress catalog', () => {
+    expect(PDA_LIST_CHIP_FIELDS.verify).toEqual(['remaining_count', 'rescanned_qty', 'working_by_name', 'none']);
+  });
+
+  it('allocation_status uses the allocation label fn', () => {
     expect(viewListChip('picking', { allocationStatus: 'partial' }, withChip('picking', 'allocation_status'))).toEqual({
       kind: 'status',
       status: 'partial',

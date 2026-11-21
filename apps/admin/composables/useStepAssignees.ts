@@ -3,8 +3,10 @@ import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 // Per-step assignee pickers shared by the picking-order detail views
 // (spec 2026-11-01 + CR-048): the order's picking / labeling / label-printing
-// steps and the per-box measuring / verify steps. All save through the
-// generic PATCH /admin/task-assignment (optimistic, rolled back on error);
+// steps (pack-at-verify 2026-11-20: the per-box measuring/verify pickers are
+// gone — pack assignees live per order on the task-assignments page). All save
+// through the generic PATCH /admin/task-assignment (optimistic, rolled back on
+// error);
 // state is keyed `${flow}:${taskId}`, value = username ("" = unassigned).
 export function useStepAssignees(orderId: string) {
   const flow = useFlowApi();
@@ -46,10 +48,6 @@ export function useStepAssignees(orderId: string) {
       [`labeling:${orderId}`]: o.labelingAssignee ?? "",
       [`label-printing:${orderId}`]: o.labelPrintingAssignee ?? "",
     };
-    for (const b of o.boxes) {
-      inputs[`measuring:${b.id}`] = b.assignee ?? "";
-      if (b.verifyTaskId) inputs[`verify:${b.verifyTaskId}`] = b.verifyAssignee ?? "";
-    }
     assigneeInputs.value = inputs;
   }
 

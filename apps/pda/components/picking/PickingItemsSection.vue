@@ -69,51 +69,6 @@
               {{ pkg.qty }} {{ $t('common.pcs') }} · {{ formatLotFields(pkg) }}
               <span v-if="pkg.labelBarcode" class="package-label"> · {{ $t('picking.itemsSection.label') }}: {{ pkg.labelBarcode }}</span>
             </span>
-            <div class="package-actions">
-              <select :value="boxSelections[pkg.id]" :disabled="adding[pkg.id]" class="box-select" @change="updateBoxSelection(pkg.id, ($event.target as HTMLSelectElement).value)">
-                <option value="">{{ $t('picking.itemsSection.selectBox') }}</option>
-                <option v-for="box in openBoxes" :key="box.id" :value="box.id">{{ box.id }}</option>
-              </select>
-              <button
-                class="btn btn--small"
-                :disabled="adding[pkg.id] || !boxSelections[pkg.id]"
-                @click="emit('add-to-box', pkg.id)"
-              >
-                <template v-if="adding[pkg.id]">
-                  <InlineSpinner /> {{ $t('picking.itemsSection.adding') }}
-                </template>
-                <template v-else>
-                  {{ $t('picking.itemsSection.addToBox') }}
-                </template>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div v-if="group.boxed.length && actionable" class="boxed-packages">
-          <h3 class="boxed-title">{{ $t('picking.itemsSection.boxedPackages') }}</h3>
-          <div
-            v-for="pkg in group.boxed"
-            :key="pkg.id"
-            class="lot package-row"
-          >
-            <span class="package-info">
-              {{ pkg.qty }} {{ $t('common.pcs') }} · {{ formatLotFields(pkg) }} · {{ pkg.shippingBoxId }}
-              <span v-if="pkg.labelBarcode" class="package-label"> · {{ $t('picking.itemsSection.label') }}: {{ pkg.labelBarcode }}</span>
-            </span>
-            <button
-              v-if="openBoxById[pkg.shippingBoxId!]?.status === 'open'"
-              class="btn btn--small"
-              :disabled="removing[pkg.id]"
-              @click="emit('remove-from-box', pkg.id)"
-            >
-              <template v-if="removing[pkg.id]">
-                <InlineSpinner /> {{ $t('picking.itemsSection.removing') }}
-              </template>
-              <template v-else>
-                {{ $t('picking.itemsSection.remove') }}
-              </template>
-            </button>
           </div>
         </div>
 
@@ -178,21 +133,9 @@ import { PICKING_GROUP_FIELDS, IDENTITY_DETAIL_FIELDS } from "~/utils/viewConfig
 
 type PickingItem = PickingOrderDetail["items"][number];
 
-type ShippingBox = PickingOrderDetail["boxes"][number];
-
 const props = defineProps<{
   items: PickingOrderDetail["items"];
   actionable: boolean;
-  boxSelections: Record<string, string>;
-  adding: Record<string, boolean>;
-  removing: Record<string, boolean>;
-  openBoxes: PickingOrderDetail["boxes"];
-}>();
-
-const emit = defineEmits<{
-  "update:boxSelections": [value: Record<string, string>];
-  "add-to-box": [packageId: string];
-  "remove-from-box": [packageId: string];
 }>();
 
 const { t } = useI18n();
@@ -286,7 +229,6 @@ interface ItemGroup {
   scannedQty: number;
   allocations: MergedAllocation[];
   unboxed: PickingPackage[];
-  boxed: PickingPackage[];
 }
 
 function toGroup(key: string, items: PickingItem[]): ItemGroup {
@@ -300,7 +242,6 @@ function toGroup(key: string, items: PickingItem[]): ItemGroup {
     scannedQty: items.reduce((sum, i) => sum + scannedQty(i), 0),
     allocations: mergeAllocations(items.flatMap((i) => i.allocations ?? [])),
     unboxed: packages.filter((p) => !p.shippingBoxId),
-    boxed: packages.filter((p) => p.shippingBoxId),
   };
 }
 
@@ -330,20 +271,8 @@ function toggle(itemId: string) {
   expandedItems.value = next;
 }
 
-const openBoxById = computed(() => {
-  const map: Record<string, ShippingBox> = {};
-  for (const box of props.openBoxes) {
-    map[box.id] = box;
-  }
-  return map;
-});
-
 function scannedQty(item: PickingItem) {
   return (item.packages ?? []).reduce((sum, p) => sum + p.qty, 0);
-}
-
-function updateBoxSelection(packageId: string, value: string) {
-  emit("update:boxSelections", { ...props.boxSelections, [packageId]: value });
 }
 
 function formatLotFields(source: { dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null }): string {
@@ -392,7 +321,6 @@ function formatLotFields(source: { dateCode: string | null; lotCode: string | nu
 
 .allocations,
 .unboxed-packages,
-.boxed-packages,
 .planned {
   margin-top: 0.75rem;
 }
@@ -423,21 +351,4 @@ function formatLotFields(source: { dateCode: string | null; lotCode: string | nu
   cursor: help;
 }
 
-.package-actions {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-
-.boxed-title {
-  margin: 0 0 0.5rem;
-  font-size: 0.875rem;
-  color: var(--muted);
-}
-
-.box-select {
-  min-width: 8rem;
-}
 </style>

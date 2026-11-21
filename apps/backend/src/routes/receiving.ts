@@ -549,9 +549,6 @@ interface PickingBoxRow {
   id: string;
   pickingOrderId: string;
   status: string;
-  boxSize: string | null;
-  grossWeight: number | null;
-  netWeight: number | null;
 }
 
 interface PickingLogRow {
@@ -659,8 +656,7 @@ receivingRoute.get("/receiving-orders/:id/picking", async (c) => {
         db,
         sql`
           SELECT
-            id, picking_order_id AS "pickingOrderId", status,
-            box_size AS "boxSize", gross_weight AS "grossWeight", net_weight AS "netWeight"
+            id, picking_order_id AS "pickingOrderId"
           FROM shipping_boxes
           WHERE ${inArray(sql`picking_order_id`, orderIds)}
           ORDER BY id
@@ -708,10 +704,6 @@ receivingRoute.get("/receiving-orders/:id/picking", async (c) => {
           .filter((b) => b.pickingOrderId === r.orderId)
           .map((b) => ({
             id: b.id,
-            status: b.status,
-            boxSize: b.boxSize,
-            grossWeight: b.grossWeight,
-            netWeight: b.netWeight,
           })),
       };
       byOrder.set(r.orderId, o);

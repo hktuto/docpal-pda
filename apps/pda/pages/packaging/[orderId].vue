@@ -63,9 +63,6 @@
             <span class="field__label">{{ $t('packaging.weight') }}</span>
             <input v-model="weightText" class="field__input" type="number" min="0" step="0.001" inputmode="decimal" />
           </label>
-          <p v-if="order.grossWeightHint !== null" class="hint">
-            {{ $t('packaging.grossHint', { weight: order.grossWeightHint }) }}
-          </p>
         </template>
 
         <!-- 按卡板: one row per cart (auto-numbered), each box count + weight. -->

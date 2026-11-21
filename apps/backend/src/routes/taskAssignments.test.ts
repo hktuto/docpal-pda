@@ -9,6 +9,7 @@ import { sql } from "drizzle-orm";
 import { setupTestDb, reseed, TEST_DATABASE_URL, type TestDb } from "../db/test-helper.js";
 import { _setCnReceivingForTests, _resetFlowConfigForTests } from "../config.js";
 import { queryGet } from "../db/query.js";
+import { setTaskAssignee } from "../db/taskAssignments.js";
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
 
@@ -137,37 +138,45 @@ test("picking: X-Client: admin sees assignee-scoped rows; plain PDA callers stay
   assert.ok((await idsOf(operator)).includes("po-assignee-4"));
 });
 
-// --- verify -----------------------------------------------------------------
+// --- pack -----------------------------------------------------------------
 
-async function seedVerifyTask(taskId: string, boxId: string): Promise<void> {
-  await client.db.execute(sql`INSERT INTO shipping_boxes (id, status) VALUES (${boxId}, 'closed')`);
-  await client.db.execute(
-    sql`INSERT INTO verify_tasks (id, shipping_box_id, status) VALUES (${taskId}, ${boxId}, 'pending')`
-  );
+/** Pack-ready order: picking_finished with an unboxed package (remaining pack
+ *  work), assignee via the picking_tasks side row (step='pack'). */
+async function seedPackOrder(orderId: string): Promise<void> {
+  const itemId = `item-${orderId}`;
+  await client.db.execute(sql`INSERT INTO picking_orders (id, order_no, status, created_date, last_update_date)
+      VALUES (${orderId}, 'SO-PACK-ASSIGNEE', 'picking_finished', now(), now())`);
+  await client.db.execute(sql`INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, created_date, last_update_date)
+      VALUES (${itemId}, ${orderId}, 'RK73H1JTTD1002F', 10, 10, now(), now())`);
+  await client.db.execute(sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
+      VALUES (${`pkg-${orderId}`}, ${itemId}, 'RK73H1JTTD1002F', ${orderId}, 'inventory_lot', 'pack-src', 10, now(), now())`);
 }
 
-test("verify: assignee filters the list + detail; NULL is visible to everyone", async () => {
+test("pack: assignee (picking_tasks step='pack') filters the queue + detail; NULL is visible to everyone", async () => {
   await reseed(client);
   const operator = await login("operator", "DocPal2026!");
   const admin = await login("admin", "DocPalAdmin2026!");
-  await seedVerifyTask("vt-assignee-1", "BOX-ASSIGNEE-1");
+  await seedPackOrder("po-pack-assignee-1");
 
   const idsOf = async (token: string) =>
-    ((await (await call(token, "GET", "/verify-tasks")).json()) as { taskId: string }[]).map((r) => r.taskId);
+    ((await (await call(token, "GET", "/pack-orders")).json()) as { rows: { id: string }[] }).rows.map((r) => r.id);
 
-  assert.ok((await idsOf(operator)).includes("vt-assignee-1"));
-  assert.ok((await idsOf(admin)).includes("vt-assignee-1"));
+  assert.ok((await idsOf(operator)).includes("po-pack-assignee-1"));
+  assert.ok((await idsOf(admin)).includes("po-pack-assignee-1"));
 
-  await client.db.execute(sql`UPDATE verify_tasks SET assignee = 'operator' WHERE id = 'vt-assignee-1'`);
-  assert.ok((await idsOf(operator)).includes("vt-assignee-1"));
-  assert.ok(!(await idsOf(admin)).includes("vt-assignee-1"));
+  await client.db.execute(
+    sql`INSERT INTO picking_tasks (id, picking_order_id, step, assignee, created_date, last_update_date)
+        VALUES (${`pt-${'po-pack-assignee-1'}`}, 'po-pack-assignee-1', 'pack', 'operator', now(), now())`
+  );
+  assert.ok((await idsOf(operator)).includes("po-pack-assignee-1"));
+  assert.ok(!(await idsOf(admin)).includes("po-pack-assignee-1"));
 
-  const detail = await call(operator, "GET", "/verify-tasks/vt-assignee-1");
+  const detail = await call(operator, "GET", "/pack-orders/po-pack-assignee-1");
   assert.equal(detail.status, 200);
-  assert.equal(((await detail.json()) as { task: { assignee: string } }).task.assignee, "operator");
-  const denied = await call(admin, "GET", "/verify-tasks/vt-assignee-1");
+  assert.equal(((await detail.json()) as { order: { assignee: string } }).order.assignee, "operator");
+  const denied = await call(admin, "GET", "/pack-orders/po-pack-assignee-1");
   assert.equal(denied.status, 404);
-  assert.match(await denied.text(), /verify_task_not_found/);
+  assert.match(await denied.text(), /pack_order_not_found/);
 });
 
 // --- receiving-cn scan tasks -------------------------------------------------
@@ -216,8 +225,8 @@ test("admin task-assignments: GET lists open tasks per flow; unknown flow → 40
   await reseed(client);
   const admin = await login("admin", "DocPalAdmin2026!");
   await seedPickingOrder("po-assignee-2", "SO-ASSIGNEE-2");
-  await seedVerifyTask("vt-assignee-2", "BOX-ASSIGNEE-2");
-  await client.db.execute(sql`UPDATE verify_tasks SET assignee = 'operator' WHERE id = 'vt-assignee-2'`);
+  await seedPackOrder("po-pack-assignee-2");
+  await setTaskAssignee(client.db, { flow: "pack", id: "po-pack-assignee-2", assignee: "operator", actorId: null });
 
   const picking = await call(admin, "GET", "/admin/task-assignments?flow=picking");
   assert.equal(picking.status, 200);
@@ -229,11 +238,11 @@ test("admin task-assignments: GET lists open tasks per flow; unknown flow → 40
   assert.equal(row!.assignee, null);
 
   // Admin sees rows regardless of assignee.
-  const verify = await call(admin, "GET", "/admin/task-assignments?flow=verify");
-  const verifyRows = (await verify.json()) as { id: string; label: string; assignee: string | null }[];
-  const vrow = verifyRows.find((r) => r.id === "vt-assignee-2");
+  const pack = await call(admin, "GET", "/admin/task-assignments?flow=pack");
+  const packRows = (await pack.json()) as { id: string; label: string; assignee: string | null }[];
+  const vrow = packRows.find((r) => r.id === "po-pack-assignee-2");
   assert.ok(vrow);
-  assert.equal(vrow!.label, "BOX-ASSIGNEE-2");
+  assert.equal(vrow!.label, "SO-PACK-ASSIGNEE");
   assert.equal(vrow!.assignee, "operator");
 
   for (const bad of ["/admin/task-assignments?flow=nope", "/admin/task-assignments"]) {

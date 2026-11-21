@@ -13,9 +13,9 @@ aliases: [打包, Packaging, 寄出, Shipping步骤]
 
 ```mermaid
 flowchart TD
-  A["verify 完成(或 verify 关:封箱即就绪)<br/>订单 picking_finished/measuring_finished"] --> B{"packaging 步开?"}
+  A["pack 完成(全包裹已装箱且 rescanned≥qty)<br/>订单 picking_finished"] --> B{"packaging 步开?"}
   B -->|否,现行为不变| Z["admin 出货 feed(按箱)"]
-  B -->|是| C["派生队列(无任务表/无 pending 标志)<br/>packagingPendingWhere:全包裹已装箱+箱 closed+verify 任务 completed<br/>且 packaged_at IS NULL,无 labeling 挂起"]
+  B -->|是| C["派生队列(无任务表/无 pending 标志)<br/>packagingPendingWhere:全包裹已装箱+rescanned_qty≥qty<br/>且 packaged_at IS NULL,无 labeling 挂起"]
   C --> D["PDA 打包列表<br/>pages/packaging/index.vue<br/>GET /packaging-orders?status=pending(assignee 过滤)"]
   C --> D2["admin 打包页<br/>pages/packaging/index.vue(同端点)"]
   D --> E["订单详情<br/>pages/packaging/[orderId].vue<br/>GET /packaging-orders/:orderId(箱列表=自动箱数)"]
@@ -57,7 +57,7 @@ flowchart TD
 | 打包单位=拣货订单(非箱) | 「箱数(auto count)」即聚合语义;一单一确认 | `2026-11-10-packaging-shipping-steps-design.md` |
 | 确认输入分按箱/按卡板两种模式;输入箱数与自动箱数并存 | 打包记录可与扫描记录对照;卡板每板箱数+重量由服务端汇总,杜绝手填错数 | `2026-11-16-packaging-box-cart-modes-design.md` |
 | 派生队列,无表无标志 | 条件全可计算;不碰 verify/close 事务,破坏面最小 | 同上 D2 |
-| 状态不扩展,`packaged_at` 即真相 | 订单 `measuring_finished → shipped` 链的 ~9 个消费查询零改动 | 同上 D3 |
+| 状态不扩展,`packaged_at` 即真相 | 订单 `picking_finished → shipped` 链的消费查询零改动 | 同上 D3 |
 | 出货仍按箱,打包只做闸 | 数据模型允许跨订单共箱;箱级 ship 已存在 | 同上 D4 |
 | assignee 走 `picking_tasks` 步骤行 | `picking_orders` 上游同步;labeling 已验证该路径 | CR-048、`2026-11-01-task-assignee-design.md` |
 | `shipping` 步默认开 | 只 gate 导航;默认关会让存量仓库失去 /shipping 链接 | 同上 D5 |

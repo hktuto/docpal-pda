@@ -63,7 +63,7 @@ const editSubInventory = ref(""); // "" = none
 const locationError = ref("");
 
 // Per-step assignee pickers (spec 2026-11-01 + CR-048): the order's picking /
-// labeling / label-printing steps and the per-box measuring / verify steps.
+// labeling / label-printing steps.
 // All save through the generic PATCH /admin/task-assignment (optimistic,
 // rolled back on error); state is keyed `${flow}:${taskId}`, value = username
 // ("" = unassigned).
@@ -104,10 +104,6 @@ function initAssigneeInputs(o: PickingOrderDetail) {
     [`labeling:${orderId}`]: o.labelingAssignee ?? "",
     [`label-printing:${orderId}`]: o.labelPrintingAssignee ?? "",
   };
-  for (const b of o.boxes) {
-    inputs[`measuring:${b.id}`] = b.assignee ?? "";
-    if (b.verifyTaskId) inputs[`verify:${b.verifyTaskId}`] = b.verifyAssignee ?? "";
-  }
   assigneeInputs.value = inputs;
 }
 
@@ -289,28 +285,7 @@ const { table: itemsTable, resetColumnState: resetItemsColumns } = useAdminTable
 
 const boxesColumnDefs = computed<AdminColumnDef<PickingOrderDetail["boxes"][number]>[]>(() => [
   { key: "id", label: t("admin.pages.pickingOrders.boxId"), size: 130 },
-  { key: "status", label: t("admin.pages.pickingOrders.status"), size: 140 },
-  { key: "boxSize", label: t("admin.pages.pickingOrders.size"), size: 80 },
-  {
-    key: "netGross",
-    label: t("admin.pages.pickingOrders.netGross"),
-    accessor: (b) => b.netWeight ?? 0,
-    size: 110,
-  },
-  { key: "destinationCountry", label: t("admin.pages.pickingOrders.destination"), size: 130 },
   { key: "packageCount", label: t("admin.pages.pickingOrders.packages"), size: 100 },
-  {
-    key: "measuringAssignee",
-    label: t("admin.pages.pickingOrders.measuringAssignee"),
-    accessor: (b) => b.assignee ?? "",
-    size: 170,
-  },
-  {
-    key: "verifyAssignee",
-    label: t("admin.pages.pickingOrders.verifyAssignee"),
-    accessor: (b) => b.verifyAssignee ?? "",
-    size: 170,
-  },
 ]);
 
 const boxesRows = computed(() => props.order.boxes ?? []);
@@ -969,37 +944,6 @@ defineExpose({
       :empty-text="$t('admin.pages.pickingOrders.noBoxes')"
       :on-reset-columns="resetBoxesColumns"
     >
-      <template #cell-status="{ row }">
-        {{ $t(`status.box.${row.status}`) }}
-        <div v-if="row.shippedAt" class="muted">{{ formatDateTime(row.shippedAt) }}</div>
-      </template>
-      <template #cell-boxSize="{ row }">{{ row.boxSize ?? "—" }}</template>
-      <template #cell-netGross="{ row }">{{ row.netWeight ?? "—" }} / {{ row.grossWeight ?? "—" }}</template>
-      <template #cell-destinationCountry="{ row }">{{ row.destinationCountry ?? "—" }}</template>
-      <template #cell-measuringAssignee="{ row }">
-        <SearchableSelect
-          :model-value="assigneeValue('measuring', row.id)"
-          :options="assigneeOptions"
-          :all-label="$t('taskAssignments.unassigned')"
-          :aria-label="$t('admin.pages.pickingOrders.measuringAssignee')"
-          :multiple="false"
-          :disabled="!!assigneeSaving['measuring:' + row.id]"
-          @update:model-value="saveStepAssignee('measuring', row.id, $event)"
-        />
-      </template>
-      <template #cell-verifyAssignee="{ row }">
-        <SearchableSelect
-          v-if="row.verifyTaskId"
-          :model-value="assigneeValue('verify', row.verifyTaskId)"
-          :options="assigneeOptions"
-          :all-label="$t('taskAssignments.unassigned')"
-          :aria-label="$t('admin.pages.pickingOrders.verifyAssignee')"
-          :multiple="false"
-          :disabled="!!assigneeSaving['verify:' + row.verifyTaskId]"
-          @update:model-value="saveStepAssignee('verify', row.verifyTaskId, $event)"
-        />
-        <span v-else class="muted">—</span>
-      </template>
     </DataTable>
 
     <AuditLogTable :fetch-logs="fetchLogs" :refresh-key="logsKey" />

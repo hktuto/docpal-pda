@@ -215,26 +215,6 @@ export const seqCounters = pgTable("seq_counters", {
   lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
 });
 
-// Default box sizes offered at measuring/packing, "L X W X H" in cm
-export const boxSizeList = pgTable("box_size_list", {
-  id: text("id").primaryKey(),
-  code: text("code").notNull().unique(), // e.g. "26 X 20 X 20"
-  description: text("description"),
-  createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
-  lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
-});
-
-// Net-weight reference per item: `qty` units weigh `weight` grams → unit net = weight / qty
-// part_no is plain text (no FK — parts.part_no is not unique).
-export const netWeightFormula = pgTable("net_weight_formula", {
-  id: text("id").primaryKey(),
-  partNo: text("part_no").notNull().unique(),
-  qty: integer("qty").notNull(),
-  weight: real("weight").notNull(), // grams per `qty` units
-  createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
-  lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
-});
-
 // Synced customer account master (party/account data from upstream).
 // Not yet linked to customer_profiles — the relation is still being designed.
 export const customerAccounts = pgTable(

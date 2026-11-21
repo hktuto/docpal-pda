@@ -376,10 +376,12 @@ test("pdaViewConfig accessor: resolution defaults", () => {
       meta: ["[supplier_name] · [delivery_date]"],
       chip: "status",
     });
+    // Pack queue (spec 2026-11-20-pack-at-verify): the `verify` key styles the
+    // pack queue now — order no + pack progress.
     assert.deepEqual(view.lists.verify, {
-      title: "[shipping_box_id]",
-      meta: ["[order_nos] · [destination_country]"],
-      chip: "box_status",
+      title: "[order_no]",
+      meta: ["[rescanned_qty]/[total_qty] · [remaining_count]"],
+      chip: "remaining_count",
     });
     assert.deepEqual(view.lists["stock-search"], { title: "[wcl_item_no]", meta: ["[part_no]"], chip: "none" });
     assert.equal(view.receivingDetail.defaultGrouping, "invoice");

@@ -6,28 +6,23 @@ import { I18nError } from '../composables/i18nError';
 import type { LabelingOrderRow } from '../services/types';
 
 describe('resolvePickingFinishRoute', () => {
-  const base = { measuringEnabled: true, verifyEnabled: true, orderId: 'po1' };
+  const base = { verifyEnabled: true, orderId: 'po1' };
 
   it('routes to the labeling detail when the finish response has labelingPending', () => {
     expect(resolvePickingFinishRoute({ ...base, labelingPending: true })).toBe('/labeling/po1');
   });
 
-  it('labelingPending wins over the measuring-off verify jump', () => {
-    expect(
-      resolvePickingFinishRoute({ ...base, labelingPending: true, measuringEnabled: false })
-    ).toBe('/labeling/po1');
+  it('labelingPending wins over the verify (pack) jump', () => {
+    expect(resolvePickingFinishRoute({ ...base, labelingPending: true })).toBe('/labeling/po1');
   });
 
-  it('keeps the measuring-off → /verify jump when not labeling-pending', () => {
-    expect(
-      resolvePickingFinishRoute({ ...base, labelingPending: false, measuringEnabled: false })
-    ).toBe('/verify');
+  it('jumps to /pack when not labeling-pending and verify is on', () => {
+    expect(resolvePickingFinishRoute({ ...base, labelingPending: false })).toBe('/pack');
   });
 
-  it('stays put otherwise (measuring on, or both off)', () => {
-    expect(resolvePickingFinishRoute({ ...base, labelingPending: false })).toBeNull();
+  it('stays put when verify (pack) is off', () => {
     expect(
-      resolvePickingFinishRoute({ ...base, labelingPending: false, measuringEnabled: false, verifyEnabled: false })
+      resolvePickingFinishRoute({ ...base, labelingPending: false, verifyEnabled: false })
     ).toBeNull();
   });
 });

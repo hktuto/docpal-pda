@@ -31,11 +31,11 @@
 - Order statuses `allocated` and `skip` (spec
   `docs/superpowers/specs/2026-09-22-picking-allocated-skip-status-design.md`):
   the full lifecycle is `pending → allocated → picking → picking_finished →
-  measuring_finished → shipped` (the old single `finished` status was split
+  shipped` (the old single `finished` status was split
   by spec
   `docs/superpowers/specs/2026-10-22-picking-status-split-design.md` —
-  `picking_finished` = operator Finish, `measuring_finished` = the order's
-  last verify task completes)
+  `picking_finished` = operator Finish; `measuring_finished` was retired
+  2026-11-21, migration 0076 flipped remaining rows to `picking_finished`)
   with `issue`/`skip`/`cancelled` as side states (`cancelled` is written by
   the cancel-invoice ingest cron — spec
   `docs/superpowers/specs/2026-11-07-cancel-invoice-putback-design.md`). `allocated` = an admin confirmed the
@@ -52,7 +52,7 @@
   by ticking them in the filter modal; pending/skip/issue/shipped stay
   admin-only). An
   `allocated` order is fully workable on the PDA: work
-  lock acquires, barcode lookup and suggested box include it, issue reporting
+  lock acquires, barcode lookup includes it, issue reporting
   is allowed, and the first pick scan moves it to `picking`.
 - List picking orders with a status filter and text search (both
   server-side, paged 50 at a time via the shared AppListPage load-more
@@ -60,7 +60,10 @@
   pattern as the receiving list); multi-select batch issue reporting.
 - Show picking order detail as one nested read: order (incl. issue fields),
   items → allocations (with lot or receiving-area
-  source) and packages, plus the shipping boxes.
+  source) and packages. Since pack-at-verify there is no boxing on this page
+  (no Boxes section, no box endpoints) — boxing lives in the
+  [Pack](../pack/ai-scope.md) flow; the boxes field on the detail DTO is
+  read-only and ignored here.
 - Shelf warnings: an allocation lot carries `shelfWarning` (`shelves.warning`
   of the lot's shelf — admin-editable free text, e.g. outdated-stock shelves;
   spec `docs/superpowers/specs/2026-09-17-shelf-warning-design.md`). Display
@@ -269,14 +272,9 @@
   picking tab is read-only info now; real printing will be added
   backend-side later.
 - Finish a picking order manually (the only finisher since 2026-10-16) —
-  finish flips the order to `picking_finished`; with the measuring step on no
-  next-step task is created (closing a box is the measuring completion, and
-  the box's verify task is spawned by `closeShippingBox`; the last verify
-  task's completion flips the order to `measuring_finished`). With measuring
-  disabled and verify enabled, the finish itself spawns the pending verify
-  task on the order's still-open boxes (a cross-order box waits until every
-  order in it is finished), the verify pass runs on the open box, and the
-  verify completion closes it; the PDA then navigates straight to `/verify`.
+  finish flips the order to `picking_finished` and nothing spawns
+  (pack-at-verify 2026-11-20); the order enters the derived pack queue and
+  the PDA navigates straight to `/pack`.
   **Label stages** (specs
   `docs/superpowers/specs/2026-11-02-label-printing-step-design.md`,
   `docs/superpowers/specs/2026-10-28-picking-labeling-step-design.md`): two
@@ -321,7 +319,7 @@
   backend forwards both plus `printerName = deviceKey`); the empty option
   prints with the template's default printer. Job polling via `utils/print.ts`.
   Reprint: "Print labels" header action
-  on `pages/picking/[id].vue` for `picking_finished`/`measuring_finished`/
+  on `pages/picking/[id].vue` for `picking_finished`/
   `shipped` orders.
 - Supplier outdated date-code scan warnings (spec
   `docs/superpowers/specs/2026-10-07-supplier-outdated-datecode-warning-design.md`):
@@ -503,7 +501,7 @@
   "Set status" over the multi-selectable list page, both driving
   `PATCH /admin/picking-orders/:id/status` (`overridePickingOrderStatus` in
   `apps/backend/src/db/picking.ts`). The status can be set to any of
-  pending/allocated/skip/picking/issue/picking_finished/measuring_finished/shipped/cancelled
+  pending/allocated/skip/picking/issue/picking_finished/shipped/cancelled
   with NO transition guards; a live PDA work lock is force-cleared (the override "steals" it),
   leaving an allocation-holding status (pending/picking/allocated) for a
   non-holding one releases ALL the order's leftover allocations (incl.

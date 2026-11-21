@@ -3,7 +3,7 @@ import { createBackendWarehouseService } from './backendWarehouse';
 import { createWarehouseService } from '../warehouse';
 import { ApiError } from '../apiClient';
 import { setOutdatedWarningHandler } from '../scanWarningBus';
-import type { MeasuringOrderGroup, OutdatedScanWarning } from '../types';
+import type { OutdatedScanWarning } from '../types';
 
 const BASE_URL = 'http://backend.test';
 
@@ -194,38 +194,13 @@ describe('backendWarehouse receiving flow', () => {
     expect(result).toEqual(decoded);
   });
 
-  it('maps the shipping-box / package mutations used by the receiving picking tab', async () => {
+  it('removeScannedPackage DELETEs the package', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
-
-    await service().createShippingBoxForPickingOrder('po1');
-    expect(lastCall().url).toBe(`${BASE_URL}/picking-orders/po1/boxes`);
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({});
-
-    await service().addPackageToBox('pkg1', 'box1');
-    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes/box1/packages`);
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({
-      packageId: 'pkg1',
-    });
-
-    await service().removePackageFromBox('box1', 'pkg1');
-    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes/box1/packages/pkg1`);
-    expect(lastCall().init.method).toBe('DELETE');
-    expect(lastCall().init.body).toBeUndefined();
 
     await service().removeScannedPackage('pkg1');
     expect(lastCall().url).toBe(`${BASE_URL}/packages/pkg1`);
     expect(lastCall().init.method).toBe('DELETE');
     expect(lastCall().init.body).toBeUndefined();
-  });
-
-  it('addAllUnboxedPackagesToBox posts the calling order id (cross-order targets)', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ packed: 4 }));
-
-    const count = await service().addAllUnboxedPackagesToBox('box1', 'order-9');
-
-    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes/box1/add-all-unboxed`);
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({ pickingOrderId: 'order-9' });
-    expect(count).toBe(4);
   });
 });
 
@@ -609,85 +584,6 @@ describe('backendWarehouse picking flow', () => {
     expect(captured).toEqual([]);
   });
 
-  it('verifyPackage POSTs /packages/:id/verify', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
-
-    await service().verifyPackage('pkg1');
-
-    expect(lastCall().url).toBe(`${BASE_URL}/packages/pkg1/verify`);
-    expect(lastCall().init.method).toBe('POST');
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({});
-  });
-
-  it('updateShippingBox PATCHes kg weights and box fields', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ id: 'box1' }));
-
-    await service().updateShippingBox('box1', {
-      boxSize: '20 X 16 X 20',
-      netWeightKg: 0.5,
-      grossWeightKg: '0.65',
-      destinationCountry: 'HK',
-    });
-
-    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes/box1`);
-    expect(lastCall().init.method).toBe('PATCH');
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({
-      boxSize: '20 X 16 X 20',
-      netWeightKg: 0.5,
-      grossWeightKg: '0.65',
-      destinationCountry: 'HK',
-    });
-  });
-
-  it('cancelShippingBox and closeShippingBox POST the lifecycle verbs', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
-
-    await service().cancelShippingBox('box1');
-    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes/box1/cancel`);
-    expect(lastCall().init.method).toBe('POST');
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({});
-
-    await service().closeShippingBox('box1');
-    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes/box1/close`);
-    expect(lastCall().init.method).toBe('POST');
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({});
-  });
-
-  it('scanIntoShippingBox POSTs the barcode (and optional qty) to the box scan verb', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ packageIds: ['pkg1'] }, 201));
-
-    const result = await service().scanIntoShippingBox('box1', { barcode: 'ABC-123' });
-
-    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes/box1/scan`);
-    expect(lastCall().init.method).toBe('POST');
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({ barcode: 'ABC-123' });
-    expect(result).toEqual({ packageIds: ['pkg1'] });
-
-    await service().scanIntoShippingBox('box1', { barcode: 'ABC-123', qty: 500 });
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({ barcode: 'ABC-123', qty: 500 });
-  });
-
-  it('scanIntoShippingBox sends the parsed dateCode and pushes the outdated alert', async () => {
-    const captured = captureWarnings();
-    fetchMock.mockResolvedValue(jsonResponse({ packageIds: ['pkg1'], outdatedWarning: OUTDATED }, 201));
-
-    const result = await service().scanIntoShippingBox('box1', { barcode: 'ABC-123', dateCode: '3724' });
-
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({ barcode: 'ABC-123', dateCode: '3724' });
-    expect(result.outdatedWarning).toEqual(OUTDATED);
-    expect(captured).toEqual([OUTDATED]);
-  });
-
-  it('scanIntoShippingBox forwards the sticky shelf context (pickingShelfScan require-* modes)', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ packageIds: ['pkg1'] }, 201));
-
-    await service().scanIntoShippingBox('box1', { barcode: 'ABC-123', shelfCode: 'A-01', boxId: null });
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({ barcode: 'ABC-123', shelfCode: 'A-01' });
-
-    await service().scanIntoShippingBox('box1', { barcode: 'ABC-123', shelfCode: null, boxId: 'BOX-H-1' });
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({ barcode: 'ABC-123', boxId: 'BOX-H-1' });
-  });
-
   it('finishPickingOrder POSTs the finish verb and returns the order status + labelingPending', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ id: 'po1', status: 'picking_finished', labelingPending: true }));
 
@@ -754,7 +650,7 @@ describe('backendWarehouse picking flow', () => {
 
 });
 
-describe('backendWarehouse measuring flow', () => {
+describe('backendWarehouse pack flow', () => {
   const fetchMock = vi.fn();
 
   beforeEach(() => {
@@ -771,175 +667,123 @@ describe('backendWarehouse measuring flow', () => {
     return { url: url as string, init: init as RequestInit };
   }
 
-  it('getMeasuringBoxes GETs the picking-order-grouped list verbatim', async () => {
-    const groups: MeasuringOrderGroup[] = [
-      {
-        orderId: 'po1',
-        orderNo: 'SO-2026-0001',
-        boxes: [
-          {
-            boxId: 'box1',
-            status: 'open',
-            orderNos: ['SO-2026-0001', 'SO-2026-0002'],
-            packageCount: 3,
-            verifiedCount: 1,
-            createdDate: '2026-08-11T10:00:00.000Z',
-          },
-        ],
-      },
+  it('getPackOrders GETs the derived queue with paging/search params', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ rows: [], total: 0 }));
+
+    const page = await service().getPackOrders();
+    expect(lastCall().url).toBe(`${BASE_URL}/pack-orders`);
+    expect(lastCall().init.method).toBe('GET');
+    expect(page).toEqual({ rows: [], total: 0 });
+
+    await service().getPackOrders({ search: 'SO-1', limit: 50, offset: 50 });
+    expect(lastCall().url).toBe(`${BASE_URL}/pack-orders?search=SO-1&limit=50&offset=50`);
+  });
+
+  it('getPackOrder GETs the order detail', async () => {
+    const detail = {
+      order: { id: 'po1', orderNo: 'SO-1', status: 'picking_finished', labelMode: false },
+      totals: { packageCount: 2, totalQty: 100, rescannedQty: 40, remainingCount: 1 },
+      groups: [],
+      boxes: [],
+    };
+    fetchMock.mockResolvedValue(jsonResponse(detail));
+
+    const result = await service().getPackOrder('po1');
+
+    expect(lastCall().url).toBe(`${BASE_URL}/pack-orders/po1`);
+    expect(result).toEqual(detail);
+  });
+
+  it('lockPackOrder POSTs the lock and unlockPackOrder keepalive-DELETEs it', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ orderId: 'po1', workingBy: 'u1' }));
+
+    const lock = await service().lockPackOrder('po1');
+    expect(lastCall().url).toBe(`${BASE_URL}/pack-orders/po1/lock`);
+    expect(lastCall().init.method).toBe('POST');
+    expect(lock).toEqual({ orderId: 'po1', workingBy: 'u1' });
+
+    service().unlockPackOrder('po1');
+    expect(lastCall().url).toBe(`${BASE_URL}/pack-orders/po1/lock`);
+    expect(lastCall().init.method).toBe('DELETE');
+    expect((lastCall().init as RequestInit & { keepalive: boolean }).keepalive).toBe(true);
+  });
+
+  it('scanPack POSTs raw + boxId + identity to the order scan verb', async () => {
+    const resultBody = {
+      orderId: 'po1',
+      boxId: 'BOX-1',
+      credited: [{ packageId: 'pkg1', qty: 500 }],
+      orderComplete: false,
+    };
+    fetchMock.mockResolvedValue(jsonResponse(resultBody));
+
+    const identity = { parsed: { itemId: 'PN-1', qty: 500 } };
+    const result = await service().scanPack('po1', { raw: 'RAW-1', boxId: 'BOX-1', identity });
+
+    expect(lastCall().url).toBe(`${BASE_URL}/pack-orders/po1/scan`);
+    expect(lastCall().init.method).toBe('POST');
+    expect(JSON.parse(lastCall().init.body as string)).toEqual({
+      raw: 'RAW-1',
+      boxId: 'BOX-1',
+      identity,
+    });
+    expect(result).toEqual(resultBody);
+  });
+
+  it('listShippingBoxes unwraps the boxes envelope', async () => {
+    const boxes = [
+      { id: 'BOX-1', creatorOrderId: 'po1', creatorOrderNo: 'SO-1', packageCount: 2, coos: ['JP'], lastActivityAt: null },
     ];
-    fetchMock.mockResolvedValue(jsonResponse(groups));
+    fetchMock.mockResolvedValue(jsonResponse({ boxes }));
 
-    const result = await service().getMeasuringBoxes();
+    const result = await service().listShippingBoxes();
 
-    expect(lastCall().url).toBe(`${BASE_URL}/measuring-boxes`);
-    expect(lastCall().init.method).toBe('GET');
-    expect(result).toEqual(groups);
+    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes`);
+    expect(result).toEqual(boxes);
   });
 
-  it('getMeasuringBox GETs the box detail with its packages', async () => {
-    const detail = {
-      boxId: 'box1',
-      pickingOrderId: 'po1',
-      status: 'open',
-      boxSize: null,
-      grossWeight: null,
-      netWeight: null,
-      destinationCountry: null,
-      shippedAt: null,
-      createdDate: '2026-08-11T10:00:00.000Z',
-      suggestedNetWeightKg: 1.2,
-      packages: [
-        {
-          id: 'pkg1',
-          qty: 500,
-          dateCode: '2601',
-          lotCode: 'L1',
-          coo: 'JP',
-          cow: 'TW',
-          verified: false,
-          verifyVerified: false,
-          partNo: 'RK73H1JTTD1002F',
-          wclItemNo: 'WCL-1',
-        },
-      ],
-    };
-    fetchMock.mockResolvedValue(jsonResponse(detail));
+  it('createShippingBox POSTs the creator order id and returns the new box id', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ id: 'BOX-2' }, 201));
 
-    const result = await service().getMeasuringBox('box1');
+    const box = await service().createShippingBox('po1');
 
-    expect(lastCall().url).toBe(`${BASE_URL}/measuring-boxes/box1`);
-    expect(lastCall().init.method).toBe('GET');
-    expect(result).toEqual(detail);
-    expect(result.packages[0].partNo).toBe('RK73H1JTTD1002F');
-  });
-});
-
-describe('backendWarehouse verify flow', () => {
-  const fetchMock = vi.fn();
-
-  beforeEach(() => {
-    fetchMock.mockReset();
-    vi.stubGlobal('fetch', fetchMock);
+    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes`);
+    expect(lastCall().init.method).toBe('POST');
+    expect(JSON.parse(lastCall().init.body as string)).toEqual({ orderId: 'po1' });
+    expect(box).toEqual({ id: 'BOX-2' });
   });
 
-  function service() {
-    return createBackendWarehouseService({ apiBaseUrl: BASE_URL });
-  }
-
-  function lastCall() {
-    const [url, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1];
-    return { url: url as string, init: init as RequestInit };
-  }
-
-  it('getVerifyTasks passes the status filter through and skips it when absent', async () => {
-    fetchMock.mockResolvedValue(jsonResponse([]));
-
-    await service().getVerifyTasks();
-    expect(lastCall().url).toBe(`${BASE_URL}/verify-tasks`);
-    expect(lastCall().init.method).toBe('GET');
-
-    await service().getVerifyTasks('pending');
-    expect(lastCall().url).toBe(`${BASE_URL}/verify-tasks?status=pending`);
-  });
-
-  it('getVerifyTask GETs the box-keyed detail', async () => {
-    const detail = {
-      task: { id: 'vt1', status: 'pending', shippingBoxId: 'box1', createdDate: '2026-08-11T10:00:00.000Z' },
-      box: {
-        id: 'box1',
-        pickingOrderId: 'po1',
-        status: 'closed',
-        boxSize: 'M',
-        grossWeight: 1.45,
-        netWeight: 1.2,
-        destinationCountry: 'Japan',
-        shippedAt: null,
-        suggestedNetWeightKg: 1.2,
-      },
-      packages: [
-        {
-          id: 'pkg1',
-          qty: 500,
-          dateCode: '2601',
-          lotCode: 'L1',
-          coo: 'JP',
-          cow: 'TW',
-          verified: true,
-          verifyVerified: false,
-          partNo: 'RK73H1JTTD1002F',
-          wclItemNo: 'WCL-1',
-        },
-      ],
-    };
-    fetchMock.mockResolvedValue(jsonResponse(detail));
-
-    const result = await service().getVerifyTask('vt1');
-
-    expect(lastCall().url).toBe(`${BASE_URL}/verify-tasks/vt1`);
-    expect(lastCall().init.method).toBe('GET');
-    expect(result).toEqual(detail);
-  });
-
-  it('completeVerifyTask POSTs the complete verb', async () => {
+  it('deleteShippingBox DELETEs the box', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
 
-    await service().completeVerifyTask('vt1');
+    await service().deleteShippingBox('BOX-1');
 
-    expect(lastCall().url).toBe(`${BASE_URL}/verify-tasks/vt1/complete`);
-    expect(lastCall().init.method).toBe('POST');
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({});
+    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes/BOX-1`);
+    expect(lastCall().init.method).toBe('DELETE');
   });
 
-  it('reopenShippingBox POSTs the reopen verb', async () => {
+  it('movePackage POSTs the target box (or null to move out)', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
 
-    await service().reopenShippingBox('box1');
+    await service().movePackage('pkg1', 'BOX-2');
+    expect(lastCall().url).toBe(`${BASE_URL}/packages/pkg1/move`);
+    expect(JSON.parse(lastCall().init.body as string)).toEqual({ boxId: 'BOX-2' });
 
-    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes/box1/reopen`);
-    expect(lastCall().init.method).toBe('POST');
-    expect(JSON.parse(lastCall().init.body as string)).toEqual({});
+    await service().movePackage('pkg1', null);
+    expect(JSON.parse(lastCall().init.body as string)).toEqual({ boxId: null });
   });
 
-  it('getFlowConfig GETs /config', async () => {
-    const config = {
-      flowSteps: {
-        receiving: true,
-        'put-away': true,
-        picking: true,
-        'goods-verify': true,
-        measuring: true,
-        verify: false,
-        'stock-search': true,
-      },
-    };
-    fetchMock.mockResolvedValue(jsonResponse(config));
+  it('printCartonLabel POSTs the rule and optional printer pick', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ labelCount: 1, jobs: [] }));
 
-    const result = await service().getFlowConfig();
+    const result = await service().printCartonLabel('BOX-1', { ruleId: 'r1' });
 
-    expect(lastCall().url).toBe(`${BASE_URL}/config`);
-    expect(lastCall().init.method).toBe('GET');
-    expect(result).toEqual(config);
+    expect(lastCall().url).toBe(`${BASE_URL}/shipping-boxes/BOX-1/print-carton`);
+    expect(JSON.parse(lastCall().init.body as string)).toEqual({ ruleId: 'r1' });
+    expect(result).toEqual({ labelCount: 1, jobs: [] });
+
+    await service().printCartonLabel('BOX-1', { ruleId: 'r1', serviceId: 'svc', deviceKey: 'dev' });
+    expect(JSON.parse(lastCall().init.body as string)).toEqual({ ruleId: 'r1', serviceId: 'svc', deviceKey: 'dev' });
   });
 });
 

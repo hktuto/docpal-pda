@@ -192,15 +192,13 @@ const cowCandidates = computed(() => props.options.cows);
 const qtyCandidates = computed(() => props.options.qtys.map(String));
 
 // Part-no select: the possible scan targets come from the parent context
-// (receiving order items for put-away, the box's packages for measuring); the
+// (receiving order items for put-away, the picking item for picking); the
 // parsed value / OCR candidates not in that list stay as raw extra options.
 const partNoOptions = computed(() => {
   const ctx = props.context;
   let parts: string[] = [];
   if (ctx.task === 'put-away') {
     parts = (ctx.putAwayItems ?? (ctx.receivingItem ? [ctx.receivingItem] : [])).map((i) => i.partNo);
-  } else if (ctx.task === 'measuring') {
-    parts = (ctx.packages ?? []).map((p) => p.partNo);
   } else if (ctx.task === 'picking' && ctx.pickingItem) {
     parts = [ctx.pickingItem.partNo];
   }

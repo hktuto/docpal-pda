@@ -53,7 +53,8 @@ export async function nextBoxId(tx: DbOrTx, kind: BoxKind): Promise<string> {
 export interface BoxSearchRow {
   kind: "shipping" | "shelf";
   id: string;
-  status: string;
+  /** Shelf boxes only (shipping boxes have no status since pack-at-verify). */
+  status: string | null;
   createdDate: Date;
   /** Owning order's number (shipping boxes only; shelf boxes have no order). */
   orderNo: string | null;
@@ -66,7 +67,7 @@ export async function searchBoxes(db: DbOrTx, q: string): Promise<BoxSearchRow[]
   const rows = await queryAll<BoxSearchRow>(
     db,
     sql`SELECT * FROM (
-          SELECT 'shipping' AS kind, sb.id, sb.status, sb.created_date AS "createdDate",
+          SELECT 'shipping' AS kind, sb.id, NULL AS status, sb.created_date AS "createdDate",
                  po.order_no AS "orderNo"
           FROM shipping_boxes sb
           LEFT JOIN picking_orders po ON po.id = sb.picking_order_id

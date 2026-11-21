@@ -269,7 +269,7 @@ const selectedOrders = computed(() =>
 const hasSelection = computed(() => selectedOrders.value.length > 0);
 
 function isSelectable(status: string) {
-  return !["picking_finished", "measuring_finished", "issue", "shipped"].includes(status);
+  return !["picking_finished", "issue", "shipped"].includes(status);
 }
 
 function toggleSelection(id: string) {

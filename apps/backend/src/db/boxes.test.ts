@@ -5,7 +5,7 @@ import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
 import { queryGet } from "./query.js";
 import { allocateAll } from "./allocate.js";
 import { confirmReceivingArrival } from "./receiving.js";
-import { cancelShippingBox, createShippingBox } from "./picking.js";
+import { createPackBox, deletePackBox } from "./pack.js";
 import { cancelShelfBox, createShelfBox, recordPutAwayScan } from "./putaway.js";
 import { boxIdPrefix, searchBoxes } from "./boxes.js";
 
@@ -50,16 +50,16 @@ test("shipping box ids: BOX-S-<date>-<seq>, per-day seq, cancelled seq not reuse
   await allocateAll(client.db);
   const orderId = await pickingOrderIdOf("SO-DEMO-0001");
 
-  const box1 = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
+  const box1 = await createPackBox(client.db, { orderId, actorId });
   assert.match(box1.id, /^BOX-S-\d{8}-0001$/);
   assert.ok(box1.id.startsWith(boxIdPrefix("S")));
 
-  const box2 = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
+  const box2 = await createPackBox(client.db, { orderId, actorId });
   assert.match(box2.id, /^BOX-S-\d{8}-0002$/);
 
   // cancel (hard delete) must not free the seq — transaction_logs remembers it
-  await cancelShippingBox(client.db, { shippingBoxId: box2.id, actorId });
-  const box3 = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
+  await deletePackBox(client.db, { boxId: box2.id, actorId });
+  const box3 = await createPackBox(client.db, { orderId, actorId });
   assert.match(box3.id, /^BOX-S-\d{8}-0003$/);
 });
 
@@ -73,8 +73,8 @@ test("shipping box ids: concurrent creates get distinct seqs (advisory lock)", a
   // Without the pg_advisory_xact_lock both txs compute the same max+1 and one
   // dies on the PK conflict.
   const [a, b] = await Promise.all([
-    createShippingBox(client.db, { pickingOrderId: orderA, actorId }),
-    createShippingBox(client.db, { pickingOrderId: orderB, actorId }),
+    createPackBox(client.db, { orderId: orderA, actorId }),
+    createPackBox(client.db, { orderId: orderB, actorId }),
   ]);
   assert.notEqual(a.id, b.id);
   assert.deepEqual(
@@ -119,7 +119,7 @@ test("searchBoxes: finds both kinds by full id and seq substring, with kind + or
   const pickingOrderId = await pickingOrderIdOf("SO-DEMO-0001");
   const receivingOrderId = await receivingOrderIdOf("100001");
 
-  const shipping = await createShippingBox(client.db, { pickingOrderId, actorId });
+  const shipping = await createPackBox(client.db, { orderId: pickingOrderId, actorId });
   const shelf = await createShelfBox(client.db, { receivingOrderId, shelfCode: "A0103", actorId });
 
   // blank query → the latest boxes across both tables (the 14 seeded shelf

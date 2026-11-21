@@ -14,10 +14,9 @@ export type PdaListKey =
   | "picking"
   | "put-away"
   | "goods-verify"
-  | "verify"
-  | "measuring";
+  | "verify";
 
-/** List keys addressable by pdaViewConfig.lists — the six template lists plus
+/** List keys addressable by pdaViewConfig.lists — the five template lists plus
  *  stock-search (spec 2026-10-04-pda-app-rewrite-design.md), labeling
  *  (spec 2026-10-28; never had a legacy pdaListTemplates entry),
  *  label-printing (spec 2026-11-02) and packaging
@@ -30,7 +29,6 @@ export const PDA_LIST_KEYS: PdaListKey[] = [
   "put-away",
   "goods-verify",
   "verify",
-  "measuring",
 ];
 
 export interface PdaListTemplate {
@@ -47,8 +45,9 @@ export const DEFAULT_PDA_LIST_TEMPLATES: PdaListTemplates = {
   picking: { title: "[order_no]", meta: "[customer_code] · [po_no]" },
   "put-away": { title: "[batch_no]", meta: "[supplier_name]" },
   "goods-verify": { title: "[wcl_item_no]", meta: "[shelf_code] · [box_id]" },
-  verify: { title: "[shipping_box_id]", meta: "[order_nos] · [destination_country]" },
-  measuring: { title: "[box_id]", meta: "[order_nos]" },
+  // Pack queue (spec 2026-11-20-pack-at-verify): the `verify` list key is the
+  // pack queue now — order no + pack progress.
+  verify: { title: "[order_no]", meta: "[rescanned_qty]/[total_qty] · [remaining_count]" },
 };
 
 export interface PdaListFieldSpec {
@@ -124,21 +123,19 @@ export const PDA_LIST_FIELDS: Record<PdaViewListKey, Record<string, PdaListField
     verified_by: { field: "verifiedBy" },
     verified_at: { field: "verifiedAt", kind: "datetime" },
   },
+  // Pack queue (spec 2026-11-20-pack-at-verify): the picking-order fields +
+  // the pack progress fields (the `verify` list key now styles this queue).
   verify: {
-    shipping_box_id: { field: "shippingBoxId" },
-    box_status: { field: "boxStatus" },
-    order_nos: { field: "orderNos" },
-    destination_country: { field: "destinationCountry" },
+    order_no: { field: "orderNo" },
+    picking_order_type: { field: "pickingOrderType" },
+    customer_code: { field: "customerCode" },
+    ship_to: { field: "shipTo" },
+    delivery_date: { field: "deliveryDate", kind: "date" },
     package_count: { field: "packageCount" },
-    verify_verified_count: { field: "verifyVerifiedCount" },
-    assignee: { field: "assignee" },
-  },
-  measuring: {
-    box_id: { field: "boxId" },
-    status: { field: "status" },
-    order_nos: { field: "orderNos" },
-    package_count: { field: "packageCount" },
-    verified_count: { field: "verifiedCount" },
+    total_qty: { field: "totalQty" },
+    rescanned_qty: { field: "rescannedQty" },
+    remaining_count: { field: "remainingCount" },
+    working_by_name: { field: "workingByName" },
     assignee: { field: "assignee" },
   },
   // Labeling list (spec 2026-10-28): picking order fields + the live matched
@@ -228,9 +225,7 @@ export function primaryListRowId(listKey: PdaViewListKey, fields: PdaListRow): s
     case "goods-verify":
       return String(fields.wclItemNo ?? fields.partNo ?? "");
     case "verify":
-      return String(fields.shippingBoxId ?? "");
-    case "measuring":
-      return String(fields.boxId ?? "");
+      return String(fields.orderNo ?? "");
     case "labeling":
       return String(fields.orderNo ?? "");
     case "label-printing":

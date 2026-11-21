@@ -24,7 +24,7 @@ A box created during put-away that groups items moved onto a shelf.
 
 ## Shipping box
 
-A box created during picking that groups packages shipped to a customer — it may hold packages from several picking orders (cross-order packing). It is weighed and closed in measuring (closing IS the measuring completion — there is no measuring task) and re-checked in verify before being shipped per box.
+A box created at the pack stage that groups packages shipped to a customer — it may hold packages from several picking orders (cross-order packing). Since pack-at-verify (2026-11-20) a box is simply "a carton with contents" until shipped: no open/close status, no size/weight entry; corrections move packages between boxes.
 
 ## Verify task
 

@@ -188,13 +188,13 @@ test("cancel_invoice with a picked boxed package → put-back task + item (sourc
 
   const boxId = randomUUID();
   await client.db.execute(
-    sql`INSERT INTO shipping_boxes (id, picking_order_id, status, created_date, last_update_date)
-        VALUES (${boxId}, ${orderId}, 'closed', now(), now())`
+    sql`INSERT INTO shipping_boxes (id, picking_order_id, created_date, last_update_date)
+        VALUES (${boxId}, ${orderId}, now(), now())`
   );
   const pkgId = randomUUID();
   await client.db.execute(
-    sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, shipping_box_id, created_date, last_update_date)
-        VALUES (${pkgId}, ${alloc.itemId}, (SELECT part_no FROM picking_items WHERE id = ${alloc.itemId}), ${orderId}, 'inventory_lot', ${alloc.lotId}, 10, ${boxId}, now(), now())`
+    sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, rescanned_qty, shipping_box_id, created_date, last_update_date)
+        VALUES (${pkgId}, ${alloc.itemId}, (SELECT part_no FROM picking_items WHERE id = ${alloc.itemId}), ${orderId}, 'inventory_lot', ${alloc.lotId}, 10, 10, ${boxId}, now(), now())`
   );
 
   const sourceId = await insertInvoiceCancel("SO-DEMO-0001");

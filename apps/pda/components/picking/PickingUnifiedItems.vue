@@ -82,23 +82,6 @@
               <span v-if="pkg.labelBarcode" class="package-label"> · {{ $t('picking.itemsSection.label') }}: {{ pkg.labelBarcode }}</span>
             </span>
             <div class="package-actions">
-              <select :value="boxSelections[pkg.id]" :disabled="adding[pkg.id]" class="box-select" @change="updateBoxSelection(pkg.id, ($event.target as HTMLSelectElement).value)">
-                <option value="">{{ $t('picking.itemsSection.selectBox') }}</option>
-                <option v-for="box in openBoxes" :key="box.id" :value="box.id">{{ box.id }}</option>
-              </select>
-              <button
-                type="button"
-                class="btn btn--small"
-                :disabled="adding[pkg.id] || !boxSelections[pkg.id]"
-                @click="emit('add-to-box', pkg.id)"
-              >
-                <template v-if="adding[pkg.id]">
-                  <InlineSpinner /> {{ $t('picking.itemsSection.adding') }}
-                </template>
-                <template v-else>
-                  {{ $t('picking.itemsSection.addToBox') }}
-                </template>
-              </button>
               <button
                 type="button"
                 class="btn btn--small btn--secondary"
@@ -113,34 +96,6 @@
                 </template>
               </button>
             </div>
-          </div>
-        </div>
-
-        <div v-if="group.boxed.length && actionable" class="boxed-packages">
-          <h3 class="boxed-title">{{ $t('picking.itemsSection.boxedPackages') }}</h3>
-          <div
-            v-for="pkg in group.boxed"
-            :key="pkg.id"
-            class="lot package-row"
-          >
-            <span class="package-info">
-              {{ pkg.qty }} {{ $t('common.pcs') }} · {{ formatLotFields(pkg) }} · {{ pkg.shippingBoxId }}
-              <span v-if="pkg.labelBarcode" class="package-label"> · {{ $t('picking.itemsSection.label') }}: {{ pkg.labelBarcode }}</span>
-            </span>
-            <button
-              v-if="openBoxById[pkg.shippingBoxId!]?.status === 'open'"
-              type="button"
-              class="btn btn--small"
-              :disabled="removing[pkg.id]"
-              @click="emit('remove-from-box', pkg.id)"
-            >
-              <template v-if="removing[pkg.id]">
-                <InlineSpinner /> {{ $t('picking.itemsSection.removing') }}
-              </template>
-              <template v-else>
-                {{ $t('picking.itemsSection.remove') }}
-              </template>
-            </button>
           </div>
         </div>
 
@@ -210,7 +165,6 @@ import {
 } from "~/utils/pickingUnifiedItems";
 
 type PickingItem = PickingOrderDetail["items"][number];
-type ShippingBox = PickingOrderDetail["boxes"][number];
 
 const props = defineProps<{
   items: PickingOrderDetail["items"];
@@ -225,21 +179,14 @@ const props = defineProps<{
   /** Live queue rows (pending + failed) from usePickingScanSession. */
   queueRows: ScanQueueRow[];
   actionable: boolean;
-  boxSelections: Record<string, string>;
-  adding: Record<string, boolean>;
-  removing: Record<string, boolean>;
   /** Per-package spinner for the remove-scan (undo confirmed scan) action. */
   removingScans: Record<string, boolean>;
-  openBoxes: PickingOrderDetail["boxes"];
   collapsedStyle: PdaDetailCollapsedStyle;
 }>();
 
 const emit = defineEmits<{
   "remove-queue": [keys: string[]];
-  "add-to-box": [packageId: string];
-  "remove-from-box": [packageId: string];
   "remove-scan": [packageId: string];
-  "update:boxSelections": [value: Record<string, string>];
 }>();
 
 const { t } = useI18n();
@@ -297,7 +244,6 @@ interface ItemGroup {
   scannedQty: number;
   allocations: MergedAllocation[];
   unboxed: PickingItem["packages"];
-  boxed: PickingItem["packages"];
   queuedQty: number;
 }
 
@@ -311,7 +257,6 @@ function toGroup(key: string, items: PickingItem[], queuedByItem: Record<string,
     scannedQty: items.reduce((sum, i) => sum + scannedQty(i), 0) + unbound.reduce((sum, p) => sum + p.qty, 0),
     allocations: mergeAllocations(items.flatMap((i) => i.allocations ?? [])),
     unboxed: [...packages.filter((p) => !p.shippingBoxId), ...unbound.filter((p) => !p.shippingBoxId)],
-    boxed: [...packages.filter((p) => p.shippingBoxId), ...unbound.filter((p) => p.shippingBoxId)],
     queuedQty: items.reduce((sum, i) => sum + (queuedByItem[i.id] ?? 0), 0),
   };
 }
@@ -359,19 +304,11 @@ function toggle(groupKey: string) {
   expandedItems.value = next;
 }
 
-const openBoxById = computed(() => {
-  const map: Record<string, ShippingBox> = {};
-  for (const box of props.openBoxes) {
-    map[box.id] = box;
-  }
-  return map;
-});
-
 /** Aggregate breakdown: committed scans of the group grouped by the label's
  *  date/lot code (scanned values win over the lot snapshot). */
 function scanBreakdown(group: ItemGroup): { key: string; qty: number; label: string }[] {
   const totals = new Map<string, { qty: number; label: string }>();
-  for (const pkg of [...group.unboxed, ...group.boxed]) {
+  for (const pkg of group.unboxed) {
     const dateCode = pkg.scannedDateCode ?? pkg.dateCode;
     const lotCode = pkg.scannedLotCode ?? pkg.lotCode;
     const key = `${dateCode ?? ''}|${lotCode ?? ''}`;
@@ -385,10 +322,6 @@ function scanBreakdown(group: ItemGroup): { key: string; qty: number; label: str
 
 function scannedQty(item: PickingItem) {
   return (item.packages ?? []).reduce((sum, p) => sum + p.qty, 0);
-}
-
-function updateBoxSelection(packageId: string, value: string) {
-  emit("update:boxSelections", { ...props.boxSelections, [packageId]: value });
 }
 
 // ------------------------------------------------------------------
@@ -486,7 +419,6 @@ function formatLotFields(source: { dateCode: string | null; lotCode: string | nu
 }
 
 .unboxed-packages,
-.boxed-packages,
 .planned {
   margin-top: 0.75rem;
 }
@@ -522,15 +454,5 @@ function formatLotFields(source: { dateCode: string | null; lotCode: string | nu
   gap: 0.5rem;
   align-items: center;
   flex-wrap: wrap;
-}
-
-.boxed-title {
-  margin: 0 0 0.5rem;
-  font-size: 0.875rem;
-  color: var(--muted);
-}
-
-.box-select {
-  min-width: 8rem;
 }
 </style>

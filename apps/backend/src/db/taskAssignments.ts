@@ -6,6 +6,7 @@ import { now } from "./now.js";
 import { queryAll, queryGet, queryRun } from "./query.js";
 import { transactionLogs } from "./schema/index.js";
 import { packagingPendingWhere } from "./packaging.js";
+import { listPackOrders } from "./pack.js";
 
 // ---------------------------------------------------------------------------
 // Admin task-assignment API (spec 2026-11-01-task-assignee-design.md): one
@@ -22,8 +23,7 @@ export const TASK_ASSIGNMENT_FLOWS = [
   "labeling",
   "put-away",
   "put-away-cn",
-  "measuring",
-  "verify",
+  "pack",
   "packaging",
   "put-back",
 ] as const;
@@ -69,7 +69,7 @@ export async function listTaskAssignments(
         db,
         sql`SELECT id, order_no AS "label", order_no AS "orderNo", status, assignee
             FROM picking_orders
-            WHERE status NOT IN ('picking_finished', 'measuring_finished', 'shipped', 'skip')
+            WHERE status NOT IN ('picking_finished', 'shipped', 'skip')
             ORDER BY order_no, id`
       );
     case "label-printing":
@@ -110,31 +110,18 @@ export async function listTaskAssignments(
             WHERE t.status = 'pending'
             ORDER BY ro.batch_no, t.id`
       );
-    case "measuring":
-      // The exact set the PDA measuring queue shows (see db/measuring.ts):
-      // open boxes with packages whose orders are all picking-complete.
-      return queryAll<TaskAssignmentRow>(
-        db,
-        sql`SELECT sb.id, sb.id AS "label", sb.id AS "boxId", sb.status, sb.assignee,
-                   COALESCE(array_agg(DISTINCT po.order_no) FILTER (WHERE po.order_no IS NOT NULL), '{}') AS "orderNos"
-            FROM shipping_boxes sb
-            JOIN picking_packages pp ON pp.shipping_box_id = sb.id
-            JOIN picking_items pi ON pi.id = pp.picking_item_id
-            JOIN picking_orders po ON po.id = pi.picking_order_id
-            WHERE sb.status = 'open'
-              AND NOT EXISTS (
-                SELECT 1
-                FROM picking_packages pp2
-                JOIN picking_items pi2 ON pi2.id = pp2.picking_item_id
-                JOIN picking_orders po2 ON po2.id = pi2.picking_order_id
-                WHERE pp2.shipping_box_id = sb.id
-                  AND (po2.status NOT IN ('picking_finished', 'measuring_finished', 'shipped')
-                       OR po2.labeling_pending = true
-                       OR po2.label_printing_pending = true)
-              )
-            GROUP BY sb.id
-            ORDER BY sb.id`
-      );
+    case "pack": {
+      // The exact set the PDA pack queue shows (see db/pack.ts) — order rows
+      // with their pack-progress; assignee from the picking_tasks side table.
+      const { rows } = await listPackOrders(db);
+      return rows.map((r) => ({
+        id: r.id,
+        label: r.orderNo,
+        status: "pending",
+        assignee: r.assignee,
+        orderNo: r.orderNo,
+      }));
+    }
     case "put-back":
       return queryAll<TaskAssignmentRow>(
         db,
@@ -143,16 +130,6 @@ export async function listTaskAssignments(
             JOIN picking_orders po ON po.id = t.picking_order_id
             WHERE t.status = 'pending'
             ORDER BY po.order_no, t.id`
-      );
-    case "verify":
-      return queryAll<TaskAssignmentRow>(
-        db,
-        sql`SELECT vt.id, vt.shipping_box_id AS "label", vt.shipping_box_id AS "boxId",
-                   vt.status, vt.assignee
-            FROM verify_tasks vt
-            JOIN shipping_boxes sb ON sb.id = vt.shipping_box_id
-            WHERE vt.status = 'pending'
-            ORDER BY vt.shipping_box_id, vt.id`
       );
     case "packaging":
       // The exact set the packaging queue shows (see db/packaging.ts).
@@ -179,8 +156,7 @@ const FLOW_TABLES: Record<TaskAssignmentFlow, { table: SQL; entityType: string; 
   labeling: { table: sql`picking_orders`, entityType: "picking_order", step: "labeling" },
   "put-away": { table: sql`put_away_tasks`, entityType: "put_away_task" },
   "put-away-cn": { table: sql`put_away_tasks_cn`, entityType: "put_away_task_cn" },
-  measuring: { table: sql`shipping_boxes`, entityType: "shipping_box" },
-  verify: { table: sql`verify_tasks`, entityType: "verify_task" },
+  pack: { table: sql`picking_orders`, entityType: "picking_order", step: "pack" },
   packaging: { table: sql`picking_orders`, entityType: "picking_order", step: "packaging" },
   "put-back": { table: sql`put_back_tasks`, entityType: "put_back_task" },
 };

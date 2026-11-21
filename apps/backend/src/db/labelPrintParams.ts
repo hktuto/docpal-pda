@@ -118,6 +118,31 @@ const EMPTY_BATCH: BatchFields = { dateCode: "", lotCode: "", coo: "", cow: "" }
 /** Default builder (linked): one row per shipping box (`carton`) or one row
  *  per package across all items (`item_box` / `item`), then 1-based
  *  page/total/showTailBox over the row set. */
+
+/** True per-box membership (pack-at-verify 2026-11-21): a package's credited
+ *  qty can span several boxes via pack_scans, so a box's contents derive from
+ *  the scan rows — packages with no scan rows at all (credited before
+ *  pack_scans existed) fall back to their shipping_box_id pointer. Returns
+ *  (item, package, qty-in-this-box) triples. */
+function boxContents(
+  order: PickingOrderDetail,
+  boxId: string
+): { item: PickingItemDetail; pkg: PickingPackageDetail; qty: number }[] {
+  const orderScans = order.packScans ?? [];
+  const out: { item: PickingItemDetail; pkg: PickingPackageDetail; qty: number }[] = [];
+  for (const item of order.items) {
+    for (const pkg of item.packages) {
+      const scans = orderScans.filter((s) => s.packageId === pkg.id && s.shippingBoxId === boxId);
+      if (scans.length > 0) {
+        out.push({ item, pkg, qty: scans.reduce((sum, s) => sum + s.qty, 0) });
+      } else if (pkg.shippingBoxId === boxId && !orderScans.some((s) => s.packageId === pkg.id)) {
+        out.push({ item, pkg, qty: pkg.qty });
+      }
+    }
+  }
+  return out;
+}
+
 export function buildDefaultLinkedLabelPrintParams(
   labelType: string,
   order: PickingOrderDetail
@@ -128,17 +153,12 @@ export function buildDefaultLinkedLabelPrintParams(
   if (labelType === "carton") {
     const boxes = [...order.boxes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const box of boxes) {
-      const boxPkgs: { item: PickingItemDetail; pkg: PickingPackageDetail }[] = [];
-      for (const item of order.items) {
-        for (const pkg of item.packages) {
-          if (pkg.shippingBoxId === box.id) boxPkgs.push({ item, pkg });
-        }
-      }
+      const boxPkgs = boxContents(order, box.id);
       // Single-part box: expose that part's identity/batch; mixed boxes leave
       // them empty.
       const distinctParts = new Set(boxPkgs.map(({ item }) => item.partNo));
       const single = distinctParts.size === 1 ? boxPkgs[0] : undefined;
-      const totalQty = boxPkgs.reduce((sum, { pkg }) => sum + pkg.qty, 0);
+      const totalQty = boxPkgs.reduce((sum, { qty }) => sum + qty, 0);
       rows.push({
         shippingBoxId: box.id,
         packageId: null,
@@ -307,17 +327,12 @@ async function yhftCh01Linked(ctx: LabelPrintContext): Promise<LabelPrintParamRo
   if (match.labelType === "carton") {
     const boxes = [...order.boxes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const box of boxes) {
-      const boxPkgs: { item: PickingItemDetail; pkg: PickingPackageDetail }[] = [];
-      for (const item of order.items) {
-        for (const pkg of item.packages) {
-          if (pkg.shippingBoxId === box.id) boxPkgs.push({ item, pkg });
-        }
-      }
+      const boxPkgs = boxContents(order, box.id);
       // Same single-part rule as the default builder: mixed boxes leave the
       // part/batch fields empty.
       const distinctParts = new Set(boxPkgs.map(({ item }) => item.partNo));
       const single = distinctParts.size === 1 ? boxPkgs[0] : undefined;
-      const totalQty = boxPkgs.reduce((sum, { pkg }) => sum + pkg.qty, 0);
+      const totalQty = boxPkgs.reduce((sum, { qty }) => sum + qty, 0);
       rows.push({
         shippingBoxId: box.id,
         packageId: null,
@@ -389,6 +404,11 @@ export async function printOrderLabel(
   }
   if (match.labelSource === "auto_machine") {
     throw new HTTPException(409, { message: "label_rule_auto_machine" });
+  }
+  // Carton rules print per box at the pack stage (pack-at-verify 2026-11-20) —
+  // never through the picking-finish order-level print.
+  if (match.labelType === "carton") {
+    throw new HTTPException(409, { message: "carton_rule_mismatch" });
   }
 
   const order = await getPickingOrderDetail(db, input.orderId, input.scope);

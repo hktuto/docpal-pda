@@ -1,21 +1,21 @@
 <script setup lang="ts">
 // Progress header for the picking-order detail page: a horizontal pipeline
 // bar showing the order's stage, filtered by the warehouse flow config
-// (label-printing / labeling / measuring+verify steps may be disabled — the
+// (label-printing / labeling / verify(pack) steps may be disabled — the
 // corresponding stages are hidden). Issue/cancelled/skip orders show the bar
 // dimmed with an alert badge instead of a highlighted stage.
 const props = defineProps<{
   status: string;
   labelPrintingEnabled?: boolean;
   labelingEnabled?: boolean;
-  /** measuring or verify step enabled (either gates the verify stage). */
+  /** verify (pack-at-verify) step enabled — gates the pack stage. */
   verifyEnabled?: boolean;
   /** packaging step enabled (spec 2026-11-10 packaging/shipping steps). */
   packagingEnabled?: boolean;
   labelPrintingDone?: boolean;
   labelingDone?: boolean;
   /** packaged_at IS the packaged truth — the order status stays
-   *  measuring_finished until shipped; done = !!packagedAt. */
+   *  picking_finished until shipped; done = !!packagedAt. */
   packaged?: boolean;
 }>();
 const { t } = useI18n();
@@ -42,10 +42,6 @@ const currentIndex = computed(() => {
     if (props.labelPrintingEnabled && !props.labelPrintingDone) return stages.value.findIndex((x) => x.key === "labelPrinting");
     if (props.labelingEnabled && !props.labelingDone) return stages.value.findIndex((x) => x.key === "labeling");
     if (props.verifyEnabled) return stages.value.findIndex((x) => x.key === "verify");
-    if (props.packagingEnabled && !props.packaged) return stages.value.findIndex((x) => x.key === "packaging");
-    return stages.value.findIndex((x) => x.key === "ship");
-  }
-  if (s === "measuring_finished") {
     if (props.packagingEnabled && !props.packaged) return stages.value.findIndex((x) => x.key === "packaging");
     return stages.value.findIndex((x) => x.key === "ship");
   }

@@ -9,7 +9,7 @@ Composables live in `composables/` and contain reusable Vue logic.
 | `useAuth.ts` | Login/logout/restore. |
 | `useLabelScan.ts` | Parse and manage scanned label input. |
 | `useReceivingScan.ts` | Receiving scan submission: server-side match, 409 → candidate review flow. |
-| `useScanMatchers.ts` | Client-side label validation for picking/put-away/measuring scans. |
+| `useScanMatchers.ts` | Client-side label validation for picking/put-away scans. |
 | `useRectangleDetection.ts` | Android native rectangle detection wrapper. |
 | `useStatusBadge.ts` | Status badge styling/state helper. |
 | `useStatusLabel.ts` | Status label helper. |

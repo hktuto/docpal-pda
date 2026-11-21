@@ -116,8 +116,6 @@ API call touching N rows produces N events).
 | `parts` | `parts.insert` / `parts.update` / `parts.delete` |
 | `shelves` | `shelves.insert` / `shelves.update` / `shelves.delete` |
 | `country_list` | `country_list.insert` / `country_list.update` / `country_list.delete` |
-| `box_size_list` | `box_size_list.insert` / `box_size_list.update` / `box_size_list.delete` |
-| `net_weight_formula` | `net_weight_formula.insert` / `net_weight_formula.update` / `net_weight_formula.delete` |
 | `customer_profiles` | `customer_profiles.insert` / `customer_profiles.update` / `customer_profiles.delete` |
 | `org_info` | `org_info.insert` / `org_info.update` / `org_info.delete` |
 | `sub_inventory_share_members` | `sub_inventory_share_members.insert` / `sub_inventory_share_members.update` / `sub_inventory_share_members.delete` |
@@ -140,7 +138,6 @@ API call touching N rows produces N events).
 | `picking_packages` | `picking_packages.insert` / `picking_packages.update` / `picking_packages.delete` |
 | `shipping_boxes` | `shipping_boxes.insert` / `shipping_boxes.update` / `shipping_boxes.delete` |
 | `shipping_box_items` | `shipping_box_items.insert` / `shipping_box_items.update` / `shipping_box_items.delete` |
-| `verify_tasks` | `verify_tasks.insert` / `verify_tasks.update` / `verify_tasks.delete` |
 
 ### Inventory
 
@@ -209,6 +206,10 @@ business-level, and is the contract for the sync service.
 | `goods_verify.tasks_created` | `/goods-verify-tasks` | `db/goodsverify.ts` |
 | `outdated.warning.created` / `outdated.warning.resolved` | `/admin/outdated-warnings`, `/picking-orders` or `/receiving-orders` (per `orderKind`) | `db/outdated.ts` |
 | `shipping_box.shipped` | `/shipping-orders`, `/picking-orders` | `db/shipping.ts` |
+| `packing.scan_credited` | `/pack-orders`, `/shipping-orders` | `db/pack.ts` |
+| `packing.box_created` | `/pack-orders`, `/shipping-orders` | `db/pack.ts` |
+| `packing.box_updated` | `/pack-orders`, `/shipping-orders` | `db/pack.ts` (box delete + package moves) |
+| `packing.carton_printed` | `/pack-orders`, `/shipping-orders` | `db/pack.ts` |
 | `config.updated` | `/config` | `routes/admin/flowConfig.ts` |
 
 Per-type data payloads and the specs behind several of these are in the

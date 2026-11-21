@@ -11,31 +11,21 @@ import { _setPickingShelfScanForTests, _setPickingFromSubinventoryOrgsForTests, 
 import { dateToDateCode, toCanonicalDateCode } from "./dateCode.js";
 import {
   acquireWorkLock,
-  addAllUnboxedToShippingBox,
-  addPackageToBox,
-  boxEachUnboxedPackage,
-  cancelShippingBox,
-  claimShelfBox,
-  closeShippingBox,
-  createShippingBox,
   finishPickingOrder,
   scanPickingOrderReel,
   getPickingOrderDetail,
   getPickingShelfStock,
-  listOpenShippingBoxes,
   listPickingOrderLogs,
   listPickingOrders,
   releaseWorkLock,
-  removePackageFromBox,
   removeScannedPackage,
   reorderPickingOrders,
   reportPickingOrderIssues,
   resolvePickingOrderIssue,
-  scanIntoShippingBox,
   scanPickingItem,
-  updateShippingBox,
-  verifyPackage,
+  listPickingOrderLogs,
 } from "./picking.js";
+import { createPackBox, scanPack } from "./pack.js";
 
 let client: TestDb;
 
@@ -497,7 +487,7 @@ test("scan: lot source — package + batch snapshot, lot/allocation shrink, PICK
   );
   assert.deepEqual(lot, { totalQty: 500, allocatedQty: 500 });
   assert.equal((await allocationOf(itemId)).qty, 500);
-  assert.deepEqual(await itemStateOf(itemId), { pickedQty: 0, allocatedQty: 500 }); // unboxed ⇒ not picked
+  assert.deepEqual(await itemStateOf(itemId), { pickedQty: 500, allocatedQty: 500 }); // picked = scanned qty (boxing is pack-stage now)
 
   // PICK ledger rows: reserved −qty AND on_hand −qty
   const txns = await queryAll<{
@@ -684,6 +674,62 @@ test("scan guards: over-allocation, over-required, ownership, actor, qty, order 
 
 // --- aggregate order-level reel scan (2026-11-19 aggregate scan-record spec) ---
 
+test("remove package: reverses lot/allocation/ledger; guards", async () => {
+  await reseed(client);
+  const { orderId, actorId } = await seededOrderAllocated();
+  const itemId = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
+  const alloc = await allocationOf(itemId);
+  const lotId = alloc.inventoryLotId!;
+  const { packageIds } = await scanPickingItem(client.db, itemId, { actorId, allocationId: alloc.id, qty: 500 });
+
+  await removeScannedPackage(client.db, { packageId: packageIds[0], actorId });
+
+  // lot + allocation + item restored
+  const lot = await queryGet<{ totalQty: number; allocatedQty: number }>(
+    client.db,
+    sql`SELECT total_qty AS "totalQty", allocated_qty AS "allocatedQty" FROM inventory_lots WHERE id = ${lotId}`
+  );
+  assert.deepEqual(lot, { totalQty: 1000, allocatedQty: 1000 });
+  assert.equal((await allocationOf(itemId)).qty, 1000);
+  assert.deepEqual(await itemStateOf(itemId), { pickedQty: 0, allocatedQty: 1000 });
+  assert.equal(await queryGet(client.db, sql`SELECT id FROM picking_packages WHERE id = ${packageIds[0]}`), undefined);
+
+  // reverse ledger rows (+qty)
+  const reverseTxns = await queryAll<{ qtyType: string; qtyDelta: number; lotId: string | null }>(
+    client.db,
+    sql`SELECT qty_type AS "qtyType", qty_delta AS "qtyDelta", inventory_lot_id AS "lotId"
+        FROM inventory_transactions WHERE txn_type = 'PICK' AND txn_reason = 'remove package'`
+  );
+  assert.equal(reverseTxns.length, 2);
+  const byType = new Map(reverseTxns.map((t) => [t.qtyType, t]));
+  assert.equal(byType.get("reserved")!.qtyDelta, 500);
+  assert.equal(byType.get("on_hand")!.qtyDelta, 500);
+  assert.equal(byType.get("reserved")!.lotId, lotId);
+
+  const itemLog = await queryGet<{ fromState: string; toState: string }>(
+    client.db,
+    sql`SELECT from_state AS "fromState", to_state AS "toState"
+        FROM transaction_logs WHERE entity_type = 'picking_item' AND entity_id = ${itemId} AND to_state = 'removed'`
+  );
+  assert.deepEqual(itemLog, { fromState: "scanned", toState: "removed" });
+
+  // guards
+  const notFound = await catchHttp(removeScannedPackage(client.db, { packageId: randomUUID(), actorId }));
+  assert.equal(notFound.status, 404);
+  assert.equal(notFound.message, "package_not_found");
+
+  const scan2 = await scanPickingItem(client.db, itemId, { actorId, allocationId: alloc.id, qty: 200 });
+  const boxId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO shipping_boxes (id, picking_order_id, created_date, last_update_date)
+        VALUES (${boxId}, ${orderId}, now(), now())`
+  );
+  await client.db.execute(sql`UPDATE picking_packages SET shipping_box_id = ${boxId} WHERE id = ${scan2.packageIds[0]}`);
+  const boxed = await catchHttp(removeScannedPackage(client.db, { packageId: scan2.packageIds[0], actorId }));
+  assert.equal(boxed.status, 409);
+  assert.equal(boxed.message, "package_already_in_box");
+});
+
 test("scan-reel: one scan = one unbound package row, per-part room check, finish by part totals", async () => {
   await reseed(client);
   const actorId = await actorIdOf();
@@ -811,473 +857,27 @@ test("scan race: two orders draining one lot — guarded decrement, lot never ne
 
 // --- remove package ----------------------------------------------------------------
 
-test("remove package: reverses lot/allocation/ledger; guards", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const itemId = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const alloc = await allocationOf(itemId);
-  const lotId = alloc.inventoryLotId!;
-  const { packageIds } = await scanPickingItem(client.db, itemId, { actorId, allocationId: alloc.id, qty: 500 });
-
-  await removeScannedPackage(client.db, { packageId: packageIds[0], actorId });
-
-  // lot + allocation + item restored
-  const lot = await queryGet<{ totalQty: number; allocatedQty: number }>(
-    client.db,
-    sql`SELECT total_qty AS "totalQty", allocated_qty AS "allocatedQty" FROM inventory_lots WHERE id = ${lotId}`
-  );
-  assert.deepEqual(lot, { totalQty: 1000, allocatedQty: 1000 });
-  assert.equal((await allocationOf(itemId)).qty, 1000);
-  assert.deepEqual(await itemStateOf(itemId), { pickedQty: 0, allocatedQty: 1000 });
-  assert.equal(await queryGet(client.db, sql`SELECT id FROM picking_packages WHERE id = ${packageIds[0]}`), undefined);
-
-  // reverse ledger rows (+qty)
-  const reverseTxns = await queryAll<{ qtyType: string; qtyDelta: number; lotId: string | null }>(
-    client.db,
-    sql`SELECT qty_type AS "qtyType", qty_delta AS "qtyDelta", inventory_lot_id AS "lotId"
-        FROM inventory_transactions WHERE txn_type = 'PICK' AND txn_reason = 'remove package'`
-  );
-  assert.equal(reverseTxns.length, 2);
-  const byType = new Map(reverseTxns.map((t) => [t.qtyType, t]));
-  assert.equal(byType.get("reserved")!.qtyDelta, 500);
-  assert.equal(byType.get("on_hand")!.qtyDelta, 500);
-  assert.equal(byType.get("reserved")!.lotId, lotId);
-
-  const itemLog = await queryGet<{ fromState: string; toState: string }>(
-    client.db,
-    sql`SELECT from_state AS "fromState", to_state AS "toState"
-        FROM transaction_logs WHERE entity_type = 'picking_item' AND entity_id = ${itemId} AND to_state = 'removed'`
-  );
-  assert.deepEqual(itemLog, { fromState: "scanned", toState: "removed" });
-
-  // guards
-  const notFound = await catchHttp(removeScannedPackage(client.db, { packageId: randomUUID(), actorId }));
-  assert.equal(notFound.status, 404);
-  assert.equal(notFound.message, "package_not_found");
-
-  const scan2 = await scanPickingItem(client.db, itemId, { actorId, allocationId: alloc.id, qty: 200 });
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  await addPackageToBox(client.db, { shippingBoxId: box.id, packageId: scan2.packageIds[0], actorId });
-  const boxed = await catchHttp(removeScannedPackage(client.db, { packageId: scan2.packageIds[0], actorId }));
-  assert.equal(boxed.status, 409);
-  assert.equal(boxed.message, "package_already_in_box");
-});
 
 // --- create box with pre-printed id --------------------------------------------------
 
-test("boxes: create with pre-printed boxId; duplicate and empty guards", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId, boxId: "BOX-HK1-2826-000001" });
-  assert.equal(box.id, "BOX-HK1-2826-000001");
-  assert.equal(box.status, "open");
-
-  const dup = await catchHttp(createShippingBox(client.db, { pickingOrderId: orderId, actorId, boxId: "BOX-HK1-2826-000001" }));
-  assert.equal(dup.status, 409);
-  assert.equal(dup.message, "box_id_exists");
-
-  const empty = await catchHttp(createShippingBox(client.db, { pickingOrderId: orderId, actorId, boxId: "   " }));
-  assert.equal(empty.status, 400);
-  assert.equal(empty.message, "box_id_empty");
-
-  // id is trimmed before use
-  const padded = await createShippingBox(client.db, { pickingOrderId: orderId, actorId, boxId: "  BOX-HK1-2826-000002  " });
-  assert.equal(padded.id, "BOX-HK1-2826-000002");
-});
 
 // --- box membership + cancel --------------------------------------------------------
 
-test("boxes: membership add/remove, cancel; cross-order add allowed (box-scoped packing)", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
-  const p1 = (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 500 })).packageIds[0];
-  const p2 = (await scanPickingItem(client.db, item2, { actorId, allocationId: (await allocationOf(item2)).id, qty: 300 })).packageIds[0];
-
-  const boxA = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  assert.equal(boxA.status, "open");
-  assert.equal(boxA.pickingOrderId, orderId);
-  const openLog = await queryGet<{ fromState: string | null; toState: string }>(
-    client.db,
-    sql`SELECT from_state AS "fromState", to_state AS "toState"
-        FROM transaction_logs WHERE entity_type = 'shipping_box' AND entity_id = ${boxA.id}`
-  );
-  assert.deepEqual(openLog, { fromState: null, toState: "open" });
-
-  await addPackageToBox(client.db, { shippingBoxId: boxA.id, packageId: p1, actorId });
-  assert.equal((await itemStateOf(item1)).pickedQty, 500); // boxed ⇒ picked
-
-  const already = await catchHttp(addPackageToBox(client.db, { shippingBoxId: boxA.id, packageId: p1, actorId }));
-  assert.equal(already.status, 409);
-  assert.equal(already.message, "package_already_in_box");
-
-  const noPkg = await catchHttp(addPackageToBox(client.db, { shippingBoxId: boxA.id, packageId: randomUUID(), actorId }));
-  assert.equal(noPkg.status, 404);
-  assert.equal(noPkg.message, "package_not_found");
-
-  // cross-order packing: an unboxed package of ANOTHER open order joins the
-  // box (the box's picking_order_id is informational only)
-  const otherOrderId = await insertPickingOrder("SO-X-OTHER", "pending");
-  const otherItemId = await insertPickingItem(otherOrderId, "RK73H1JTTD1002F", 100);
-  const lotId = (await queryGet<{ id: string }>(
-    client.db,
-    sql`SELECT id FROM inventory_lots WHERE box_id = 'BOX-H-20260701-0001' AND part_no = 'RK73H1JTTD1002F'`
-  ))!.id;
-  const otherPkgId = randomUUID();
-  await client.db.execute(
-    sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
-        VALUES (${otherPkgId}, ${otherItemId}, 'RK73H1JTTD1002F', ${otherOrderId}, 'inventory_lot', ${lotId}, 100, now(), now())`
-  );
-  await addPackageToBox(client.db, { shippingBoxId: boxA.id, packageId: otherPkgId, actorId });
-  const crossBoxed = await queryGet<{ shippingBoxId: string | null }>(
-    client.db,
-    sql`SELECT shipping_box_id AS "shippingBoxId" FROM picking_packages WHERE id = ${otherPkgId}`
-  );
-  assert.equal(crossBoxed!.shippingBoxId, boxA.id);
-
-  // cancel: non-empty box → 409; emptied → cancelled + hard delete
-  const boxB = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  await addPackageToBox(client.db, { shippingBoxId: boxB.id, packageId: p2, actorId });
-  const notEmpty = await catchHttp(cancelShippingBox(client.db, { shippingBoxId: boxB.id, actorId }));
-  assert.equal(notEmpty.status, 409);
-  assert.equal(notEmpty.message, "shipping_box_not_empty");
-
-  await removePackageFromBox(client.db, { shippingBoxId: boxB.id, packageId: p2, actorId });
-  assert.equal((await itemStateOf(item2)).pickedQty, 0);
-  const unboxed = await queryGet<{ shippingBoxId: string | null; verified: boolean }>(
-    client.db,
-    sql`SELECT shipping_box_id AS "shippingBoxId", verified FROM picking_packages WHERE id = ${p2}`
-  );
-  assert.deepEqual(unboxed, { shippingBoxId: null, verified: false });
-
-  const notInBox = await catchHttp(removePackageFromBox(client.db, { shippingBoxId: boxB.id, packageId: p2, actorId }));
-  assert.equal(notInBox.status, 404);
-  assert.equal(notInBox.message, "package_not_found");
-
-  await cancelShippingBox(client.db, { shippingBoxId: boxB.id, actorId });
-  assert.equal(await queryGet(client.db, sql`SELECT id FROM shipping_boxes WHERE id = ${boxB.id}`), undefined);
-  const cancelLog = await queryGet<{ fromState: string; toState: string }>(
-    client.db,
-    sql`SELECT from_state AS "fromState", to_state AS "toState"
-        FROM transaction_logs WHERE entity_type = 'shipping_box' AND entity_id = ${boxB.id} AND to_state = 'cancelled'`
-  );
-  assert.deepEqual(cancelLog, { fromState: "open", toState: "cancelled" });
-
-  const gone = await catchHttp(cancelShippingBox(client.db, { shippingBoxId: boxB.id, actorId }));
-  assert.equal(gone.status, 404);
-  assert.equal(gone.message, "shipping_box_not_found");
-});
 
 // --- one COO per box (spec 2026-10-16) ------------------------------------------------
 
-test("boxes: one COO per box — addPackageToBox rejects a conflicting COO (409 box_coo_mismatch)", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F"); // qty 1000, seeded lot coo 'JP'
-  const scan = async (qty: number) =>
-    (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty })).packageIds[0];
-  const setCoo = (packageId: string, coo: string | null) =>
-    client.db.execute(sql`UPDATE picking_packages SET coo = ${coo} WHERE id = ${packageId}`);
 
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  const pJp = await scan(100);
-  await addPackageToBox(client.db, { shippingBoxId: box.id, packageId: pJp, actorId }); // coo 'JP'
 
-  // a different non-null COO conflicts with the box's COO set
-  const pCn = await scan(100);
-  await setCoo(pCn, "CN");
-  const mismatch = await catchHttp(addPackageToBox(client.db, { shippingBoxId: box.id, packageId: pCn, actorId }));
-  assert.equal(mismatch.status, 409);
-  assert.equal(mismatch.message, "box_coo_mismatch");
 
-  // a NULL COO never conflicts
-  const pNull = await scan(100);
-  await setCoo(pNull, null);
-  await addPackageToBox(client.db, { shippingBoxId: box.id, packageId: pNull, actorId });
-
-  // the same COO joins fine
-  const pJp2 = await scan(100);
-  await addPackageToBox(client.db, { shippingBoxId: box.id, packageId: pJp2, actorId });
-  const count = await queryGet<{ c: number }>(
-    client.db,
-    sql`SELECT COUNT(*)::int AS c FROM picking_packages WHERE shipping_box_id = ${box.id}`
-  );
-  assert.equal(count!.c, 3);
-});
-
-test("boxes: one COO per box — scanIntoShippingBox rejects a conflicting COO", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
-
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  const p1 = (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 100 })).packageIds[0];
-  await addPackageToBox(client.db, { shippingBoxId: box.id, packageId: p1, actorId }); // coo 'JP'
-
-  // the scanned item's package snapshots the source lot's COO — make it 'CN'
-  const alloc2 = await allocationOf(item2);
-  await client.db.execute(sql`UPDATE inventory_lots SET coo = 'CN' WHERE id = ${alloc2.inventoryLotId}`);
-  const mismatch = await catchHttp(scanIntoShippingBox(client.db, { shippingBoxId: box.id, barcode: "RK73H1JTTD2202F", qty: 100, actorId }));
-  assert.equal(mismatch.status, 409);
-  assert.equal(mismatch.message, "box_coo_mismatch");
-
-  // nothing was packed: no package row and the lot/allocation are untouched
-  const pkgCount = await queryGet<{ c: number }>(
-    client.db,
-    sql`SELECT COUNT(*)::int AS c FROM picking_packages WHERE picking_item_id = ${item2}`
-  );
-  assert.equal(pkgCount!.c, 0);
-
-  // a matching COO scans straight in
-  await client.db.execute(sql`UPDATE inventory_lots SET coo = 'JP' WHERE id = ${alloc2.inventoryLotId}`);
-  const r = await scanIntoShippingBox(client.db, { shippingBoxId: box.id, barcode: "RK73H1JTTD2202F", qty: 100, actorId });
-  assert.equal(r.packageIds.length, 1);
-});
-
-test("boxes: add-all-unboxed is exempt from the one-COO-per-box guard (mixed COO packs)", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const p1 = (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 100 })).packageIds[0];
-  const p2 = (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 100 })).packageIds[0];
-  await client.db.execute(sql`UPDATE picking_packages SET coo = 'CN' WHERE id = ${p2}`);
-
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  const { packed } = await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, pickingOrderId: orderId, actorId });
-  assert.equal(packed, 2);
-  const coos = await queryGet<{ c: number }>(
-    client.db,
-    sql`SELECT COUNT(DISTINCT coo)::int AS c FROM picking_packages WHERE shipping_box_id = ${box.id}`
-  );
-  assert.equal(coos!.c, 2);
-});
-
-test("boxes: add-all-unboxed on a foreign box packs the CALLING order's packages", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  // this order's unboxed package
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const mine = (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 100 })).packageIds[0];
-
-  // a second, independent order provides the foreign box
-  const otherOrderId = await insertPickingOrder("SO-XADD-0002", "allocated");
-  const foreignBox = await createShippingBox(client.db, { pickingOrderId: otherOrderId, actorId });
-
-  const { packed } = await addAllUnboxedToShippingBox(client.db, { shippingBoxId: foreignBox.id, pickingOrderId: orderId, actorId });
-  assert.equal(packed, 1);
-  const inBox = await queryGet<{ shippingBoxId: string | null }>(
-    client.db,
-    sql`SELECT shipping_box_id AS "shippingBoxId" FROM picking_packages WHERE id = ${mine}`
-  );
-  assert.equal(inBox!.shippingBoxId, foreignBox.id);
-});
 
 // --- close flow + manual finish ---------------------------------------------------------
 
-test("close flow: add-all-unboxed does not finish; explicit finish → verify → measure → close cascade", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
-  const item3 = await pickingItemIdOf(orderId, "RK73B1JTTD181G");
-  const p1 = (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 1000 })).packageIds[0];
-  const p2 = (await scanPickingItem(client.db, item2, { actorId, allocationId: (await allocationOf(item2)).id, qty: 500 })).packageIds[0];
-  const p3 = (await scanPickingItem(client.db, item3, { actorId, allocationId: (await allocationOf(item3)).id, qty: 300 })).packageIds[0];
-
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  const emptyClose = await catchHttp(closeShippingBox(client.db, { shippingBoxId: box.id, actorId }));
-  assert.equal(emptyClose.status, 409);
-  assert.equal(emptyClose.message, "cannot_close_empty_shipping_box");
-
-  const { packed } = await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, pickingOrderId: orderId, actorId });
-  assert.equal(packed, 3);
-
-  // boxing never finishes the order anymore (2026-10-16) — explicit finish does
-  const picking = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM picking_orders WHERE id = ${orderId}`);
-  assert.equal(picking!.status, "picking");
-  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
-  // no task rows are created at finish (verify tasks are spawned per box at
-  // close time)
-  const order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM picking_orders WHERE id = ${orderId}`);
-  assert.equal(order!.status, "picking_finished");
-  const tasks = await queryAll<{ id: string; status: string }>(
-    client.db,
-    sql`SELECT id, status FROM verify_tasks WHERE shipping_box_id = ${box.id}`
-  );
-  assert.equal(tasks.length, 0);
-  const orderLogs = await queryAll<{ fromState: string | null; toState: string }>(
-    client.db,
-    sql`SELECT from_state AS "fromState", to_state AS "toState"
-        FROM transaction_logs WHERE entity_type = 'picking_order' AND entity_id = ${orderId} ORDER BY created_date, id`
-  );
-  assert.deepEqual(
-    orderLogs.map((l) => [l.fromState, l.toState]),
-    [
-      ["pending", "picking"],
-      ["picking", "picking_finished"],
-    ]
-  );
-
-  const unverified = await catchHttp(closeShippingBox(client.db, { shippingBoxId: box.id, actorId }));
-  assert.equal(unverified.status, 409);
-  assert.equal(unverified.message, "all_packages_must_be_verified");
-
-  await verifyPackage(client.db, { packageId: p1, actorId });
-  await verifyPackage(client.db, { packageId: p2, actorId });
-  await verifyPackage(client.db, { packageId: p3, actorId });
-
-  // destination falls back to the order's ship_to, so the
-  // first failing requirement is the missing box size
-  const noSize = await catchHttp(closeShippingBox(client.db, { shippingBoxId: box.id, actorId }));
-  assert.equal(noSize.status, 409);
-  assert.equal(noSize.message, "box_size_required");
-
-  await updateShippingBox(client.db, box.id, { actorId, boxSize: "26 X 20 X 20" });
-  const noWeights = await catchHttp(closeShippingBox(client.db, { shippingBoxId: box.id, actorId }));
-  assert.equal(noWeights.status, 409);
-  assert.equal(noWeights.message, "weights_required");
-
-  await updateShippingBox(client.db, box.id, { actorId, netWeightKg: 0.5 });
-  const halfWeights = await catchHttp(closeShippingBox(client.db, { shippingBoxId: box.id, actorId }));
-  assert.equal(halfWeights.status, 409);
-  assert.equal(halfWeights.message, "weights_required");
-
-  await updateShippingBox(client.db, box.id, { actorId, grossWeightKg: 0.3 });
-  const grossLtNet = await catchHttp(closeShippingBox(client.db, { shippingBoxId: box.id, actorId }));
-  assert.equal(grossLtNet.status, 409);
-  assert.equal(grossLtNet.message, "gross_weight_must_be_gte_net_weight");
-
-  const updated = await updateShippingBox(client.db, box.id, { actorId, grossWeightKg: 0.8 });
-  assert.equal(updated.grossWeight, 0.8);
-  assert.equal(updated.netWeight, 0.5);
-
-  await closeShippingBox(client.db, { shippingBoxId: box.id, actorId });
-  const closed = await queryGet<{ status: string; destinationCountry: string | null }>(
-    client.db,
-    sql`SELECT status, destination_country AS "destinationCountry" FROM shipping_boxes WHERE id = ${box.id}`
-  );
-  assert.deepEqual(closed, { status: "closed", destinationCountry: "ACME Electronics (HK)" });
-
-  const detail = await getPickingOrderDetail(client.db, orderId);
-  // the close spawned the box's pending verify task (verify step enabled)
-  const verifyTask = await queryGet<{ status: string }>(
-    client.db,
-    sql`SELECT status FROM verify_tasks WHERE shipping_box_id = ${box.id}`
-  );
-  assert.equal(verifyTask!.status, "pending");
-  assert.equal(detail.boxes.length, 1);
-  assert.equal(detail.boxes[0].status, "closed");
-  assert.equal(detail.boxes[0].boxSize, "26 X 20 X 20");
-  assert.equal(detail.boxes[0].packageCount, 3);
-  assert.equal(detail.items.find((i) => i.partNo === "RK73H1JTTD1002F")!.pickedQty, 1000);
-  assert.equal(detail.items.find((i) => i.partNo === "RK73H1JTTD2202F")!.pickedQty, 500);
-  assert.equal(detail.items.find((i) => i.partNo === "RK73B1JTTD181G")!.pickedQty, 300);
-
-  const again = await catchHttp(closeShippingBox(client.db, { shippingBoxId: box.id, actorId }));
-  assert.equal(again.status, 409);
-  assert.equal(again.message, "shipping_box_not_open");
-});
 
 // --- finish ------------------------------------------------------------------------
 
-test("finish: explicit finish + guards (unfinished, empty, already finished)", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-
-  const unfinished = await catchHttp(finishPickingOrder(client.db, { pickingOrderId: orderId, actorId }));
-  assert.equal(unfinished.status, 409);
-  assert.equal(unfinished.message, "not_all_items_fully_boxed");
-
-  const emptyOrderId = await insertPickingOrder("SO-EMPTY", "pending");
-  const noItems = await catchHttp(finishPickingOrder(client.db, { pickingOrderId: emptyOrderId, actorId }));
-  assert.equal(noItems.status, 409);
-  assert.equal(noItems.message, "no_items_to_pick");
-
-  // finish the seeded order fully by hand: scan all + box all, then explicit finish
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
-  const item3 = await pickingItemIdOf(orderId, "RK73B1JTTD181G");
-  await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 1000 });
-  await scanPickingItem(client.db, item2, { actorId, allocationId: (await allocationOf(item2)).id, qty: 500 });
-  await scanPickingItem(client.db, item3, { actorId, allocationId: (await allocationOf(item3)).id, qty: 300 });
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, pickingOrderId: orderId, actorId });
-  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
-
-  const already = await catchHttp(finishPickingOrder(client.db, { pickingOrderId: orderId, actorId }));
-  assert.equal(already.status, 409);
-  assert.equal(already.message, "picking_order_already_finished");
-
-  const scanFinished = await catchHttp(
-    scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 1 })
-  );
-  assert.equal(scanFinished.status, 409);
-  assert.equal(scanFinished.message, "picking_order_already_finished");
-});
 
 // --- verify cascade --------------------------------------------------------------------
 
-test("verify: guard cascade — unboxed, open box ok, duplicate, closed box re-scan", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
-  const p1 = (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 500 })).packageIds[0];
-
-  const unboxed = await catchHttp(verifyPackage(client.db, { packageId: p1, actorId }));
-  assert.equal(unboxed.status, 409);
-  assert.equal(unboxed.message, "package_not_in_box");
-
-  // box-scoped branching: an OPEN box accepts the measuring-time scan
-  // regardless of any task (measuring tasks no longer exist)
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  await addPackageToBox(client.db, { shippingBoxId: box.id, packageId: p1, actorId });
-  await verifyPackage(client.db, { packageId: p1, actorId });
-  const verified = await queryGet<{ verified: boolean }>(
-    client.db,
-    sql`SELECT verified FROM picking_packages WHERE id = ${p1}`
-  );
-  assert.equal(verified!.verified, true);
-  const pkgLog = await queryGet<{ fromState: string; toState: string; actorId: string | null }>(
-    client.db,
-    sql`SELECT from_state AS "fromState", to_state AS "toState", actor_id AS "actorId"
-        FROM transaction_logs WHERE entity_type = 'picking_package' AND entity_id = ${p1}`
-  );
-  assert.deepEqual(pkgLog, { fromState: "unverified", toState: "verified", actorId });
-
-  const dup = await catchHttp(verifyPackage(client.db, { packageId: p1, actorId }));
-  assert.equal(dup.status, 409);
-  assert.equal(dup.message, "package_already_verified");
-
-  // finish the order (auto): scan the rest + box all
-  const item3 = await pickingItemIdOf(orderId, "RK73B1JTTD181G");
-  const p2 = (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 500 })).packageIds[0];
-  const p3 = (await scanPickingItem(client.db, item2, { actorId, allocationId: (await allocationOf(item2)).id, qty: 500 })).packageIds[0];
-  const p4 = (await scanPickingItem(client.db, item3, { actorId, allocationId: (await allocationOf(item3)).id, qty: 300 })).packageIds[0];
-  await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, pickingOrderId: orderId, actorId });
-
-  await verifyPackage(client.db, { packageId: p2, actorId });
-  await verifyPackage(client.db, { packageId: p3, actorId });
-  await verifyPackage(client.db, { packageId: p4, actorId });
-  await updateShippingBox(client.db, box.id, { actorId, boxSize: "26 X 20 X 20", netWeightKg: 0.5, grossWeightKg: 0.8 });
-  await closeShippingBox(client.db, { shippingBoxId: box.id, actorId });
-
-  // the close spawned the box's pending verify task — scanning now runs in
-  // verify mode: closed box allowed, both flags set
-  await verifyPackage(client.db, { packageId: p1, actorId });
-  const rescanned = await queryGet<{ verified: boolean; verifyVerified: boolean }>(
-    client.db,
-    sql`SELECT verified, verify_verified AS "verifyVerified" FROM picking_packages WHERE id = ${p1}`
-  );
-  assert.deepEqual(rescanned, { verified: true, verifyVerified: true });
-
-  const dupRescan = await catchHttp(verifyPackage(client.db, { packageId: p1, actorId }));
-  assert.equal(dupRescan.status, 409);
-  assert.equal(dupRescan.message, "package_already_verified");
-});
 
 // --- receiving-source picking ------------------------------------------------------------
 
@@ -1339,7 +939,7 @@ test("scan from receiving sources: order-level (no box) and box-level allocation
   );
   assert.equal(riiA!.pickedQty, 600);
   assert.equal((await allocationOf(itemA)).qty, 400);
-  assert.deepEqual(await itemStateOf(itemA), { pickedQty: 0, allocatedQty: 400 });
+  assert.deepEqual(await itemStateOf(itemA), { pickedQty: 600, allocatedQty: 400 });
 
   const pickTxns = await queryAll<{ qtyType: string; qtyDelta: number; riiId: string | null; boxId: string | null; shelfCode: string | null }>(
     client.db,
@@ -1445,6 +1045,85 @@ test("scan from receiving order-level source matches lines by wcl_item_no when p
 });
 
 // --- report issues --------------------------------------------------------------------------
+
+test("picking order logs: order + item/package rows with actor name, newest first; 404 unknown order", async () => {
+  await reseed(client);
+  const { orderId, actorId } = await seededOrderAllocated();
+  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F"); // qty 1000
+  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F"); // qty 500
+  const item3 = await pickingItemIdOf(orderId, "RK73B1JTTD181G"); // qty 300
+
+  assert.deepEqual(await listPickingOrderLogs(client.db, orderId), []);
+
+  // full flow: scan all items in full → explicit finish → pack one package
+  // (work lock + box + pack scan credit).
+  const p1 = (
+    await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 1000 })
+  ).packageIds[0]!;
+  await scanPickingItem(client.db, item2, { actorId, allocationId: (await allocationOf(item2)).id, qty: 500 });
+  await scanPickingItem(client.db, item3, { actorId, allocationId: (await allocationOf(item3)).id, qty: 300 });
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  await acquireWorkLock(client.db, { orderId, actorId, openStatuses: ["picking_finished"] });
+  const { id: boxId } = await createPackBox(client.db, { orderId, actorId });
+  await scanPack(client.db, {
+    orderId,
+    raw: "RAW-PACK-1",
+    boxId,
+    identity: { parsed: { itemId: "RK73H1JTTD1002F", qty: 1000 } },
+    actorId,
+  });
+
+  // logs can share a millisecond — make the order deterministic
+  await client.db.execute(
+    sql`UPDATE transaction_logs SET created_date = created_date - interval '1 minute' WHERE to_state <> 'verified'`
+  );
+
+  const logs = await listPickingOrderLogs(client.db, orderId);
+  assert.ok(logs.length >= 5);
+  for (const l of logs) {
+    assert.equal(l.actorId, actorId);
+    assert.equal(l.actorName, "Demo Operator");
+  }
+
+  // newest first: the package pack credit is the latest entry
+  assert.equal(logs[0]!.entityType, "picking_package");
+  assert.equal(logs[0]!.entityId, p1);
+  assert.equal(logs[0]!.fromState, "unverified");
+  assert.equal(logs[0]!.toState, "verified");
+  assert.equal((logs[0]!.metadata as { box: string }).box, boxId);
+
+  const byType = new Map<string, string[]>();
+  for (const l of logs) byType.set(l.entityType, [...(byType.get(l.entityType) ?? []), l.entityId]);
+  assert.ok(byType.get("picking_order")!.includes(orderId));
+  assert.deepEqual(new Set(byType.get("picking_item")), new Set([item1, item2, item3]));
+  assert.deepEqual(byType.get("picking_package"), [p1]);
+
+  // item transitions carry partNo in metadata
+  const scanned1 = logs.find((l) => l.entityType === "picking_item" && l.entityId === item1 && l.toState === "scanned");
+  assert.equal(scanned1!.metadata.partNo, "RK73H1JTTD1002F");
+  const scanned3 = logs.find((l) => l.entityType === "picking_item" && l.entityId === item3 && l.toState === "scanned");
+  assert.equal(scanned3!.metadata.partNo, "RK73B1JTTD181G");
+
+  // paged variant: { rows, total } with LIMIT/OFFSET over the same WHERE
+  const page1 = await listPickingOrderLogs(client.db, orderId, { page: 1, pageSize: 2 });
+  assert.ok(!Array.isArray(page1));
+  assert.equal(page1.total, logs.length);
+  assert.equal(page1.rows.length, 2);
+  assert.deepEqual(
+    page1.rows.map((l) => l.id),
+    logs.slice(0, 2).map((l) => l.id)
+  );
+
+  // q searches metadata::text — the partNo shows up in the item's scanned rows
+  const byPart = await listPickingOrderLogs(client.db, orderId, { page: 1, q: "RK73B1JTTD181G" });
+  assert.ok(!Array.isArray(byPart));
+  assert.equal(byPart.total, 1);
+  assert.deepEqual(byPart.rows.map((l) => l.toState), ["scanned"]);
+
+  const missing = await catchHttp(listPickingOrderLogs(client.db, randomUUID()));
+  assert.equal(missing.status, 404);
+  assert.equal(missing.message, "picking_order_not_found");
+});
 
 test("report-issues: reported/skipped, issue fields + log; validations", async () => {
   await reseed(client);
@@ -1637,6 +1316,40 @@ test("resolve-issue: report → resolve → pending, issue fields cleared, log; 
 
 // --- page work lock + priority reorder (2026-07-23 design) -------------------
 
+test("finish: explicit finish + guards (unfinished, empty, already finished)", async () => {
+  await reseed(client);
+  const { orderId, actorId } = await seededOrderAllocated();
+
+  const unfinished = await catchHttp(finishPickingOrder(client.db, { pickingOrderId: orderId, actorId }));
+  assert.equal(unfinished.status, 409);
+  assert.equal(unfinished.message, "not_all_items_fully_boxed");
+
+  const emptyOrderId = await insertPickingOrder("SO-EMPTY", "pending");
+  const noItems = await catchHttp(finishPickingOrder(client.db, { pickingOrderId: emptyOrderId, actorId }));
+  assert.equal(noItems.status, 409);
+  assert.equal(noItems.message, "no_items_to_pick");
+
+  // finish the seeded order fully by hand: scan all parts (boxing is NOT
+  // required — packages stay unboxed until the pack stage), then finish.
+  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
+  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
+  const item3 = await pickingItemIdOf(orderId, "RK73B1JTTD181G");
+  await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 1000 });
+  await scanPickingItem(client.db, item2, { actorId, allocationId: (await allocationOf(item2)).id, qty: 500 });
+  await scanPickingItem(client.db, item3, { actorId, allocationId: (await allocationOf(item3)).id, qty: 300 });
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+
+  const already = await catchHttp(finishPickingOrder(client.db, { pickingOrderId: orderId, actorId }));
+  assert.equal(already.status, 409);
+  assert.equal(already.message, "picking_order_already_finished");
+
+  const scanFinished = await catchHttp(
+    scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 1 })
+  );
+  assert.equal(scanFinished.status, 409);
+  assert.equal(scanFinished.message, "picking_order_already_finished");
+});
+
 test("work lock: acquire, same-user refresh, 409 other user, release, expired re-acquire", async () => {
   await reseed(client);
   const orderId = await pickingOrderIdOf("SO-DEMO-0001");
@@ -1714,16 +1427,10 @@ test("work lock: finishing the order clears the lock", async () => {
   const orderId = await insertPickingOrder("SO-LOCK-FINISH", "picking");
   const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 5);
   await acquireWorkLock(client.db, { orderId, actorId });
-  const boxId = randomUUID();
   await client.db.execute(
-    sql`INSERT INTO shipping_boxes (id, picking_order_id, status, created_date, last_update_date)
-        VALUES (${boxId}, ${orderId}, 'open', now(), now())`
+    sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${itemId}, 'RK73H1JTTD1002F', ${orderId}, 'inventory_lot', 'test-lot', 5, now(), now())`
   );
-  await client.db.execute(
-    sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, shipping_box_id, created_date, last_update_date)
-        VALUES (${randomUUID()}, ${itemId}, 'RK73H1JTTD1002F', ${orderId}, 'inventory_lot', 'test-lot', 5, ${boxId}, now(), now())`
-  );
-  await client.db.execute(sql`UPDATE picking_items SET picked_qty = 5 WHERE id = ${itemId}`);
 
   const result = await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
   assert.deepEqual(result, { id: orderId, status: "picking_finished", labelPrintingPending: false, labelingPending: false });
@@ -1767,78 +1474,6 @@ test("reorder: rewrites priority_seq, emits event, list follows, rejects bad ids
 
 // --- admin audit logs (2026-07-27 design) --------------------------------------
 
-test("picking order logs: order + item/package/box rows with actor name, newest first; 404 unknown order", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F"); // qty 1000
-  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F"); // qty 500
-  const item3 = await pickingItemIdOf(orderId, "RK73B1JTTD181G"); // qty 300
-
-  assert.deepEqual(await listPickingOrderLogs(client.db, orderId), []);
-
-  // full flow: box → scan all items in full → box everything → explicit
-  // finish → verify one package
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  const p1 = (
-    await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 1000 })
-  ).packageIds[0]!;
-  await scanPickingItem(client.db, item2, { actorId, allocationId: (await allocationOf(item2)).id, qty: 500 });
-  await scanPickingItem(client.db, item3, { actorId, allocationId: (await allocationOf(item3)).id, qty: 300 });
-  await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, pickingOrderId: orderId, actorId });
-  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
-  await verifyPackage(client.db, { packageId: p1, actorId });
-
-  // logs can share a millisecond — make the order deterministic
-  await client.db.execute(
-    sql`UPDATE transaction_logs SET created_date = created_date - interval '1 minute' WHERE to_state <> 'verified'`
-  );
-
-  const logs = await listPickingOrderLogs(client.db, orderId);
-  assert.ok(logs.length >= 5);
-  for (const l of logs) {
-    assert.equal(l.actorId, actorId);
-    assert.equal(l.actorName, "Demo Operator");
-  }
-
-  // newest first: the package verification is the latest entry
-  assert.equal(logs[0]!.entityType, "picking_package");
-  assert.equal(logs[0]!.entityId, p1);
-  assert.equal(logs[0]!.fromState, "unverified");
-  assert.equal(logs[0]!.toState, "verified");
-
-  const byType = new Map<string, string[]>();
-  for (const l of logs) byType.set(l.entityType, [...(byType.get(l.entityType) ?? []), l.entityId]);
-  assert.ok(byType.get("picking_order")!.includes(orderId));
-  assert.deepEqual(new Set(byType.get("picking_item")), new Set([item1, item2, item3]));
-  assert.deepEqual(byType.get("picking_package"), [p1]);
-  assert.deepEqual(byType.get("shipping_box"), [box.id]);
-
-  // item transitions carry partNo in metadata
-  const scanned1 = logs.find((l) => l.entityType === "picking_item" && l.entityId === item1 && l.toState === "scanned");
-  assert.equal(scanned1!.metadata.partNo, "RK73H1JTTD1002F");
-  const boxed3 = logs.find((l) => l.entityType === "picking_item" && l.entityId === item3 && l.toState === "boxed");
-  assert.equal(boxed3!.metadata.partNo, "RK73B1JTTD181G");
-
-  // paged variant: { rows, total } with LIMIT/OFFSET over the same WHERE
-  const page1 = await listPickingOrderLogs(client.db, orderId, { page: 1, pageSize: 2 });
-  assert.ok(!Array.isArray(page1));
-  assert.equal(page1.total, logs.length);
-  assert.equal(page1.rows.length, 2);
-  assert.deepEqual(
-    page1.rows.map((l) => l.id),
-    logs.slice(0, 2).map((l) => l.id)
-  );
-
-  // q searches metadata::text — the partNo shows up in the item's scanned/boxed rows
-  const byPart = await listPickingOrderLogs(client.db, orderId, { page: 1, q: "RK73B1JTTD181G" });
-  assert.ok(!Array.isArray(byPart));
-  assert.equal(byPart.total, 2);
-  assert.deepEqual(byPart.rows.map((l) => l.toState), ["boxed", "scanned"]);
-
-  const missing = await catchHttp(listPickingOrderLogs(client.db, randomUUID()));
-  assert.equal(missing.status, 404);
-  assert.equal(missing.message, "picking_order_not_found");
-});
 
 
 // --- whole-box exact-match claim ------------------------------------------------
@@ -1903,344 +1538,19 @@ async function seedClaimWorld(): Promise<ClaimWorld> {
   return { actorId, boxId, lotIds, orderId };
 }
 
-test("claim-shelf-box: detail hints the exact-match box, claim reuses the carton as a prefilled shipping box", async () => {
-  const { actorId, boxId, lotIds, orderId } = await seedClaimWorld();
 
-  const before = await getPickingOrderDetail(client.db, orderId);
-  assert.equal(before.suggestedBox?.id, boxId);
-  assert.deepEqual(
-    new Map(before.suggestedBox!.contents.map((c) => [c.partNo, c.qty])),
-    new Map([
-      ["RK73H1JTTD1002F", 500],
-      ["RK73H1JTTD2202F", 300],
-    ])
-  );
 
-  const result = await claimShelfBox(client.db, { orderId, shelfBoxId: boxId, actorId });
-  assert.ok(result.shippingBoxId.startsWith("BOX-S-"));
-  assert.equal(result.packageIds.length, 2);
 
-  const shipBox = await queryGet<{
-    status: string;
-    boxSize: string | null;
-    netWeight: number | null;
-    grossWeight: number | null;
-    sourceShelfBoxId: string | null;
-  }>(
-    client.db,
-    sql`SELECT status, box_size AS "boxSize", net_weight AS "netWeight", gross_weight AS "grossWeight",
-               source_shelf_box_id AS "sourceShelfBoxId"
-        FROM shipping_boxes WHERE id = ${result.shippingBoxId}`
-  );
-  assert.equal(shipBox!.status, "open");
-  assert.equal(shipBox!.boxSize, "33 X 24 X 18");
-  assert.equal(shipBox!.netWeight, 2); // 1200 g → 1.2 kg + 0.8 kg
-  assert.equal(shipBox!.grossWeight, 2.6); // 1500 g → 1.5 kg + 1.1 kg
-  assert.equal(shipBox!.sourceShelfBoxId, boxId);
 
-  // packages are boxed, sourced from the box's lots
-  const packages = await queryAll<{ qty: number; shippingBoxId: string | null; sourceId: string }>(
-    client.db,
-    sql`SELECT qty, shipping_box_id AS "shippingBoxId", source_id AS "sourceId"
-        FROM picking_packages WHERE picking_order_id = ${orderId}`
-  );
-  assert.equal(packages.length, 2);
-  for (const p of packages) {
-    assert.equal(p.shippingBoxId, result.shippingBoxId);
-    assert.ok(lotIds.includes(p.sourceId));
-  }
-
-  // lots emptied, allocations gone; boxing never finishes the order anymore —
-  // explicit finish does (no task rows — the box's verify task is only
-  // spawned when the box closes)
-  for (const lotId of lotIds) {
-    const lot = await queryGet<{ totalQty: number; allocatedQty: number }>(
-      client.db,
-      sql`SELECT total_qty AS "totalQty", allocated_qty AS "allocatedQty" FROM inventory_lots WHERE id = ${lotId}`
-    );
-    assert.equal(lot!.totalQty, 0);
-    assert.equal(lot!.allocatedQty, 0);
-  }
-  const allocCount = await queryGet<{ c: number }>(
-    client.db,
-    sql`SELECT COUNT(*)::int AS c FROM allocations a JOIN picking_items pi ON pi.id = a.picking_item_id
-        WHERE pi.picking_order_id = ${orderId}`
-  );
-  assert.equal(allocCount!.c, 0);
-
-  const notFinished = await getPickingOrderDetail(client.db, orderId);
-  assert.notEqual(notFinished.status, "picking_finished"); // boxing never finishes the order
-  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
-
-  const after = await getPickingOrderDetail(client.db, orderId);
-  assert.equal(after.status, "picking_finished");
-  assert.equal(after.suggestedBox, null); // finished orders never hint
-});
-
-test("claim-shelf-box: non-exact box is rejected", async () => {
-  const { actorId, boxId } = await seedClaimWorld();
-  const orderId = await insertPickingOrder("SO-TEST-CLAIM-NOMATCH", "pending");
-  await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
-  await insertPickingItem(orderId, "RK73H1JTTD2202F", 301); // off by one
-
-  const detail = await getPickingOrderDetail(client.db, orderId);
-  assert.equal(detail.suggestedBox, null);
-
-  const err = await catchHttp(claimShelfBox(client.db, { orderId, shelfBoxId: boxId, actorId }));
-  assert.equal(err.status, 409);
-  assert.equal(err.message, "box_not_exact_match");
-});
-
-test("claim-shelf-box: box partially reserved by another order is rejected", async () => {
-  const { actorId, boxId, lotIds, orderId } = await seedClaimWorld();
-  // another order holds a reservation on the 1002F box lot
-  const otherOrderId = await insertPickingOrder("SO-TEST-CLAIM-HOLDER", "pending");
-  const otherItemId = await insertPickingItem(otherOrderId, "RK73H1JTTD1002F", 100);
-  await client.db.execute(
-    sql`INSERT INTO allocations (id, picking_item_id, inventory_lot_id, qty, created_date, last_update_date)
-        VALUES (${randomUUID()}, ${otherItemId}, ${lotIds[0]}, 100, now(), now())`
-  );
-  await client.db.execute(sql`UPDATE inventory_lots SET allocated_qty = 100 WHERE id = ${lotIds[0]}`);
-
-  const detail = await getPickingOrderDetail(client.db, orderId);
-  assert.equal(detail.suggestedBox, null); // matched but not fully claimable → no hint
-
-  const err = await catchHttp(claimShelfBox(client.db, { orderId, shelfBoxId: boxId, actorId }));
-  assert.equal(err.status, 409);
-  assert.equal(err.message, "box_not_fully_available");
-
-  // the holder's reservation is untouched
-  const alloc = await queryGet<{ qty: number }>(
-    client.db,
-    sql`SELECT qty FROM allocations WHERE picking_item_id = ${otherItemId}`
-  );
-  assert.equal(alloc!.qty, 100);
-});
-
-test("claim-shelf-box: unknown shelf box → 404", async () => {
-  const { actorId, orderId } = await seedClaimWorld();
-  const err = await catchHttp(claimShelfBox(client.db, { orderId, shelfBoxId: "BOX-H-NOPE", actorId }));
-  assert.equal(err.status, 404);
-  assert.equal(err.message, "shelf_box_not_found");
-});
-
-test("pack path: boxing packages prefills the box from the source carton's additional_data (no clobber)", async () => {
-  await reseed(client);
-  const actorId = await actorIdOf();
-  // case-1 demo world: receiving 100003's carton C3001 == SO-DEMO-0003 exactly;
-  // the 3302F line carries { boxSize, netWeight 1100 g, grossWeight 1250 g }
-  await confirmReceivingArrival(client.db, await receivingOrderIdOf("100003"), actorId);
-  await allocateAll(client.db);
-  const orderId = await pickingOrderIdOf("SO-DEMO-0003");
-
-  // receiving-source allocations embed order/invoice/item detail for tooltips
-  const detail = await getPickingOrderDetail(client.db, orderId);
-  const recvAlloc = detail.items[0].allocations[0];
-  assert.ok(recvAlloc.receiving);
-  assert.equal(recvAlloc.receiving!.orderId, await receivingOrderIdOf("100003"));
-  assert.equal(recvAlloc.receiving!.batchNo, "100003");
-  assert.ok(recvAlloc.receiving!.invoiceNo);
-  assert.equal(recvAlloc.receiving!.partNo, "RK73H1JTTD3302F");
-  assert.ok(recvAlloc.receiving!.receivedQty! > 0);
-
-  // pick both lines straight from the receiving carton (scan path)
-  for (const [partNo, qty] of [["RK73H1JTTD3302F", 500], ["RK73H1JTTD6802F", 800]] as const) {
-    const itemId = await pickingItemIdOf(orderId, partNo);
-    const alloc = await allocationOf(itemId);
-    assert.ok(alloc.receivingInvoiceItemId, `${partNo} should allocate from a receiving line`);
-    await scanPickingItem(client.db, itemId, { actorId, allocationId: alloc.id, qty });
-  }
-
-  // an operator-set field is kept; NULL fields are filled from the carton
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  await updateShippingBox(client.db, box.id, { actorId, netWeightKg: 9 });
-  const { packed } = await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, pickingOrderId: orderId, actorId });
-  assert.equal(packed, 2);
-
-  const filled = await queryGet<{ boxSize: string | null; netWeight: number | null; grossWeight: number | null }>(
-    client.db,
-    sql`SELECT box_size AS "boxSize", net_weight AS "netWeight", gross_weight AS "grossWeight"
-        FROM shipping_boxes WHERE id = ${box.id}`
-  );
-  assert.equal(filled!.boxSize, "30 X 24 X 20");
-  assert.equal(filled!.netWeight, 9); // operator value wins
-  assert.equal(filled!.grossWeight, 1.25); // 1250 g → kg
-});
 
 // --- scan-into-box (cross-order packing) ------------------------------------------
 
-test("scan-into-box: resolves the barcode across orders, boxes straight away; guards + qty default", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-
-  // default qty = the item's full remaining open qty capped by the
-  // allocation's remaining qty (1000 for the seeded 1002F line)
-  const r1 = await scanIntoShippingBox(client.db, { shippingBoxId: box.id, barcode: "RK73H1JTTD1002F", actorId });
-  assert.equal(r1.packageIds.length, 1);
-  const pkg1 = await queryGet<{ qty: number; shippingBoxId: string | null }>(
-    client.db,
-    sql`SELECT qty, shipping_box_id AS "shippingBoxId" FROM picking_packages WHERE id = ${r1.packageIds[0]}`
-  );
-  assert.equal(pkg1!.qty, 1000);
-  assert.equal(pkg1!.shippingBoxId, box.id); // boxed straight away
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  assert.equal((await itemStateOf(item1)).pickedQty, 1000); // boxed ⇒ picked
-
-  // scanned→boxed transition logged (like addPackageToBox)
-  const boxLog = await queryGet<{ fromState: string; toState: string }>(
-    client.db,
-    sql`SELECT from_state AS "fromState", to_state AS "toState"
-        FROM transaction_logs WHERE entity_type = 'picking_item' AND entity_id = ${item1} AND to_state = 'boxed'`
-  );
-  assert.deepEqual(boxLog, { fromState: "scanned", toState: "boxed" });
-
-  // explicit qty is honored
-  const r2 = await scanIntoShippingBox(client.db, { shippingBoxId: box.id, barcode: "RK73H1JTTD2202F", qty: 200, actorId });
-  const pkg2 = await queryGet<{ qty: number; shippingBoxId: string | null }>(
-    client.db,
-    sql`SELECT qty, shipping_box_id AS "shippingBoxId" FROM picking_packages WHERE id = ${r2.packageIds[0]}`
-  );
-  assert.equal(pkg2!.qty, 200);
-  assert.equal(pkg2!.shippingBoxId, box.id);
-
-  // cross-order: 5602F only exists on SO-DEMO-0005 — it resolves and lands in
-  // THIS box (the box's creator order is informational only)
-  const r3 = await scanIntoShippingBox(client.db, { shippingBoxId: box.id, barcode: "RK73H1JTTD5602F", qty: 100, actorId });
-  const order5 = await pickingOrderIdOf("SO-DEMO-0005");
-  const pkg3 = await queryGet<{ pickingOrderId: string; shippingBoxId: string | null }>(
-    client.db,
-    sql`SELECT picking_order_id AS "pickingOrderId", shipping_box_id AS "shippingBoxId"
-        FROM picking_packages WHERE id = ${r3.packageIds[0]}`
-  );
-  assert.deepEqual(pkg3, { pickingOrderId: order5, shippingBoxId: box.id });
-
-  // 181G has open allocated items on BOTH SO-DEMO-0001 (300) and
-  // SO-DEMO-0002 (400) → ambiguous
-  const ambiguous = await catchHttp(scanIntoShippingBox(client.db, { shippingBoxId: box.id, barcode: "RK73B1JTTD181G", actorId }));
-  assert.equal(ambiguous.status, 409);
-  assert.equal(ambiguous.message, "ambiguous_picking_item");
-
-  // unknown barcode → 404
-  const noMatch = await catchHttp(scanIntoShippingBox(client.db, { shippingBoxId: box.id, barcode: "NO-SUCH-PART", actorId }));
-  assert.equal(noMatch.status, 404);
-  assert.equal(noMatch.message, "no_matching_picking_item");
-
-  // unknown box → 404; non-open box → 409
-  const noBox = await catchHttp(scanIntoShippingBox(client.db, { shippingBoxId: "BOX-NOPE", barcode: "RK73H1JTTD2202F", qty: 1, actorId }));
-  assert.equal(noBox.status, 404);
-  assert.equal(noBox.message, "shipping_box_not_found");
-
-  await client.db.execute(sql`UPDATE shipping_boxes SET status = 'closed' WHERE id = ${box.id}`);
-  const notOpen = await catchHttp(scanIntoShippingBox(client.db, { shippingBoxId: box.id, barcode: "RK73H1JTTD2202F", qty: 1, actorId }));
-  assert.equal(notOpen.status, 409);
-  assert.equal(notOpen.message, "shipping_box_not_open");
-});
 
 // --- label barcode record ---------------------------------------------------
 
-test("scan persists the raw label barcode on the package rows; absent → NULL", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-
-  // item scan path: the barcode rides on the created package row
-  const itemId = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const alloc = await allocationOf(itemId);
-  const { packageIds } = await scanPickingItem(client.db, itemId, {
-    actorId,
-    allocationId: alloc.id,
-    qty: 100,
-    barcode: "RAW-LABEL-1002F",
-  });
-  const stored = await queryGet<{ labelBarcode: string | null }>(
-    client.db,
-    sql`SELECT label_barcode AS "labelBarcode" FROM picking_packages WHERE id = ${packageIds[0]}`
-  );
-  assert.equal(stored!.labelBarcode, "RAW-LABEL-1002F");
-
-  // no barcode (OCR/legacy path) → NULL column → qty-match fallback
-  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
-  const alloc2 = await allocationOf(item2);
-  const { packageIds: p2 } = await scanPickingItem(client.db, item2, {
-    actorId,
-    allocationId: alloc2.id,
-    qty: 50,
-  });
-  const stored2 = await queryGet<{ labelBarcode: string | null }>(
-    client.db,
-    sql`SELECT label_barcode AS "labelBarcode" FROM picking_packages WHERE id = ${p2[0]}`
-  );
-  assert.equal(stored2!.labelBarcode, null);
-
-  // scan-into-box path: the raw barcode is threaded through to the package
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  const r3 = await scanIntoShippingBox(client.db, {
-    shippingBoxId: box.id,
-    barcode: "RK73H1JTTD2202F",
-    qty: 10,
-    actorId,
-  });
-  const stored3 = await queryGet<{ labelBarcode: string | null }>(
-    client.db,
-    sql`SELECT label_barcode AS "labelBarcode" FROM picking_packages WHERE id = ${r3.packageIds[0]}`
-  );
-  assert.equal(stored3!.labelBarcode, "RK73H1JTTD2202F");
-});
 
 // --- scanned part identity (2026-10-05 measuring scan-truth) -------------------
 
-test("scan persists the scanned part keys on the package rows; absent → NULL", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-
-  // item scan path: the label's own part text (may differ in form from the
-  // picking item's part_no — e.g. it matched via the wclItemNo group)
-  const itemId = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const alloc = await allocationOf(itemId);
-  const { packageIds } = await scanPickingItem(client.db, itemId, {
-    actorId,
-    allocationId: alloc.id,
-    qty: 100,
-    scannedPartNo: "SUP-99",
-    scannedWclItemNo: "RK73 H1J",
-  });
-  const stored = await queryGet<{ scannedPartNo: string | null; scannedWclItemNo: string | null }>(
-    client.db,
-    sql`SELECT scanned_part_no AS "scannedPartNo", scanned_wcl_item_no AS "scannedWclItemNo"
-        FROM picking_packages WHERE id = ${packageIds[0]}`
-  );
-  assert.deepEqual(stored, { scannedPartNo: "SUP-99", scannedWclItemNo: "RK73 H1J" });
-
-  // no scanned keys (legacy/OCR path) → NULL columns → consumers fall back to
-  // the picking item's part
-  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
-  const alloc2 = await allocationOf(item2);
-  const { packageIds: p2 } = await scanPickingItem(client.db, item2, {
-    actorId,
-    allocationId: alloc2.id,
-    qty: 50,
-  });
-  const stored2 = await queryGet<{ scannedPartNo: string | null; scannedWclItemNo: string | null }>(
-    client.db,
-    sql`SELECT scanned_part_no AS "scannedPartNo", scanned_wcl_item_no AS "scannedWclItemNo"
-        FROM picking_packages WHERE id = ${p2[0]}`
-  );
-  assert.deepEqual(stored2, { scannedPartNo: null, scannedWclItemNo: null });
-
-  // scan-into-box path: the barcode itself is the scanned part key
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  const r3 = await scanIntoShippingBox(client.db, {
-    shippingBoxId: box.id,
-    barcode: "RK73H1JTTD2202F",
-    qty: 10,
-    actorId,
-  });
-  const stored3 = await queryGet<{ scannedPartNo: string | null }>(
-    client.db,
-    sql`SELECT scanned_part_no AS "scannedPartNo" FROM picking_packages WHERE id = ${r3.packageIds[0]}`
-  );
-  assert.equal(stored3!.scannedPartNo, "RK73H1JTTD2202F");
-});
 
 // --- pickingShelfScan flow-config modes --------------------------------------
 // (spec 2026-10-02-picking-shelf-scan-config-design.md)
@@ -2375,26 +1685,6 @@ test("getPickingShelfStock: unwraps the TE AMP(...)/TE-AMP(...) wrapper on both 
   assert.equal((await getPickingShelfStock(client.db, { partNo: "170213-1", shelfCode: "A0102" })).qty, 0);
 });
 
-test("closeShippingBox: destination is optional — closes with NULL when neither box nor order ship_to has one", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const itemId = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const alloc = await allocationOf(itemId);
-  // The measuring form dropped the destination field (2026-10-20): a box with
-  // no destination on an order without ship_to must still close.
-  await client.db.execute(sql`UPDATE picking_orders SET ship_to = NULL WHERE id = ${orderId}`);
-  const pkgId = (await scanPickingItem(client.db, itemId, { actorId, allocationId: alloc.id, qty: 100 })).packageIds[0];
-  const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  await addPackageToBox(client.db, { shippingBoxId: box.id, packageId: pkgId, actorId });
-  await verifyPackage(client.db, { packageId: pkgId, actorId });
-  await updateShippingBox(client.db, box.id, { actorId, boxSize: "26 X 20 X 20", netWeightKg: 0.5, grossWeightKg: 0.8 });
-  await closeShippingBox(client.db, { shippingBoxId: box.id, actorId });
-  const closed = await queryGet<{ status: string; destinationCountry: string | null }>(
-    client.db,
-    sql`SELECT status, destination_country AS "destinationCountry" FROM shipping_boxes WHERE id = ${box.id}`
-  );
-  assert.deepEqual(closed, { status: "closed", destinationCountry: null });
-});
 
 test("transfer (tn) item: shelf probe + scanned-shelf resolution use the from_subinventory source scope", async () => {
   await reseed(client);
@@ -2599,124 +1889,5 @@ test("scan shelf-scan mode require-any: deducts the scanned shelf's lot; 409s", 
 
 // --- box operations (spec 2026-11-01-picking-box-operations-design.md) ---------
 
-test("box-each-unboxed: one new open box per unboxed package; second call boxes nothing", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
-  const p1 = (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 500 })).packageIds[0];
-  const p2 = (await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 500 })).packageIds[0];
-  const p3 = (await scanPickingItem(client.db, item2, { actorId, allocationId: (await allocationOf(item2)).id, qty: 200 })).packageIds[0];
 
-  const result = await boxEachUnboxedPackage(client.db, { pickingOrderId: orderId, actorId });
-  assert.equal(result.created, 3);
-  assert.equal(result.boxIds.length, 3);
-  assert.equal(new Set(result.boxIds).size, 3);
 
-  // each package landed in its own distinct open box owned by the order
-  // (oldest first: p1 → boxIds[0], p2 → boxIds[1], p3 → boxIds[2])
-  for (const [i, pkgId] of [p1, p2, p3].entries()) {
-    const pkg = await queryGet<{ shippingBoxId: string | null }>(
-      client.db,
-      sql`SELECT shipping_box_id AS "shippingBoxId" FROM picking_packages WHERE id = ${pkgId}`
-    );
-    assert.equal(pkg!.shippingBoxId, result.boxIds[i]);
-    const box = await queryGet<{ status: string; pickingOrderId: string | null }>(
-      client.db,
-      sql`SELECT status, picking_order_id AS "pickingOrderId" FROM shipping_boxes WHERE id = ${pkg!.shippingBoxId}`
-    );
-    assert.deepEqual(box, { status: "open", pickingOrderId: orderId });
-  }
-
-  // boxing moved picked_qty forward (packages count as boxed)
-  assert.equal((await itemStateOf(item1)).pickedQty, 1000);
-  assert.equal((await itemStateOf(item2)).pickedQty, 200);
-
-  // nothing left unboxed → created 0, no new boxes
-  const again = await boxEachUnboxedPackage(client.db, { pickingOrderId: orderId, actorId });
-  assert.deepEqual(again, { created: 0, boxIds: [] });
-  const boxCount = await queryGet<{ c: number }>(
-    client.db,
-    sql`SELECT COUNT(*)::int AS c FROM shipping_boxes WHERE picking_order_id = ${orderId}`
-  );
-  assert.equal(boxCount!.c, 3);
-});
-
-test("shipping-boxes list: open boxes only, oldest first, package counts + creator order no", async () => {
-  await reseed(client);
-  const { orderId, actorId } = await seededOrderAllocated();
-  // keep the demo world hermetic: drop the other seeded picking order
-  await client.db.execute(sql`DELETE FROM picking_orders WHERE id <> ${orderId}`);
-
-  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-  await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 500 });
-  await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 500 });
-
-  // two one-package boxes + one empty box, all open
-  const { boxIds } = await boxEachUnboxedPackage(client.db, { pickingOrderId: orderId, actorId });
-  assert.equal(boxIds.length, 2);
-  const emptyBox = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-  // a closed box must not be listed
-  await client.db.execute(sql`UPDATE shipping_boxes SET status = 'closed' WHERE id = ${boxIds[1]}`);
-
-  const boxes = await listOpenShippingBoxes(client.db);
-  assert.deepEqual(boxes.map((b) => b.id), [emptyBox.id, boxIds[0]]);
-  for (const b of boxes) {
-    assert.equal(b.orderId, orderId);
-    assert.equal(b.orderNo, "SO-DEMO-0001");
-    assert.equal(b.boxSize, null);
-    assert.equal(b.netWeight, null);
-    assert.equal(b.grossWeight, null);
-    assert.ok(b.createdDate instanceof Date);
-  }
-  assert.equal(boxes[0].packageCount, 0);
-  assert.equal(boxes[1].packageCount, 1);
-
-  // orderless box → null orderId/orderNo (LEFT JOIN)
-  await client.db.execute(
-    sql`INSERT INTO shipping_boxes (id, picking_order_id, status, created_date, last_update_date)
-        VALUES ('BOX-S-ORPHAN-1', NULL, 'open', now(), now())`
-  );
-  const withOrphan = await listOpenShippingBoxes(client.db);
-  const orphan = withOrphan.find((b) => b.id === "BOX-S-ORPHAN-1")!;
-  assert.equal(orphan.orderId, null);
-  assert.equal(orphan.orderNo, null);
-  assert.equal(orphan.packageCount, 0);
-});
-
-test("close flow (measuring off): close skips the rescan and size/weights guards", async () => {
-  await reseed(client);
-  _setFlowStepsDisabledForTests(["measuring"]);
-  try {
-    const { orderId, actorId } = await seededOrderAllocated();
-    const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
-    const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
-    await scanPickingItem(client.db, item1, { actorId, allocationId: (await allocationOf(item1)).id, qty: 500 });
-    await scanPickingItem(client.db, item2, { actorId, allocationId: (await allocationOf(item2)).id, qty: 200 });
-
-    const box = await createShippingBox(client.db, { pickingOrderId: orderId, actorId });
-    const emptyClose = await catchHttp(closeShippingBox(client.db, { shippingBoxId: box.id, actorId }));
-    assert.equal(emptyClose.status, 409);
-    assert.equal(emptyClose.message, "cannot_close_empty_shipping_box");
-
-    const { packed } = await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, pickingOrderId: orderId, actorId });
-    assert.equal(packed, 2);
-
-    // no verifyPackage, no box size, no weights → still closes
-    await closeShippingBox(client.db, { shippingBoxId: box.id, actorId });
-    const closed = await queryGet<{ status: string; boxSize: string | null; destinationCountry: string | null }>(
-      client.db,
-      sql`SELECT status, box_size AS "boxSize", destination_country AS "destinationCountry" FROM shipping_boxes WHERE id = ${box.id}`
-    );
-    assert.deepEqual(closed, { status: "closed", boxSize: null, destinationCountry: "ACME Electronics (HK)" });
-
-    // the verify-task spawn + rescanned-credit reset are mode-independent
-    const task = await queryGet<{ status: string }>(
-      client.db,
-      sql`SELECT status FROM verify_tasks WHERE shipping_box_id = ${box.id}`
-    );
-    assert.equal(task!.status, "pending");
-  } finally {
-    _resetFlowConfigForTests();
-  }
-});

@@ -62,8 +62,9 @@ export const PDA_LIST_CHIP_FIELDS: Record<PdaViewListKey, string[]> = {
   "label-printing": ["status", "allocation_status", "working_by_name", "labelCount", "none"],
   "put-away": ["status", "unboxed_items", "received_items", "none"],
   "goods-verify": ["status", "verified_by", "none"],
-  verify: ["box_status", "package_count", "verify_verified_count", "none"],
-  measuring: ["status", "package_count", "verified_count", "none"],
+  // Pack queue (spec 2026-11-20-pack-at-verify): the `verify` list key stays,
+  // its meaning changes — pack progress chips.
+  verify: ["remaining_count", "rescanned_qty", "working_by_name", "none"],
   "stock-search": ["none"],
   // Packaging list (spec 2026-11-10): the auto box / package count chips.
   packaging: ["none", "boxCount", "packageCount"],
@@ -101,8 +102,9 @@ export const DEFAULT_PDA_VIEW_CONFIG: PdaViewConfig = {
     "label-printing": { title: "[order_no]", meta: ["[customer_code] · [ship_to]"], chip: "labelCount" },
     "put-away": { title: "[batch_no]", meta: ["[supplier_name]"], chip: "status" },
     "goods-verify": { title: "[wcl_item_no]", meta: ["[shelf_code] · [box_id]"], chip: "status" },
-    verify: { title: "[shipping_box_id]", meta: ["[order_nos] · [destination_country]"], chip: "box_status" },
-    measuring: { title: "[box_id]", meta: ["[order_nos]"], chip: "status" },
+    // Pack queue (spec 2026-11-20-pack-at-verify): the `verify` key styles the
+    // pack queue now — order no + pack progress.
+    verify: { title: "[order_no]", meta: ["[rescanned_qty]/[total_qty] · [remaining_count]"], chip: "remaining_count" },
     "stock-search": { title: "[wcl_item_no]", meta: ["[part_no]"], chip: "none" },
     packaging: { title: "[order_no]", meta: ["[customer_code] · [ship_to]"], chip: "boxCount" },
   },

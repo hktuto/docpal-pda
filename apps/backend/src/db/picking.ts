@@ -88,10 +88,10 @@ export function pickingOrderOrgFilter(orgCol: SQL, subCol: SQL, typeCol: SQL, sc
 // the boxes. The caller schedules the allocation recompute after scan/remove
 // commits.
 //
-// Box-scoped measuring/verify (2026-08-11 design): no measuring task exists —
-// closing a box IS the measuring completion; close spawns the box's verify
-// task when the verify step is enabled. Boxes accept packages from any open
-// order (cross-order packing); shipping is per-box.
+// Pack-at-verify (2026-11-20): boxing happens at the pack stage via
+// src/db/pack.ts — no box status/close, corrections move packages. Boxes
+// accept packages from any finished order (cross-order packing); shipping is
+// per-box.
 // ---------------------------------------------------------------------------
 
 async function assertActor(tx: DbOrTx, actorId: string): Promise<void> {
@@ -122,7 +122,9 @@ export async function logTransition(
   });
 }
 
-/** picking_items: allocated_qty = Σ allocations, picked_qty = Σ BOXED packages (old semantics);
+/** picking_items: allocated_qty = Σ allocations, picked_qty = Σ picked
+ *  packages (pack-at-verify 2026-11-20: boxing no longer happens at pick time,
+ *  so the box filter is gone — picked_qty tracks what was scanned).
  *  status = 'picked' once picked_qty covers qty, else 'pending'. A 'cancelled'
  *  item (cancel-invoice cron, spec 2026-11-07-cancel-invoice-putback-design.md)
  *  stays cancelled — recomputes must not resurrect it. */
@@ -131,16 +133,16 @@ export async function recomputePickingItem(tx: DbOrTx, pickingItemId: string): P
     tx,
     sql`SELECT COALESCE(SUM(qty), 0)::int AS s FROM allocations WHERE picking_item_id = ${pickingItemId}`
   );
-  const boxed = await queryGet<{ s: number }>(
+  const picked = await queryGet<{ s: number }>(
     tx,
     sql`SELECT COALESCE(SUM(qty), 0)::int AS s FROM picking_packages
-        WHERE picking_item_id = ${pickingItemId} AND shipping_box_id IS NOT NULL`
+        WHERE picking_item_id = ${pickingItemId}`
   );
   await queryRun(
     tx,
-    sql`UPDATE picking_items SET allocated_qty = ${alloc?.s ?? 0}, picked_qty = ${boxed?.s ?? 0},
+    sql`UPDATE picking_items SET allocated_qty = ${alloc?.s ?? 0}, picked_qty = ${picked?.s ?? 0},
           status = CASE WHEN status = 'cancelled' THEN 'cancelled'
-                        WHEN ${boxed?.s ?? 0} >= qty THEN 'picked' ELSE 'pending' END,
+                        WHEN ${picked?.s ?? 0} >= qty THEN 'picked' ELSE 'pending' END,
           last_update_date = ${now()}
         WHERE id = ${pickingItemId}`
   );
@@ -189,7 +191,7 @@ async function loadOrderForWrite(tx: DbOrTx, orderId: string): Promise<OrderStat
 
 function assertOrderWritable(order: OrderState): void {
   if (order.status === "issue") throw new HTTPException(409, { message: "picking_order_has_open_issue" });
-  if (order.status === "picking_finished" || order.status === "measuring_finished") throw new HTTPException(409, { message: "picking_order_already_finished" });
+  if (order.status === "picking_finished") throw new HTTPException(409, { message: "picking_order_already_finished" });
 }
 
 /** Effective source scope for a picking item's shelf checks, transfer-aware.
@@ -227,33 +229,6 @@ async function resolveItemSourceScope(
   };
 }
 
-interface ShippingBoxRow {
-  id: string;
-  pickingOrderId: string | null;
-  status: string;
-  boxSize: string | null;
-  netWeight: number | null;
-  grossWeight: number | null;
-  destinationCountry: string | null;
-  shippedAt: Date | null;
-  shippedBy: string | null;
-  createdDate: Date;
-}
-
-async function loadShippingBox(tx: DbOrTx, boxId: string): Promise<ShippingBoxRow> {
-  const box = await queryGet<ShippingBoxRow>(
-    tx,
-    sql`SELECT id, picking_order_id AS "pickingOrderId", status, box_size AS "boxSize",
-               net_weight AS "netWeight", gross_weight AS "grossWeight",
-               destination_country AS "destinationCountry",
-               shipped_at AS "shippedAt", shipped_by AS "shippedBy", created_date AS "createdDate"
-        FROM shipping_boxes WHERE id = ${boxId}`
-  );
-  if (!box) throw new HTTPException(404, { message: "shipping_box_not_found" });
-  return box;
-}
-
-/** Shrink an allocation by qty (the row stays at 0 when fully consumed), then recompute. */
 async function reduceAllocation(tx: DbOrTx, allocationId: string, qty: number): Promise<void> {
   // Conditional decrement — audit 2026-11-03 #2: two scans of one allocation
   // (each read the pre-decrement qty) must not drive it negative. 0 rows =
@@ -302,38 +277,7 @@ async function bumpAllocation(
 }
 
 /** Box a package (picking_packages is the truth; no shipping_box_items mirror). */
-async function assignPackageToBoxTx(tx: DbOrTx, packageId: string, boxId: string): Promise<void> {
-  const pkg = await queryGet<{ pickingItemId: string | null }>(
-    tx,
-    sql`SELECT picking_item_id AS "pickingItemId" FROM picking_packages WHERE id = ${packageId}`
-  );
-  if (!pkg) return;
-  await queryRun(tx, sql`UPDATE picking_packages SET shipping_box_id = ${boxId}, last_update_date = ${now()} WHERE id = ${packageId}`);
-  // Aggregate reel-scan rows have no item to recompute.
-  if (pkg.pickingItemId) await recomputePickingItem(tx, pkg.pickingItemId);
-}
-
-/** Unbox a package: clear shipping_box_id (and the verified flag, like the old code). */
-async function unassignPackageFromBoxTx(tx: DbOrTx, packageId: string): Promise<void> {
-  const pkg = await queryGet<{ pickingItemId: string; shippingBoxId: string | null }>(
-    tx,
-    sql`SELECT picking_item_id AS "pickingItemId", shipping_box_id AS "shippingBoxId" FROM picking_packages WHERE id = ${packageId}`
-  );
-  if (!pkg || pkg.shippingBoxId === null) return;
-  await queryRun(
-    tx,
-    sql`UPDATE picking_packages SET shipping_box_id = NULL, verified = false, last_update_date = ${now()} WHERE id = ${packageId}`
-  );
-  // Aggregate reel-scan rows have no item to recompute.
-  if (pkg.pickingItemId) await recomputePickingItem(tx, pkg.pickingItemId);
-}
-
-/** One COO per box (spec 2026-10-16): a box should hold items of a single
- *  country of origin. Rejects (409 box_coo_mismatch) when the box already has
- *  packages with a non-null COO set and the incoming COO (non-null) is not in
- *  it. A null incoming COO (label carried none) never conflicts. Bulk paths
- *  (add-all, whole-box claim) are exempt — the PDA flags mixed boxes instead. */
-async function assertBoxCooCompatible(tx: DbOrTx, boxId: string, incomingCoo: string | null): Promise<void> {
+export async function assertBoxCooCompatible(tx: DbOrTx, boxId: string, incomingCoo: string | null): Promise<void> {
   const coo = incomingCoo?.trim() ? incomingCoo.trim() : null;
   if (!coo) return;
   const boxCoos = await queryAll<{ coo: string }>(
@@ -345,272 +289,6 @@ async function assertBoxCooCompatible(tx: DbOrTx, boxId: string, incomingCoo: st
     throw new HTTPException(409, { message: "box_coo_mismatch" });
   }
 }
-
-// ---------------------------------------------------------------------------
-// Whole-box exact-match claim (spec
-// docs/superpowers/specs/2026-07-29-whole-box-picking-claim-design.md):
-// when a shelf box's CURRENT contents (inventory_lots, box_id set, total_qty
-// > 0 — never the shelf_box_items put-away manifest) exactly equal the
-// order's full remaining open demand, the operator can claim the whole box in
-// one action: the carton is reused as the shipping box (prefilled with the
-// box size / net / gross weight from the source receiving lines'
-// additional_data), all packages are created boxed, and the order's
-// allocations are released. Boxing never finishes the order (2026-10-16) —
-// the operator confirms with the explicit Finish action.
-// ---------------------------------------------------------------------------
-
-export interface ShelfBoxMatch {
-  id: string;
-  shelfCode: string | null;
-  orgId: number | null;
-  subInventoryCode: string | null;
-  contents: { partNo: string; qty: number }[];
-}
-
-interface OrderMatchContext {
-  id: string;
-  customerCode: string | null;
-  orgId: number | null;
-  subInventoryCode: string | null;
-}
-
-interface BoxLotRow {
-  lotId: string;
-  boxId: string;
-  partNo: string;
-  totalQty: number;
-  availableQty: number;
-  ownAllocQty: number;
-  shelfCode: string | null;
-  boxOrgId: number | null;
-  boxSubInventoryCode: string | null;
-  dateCode: string | null;
-  lotCode: string | null;
-  coo: string | null;
-  cow: string | null;
-}
-
-/** Open demand per part_no: qty − Σ picking_packages, zero-open parts excluded.
- *  Unbound aggregate packages (order-level reel scans, picking_item_id NULL)
- *  are subtracted at the part level — they belong to no single line. */
-async function loadOpenDemand(dbOrTx: DbOrTx, orderId: string): Promise<Map<string, number>> {
-  const rows = await queryAll<{ partNo: string; openQty: number }>(
-    dbOrTx,
-    sql`SELECT pi.part_no AS "partNo",
-               (pi.qty - COALESCE(pkg.qty, 0))::int AS "openQty"
-        FROM picking_items pi
-        LEFT JOIN (
-          SELECT picking_item_id, SUM(qty)::int AS qty
-          FROM picking_packages GROUP BY picking_item_id
-        ) pkg ON pkg.picking_item_id = pi.id
-        WHERE pi.picking_order_id = ${orderId}`
-  );
-  const unbound = await queryAll<{ partNo: string; qty: number }>(
-    dbOrTx,
-    sql`SELECT picking_part_no AS "partNo", SUM(qty)::int AS qty
-        FROM picking_packages
-        WHERE picking_order_id = ${orderId} AND picking_item_id IS NULL
-        GROUP BY picking_part_no`
-  );
-  const demand = new Map<string, number>();
-  for (const r of rows) {
-    demand.set(r.partNo, (demand.get(r.partNo) ?? 0) + r.openQty);
-  }
-  for (const u of unbound) {
-    demand.set(u.partNo, (demand.get(u.partNo) ?? 0) - u.qty);
-  }
-  for (const [part, open] of demand) {
-    if (open <= 0) demand.delete(part);
-  }
-  return demand;
-}
-
-/** Boxed lots visible to the order: location pair + share-group widening —
- *  the same rules allocate.ts applies to lot sources. */
-async function loadBoxLots(dbOrTx: DbOrTx, order: OrderMatchContext): Promise<BoxLotRow[]> {
-  return queryAll<BoxLotRow>(
-    dbOrTx,
-    sql`SELECT il.id AS "lotId", il.box_id AS "boxId", il.part_no AS "partNo",
-               il.total_qty AS "totalQty", il.available_qty AS "availableQty",
-               COALESCE(own.qty, 0)::int AS "ownAllocQty",
-               sb.shelf_code AS "shelfCode",
-               sb.org_id AS "boxOrgId", sb.sub_inventory_code AS "boxSubInventoryCode",
-               il.date_code AS "dateCode", il.lot_code AS "lotCode", il.coo, il.cow
-        FROM inventory_lots il
-        JOIN shelf_boxes sb ON sb.id = il.box_id
-        LEFT JOIN (
-          SELECT a.inventory_lot_id, SUM(a.qty)::int AS qty
-          FROM allocations a
-          JOIN picking_items pi ON pi.id = a.picking_item_id
-          WHERE pi.picking_order_id = ${order.id}
-          GROUP BY a.inventory_lot_id
-        ) own ON own.inventory_lot_id = il.id
-        WHERE il.box_id IS NOT NULL AND il.total_qty > 0
-          AND (${order.orgId}::int IS NULL OR sb.org_id = ${order.orgId})
-          AND (${order.subInventoryCode}::text IS NULL
-               OR sb.sub_inventory_code = ${order.subInventoryCode}
-               OR EXISTS (SELECT 1 FROM sub_inventory_share_members sm_d
-                          JOIN sub_inventory_share_members sm_s ON sm_s.share_group = sm_d.share_group
-                          WHERE sm_d.org_id = ${order.orgId} AND sm_d.code = ${order.subInventoryCode}
-                            AND sm_s.org_id = sb.org_id AND sm_s.code = sb.sub_inventory_code))`
-  );
-}
-
-interface BoxGroup {
-  id: string;
-  shelfCode: string | null;
-  orgId: number | null;
-  subInventoryCode: string | null;
-  lots: BoxLotRow[];
-  contents: Map<string, number>;
-  /** No other order reserves any piece of the box's lots. */
-  fullyAvailable: boolean;
-}
-
-function groupBoxLots(lots: BoxLotRow[]): BoxGroup[] {
-  const byBox = new Map<string, BoxGroup>();
-  for (const l of lots) {
-    let g = byBox.get(l.boxId);
-    if (!g) {
-      g = {
-        id: l.boxId,
-        shelfCode: l.shelfCode,
-        orgId: l.boxOrgId,
-        subInventoryCode: l.boxSubInventoryCode,
-        lots: [],
-        contents: new Map(),
-        fullyAvailable: true,
-      };
-      byBox.set(l.boxId, g);
-    }
-    g.lots.push(l);
-    g.contents.set(l.partNo, (g.contents.get(l.partNo) ?? 0) + l.totalQty);
-    if (l.availableQty + l.ownAllocQty !== l.totalQty) g.fullyAvailable = false;
-  }
-  return [...byBox.values()].sort((a, b) => a.id.localeCompare(b.id));
-}
-
-function mapsEqual(a: Map<string, number>, b: Map<string, number>): boolean {
-  if (a.size !== b.size) return false;
-  for (const [k, v] of a) if (b.get(k) !== v) return false;
-  return true;
-}
-
-function toShelfBoxMatch(g: BoxGroup): ShelfBoxMatch {
-  return {
-    id: g.id,
-    shelfCode: g.shelfCode,
-    orgId: g.orgId,
-    subInventoryCode: g.subInventoryCode,
-    contents: [...g.contents.entries()].map(([partNo, qty]) => ({ partNo, qty })),
-  };
-}
-
-/** First fully-claimable box whose contents exactly equal the open demand. */
-async function findSuggestedBox(dbOrTx: DbOrTx, order: OrderMatchContext): Promise<ShelfBoxMatch | null> {
-  const demand = await loadOpenDemand(dbOrTx, order.id);
-  if (demand.size === 0) return null;
-  const g = groupBoxLots(await loadBoxLots(dbOrTx, order)).find(
-    (g) => g.fullyAvailable && mapsEqual(g.contents, demand)
-  );
-  return g ? toShelfBoxMatch(g) : null;
-}
-
-interface CartonPrefill {
-  boxSize: string | null;
-  netWeightKg: number | null;
-  grossWeightKg: number | null;
-}
-
-/** Shipping-box prefill from carton metadata the receiving lines carried in
- *  additional_data ({ boxSize, netWeight, grossWeight, weightUnit: "g" |
- *  "kg" = default }). Weights are summed across source lines, converted to kg
- *  (3 dp); box size is the first non-null. Missing keys → NULL. */
-function accumulateCartonPrefill(rows: { ad: unknown }[]): CartonPrefill {
-  let boxSize: string | null = null;
-  let net = 0;
-  let gross = 0;
-  let hasNet = false;
-  let hasGross = false;
-  const num = (v: unknown): number | null => {
-    const n = typeof v === "number" ? v : Number(v);
-    return Number.isFinite(n) && n >= 0 ? n : null;
-  };
-  for (const { ad } of rows) {
-    if (!ad || typeof ad !== "object") continue;
-    const d = ad as Record<string, unknown>;
-    const toKg = d.weightUnit === "g" ? 0.001 : 1;
-    if (boxSize === null && typeof d.boxSize === "string" && d.boxSize.trim() !== "") boxSize = d.boxSize;
-    const nw = d.netWeight == null ? null : num(d.netWeight);
-    if (nw !== null) {
-      net += nw * toKg;
-      hasNet = true;
-    }
-    const gw = d.grossWeight == null ? null : num(d.grossWeight);
-    if (gw !== null) {
-      gross += gw * toKg;
-      hasGross = true;
-    }
-  }
-  const round3 = (n: number) => Math.round(n * 1000) / 1000;
-  return {
-    boxSize,
-    netWeightKg: hasNet ? round3(net) : null,
-    grossWeightKg: hasGross ? round3(gross) : null,
-  };
-}
-
-/** Prefill from the source receiving lines of the given lots (whole-box claim). */
-async function cartonPrefillFromSources(dbOrTx: DbOrTx, lotIds: string[]): Promise<CartonPrefill> {
-  const none: CartonPrefill = { boxSize: null, netWeightKg: null, grossWeightKg: null };
-  if (lotIds.length === 0) return none;
-  const rows = await queryAll<{ ad: unknown }>(
-    dbOrTx,
-    sql`SELECT DISTINCT rii.additional_data AS "ad"
-        FROM inventory_lot_sources ils
-        JOIN receiving_invoice_items rii ON rii.id = ils.receiving_invoice_item_id
-        WHERE ${inArray(sql`ils.inventory_lot_id`, lotIds)} AND rii.additional_data IS NOT NULL`
-  );
-  return accumulateCartonPrefill(rows);
-}
-
-/**
- * Pack-path prefill: when a package lands in a shipping box, fill the box's
- * still-NULL box size / net / gross from the receiving lines behind the box's
- * packages — receiving_invoice_item sources directly, lot sources via
- * inventory_lot_sources (order-level receiving sources record no line, so
- * those stay manual). COALESCE only: operator edits are never clobbered, and
- * last_update_date is left alone (derived fill, not an edit).
- */
-async function prefillShippingBoxFromSources(tx: DbOrTx, boxId: string): Promise<void> {
-  const rows = await queryAll<{ ad: unknown }>(
-    tx,
-    sql`SELECT rii.additional_data AS "ad"
-        FROM picking_packages pp
-        JOIN receiving_invoice_items rii ON pp.source_type = 'receiving_invoice_item' AND rii.id = pp.source_id
-        WHERE pp.shipping_box_id = ${boxId} AND rii.additional_data IS NOT NULL
-        UNION
-        SELECT rii.additional_data AS "ad"
-        FROM picking_packages pp
-        JOIN inventory_lot_sources ils ON pp.source_type = 'inventory_lot' AND ils.inventory_lot_id = pp.source_id
-        JOIN receiving_invoice_items rii ON rii.id = ils.receiving_invoice_item_id
-        WHERE pp.shipping_box_id = ${boxId} AND rii.additional_data IS NOT NULL`
-  );
-  const prefill = accumulateCartonPrefill(rows);
-  if (prefill.boxSize === null && prefill.netWeightKg === null && prefill.grossWeightKg === null) return;
-  await queryRun(
-    tx,
-    sql`UPDATE shipping_boxes SET
-          box_size = COALESCE(box_size, ${prefill.boxSize}),
-          net_weight = COALESCE(net_weight, ${prefill.netWeightKg}),
-          gross_weight = COALESCE(gross_weight, ${prefill.grossWeightKg})
-        WHERE id = ${boxId}`
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Reads (called by the routes; kept here so tests can exercise them).
-// ---------------------------------------------------------------------------
 
 export interface PickingOrderListRow {
   id: string;
@@ -782,52 +460,6 @@ export async function listPickingOrders(
   return { rows: rows.map(({ total: _total, ...row }) => row), total };
 }
 
-// ---------------------------------------------------------------------------
-// Open shipping boxes (spec 2026-11-01-picking-box-operations-design.md): the
-// PDA choose-box dialog. Unscoped — a box accepts packages from any open
-// order (cross-order packing), so the dialog lists every open box.
-// ---------------------------------------------------------------------------
-
-export interface OpenShippingBoxRow {
-  id: string;
-  /** Creator order (informational only — the box may hold packages from any
-   *  open picking order); null for orderless boxes. */
-  orderId: string | null;
-  orderNo: string | null;
-  packageCount: number;
-  boxSize: string | null;
-  netWeight: number | null;
-  grossWeight: number | null;
-  destinationCountry: string | null;
-  createdDate: Date;
-}
-
-/** All open shipping boxes, newest first. */
-export async function listOpenShippingBoxes(db: AppDb): Promise<OpenShippingBoxRow[]> {
-  return queryAll<OpenShippingBoxRow>(
-    db,
-    sql`SELECT sb.id, sb.picking_order_id AS "orderId", po.order_no AS "orderNo",
-               (SELECT COUNT(*)::int FROM picking_packages pp WHERE pp.shipping_box_id = sb.id) AS "packageCount",
-               sb.box_size AS "boxSize", sb.net_weight AS "netWeight", sb.gross_weight AS "grossWeight",
-               sb.destination_country AS "destinationCountry", sb.created_date AS "createdDate"
-        FROM shipping_boxes sb
-        LEFT JOIN picking_orders po ON po.id = sb.picking_order_id
-        WHERE sb.status = 'open'
-        ORDER BY sb.created_date DESC, sb.id DESC`
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Labeling queue (spec 2026-10-28-picking-labeling-step-design.md) and label-
-// printing queue (spec 2026-11-02-label-printing-step-design.md): picking-
-// finished orders whose label stage is still pending. labelMatches are
-// resolved LIVE per row (rules are few, lists are small) so the list can show
-// the label count even when the rules were edited after the finish snapshot.
-// The queue assignee comes from picking_tasks (CR-048, plan
-// 2026-11-06-uat-open-items.md), NOT picking_orders.assignee — the picking
-// step keeps that column.
-// ---------------------------------------------------------------------------
-
 export interface LabelingOrderRow {
   id: string;
   orderNo: string;
@@ -939,7 +571,7 @@ export interface WorkLockState {
   workingBy: string;
 }
 
-function lockHeldResponse(holderId: string, holderName: string | null): HTTPException {
+export function lockHeldResponse(holderId: string, holderName: string | null): HTTPException {
   return new HTTPException(409, {
     res: new Response(JSON.stringify({ error: "lock_held", holderId, holderName }), {
       status: 409,
@@ -948,8 +580,13 @@ function lockHeldResponse(holderId: string, holderName: string | null): HTTPExce
   });
 }
 
-/** Acquire or refresh the caller's work lock on an open picking order. */
-export async function acquireWorkLock(db: AppDb, input: { orderId: string; actorId: string }): Promise<WorkLockState> {
+/** Acquire or refresh the caller's work lock on an open picking order.
+ *  `openStatuses` overrides which order statuses accept a lock (the pack page
+ *  locks picking_finished orders — spec 2026-11-20-pack-at-verify). */
+export async function acquireWorkLock(
+  db: AppDb,
+  input: { orderId: string; actorId: string; openStatuses?: string[] }
+): Promise<WorkLockState> {
   return db.transaction(async (tx) => {
     const order = await queryGet<{ id: string; status: string; workingBy: string | null; workingAt: Date | null }>(
       tx,
@@ -957,7 +594,8 @@ export async function acquireWorkLock(db: AppDb, input: { orderId: string; actor
           FROM picking_orders WHERE id = ${input.orderId}`
     );
     if (!order) throw new HTTPException(404, { message: "picking_order_not_found" });
-    if (order.status !== "pending" && order.status !== "picking" && order.status !== "allocated") {
+    const open = input.openStatuses ?? ["pending", "picking", "allocated"];
+    if (!open.includes(order.status)) {
       throw new HTTPException(409, { message: "picking_order_not_open" });
     }
     const expiry = workLockExpiry();
@@ -1156,17 +794,7 @@ export interface PickingItemDetail {
 
 export interface PickingBoxDetail {
   id: string;
-  status: string;
-  boxSize: string | null;
-  grossWeight: number | null;
-  netWeight: number | null;
-  destinationCountry: string | null;
   packageCount: number;
-  /** Measuring queue assignee (shipping_boxes.assignee, spec 2026-11-01). */
-  assignee: string | null;
-  /** The box's verify task (null when none exists yet — CR-048 admin picker). */
-  verifyTaskId: string | null;
-  verifyAssignee: string | null;
 }
 
 export interface PickingOrderDetail extends PickingOrderRow {
@@ -1188,13 +816,15 @@ export interface PickingOrderDetail extends PickingOrderRow {
   /** Order-level scan record (2026-11-19 aggregate scan-record): unbound
    *  reel-scan packages — one row per scan, independent of line items. */
   orderScanRecord: PickingPackageDetail[];
+  /** Pack scan rows (pack-at-verify 2026-11-21): one row per credited scan
+   *  portion. A package's credited qty can span several boxes, so per-box
+   *  membership derives from these + the legacy packages.shipping_box_id
+   *  fallback (rows credited before pack_scans existed). */
+  packScans: { packageId: string; shippingBoxId: string | null; qty: number }[];
   packedInputBoxCount: number | null;
   packedCarts: { boxCount: number; weight: number }[] | null;
   items: PickingItemDetail[];
   boxes: PickingBoxDetail[];
-  /** Whole-box claim hint: a fully-claimable shelf box whose current contents
-   *  exactly equal the order's remaining demand (null when none / not active). */
-  suggestedBox: ShelfBoxMatch | null;
 }
 
 /** True when an allocation source date code (coalesced canonical lot →
@@ -1243,7 +873,7 @@ export async function getPickingOrderDetail(
   scope?: UserScopeEntry[] | null,
   username?: string
 ): Promise<PickingOrderDetail> {
-  const order = await queryGet<Omit<PickingOrderDetail, "items" | "boxes" | "suggestedBox">>(
+  const order = await queryGet<Omit<PickingOrderDetail, "items" | "boxes">>(
     db,
     sql`
       SELECT
@@ -1426,27 +1056,31 @@ export async function getPickingOrderDetail(
     `
   );
 
+  const orderPackScans = await queryAll<{ packageId: string; shippingBoxId: string | null; qty: number }>(
+    db,
+    sql`
+      SELECT picking_package_id AS "packageId", shipping_box_id AS "shippingBoxId", qty
+      FROM pack_scans
+      WHERE picking_order_id = ${orderId}
+      ORDER BY created_date, id
+    `
+  );
+
   const boxes = await queryAll<PickingBoxDetail>(
     db,
     sql`
       SELECT
-        sb.id, sb.status, sb.box_size AS "boxSize",
-        sb.gross_weight AS "grossWeight", sb.net_weight AS "netWeight",
-        sb.destination_country AS "destinationCountry",
-        sb.assignee,
-        vt.id AS "verifyTaskId", vt.assignee AS "verifyAssignee",
-        (SELECT COUNT(*)::int FROM picking_packages pp WHERE pp.shipping_box_id = sb.id) AS "packageCount"
+        sb.id,
+        (SELECT COUNT(*)::int FROM (
+           SELECT ps.picking_package_id AS pid FROM pack_scans ps WHERE ps.shipping_box_id = sb.id
+           UNION
+           SELECT pp.id FROM picking_packages pp WHERE pp.shipping_box_id = sb.id
+         ) box_pkgs) AS "packageCount"
       FROM shipping_boxes sb
-      LEFT JOIN verify_tasks vt ON vt.shipping_box_id = sb.id
       WHERE sb.picking_order_id = ${orderId}
       ORDER BY sb.created_date, sb.id
     `
   );
-
-  const suggestedBox =
-    order.status === "pending" || order.status === "picking" || order.status === "allocated"
-      ? await findSuggestedBox(db, order)
-      : null;
 
   return {
     ...order,
@@ -1494,8 +1128,8 @@ export async function getPickingOrderDetail(
         .map(({ pickingItemId: _pickingItemId, ...rest }) => rest),
     })),
     orderScanRecord,
+    packScans: orderPackScans,
     boxes,
-    suggestedBox,
   };
 }
 
@@ -1509,9 +1143,6 @@ export interface ScanPickingItemInput {
    *  allocations are consumed FIFO without a caller-pinned one. */
   allocationId?: string;
   qty: number;
-  /** When set, the created package(s) are boxed straight into this (open)
-   *  shipping box — the scan-into-box flow behind POST /shipping-boxes/:id/scan. */
-  shippingBoxId?: string;
   /** Batch-attr overrides for the created package(s); the source's attrs win
    *  when a field is absent. `dateCode` arrives in the label format and is
    *  canonicalized to YYWW before storage/matching (spec
@@ -1525,7 +1156,7 @@ export interface ScanPickingItemInput {
    *  label matching; NULL when absent (OCR path) → qty-match fallback. */
   barcode?: string | null;
   /** Scanned part identity (2026-10-05): the label's itemId / wclItemNo groups
-   *  as scanned, stored verbatim on every package row so measuring/verify show
+   *  as scanned, stored verbatim on every package row so the pack stage shows
    *  and match the scanned part, not the picking item's part. NULL → the item
    *  part stays the displayed/matched identity (legacy behavior). */
   scannedPartNo?: string | null;
@@ -1533,7 +1164,7 @@ export interface ScanPickingItemInput {
   /** Pick-time scanned batch fields (2026-10-14): the label's parsed
    *  date/lot/coo/cow as scanned. The date code is canonicalized to YYWW at
    *  this boundary (it arrives in the label format) and stored on every
-   *  package row so verify/measuring re-scans compare against the physical
+   *  package row so pack re-scans compare against the physical
    *  label, not the source snapshot. NULL for paths without a parsed label
    *  (whole-carton queues, shipping-box scans) → consumers fall back to the
    *  stored source values (legacy behavior). */
@@ -1743,9 +1374,8 @@ export async function getPickingShelfStock(
  * picked_qty +qty, allocation shrunk), the batch snapshot rides on the
  * package, and two PICK ledger rows are written per portion. Order-level
  * receiving allocations (new schema) distribute FIFO across the order's lines
- * for the part — one package per consumed portion. With `shippingBoxId` the
- * package(s) land boxed in that (open) box straight away (scanned→boxed
- * transitions + carton prefill), skipping the separate add-to-box step.
+ * for the part — one package per consumed portion, always unboxed (boxing
+ * is a pack-stage activity since pack-at-verify 2026-11-20).
  */
 /** Consume one allocation's source into package portions (shared by the
  *  item-bound scan and the order-level reel scan, 2026-11-19 aggregate
@@ -1912,13 +1542,6 @@ export async function scanPickingItem(
     }
     const order = await loadOrderForWrite(tx, item.pickingOrderId);
     assertOrderWritable(order);
-    // Scan-into-box: the target box must exist and be open (cross-order
-    // packing — any open order's item may join any open box).
-    let box: ShippingBoxRow | null = null;
-    if (input.shippingBoxId) {
-      box = await loadShippingBox(tx, input.shippingBoxId);
-      if (box.status !== "open") throw new HTTPException(409, { message: "shipping_box_not_open" });
-    }
     // allocations.qty is the remaining (scans shrink it), so this covers
     // "qty ≤ allocation.qty − already-packaged-from-that-allocation".
     if (input.qty > alloc.qty) throw new HTTPException(409, { message: "scanned_qty_exceeds_allocation" });
@@ -1942,14 +1565,6 @@ export async function scanPickingItem(
     });
 
     await reduceAllocation(tx, alloc.id, input.qty);
-
-    // One COO per box (spec 2026-10-16): scan-into-box packs straight into the
-    // box, so reject a COO the box does not already hold before consuming.
-    if (box) {
-      for (const coo of new Set(portions.map((p) => p.coo ?? input.coo ?? null))) {
-        await assertBoxCooCompatible(tx, box.id, coo);
-      }
-    }
 
     // Package rows (batch snapshot = source attrs, explicit body fields win) +
     // two PICK ledger rows per portion (reserved −qty / on_hand −qty).
@@ -1982,11 +1597,11 @@ export async function scanPickingItem(
       await queryRun(
         tx,
         sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
-                                         shipping_box_id, date_code, lot_code, coo, cow, label_barcode,
+                                         date_code, lot_code, coo, cow, label_barcode,
                                          scanned_part_no, scanned_wcl_item_no, scanned_drawing_no,
                                          scanned_date_code, scanned_lot_code, scanned_coo, scanned_cow,
                                          created_date, last_update_date)
-            VALUES (${pid}, ${item.id}, ${item.partNo}, ${item.pickingOrderId}, ${p.sourceType}, ${p.sourceId}, ${p.qty}, ${box?.id ?? null},
+            VALUES (${pid}, ${item.id}, ${item.partNo}, ${item.pickingOrderId}, ${p.sourceType}, ${p.sourceId}, ${p.qty},
                     ${dateCode}, ${lotCode}, ${coo}, ${cow}, ${input.barcode ?? null},
                     ${input.scannedPartNo ?? null}, ${input.scannedWclItemNo ?? null}, ${scannedDrawingNo},
                     ${scannedDateCode}, ${scannedLotCode},
@@ -2058,22 +1673,6 @@ export async function scanPickingItem(
       actorId: input.actorId,
       metadata: { qty: input.qty, allocation: alloc.id, partNo: item.partNo },
     });
-    // Scan-into-box: the packages landed boxed, so log the scanned→boxed
-    // transition per portion (same shape as addPackageToBox) and prefill the
-    // box's carton metadata from the sources.
-    if (box) {
-      for (const p of portions) {
-        await logTransition(tx, {
-          entityType: "picking_item",
-          entityId: item.id,
-          fromState: "scanned",
-          toState: "boxed",
-          actorId: input.actorId,
-          metadata: { qty: p.qty, box: box.id, partNo: item.partNo },
-        });
-      }
-      await prefillShippingBoxFromSources(tx, box.id);
-    }
 
     await recomputePickingItem(tx, item.id);
     return { packageIds, outdatedWarning };
@@ -2236,16 +1835,6 @@ export async function scanPickingOrderReel(
       });
     }
 
-    // 4. One COO per box (spec 2026-10-16).
-    let box: ShippingBoxRow | null = null;
-    if (input.shippingBoxId) {
-      box = await loadShippingBox(tx, input.shippingBoxId);
-      if (box.status !== "open") throw new HTTPException(409, { message: "shipping_box_not_open" });
-      for (const coo of new Set(portions.map((p) => p.coo ?? input.coo ?? null))) {
-        await assertBoxCooCompatible(tx, box.id, coo);
-      }
-    }
-
     // 5. ONE package row — the physical scan, unbound to any line item.
     const at = now();
     const fmt = dateCodeFormat();
@@ -2256,11 +1845,11 @@ export async function scanPickingOrderReel(
     await queryRun(
       tx,
       sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
-                                       shipping_box_id, date_code, lot_code, coo, cow, label_barcode,
+                                       date_code, lot_code, coo, cow, label_barcode,
                                        scanned_part_no, scanned_wcl_item_no, scanned_drawing_no,
                                        scanned_date_code, scanned_lot_code, scanned_coo, scanned_cow,
                                        created_date, last_update_date)
-          VALUES (${pid}, NULL, ${partNo}, ${orderId}, ${portions[0].sourceType}, ${portions[0].sourceId}, ${input.qty}, ${box?.id ?? null},
+          VALUES (${pid}, NULL, ${partNo}, ${orderId}, ${portions[0].sourceType}, ${portions[0].sourceId}, ${input.qty},
                   ${dateCode}, ${portions[0]?.lotCode ?? input.lotCode ?? null}, ${portions[0]?.coo ?? input.coo ?? null}, ${portions[0]?.cow ?? input.cow ?? null}, ${input.barcode ?? null},
                   ${input.scannedPartNo ?? null}, ${input.scannedWclItemNo ?? null}, ${fields.scannedDrawingNo},
                   ${fields.scannedDateCode}, ${fields.scannedLotCode}, ${fields.scannedCoo}, ${fields.scannedCow}, ${at}, ${at})`
@@ -2323,8 +1912,8 @@ export async function scanPickingOrderReel(
         actorId: input.actorId,
       });
     }
-    // Order-level scan transition + box transitions (aggregate metadata; the
-    // package row is the per-item truth, no per-item transition spam).
+    // Order-level scan transition (aggregate metadata; the package row is the
+    // per-item truth, no per-item transition spam).
     await logTransition(tx, {
       entityType: "picking_order",
       entityId: orderId,
@@ -2333,17 +1922,6 @@ export async function scanPickingOrderReel(
       actorId: input.actorId,
       metadata: { qty: input.qty, partNo, package: pid },
     });
-    if (box) {
-      await logTransition(tx, {
-        entityType: "picking_order",
-        entityId: orderId,
-        fromState: "scanned_reel",
-        toState: "boxed_reel",
-        actorId: input.actorId,
-        metadata: { qty: input.qty, partNo, box: box.id, package: pid },
-      });
-      await prefillShippingBoxFromSources(tx, box.id);
-    }
     // Recompute each consumed item (picked_qty/allocated_qty bookkeeping only
     // counts item-bound packages — unbound rows are the aggregate record).
     for (const itemId of new Set(consumedItemIds)) {
@@ -2353,275 +1931,8 @@ export async function scanPickingOrderReel(
   });
 }
 
-/**
- * Scan-to-box across orders (spec 2026-08-11 box-scoped design): resolve a
- * scanned barcode to the ONE open picking item it could mean — part_no or
- * parts.wcl_item_no match on an item of a pending/picking order that still
- * has open qty (picked < qty) and an allocation with remaining qty. 404
- * `no_matching_picking_item` when nothing matches, 409
- * `ambiguous_picking_item` when more than one item does. Then delegates to
- * scanPickingItem with the item's first remaining allocation; the default qty
- * mirrors the picking page — the item's remaining open qty capped by the
- * allocation's remaining qty.
- */
-export async function scanIntoShippingBox(
-  db: AppDb,
-  input: { shippingBoxId: string; barcode: string; qty?: number; actorId: string; shelfCode?: string | null; boxId?: string | null; dateCode?: string | null }
-): Promise<{ packageIds: string[]; outdatedWarning: OutdatedWarningInfo | null }> {
-  const barcode = input.barcode.trim();
-  if (barcode === "") throw new HTTPException(400, { message: "barcode_required" });
-  // The barcode may be a label's bare MPN while the order/master keys are
-  // TE-wrapped (AMP(<mpn>) / TE-AMP(<mpn>)) — match the unwrapped forms on
-  // both sides too, or a TE box scan 404s no_matching_picking_item.
-  const barcodeKey = normalizePartNo(barcode);
-  const rows = await queryAll<{
-    pickingItemId: string;
-    allocationId: string;
-    allocQty: number;
-    openQty: number;
-  }>(
-    db,
-    sql`SELECT pi.id AS "pickingItemId", a.id AS "allocationId", a.qty AS "allocQty",
-               (pi.qty - COALESCE(pkg.qty, 0))::int AS "openQty"
-        FROM picking_items pi
-        JOIN picking_orders po ON po.id = pi.picking_order_id
-        LEFT JOIN parts p ON p.wcl_item_no = pi.part_no
-        JOIN allocations a ON a.picking_item_id = pi.id AND a.qty > 0
-        LEFT JOIN (
-          SELECT picking_item_id, SUM(qty)::int AS qty
-          FROM picking_packages GROUP BY picking_item_id
-        ) pkg ON pkg.picking_item_id = pi.id
-        WHERE po.status IN ('pending', 'picking', 'allocated')
-          AND (pi.part_no = ${barcode} OR p.part_no = ${barcode} OR p.wcl_item_no = ${barcode}
-               OR ${unwrappedPartCol(sql`pi.part_no`)} = ${barcodeKey}
-               OR ${unwrappedPartCol(sql`p.part_no`)} = ${barcodeKey}
-               OR ${unwrappedPartCol(sql`p.wcl_item_no`)} = ${barcodeKey})
-          AND pi.picked_qty < pi.qty
-        ORDER BY a.created_date, a.id`
-  );
-  if (rows.length === 0) throw new HTTPException(404, { message: "no_matching_picking_item" });
-  if (new Set(rows.map((r) => r.pickingItemId)).size > 1) {
-    throw new HTTPException(409, { message: "ambiguous_picking_item" });
-  }
-  const target = rows[0];
-  const qty = input.qty ?? Math.min(target.openQty, target.allocQty);
-  return scanPickingItem(db, target.pickingItemId, {
-    actorId: input.actorId,
-    allocationId: target.allocationId,
-    qty,
-    shippingBoxId: input.shippingBoxId,
-    barcode: input.barcode,
-    // The barcode itself is the scanned part key (it matched the item/master
-    // keys verbatim or unwrapped) — record it as the package's scanned
-    // identity.
-    scannedPartNo: barcode,
-    shelfCode: input.shelfCode ?? null,
-    boxId: input.boxId ?? null,
-    // The parsed label date code, when the caller decoded one — drives the
-    // supplier outdated-scan warning (spec 2026-10-07).
-    dateCode: input.dateCode ?? null,
-  });
-}
-
-/**
- * Whole-box exact-match claim: the shelf box's current contents must exactly
- * equal the order's full remaining open demand (409 box_not_exact_match) and
- * no other order may reserve any piece of it (409 box_not_fully_available).
- * The carton is reused as the shipping box (prefilled from the source
- * receiving lines' additional_data, source_shelf_box_id recorded), one boxed
- * package per (item, lot) portion, the order's allocations are released
- * (work-locked orders are skipped by allocateAll, so the tx cleans up
- * itself). Boxing never finishes the order (2026-10-16) — the operator
- * confirms with the explicit Finish action after reviewing the boxes.
- */
-export async function claimShelfBox(
-  db: AppDb,
-  input: { orderId: string; shelfBoxId: string; actorId: string }
-): Promise<{ shippingBoxId: string; packageIds: string[] }> {
-  return db.transaction(async (tx) => {
-    const order = await queryGet<OrderMatchContext & { status: string }>(
-      tx,
-      sql`SELECT id, status, customer_code AS "customerCode",
-                 org_id AS "orgId", sub_inventory_code AS "subInventoryCode"
-          FROM picking_orders WHERE id = ${input.orderId}`
-    );
-    if (!order) throw new HTTPException(404, { message: "picking_order_not_found" });
-    assertOrderWritable(order);
-    await assertActor(tx, input.actorId);
-    const box = await queryGet<{ id: string }>(tx, sql`SELECT id FROM shelf_boxes WHERE id = ${input.shelfBoxId}`);
-    if (!box) throw new HTTPException(404, { message: "shelf_box_not_found" });
-
-    const demand = await loadOpenDemand(tx, order.id);
-    const group = groupBoxLots(await loadBoxLots(tx, order)).find((g) => g.id === box.id);
-    if (!group || !mapsEqual(group.contents, demand)) {
-      throw new HTTPException(409, { message: "box_not_exact_match" });
-    }
-    if (!group.fullyAvailable) throw new HTTPException(409, { message: "box_not_fully_available" });
-
-    const prefill = await cartonPrefillFromSources(tx, group.lots.map((l) => l.lotId));
-
-    const at = now();
-    const shippingBoxId = await nextBoxId(tx, "S");
-    await queryRun(
-      tx,
-      sql`INSERT INTO shipping_boxes (id, picking_order_id, status, box_size, net_weight, gross_weight,
-                                     source_shelf_box_id, created_date, last_update_date)
-          VALUES (${shippingBoxId}, ${order.id}, 'open', ${prefill.boxSize}, ${prefill.netWeightKg},
-                  ${prefill.grossWeightKg}, ${box.id}, ${at}, ${at})`
-    );
-    await logTransition(tx, {
-      entityType: "shipping_box",
-      entityId: shippingBoxId,
-      fromState: null,
-      toState: "open",
-      actorId: input.actorId,
-      metadata: { picking_order: order.id, source_shelf_box: box.id },
-    });
-
-    // Open items per part (exact match ⇒ Σ lot qty per part == Σ open qty per
-    // part; distribute lot qty FIFO across the part's items, like the
-    // order-level receiving source does across lines).
-    const openItems = await queryAll<{ id: string; partNo: string; openQty: number }>(
-      tx,
-      sql`SELECT pi.id, pi.part_no AS "partNo",
-                 (pi.qty - COALESCE(pkg.qty, 0))::int AS "openQty"
-          FROM picking_items pi
-          LEFT JOIN (
-            SELECT picking_item_id, SUM(qty)::int AS qty
-            FROM picking_packages GROUP BY picking_item_id
-          ) pkg ON pkg.picking_item_id = pi.id
-          WHERE pi.picking_order_id = ${order.id}
-          ORDER BY pi.created_date, pi.id`
-    );
-    const openLeft = new Map(openItems.map((i) => [i.id, i.openQty]));
-    const itemsByPart = new Map<string, { id: string }[]>();
-    for (const i of openItems) {
-      const list = itemsByPart.get(i.partNo) ?? [];
-      list.push({ id: i.id });
-      itemsByPart.set(i.partNo, list);
-    }
-
-    const packageIds: string[] = [];
-    const txnRows: (typeof inventoryTransactions.$inferInsert)[] = [];
-    for (const lot of group.lots) {
-      await queryRun(tx, sql`UPDATE inventory_lots SET total_qty = 0, last_update_date = ${at} WHERE id = ${lot.lotId}`);
-      let left = lot.totalQty;
-      for (const item of itemsByPart.get(lot.partNo) ?? []) {
-        if (left <= 0) break;
-        const take = Math.min(openLeft.get(item.id) ?? 0, left);
-        if (take <= 0) continue;
-        openLeft.set(item.id, (openLeft.get(item.id) ?? 0) - take);
-        left -= take;
-        const pid = newId();
-        await queryRun(
-          tx,
-          sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
-                                           shipping_box_id, date_code, lot_code, coo, cow, created_date, last_update_date)
-              VALUES (${pid}, ${item.id}, ${lot.partNo}, ${order.id}, 'inventory_lot', ${lot.lotId}, ${take}, ${shippingBoxId},
-                      ${lot.dateCode}, ${lot.lotCode}, ${lot.coo}, ${lot.cow}, ${at}, ${at})`
-        );
-        packageIds.push(pid);
-        txnRows.push({
-          id: newId(),
-          inventoryLotId: lot.lotId,
-          partNo: lot.partNo,
-          shelfCode: lot.shelfCode,
-          boxId: lot.boxId,
-          txnType: "PICK",
-          qtyType: "on_hand",
-          qtyDelta: -take,
-          dateCode: lot.dateCode,
-          lotCode: lot.lotCode,
-          coo: lot.coo,
-          cow: lot.cow,
-          referenceType: "picking_item",
-          referenceId: item.id,
-          receivingInvoiceItemId: null,
-          actorId: input.actorId,
-          txnReason: "whole-box claim",
-          txnAt: at,
-        });
-      }
-    }
-
-    // Release every allocation of the order's items (RESERVE reserved −qty
-    // ledger rows, allocate.ts "recompute: release" shape) and free the lots.
-    const released = await queryAll<{
-      id: string;
-      qty: number;
-      inventoryLotId: string | null;
-      partNo: string;
-      shelfCode: string | null;
-      boxId: string | null;
-      dateCode: string | null;
-      lotCode: string | null;
-      coo: string | null;
-      cow: string | null;
-      receivingInvoiceItemId: string | null;
-    }>(
-      tx,
-      sql`SELECT a.id, a.qty, a.inventory_lot_id AS "inventoryLotId",
-                 pi.part_no AS "partNo",
-                 il.shelf_code AS "shelfCode", COALESCE(il.box_id, rii.ctn_no) AS "boxId",
-                 COALESCE(il.date_code, rii.date_code) AS "dateCode",
-                 COALESCE(il.lot_code, rii.lot_code) AS "lotCode",
-                 COALESCE(il.coo, rii.coo) AS "coo", COALESCE(il.cow, rii.cow) AS "cow",
-                 a.receiving_invoice_item_id AS "receivingInvoiceItemId"
-          FROM allocations a
-          JOIN picking_items pi ON pi.id = a.picking_item_id
-          LEFT JOIN inventory_lots il ON il.id = a.inventory_lot_id
-          LEFT JOIN receiving_invoice_items rii ON rii.id = a.receiving_invoice_item_id
-          WHERE pi.picking_order_id = ${order.id} AND a.qty > 0`
-    );
-    await queryRun(
-      tx,
-      sql`DELETE FROM allocations WHERE picking_item_id IN (
-            SELECT id FROM picking_items WHERE picking_order_id = ${order.id})`
-    );
-    const freedLots = new Set<string>();
-    for (const a of released) {
-      if (a.inventoryLotId) freedLots.add(a.inventoryLotId);
-      txnRows.push({
-        id: newId(),
-        inventoryLotId: a.inventoryLotId,
-        partNo: a.partNo,
-        shelfCode: a.shelfCode,
-        boxId: a.boxId,
-        txnType: "RESERVE",
-        qtyType: "reserved",
-        qtyDelta: -a.qty,
-        dateCode: a.dateCode,
-        lotCode: a.lotCode,
-        coo: a.coo,
-        cow: a.cow,
-        referenceType: "allocation",
-        referenceId: a.id,
-        receivingInvoiceItemId: a.receivingInvoiceItemId,
-        actorId: input.actorId,
-        txnReason: "whole-box claim: release",
-        txnAt: at,
-      });
-    }
-    for (const lotId of freedLots) await recomputeLot(tx, lotId);
-    await tx.insert(inventoryTransactions).values(txnRows);
-
-    await markShelfBoxStockChanged(tx, box.id);
-    for (const i of openItems) await recomputePickingItem(tx, i.id);
-    return { shippingBoxId, packageIds };
-  });
-}
-
-/**
- * Remove an unboxed, unverified package: reverse the source consumption
- * (lot total +qty / receiving picked_qty −qty), restore the allocation, write
- * the reverse PICK ledger rows, and delete the package. Order-level sources
- * are credited back across the order's lines reverse-FIFO (last-consumed
- * first — the package does not record which line each portion came from).
- */
-/** Shared core of removeScannedPackage / resetPickingOrderProgress: restore
- *  the package's source (lot total_qty / receiving-line picked_qty), bump the
- *  allocation back, write the reverse PICK ledger rows, delete the package,
- *  recompute the item. Unguarded — callers check first. */
+/** Reverse one scanned package: restore the source quantities + allocation
+ * shrink + reverse ledger rows (spec 2026-07-25 scan-truth audit design). */
 async function reverseScannedPackageTx(
   tx: DbOrTx,
   pkg: {
@@ -2775,691 +2086,13 @@ export async function removeScannedPackage(db: AppDb, input: { packageId: string
   });
 }
 
-/**
- * Verify-scan a package, crediting `input.qty` (default: the remaining
- * unscanned qty) onto `rescanned_qty`, capped at the package qty. Branching
- * on the package's box (box-scoped design):
- *  - box open AND the measuring step is enabled → measuring-time scan; sets
- *    `verified` on first credit.
- *  - box open with measuring disabled AND a pending verify task (spawned by
- *    the picking finish) → verify-step re-scan on the still-open box (the
- *    box closes at verify completion).
- *  - box closed AND a pending verify task exists for that box → verify-step
- *    re-scan; sets `verify_verified` AND `verified` on first credit.
- *  - no pending verify task on the verify path → 409.
- * 409 `package_already_verified` when the package is already fully rescanned.
- */
-export async function verifyPackage(
-  db: AppDb,
-  input: {
-    packageId: string;
-    actorId: string;
-    qty?: number;
-    /** Scanned batch fields (label mode, 2026-10-30): when the package is
-     *  label_verified these are hard-compared against the label record's
-     *  anchored values — mismatch → 409 label_item_mismatch. */
-    partNo?: string;
-    wclItemNo?: string;
-    coo?: string;
-    dateCode?: string;
-    /** Raw pick-time scan string — exact physical-label proof: when the
-     *  package carries a different labelBarcode, the re-scan cannot be the
-     *  same physical label; when it IS the same label, the decoded batch
-     *  fields hard-compare against the anchored values (2026-11-19). */
-    barcode?: string;
-    lotCode?: string;
-  }
-): Promise<void> {
-  return db.transaction(async (tx) => {
-    const pkg = await queryGet<{
-      id: string;
-      shippingBoxId: string | null;
-      verified: boolean;
-      verifyVerified: boolean;
-      qty: number;
-      rescannedQty: number;
-      pickingOrderId: string;
-      labelVerified: boolean;
-      partNo: string;
-      wclItemNo: string | null;
-      coo: string | null;
-      dateCode: string | null;
-      lotCode: string | null;
-      labelBarcode: string | null;
-    }>(
-      tx,
-      sql`SELECT pp.id, pp.shipping_box_id AS "shippingBoxId", pp.verified,
-                 pp.verify_verified AS "verifyVerified", pp.qty, pp.rescanned_qty AS "rescannedQty",
-                 COALESCE(pi.picking_order_id, pp.picking_order_id) AS "pickingOrderId",
-                 pp.label_verified AS "labelVerified",
-                 pp.label_barcode AS "labelBarcode",
-                 COALESCE(pp.scanned_part_no, pi.part_no, pp.picking_part_no) AS "partNo",
-                 COALESCE(pp.scanned_wcl_item_no, p.wcl_item_no, pp.picking_part_no) AS "wclItemNo",
-                 COALESCE(pp.scanned_coo, pp.coo) AS coo,
-                 COALESCE(pp.scanned_date_code, pp.date_code) AS "dateCode",
-                 COALESCE(pp.scanned_lot_code, pp.lot_code) AS "lotCode"
-          FROM picking_packages pp
-          LEFT JOIN picking_items pi ON pi.id = pp.picking_item_id
-          -- parts wcl_item_no is no longer unique on upstream-synced DBs:
-          -- join the deduped master (partsMaster.ts).
-          LEFT JOIN ${partsMasterByWcl} p ON p.wcl_item_no = COALESCE(pi.part_no, pp.picking_part_no)
-          WHERE pp.id = ${input.packageId}`
-    );
-    if (!pkg) throw new HTTPException(404, { message: "package_not_found" });
-    if (pkg.shippingBoxId === null) throw new HTTPException(409, { message: "package_not_in_box" });
-    await assertActor(tx, input.actorId);
-    // Exact-label gate (2026-11-19, aggregate reel scans): a package whose
-    // pick-time label is known can only be re-scanned with THAT label — one
-    // QR cannot finish multiple boxes (checks the physical identity first,
-    // before any field-based compare).
-    if (input.barcode !== undefined && pkg.labelBarcode && input.barcode.trim() !== pkg.labelBarcode.trim()) {
-      throw new HTTPException(409, {
-        res: new Response(JSON.stringify({ error: "label_item_mismatch", fields: ["barcode"] }), {
-          status: 409,
-          headers: { "content-type": "application/json" },
-        }),
-      });
-    }
-    // Known-label content gate: the scan's raw code IS this package's label,
-    // so its decoded batch fields must match the package's anchored values
-    // (scanned_* fallback to the source snapshot). An empty package field
-    // cannot contradict the label; every non-empty anchor must match.
-    if (input.barcode !== undefined && pkg.labelBarcode && input.barcode.trim() === pkg.labelBarcode.trim()) {
-      const differing: string[] = [];
-      if (input.dateCode !== undefined && pkg.dateCode && input.dateCode !== pkg.dateCode) differing.push("dateCode");
-      if (input.lotCode !== undefined && pkg.lotCode && input.lotCode !== pkg.lotCode) differing.push("lotCode");
-      if (input.coo !== undefined && pkg.coo && input.coo !== pkg.coo) differing.push("coo");
-      if (input.wclItemNo !== undefined && pkg.wclItemNo && normalizePartNo(input.wclItemNo) !== normalizePartNo(pkg.wclItemNo)) differing.push("wclItemNo");
-      if (differing.length > 0) {
-        throw new HTTPException(409, {
-          res: new Response(JSON.stringify({ error: "label_item_mismatch", fields: differing }), {
-            status: 409,
-            headers: { "content-type": "application/json" },
-          }),
-        });
-      }
-    }
-    if (pkg.labelVerified) {
-      // Part keys compare unwrapped both sides (the record may be the raw
-      // bare-MPN barcode or the canonical wrapped master key). Batch fields
-      // hard-compare only when the record carries a value — an empty record
-      // field cannot contradict the label.
-      const differing: string[] = [];
-      if (input.partNo !== undefined && normalizePartNo(input.partNo) !== normalizePartNo(pkg.partNo)) differing.push("partNo");
-      if (input.wclItemNo !== undefined && pkg.wclItemNo && normalizePartNo(input.wclItemNo) !== normalizePartNo(pkg.wclItemNo)) differing.push("wclItemNo");
-      if (input.coo !== undefined && pkg.coo && input.coo !== pkg.coo) differing.push("coo");
-      if (input.dateCode !== undefined && pkg.dateCode && input.dateCode !== pkg.dateCode) differing.push("dateCode");
-      if (differing.length > 0) {
-        throw new HTTPException(409, {
-          res: new Response(JSON.stringify({ error: "label_item_mismatch", fields: differing }), {
-            status: 409,
-            headers: { "content-type": "application/json" },
-          }),
-        });
-      }
-    }
-    const remaining = pkg.qty - pkg.rescannedQty;
-    if (input.qty !== undefined && (!Number.isInteger(input.qty) || input.qty <= 0)) {
-      throw new HTTPException(400, { message: "qty_must_be_positive_integer" });
-    }
-    const applied = Math.min(input.qty ?? remaining, remaining);
-    const box = await loadShippingBox(tx, pkg.shippingBoxId);
-    const verifyTask = await queryGet<{ id: string }>(
-      tx,
-      sql`SELECT id FROM verify_tasks WHERE shipping_box_id = ${box.id} AND status = 'pending'`
-    );
-    // Open box → measuring pass (also the reopened-box re-scan before
-    // re-close) — EXCEPT when the measuring step is disabled and the finish
-    // already spawned the box's pending verify task: then the open box runs
-    // the verify pass instead (the box closes at verify completion).
-    if (box.status === "open" && (isStepEnabled("measuring") || !verifyTask)) {
-      if (remaining <= 0) throw new HTTPException(409, { message: "package_already_verified" });
-      await queryRun(
-        tx,
-        sql`UPDATE picking_packages SET verified = true, rescanned_qty = rescanned_qty + ${applied}, last_update_date = ${now()} WHERE id = ${pkg.id}`
-      );
-      await logTransition(tx, {
-        entityType: "picking_package",
-        entityId: pkg.id,
-        fromState: "unverified",
-        toState: "verified",
-        actorId: input.actorId,
-        metadata: { qty: applied, box: box.id },
-      });
-      return;
-    }
-    if (!verifyTask) throw new HTTPException(409, { message: "no_pending_measure_or_verify_task" });
-    if (remaining <= 0) throw new HTTPException(409, { message: "package_already_verified" });
-    await queryRun(
-      tx,
-      sql`UPDATE picking_packages SET verified = true, verify_verified = true, rescanned_qty = rescanned_qty + ${applied}, last_update_date = ${now()} WHERE id = ${pkg.id}`
-    );
-    await logTransition(tx, {
-      entityType: "picking_package",
-      entityId: pkg.id,
-      fromState: "verified",
-      toState: "verify_verified",
-      actorId: input.actorId,
-      metadata: { qty: applied, box: box.id },
-    });
-  });
-}
-
-export interface ShippingBoxDto {
-  id: string;
-  pickingOrderId: string | null;
-  status: string;
-  boxSize: string | null;
-  netWeight: number | null;
-  grossWeight: number | null;
-  destinationCountry: string | null;
-  shippedAt: Date | null;
-  shippedBy: string | null;
-  createdDate: Date;
-}
-
-function toBoxDto(box: ShippingBoxRow): ShippingBoxDto {
-  return {
-    id: box.id,
-    pickingOrderId: box.pickingOrderId,
-    status: box.status,
-    boxSize: box.boxSize,
-    netWeight: box.netWeight,
-    grossWeight: box.grossWeight,
-    destinationCountry: box.destinationCountry,
-    shippedAt: box.shippedAt,
-    shippedBy: box.shippedBy,
-    createdDate: box.createdDate,
-  };
-}
-
-/** Create an open shipping box for the order (+ transition log). A pre-printed
- *  `boxId` may be supplied (scanned box label); it is the global PK, so a
- *  duplicate is rejected with 409 box_id_exists. Server-generated ids follow
- *  nextBoxId: BOX-S-<YYYYMMDD>-<seq> (per-day seq). */
-export async function createShippingBox(
-  db: AppDb,
-  input: { pickingOrderId: string; actorId: string; boxId?: string }
-): Promise<ShippingBoxDto> {
-  return db.transaction(async (tx) => {
-    const order = await loadOrderForWrite(tx, input.pickingOrderId);
-    assertOrderWritable(order);
-    await assertActor(tx, input.actorId);
-    const requested = input.boxId?.trim();
-    if (requested !== undefined && requested === "") {
-      throw new HTTPException(400, { message: "box_id_empty" });
-    }
-    const id = requested || (await nextBoxId(tx, "S"));
-    if (requested) {
-      const dup = await queryGet<{ id: string }>(
-        tx,
-        sql`SELECT id FROM shipping_boxes WHERE id = ${id}`
-      );
-      if (dup) throw new HTTPException(409, { message: "box_id_exists" });
-    }
-    const at = now();
-    await queryRun(
-      tx,
-      sql`INSERT INTO shipping_boxes (id, picking_order_id, status, created_date, last_update_date)
-          VALUES (${id}, ${input.pickingOrderId}, 'open', ${at}, ${at})`
-    );
-    await logTransition(tx, {
-      entityType: "shipping_box",
-      entityId: id,
-      fromState: null,
-      toState: "open",
-      actorId: input.actorId,
-      metadata: { picking_order: input.pickingOrderId },
-    });
-    return {
-      id,
-      pickingOrderId: input.pickingOrderId,
-      status: "open",
-      boxSize: null,
-      netWeight: null,
-      grossWeight: null,
-      destinationCountry: null,
-      shippedAt: null,
-      shippedBy: null,
-      createdDate: at,
-    };
-  });
-}
-
-/** undefined = leave unchanged; null/"" = clear; otherwise parsed/trimmed value. */
-function cleanText(v: string | null | undefined): string | null | undefined {
-  if (v === undefined) return undefined;
-  if (v === null) return null;
-  const t = v.trim();
-  return t === "" ? null : t;
-}
-
-/** Kilograms, one unit everywhere; decimals allowed, rounded to 3 dp, stored into the REAL weight columns. */
-function parseKg(v: number | string | null | undefined, message: string): number | null | undefined {
-  if (v === undefined) return undefined;
-  if (v === null || v === "") return null;
-  const n = typeof v === "number" ? v : Number(v);
-  if (!Number.isFinite(n) || n < 0) throw new HTTPException(400, { message });
-  return Math.round(n * 1000) / 1000;
-}
-
-/** Edit box size / weights (kg) / destination country; open boxes only. */
-export async function updateShippingBox(
-  db: AppDb,
-  boxId: string,
-  input: {
-    actorId: string;
-    boxSize?: string | null;
-    netWeightKg?: number | string | null;
-    grossWeightKg?: number | string | null;
-    destinationCountry?: string | null;
-  }
-): Promise<ShippingBoxDto> {
-  return db.transaction(async (tx) => {
-    const box = await loadShippingBox(tx, boxId);
-    await assertActor(tx, input.actorId);
-    if (box.status !== "open") throw new HTTPException(409, { message: "shipping_box_not_open" });
-    const size = cleanText(input.boxSize);
-    const net = parseKg(input.netWeightKg, "invalid_net_weight_kg");
-    const gross = parseKg(input.grossWeightKg, "invalid_gross_weight_kg");
-    const dest = cleanText(input.destinationCountry);
-    await queryRun(
-      tx,
-      sql`UPDATE shipping_boxes SET
-            box_size = ${size === undefined ? box.boxSize : size},
-            net_weight = ${net === undefined ? box.netWeight : net},
-            gross_weight = ${gross === undefined ? box.grossWeight : gross},
-            destination_country = ${dest === undefined ? box.destinationCountry : dest},
-            last_update_date = ${now()}
-          WHERE id = ${box.id}`
-    );
-    return toBoxDto(await loadShippingBox(tx, boxId));
-  });
-}
-
-/** Add one unboxed package into an open box. Any open order's package may
- *  join any open box (cross-order packing). One COO per box (spec
- *  2026-10-16): a package whose COO differs from the box's existing non-null
- *  COO set is rejected (409 box_coo_mismatch). Boxing never finishes the order. */
-export async function addPackageToBox(
-  db: AppDb,
-  input: { shippingBoxId: string; packageId: string; actorId: string }
-): Promise<void> {
-  return db.transaction(async (tx) => {
-    const pkg = await queryGet<{ id: string; pickingItemId: string | null; pickingOrderId: string; shippingBoxId: string | null; qty: number; partNo: string; coo: string | null }>(
-      tx,
-      sql`SELECT pp.id, pp.picking_item_id AS "pickingItemId", COALESCE(pp.picking_order_id, pi.picking_order_id) AS "pickingOrderId",
-                 pp.shipping_box_id AS "shippingBoxId", pp.qty, COALESCE(pi.part_no, pp.picking_part_no) AS "partNo", pp.coo
-          FROM picking_packages pp
-          LEFT JOIN picking_items pi ON pi.id = pp.picking_item_id
-          WHERE pp.id = ${input.packageId}`
-    );
-    if (!pkg) throw new HTTPException(404, { message: "package_not_found" });
-    if (pkg.shippingBoxId !== null) throw new HTTPException(409, { message: "package_already_in_box" });
-    await assertActor(tx, input.actorId);
-    const box = await loadShippingBox(tx, input.shippingBoxId);
-    if (box.status !== "open") throw new HTTPException(409, { message: "shipping_box_not_open" });
-    const order = await loadOrderForWrite(tx, pkg.pickingOrderId);
-    assertOrderWritable(order);
-    await assertBoxCooCompatible(tx, box.id, pkg.coo);
-
-    await assignPackageToBoxTx(tx, pkg.id, box.id);
-    await prefillShippingBoxFromSources(tx, box.id);
-    if (pkg.pickingItemId) {
-      await logTransition(tx, {
-        entityType: "picking_item",
-        entityId: pkg.pickingItemId,
-        fromState: "scanned",
-        toState: "boxed",
-        actorId: input.actorId,
-        metadata: { qty: pkg.qty, box: box.id, partNo: pkg.partNo },
-      });
-    } else {
-      // Aggregate reel-scan row: order-level transition (no item binding).
-      await logTransition(tx, {
-        entityType: "picking_order",
-        entityId: pkg.pickingOrderId,
-        fromState: "scanned_reel",
-        toState: "boxed_reel",
-        actorId: input.actorId,
-        metadata: { qty: pkg.qty, box: box.id, partNo: pkg.partNo, package: pkg.id },
-      });
-    }
-  });
-}
-
-/** Add every unboxed package of the CALLING order into the box → {packed}.
- *  Deliberately exempt from the one-COO-per-box check (spec 2026-10-16): the
- *  operator packs everything in one action and the PDA flags a mixed-COO box
- *  with a warning chip instead of blocking. Never finishes the order.
- *
- *  Cross-order aware: `pickingOrderId` selects the order whose unboxed
- *  packages are packed (the PDA page the operator is standing on), NOT the
- *  box's creator order — Add all on a chosen box from another order must pack
- *  THIS order's packages. */
-export async function addAllUnboxedToShippingBox(
-  db: AppDb,
-  input: { shippingBoxId: string; pickingOrderId: string; actorId: string }
-): Promise<{ packed: number }> {
-  return db.transaction(async (tx) => {
-    const box = await loadShippingBox(tx, input.shippingBoxId);
-    await assertActor(tx, input.actorId);
-    if (box.status !== "open") throw new HTTPException(409, { message: "shipping_box_not_open" });
-    // The calling order must be writable, even when the box belongs elsewhere.
-    const order = await loadOrderForWrite(tx, input.pickingOrderId);
-    assertOrderWritable(order);
-    const packages = await queryAll<{ id: string; pickingItemId: string | null; qty: number; partNo: string }>(
-      tx,
-      sql`SELECT pp.id, pp.picking_item_id AS "pickingItemId", pp.qty,
-                 COALESCE(pi.part_no, pp.picking_part_no) AS "partNo"
-          FROM picking_packages pp
-          LEFT JOIN picking_items pi ON pi.id = pp.picking_item_id
-          WHERE pp.picking_order_id = ${input.pickingOrderId} AND pp.shipping_box_id IS NULL
-          ORDER BY pp.created_date ASC, pp.id ASC`
-    );
-    for (const pkg of packages) {
-      await assignPackageToBoxTx(tx, pkg.id, box.id);
-      if (pkg.pickingItemId) {
-        await logTransition(tx, {
-          entityType: "picking_item",
-          entityId: pkg.pickingItemId,
-          fromState: "scanned",
-          toState: "boxed",
-          actorId: input.actorId,
-          metadata: { qty: pkg.qty, box: box.id, partNo: pkg.partNo },
-        });
-      } else {
-        await logTransition(tx, {
-          entityType: "picking_order",
-          entityId: input.pickingOrderId,
-          fromState: "scanned_reel",
-          toState: "boxed_reel",
-          actorId: input.actorId,
-          metadata: { qty: pkg.qty, box: box.id, partNo: pkg.partNo, package: pkg.id },
-        });
-      }
-    }
-    await prefillShippingBoxFromSources(tx, box.id);
-    return { packed: packages.length };
-  });
-}
-
-/** One new open box per unboxed package of the order (spec
- *  2026-11-01-picking-box-operations-design.md): each scanned-but-unboxed
- *  package gets its own freshly minted box (nextBoxId "S") and is packed into
- *  it immediately, oldest first. One box per package means no COO mixing, so
- *  the one-COO-per-box guard never fires. Returns {created, boxIds} —
- *  {created: 0} when nothing is unboxed. Never finishes the order. */
-export async function boxEachUnboxedPackage(
-  db: AppDb,
-  input: { pickingOrderId: string; actorId: string }
-): Promise<{ created: number; boxIds: string[] }> {
-  return db.transaction(async (tx) => {
-    const order = await loadOrderForWrite(tx, input.pickingOrderId);
-    assertOrderWritable(order);
-    await assertActor(tx, input.actorId);
-    const packages = await queryAll<{ id: string; pickingItemId: string | null; qty: number; partNo: string }>(
-      tx,
-      sql`SELECT pp.id, pp.picking_item_id AS "pickingItemId", pp.qty,
-                 COALESCE(pi.part_no, pp.picking_part_no) AS "partNo"
-          FROM picking_packages pp
-          LEFT JOIN picking_items pi ON pi.id = pp.picking_item_id
-          WHERE pp.picking_order_id = ${order.id} AND pp.shipping_box_id IS NULL
-          ORDER BY pp.created_date ASC, pp.id ASC`
-    );
-    const boxIds: string[] = [];
-    for (const pkg of packages) {
-      const boxId = await nextBoxId(tx, "S");
-      const at = now();
-      await queryRun(
-        tx,
-        sql`INSERT INTO shipping_boxes (id, picking_order_id, status, created_date, last_update_date)
-            VALUES (${boxId}, ${order.id}, 'open', ${at}, ${at})`
-      );
-      await logTransition(tx, {
-        entityType: "shipping_box",
-        entityId: boxId,
-        fromState: null,
-        toState: "open",
-        actorId: input.actorId,
-        metadata: { picking_order: order.id },
-      });
-      await assignPackageToBoxTx(tx, pkg.id, boxId);
-      await prefillShippingBoxFromSources(tx, boxId);
-      if (pkg.pickingItemId) {
-        await logTransition(tx, {
-          entityType: "picking_item",
-          entityId: pkg.pickingItemId,
-          fromState: "scanned",
-          toState: "boxed",
-          actorId: input.actorId,
-          metadata: { qty: pkg.qty, box: boxId, partNo: pkg.partNo },
-        });
-      } else {
-        await logTransition(tx, {
-          entityType: "picking_order",
-          entityId: order.id,
-          fromState: "scanned_reel",
-          toState: "boxed_reel",
-          actorId: input.actorId,
-          metadata: { qty: pkg.qty, box: boxId, partNo: pkg.partNo, package: pkg.id },
-        });
-      }
-      boxIds.push(boxId);
-    }
-    return { created: packages.length, boxIds };
-  });
-}
-
-/**
- * Remove a package from its box (back to scanned-unboxed; the verified flag
- * is cleared like the old code). Only 'issue' orders are blocked — unpacking
- * a finished order is allowed as a measuring-time correction.
- */
-export async function removePackageFromBox(
-  db: AppDb,
-  input: { shippingBoxId: string; packageId: string; actorId: string }
-): Promise<void> {
-  return db.transaction(async (tx) => {
-    const pkg = await queryGet<{ id: string; pickingItemId: string | null; pickingOrderId: string; shippingBoxId: string | null; qty: number; partNo: string }>(
-      tx,
-      sql`SELECT pp.id, pp.picking_item_id AS "pickingItemId", COALESCE(pp.picking_order_id, pi.picking_order_id) AS "pickingOrderId",
-                 pp.shipping_box_id AS "shippingBoxId", pp.qty, COALESCE(pi.part_no, pp.picking_part_no) AS "partNo"
-          FROM picking_packages pp
-          LEFT JOIN picking_items pi ON pi.id = pp.picking_item_id
-          WHERE pp.id = ${input.packageId}`
-    );
-    if (!pkg || pkg.shippingBoxId !== input.shippingBoxId) {
-      throw new HTTPException(404, { message: "package_not_found" });
-    }
-    await assertActor(tx, input.actorId);
-    const box = await loadShippingBox(tx, input.shippingBoxId);
-    if (box.status !== "open") throw new HTTPException(409, { message: "shipping_box_not_open" });
-    const order = await loadOrderForWrite(tx, pkg.pickingOrderId);
-    if (order.status === "issue") throw new HTTPException(409, { message: "picking_order_has_open_issue" });
-
-    await unassignPackageFromBoxTx(tx, pkg.id);
-    if (pkg.pickingItemId) {
-      await logTransition(tx, {
-        entityType: "picking_item",
-        entityId: pkg.pickingItemId,
-        fromState: "boxed",
-        toState: "scanned",
-        actorId: input.actorId,
-        metadata: { qty: pkg.qty, box: box.id, partNo: pkg.partNo },
-      });
-    } else {
-      await logTransition(tx, {
-        entityType: "picking_order",
-        entityId: pkg.pickingOrderId,
-        fromState: "boxed_reel",
-        toState: "scanned_reel",
-        actorId: input.actorId,
-        metadata: { qty: pkg.qty, box: box.id, partNo: pkg.partNo, package: pkg.id },
-      });
-    }
-  });
-}
-
-/** Cancel an empty, open shipping box: transition log + hard delete. */
-export async function cancelShippingBox(db: AppDb, input: { shippingBoxId: string; actorId: string }): Promise<void> {
-  return db.transaction(async (tx) => {
-    const box = await loadShippingBox(tx, input.shippingBoxId);
-    await assertActor(tx, input.actorId);
-    if (box.status !== "open") throw new HTTPException(409, { message: "shipping_box_not_open" });
-    const used = (
-      await queryGet<{ c: number }>(tx, sql`SELECT COUNT(*)::int AS c FROM picking_packages WHERE shipping_box_id = ${box.id}`)
-    )!.c;
-    if (used > 0) throw new HTTPException(409, { message: "shipping_box_not_empty" });
-    await logTransition(tx, {
-      entityType: "shipping_box",
-      entityId: box.id,
-      fromState: box.status,
-      toState: "cancelled",
-      actorId: input.actorId,
-      metadata: { picking_order: box.pickingOrderId },
-    });
-    await queryRun(tx, sql`DELETE FROM shipping_boxes WHERE id = ${box.id}`);
-  });
-}
-
-/**
- * Close a shipping box (ported from measure.ts). Two modes by the measuring
- * step: measuring ON (the measuring page) requires all packages fully
- * rescanned (rescanned_qty >= qty), a box size, and positive weights with
- * gross ≥ net; measuring OFF (the picking-page close, spec
- * 2026-11-01-picking-box-operations-design.md) skips both the rescan guard
- * and the box-size/weights guards — there is no measuring re-scan, matching
- * the measuring-off verify-completion close in verify.ts. Both modes require
- * a non-empty open box. The destination is optional since the measuring
- * form dropped the field (2026-10-20): the resolved value (box destination,
- * else the order's ship_to) is stamped when one exists, and the box closes
- * with a NULL destination otherwise. Stamps the resolved destination and
- * logs the transition. Closing never finishes the
- * order (2026-10-16) — finishing is the operator's explicit Finish action.
- * Closing IS the measuring completion (box-scoped design — no measuring task
- * exists); when the verify step is enabled, closing spawns the box's pending
- * verify task (idempotent ON CONFLICT DO NOTHING).
- */
-export async function closeShippingBox(db: AppDb, input: { shippingBoxId: string; actorId: string }): Promise<void> {
-  return db.transaction(async (tx) => {
-    const box = await loadShippingBox(tx, input.shippingBoxId);
-    await assertActor(tx, input.actorId);
-    if (box.status !== "open") throw new HTTPException(409, { message: "shipping_box_not_open" });
-    const pkgs = await queryAll<{ id: string; qty: number; rescannedQty: number }>(
-      tx,
-      sql`SELECT id, qty, rescanned_qty AS "rescannedQty" FROM picking_packages WHERE shipping_box_id = ${box.id}`
-    );
-    if (pkgs.length === 0) throw new HTTPException(409, { message: "cannot_close_empty_shipping_box" });
-    const measuring = isStepEnabled("measuring");
-    if (measuring && pkgs.some((p) => p.rescannedQty < p.qty)) throw new HTTPException(409, { message: "all_packages_must_be_verified" });
-
-    let dest = box.destinationCountry;
-    if (dest === null || dest.trim() === "") {
-      const order = await queryGet<{ st: string | null }>(
-        tx,
-        sql`SELECT ship_to AS st FROM picking_orders WHERE id = ${box.pickingOrderId}`
-      );
-      dest = order?.st ?? null;
-    }
-    // Destination is optional (measuring form dropped the field): stamp the
-    // resolved value when one exists, close with NULL otherwise.
-    if (measuring) {
-      if (box.boxSize === null || box.boxSize.trim() === "") throw new HTTPException(409, { message: "box_size_required" });
-      if (box.netWeight === null || box.grossWeight === null) throw new HTTPException(409, { message: "weights_required" });
-      if (box.netWeight <= 0 || box.grossWeight <= 0) throw new HTTPException(409, { message: "weights_must_be_positive" });
-      if (box.grossWeight < box.netWeight) throw new HTTPException(409, { message: "gross_weight_must_be_gte_net_weight" });
-    }
-
-    await queryRun(
-      tx,
-      sql`UPDATE shipping_boxes SET status = 'closed', destination_country = ${dest}, last_update_date = ${now()} WHERE id = ${box.id}`
-    );
-    await logTransition(tx, {
-      entityType: "shipping_box",
-      entityId: box.id,
-      fromState: "open",
-      toState: "closed",
-      actorId: input.actorId,
-    });
-    // Chain: box closed (measured) → the box's verify task (unless the verify
-    // step is off). The unique index keeps a re-close idempotent. The verify
-    // pass re-scans from zero — the rescanned credit is per-flow.
-    if (isStepEnabled("verify")) {
-      await queryRun(
-        tx,
-        sql`INSERT INTO verify_tasks (id, shipping_box_id, status, created_date)
-            VALUES (${newId()}, ${box.id}, 'pending', ${now()})
-            ON CONFLICT (shipping_box_id) DO NOTHING`
-      );
-      await queryRun(
-        tx,
-        sql`UPDATE picking_packages SET rescanned_qty = 0, last_update_date = ${now()} WHERE shipping_box_id = ${box.id}`
-      );
-    }
-  });
-}
-
-/**
- * Post-picking-finish progression, shared by finishPickingOrder,
- * finishLabelPrinting and finishLabeling (the label stages defer it — specs
- * 2026-11-02-label-printing-step-design.md,
- * 2026-10-28-picking-labeling-step-design.md). Measuring on → nothing to
- * spawn (the box surfaces in listMeasuringBoxes once no member order is
- * label-printing/labeling-pending); measuring disabled + verify enabled →
- * spawn the verify
- * task directly on the order's still-open boxes (a cross-order box waits
- * until every order in it is finished AND clear of both label stages — the
- * same gate
- * as listMeasuringBoxes). The verify pass re-scans from zero; the box closes
- * at verify completion.
- */
-async function advanceAfterPickingFinish(tx: DbOrTx, orderId: string): Promise<void> {
-  if (!isStepEnabled("measuring") && isStepEnabled("verify")) {
-    const boxes = await queryAll<{ id: string }>(
-      tx,
-      sql`SELECT sb.id FROM shipping_boxes sb
-          WHERE sb.status = 'open'
-            AND EXISTS (
-              SELECT 1 FROM picking_packages pp
-              WHERE pp.shipping_box_id = sb.id AND pp.picking_order_id = ${orderId}
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM picking_packages pp2
-              LEFT JOIN picking_items pi2 ON pi2.id = pp2.picking_item_id
-              JOIN picking_orders po2 ON po2.id = COALESCE(pi2.picking_order_id, pp2.picking_order_id)
-              WHERE pp2.shipping_box_id = sb.id
-                AND (po2.status NOT IN ('picking_finished', 'measuring_finished', 'shipped')
-                     OR po2.labeling_pending = true
-                     OR po2.label_printing_pending = true)
-            )`
-    );
-    for (const box of boxes) {
-      await queryRun(
-        tx,
-        sql`INSERT INTO verify_tasks (id, shipping_box_id, status, created_date)
-            VALUES (${newId()}, ${box.id}, 'pending', ${now()})
-            ON CONFLICT (shipping_box_id) DO NOTHING`
-      );
-      await queryRun(
-        tx,
-        sql`UPDATE picking_packages SET rescanned_qty = 0, last_update_date = ${now()} WHERE shipping_box_id = ${box.id}`
-      );
-    }
-  }
-}
-
-/**
- * Explicit finish (the ONLY way an order finishes since 2026-10-16 — boxing
- * never auto-finishes): all items fully picked (boxed) → order
- * 'picking_finished', work lock released. With the measuring step on no task
- * is created (box-scoped design — the box's verify task comes from
- * closeShippingBox); with measuring OFF and verify ON the finish spawns the
- * verify task on the order's still-open boxes instead (the box closes at
- * verify completion). Returns the finished order's id + status. Blocked with
- * 409 unresolved_outdated_warnings while the order has unresolved
- * outdated-scan warnings (spec 2026-10-07).
- */
+/** Explicit finish (the ONLY way an order finishes since 2026-10-16): all
+ *  parts fully picked → 'picking_finished', work lock released. Boxing is NOT
+ *  required — packages are unboxed; the pack stage (2026-11-20-pack-at-verify)
+ *  credits rescanned_qty + shipping_box_id per scan. The order becomes
+ *  pack-ready when its label stages clear; nothing spawns at finish.
+ *  Blocked with 409 unresolved_outdated_warnings while the order has unresolved
+ *  outdated-scan warnings (spec 2026-10-07). */
 export async function finishPickingOrder(
   db: AppDb,
   input: { pickingOrderId: string; actorId: string }
@@ -3517,8 +2150,8 @@ export async function finishPickingOrder(
     // step on and ≥1 matching INTERNAL label print rule, the order enters the
     // label-printing queue first (external labels are not printed by us); with
     // the labeling step on and ≥1 matching rule of any source it enters the
-    // labeling queue directly. Both queue entries snapshot at finish and defer
-    // the measuring-off/verify-on progression to the stage finish.
+    // labeling queue directly. Both queue entries hold the order out of the
+    // derived pack queue until the stage finishes.
     let labelPrintingPending = false;
     let labelingPending = false;
     if (isStepEnabled("label-printing") || isStepEnabled("labeling")) {
@@ -3547,9 +2180,6 @@ export async function finishPickingOrder(
           metadata: { ruleIds: matches.map((m) => m.ruleId) },
         });
       }
-    }
-    if (!labelPrintingPending && !labelingPending) {
-      await advanceAfterPickingFinish(tx, order.id);
     }
     return { id: order.id, status: "picking_finished", labelPrintingPending, labelingPending };
   });
@@ -3604,8 +2234,6 @@ export async function finishLabelPrinting(
         actorId: input.actorId,
         metadata: { ruleIds: matches.map((m) => m.ruleId) },
       });
-    } else {
-      await advanceAfterPickingFinish(tx, order.id);
     }
     await emitEvent(tx, {
       type: "picking.label_printing_finished",
@@ -3618,9 +2246,8 @@ export async function finishLabelPrinting(
 
 /**
  * Labeling finish (spec 2026-10-28-picking-labeling-step-design.md): clears
- * labeling_pending on a picking_finished order, audits who/when, then runs
- * the deferred post-finish progression (the measuring gate clears on its own;
- * measuring-off + verify-on spawns the box verify tasks here). Any operator
+ * labeling_pending on a picking_finished order, audits who/when; the order
+ * then enters the derived pack queue (nothing spawns — pack-at-verify). Any operator
  * may finish labeling (shared packing-bench task — no work-lock check).
  */
 export async function finishLabeling(
@@ -3651,7 +2278,6 @@ export async function finishLabeling(
       toState: "labeling_done",
       actorId: input.actorId,
     });
-    await advanceAfterPickingFinish(tx, order.id);
     await emitEvent(tx, {
       type: "picking.labeling_finished",
       topics: ["/picking-orders", "/labeling-orders"],
@@ -3660,58 +2286,6 @@ export async function finishLabeling(
     return { id: order.id, status: "picking_finished", labelingPending: false };
   });
 }
-
-/**
- * Reopen a closed shipping box during the verify step: THIS box must have a
- * pending verify task (reopen is a verify-step action only). The box goes
- * back to 'open' and its packages lose both verified flags and the rescanned
- * credit so the worker re-scans them before re-closing; the task stays
- * pending.
- */
-export async function reopenShippingBox(db: AppDb, input: { shippingBoxId: string; actorId: string }): Promise<void> {
-  return db.transaction(async (tx) => {
-    const box = await loadShippingBox(tx, input.shippingBoxId);
-    await assertActor(tx, input.actorId);
-    if (box.status !== "closed") throw new HTTPException(409, { message: "shipping_box_not_closed" });
-    const task = await queryGet<{ status: string }>(
-      tx,
-      sql`SELECT status FROM verify_tasks WHERE shipping_box_id = ${box.id}`
-    );
-    if (!task || task.status !== "pending") throw new HTTPException(409, { message: "verify_task_not_pending" });
-    // Packaging note: no extra guard needed — a packaged order only exists
-    // once its boxes' verify tasks are 'completed', and reopen above already
-    // 409s without a pending task (spec 2026-11-10-packaging-shipping-steps-design.md).
-
-    await queryRun(
-      tx,
-      sql`UPDATE shipping_boxes
-          SET status = 'open', carton_label_verified = false, carton_label_verified_at = NULL,
-              carton_label_verified_by = NULL, last_update_date = ${now()}
-          WHERE id = ${box.id}`
-    );
-    await queryRun(
-      tx,
-      sql`UPDATE picking_packages
-          SET verified = false, verify_verified = false, rescanned_qty = 0,
-              label_verified = false, label_verified_at = NULL, label_verified_by = NULL,
-              last_update_date = ${now()}
-          WHERE shipping_box_id = ${box.id}`
-    );
-    await logTransition(tx, {
-      entityType: "shipping_box",
-      entityId: box.id,
-      fromState: "closed",
-      toState: "open",
-      actorId: input.actorId,
-      metadata: { reopen: true },
-    });
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Issue reporting (ported from pickingIssues.ts; per-order entries carry their
-// own reason/qty/packSize/note/remark — no shared-remark hack).
-// ---------------------------------------------------------------------------
 
 export const PICKING_ISSUE_REASONS = ["insufficient_stock", "cannot_divide", "merge", "other"] as const;
 export type PickingIssueReason = (typeof PICKING_ISSUE_REASONS)[number];
@@ -3873,7 +2447,7 @@ export async function resolvePickingOrderIssue(
   });
 }
 
-export const PICKING_ORDER_STATUSES = ["pending", "allocated", "skip", "picking", "issue", "picking_finished", "measuring_finished", "shipped", "cancelled"] as const;
+export const PICKING_ORDER_STATUSES = ["pending", "allocated", "skip", "picking", "issue", "picking_finished", "shipped", "cancelled"] as const;
 /** Statuses whose orders may hold allocation rows. The status override
  *  releases allocations only when leaving this set (allocated→picking and
  *  pending→allocated preserve them — the `allocated` lock is the point). */
@@ -4134,6 +2708,16 @@ export async function resetPickingOrderProgress(
       sql`DELETE FROM shipping_box_items
           WHERE shipping_box_id IN (SELECT id FROM shipping_boxes WHERE picking_order_id = ${order.id})`
     );
+    // Pack scan rows (pack-at-verify 2026-11-21): this order's own scans plus
+    // cross-order scans packed into this order's boxes — both vanish with the
+    // reset (the boxes are deleted below; leftover rows would FK-fail the box
+    // delete and duplicate-guard the re-test).
+    await queryRun(
+      tx,
+      sql`DELETE FROM pack_scans
+          WHERE picking_order_id = ${order.id}
+             OR shipping_box_id IN (SELECT id FROM shipping_boxes WHERE picking_order_id = ${order.id})`
+    );
     const boxes = await queryRun(tx, sql`DELETE FROM shipping_boxes WHERE picking_order_id = ${order.id}`);
 
     const at = now();
@@ -4156,6 +2740,8 @@ export async function resetPickingOrderProgress(
               label_printing_done_by = NULL,
               packaged_at = NULL,
               packaged_by = NULL,
+              pack_confirmed_at = NULL,
+              pack_confirmed_by = NULL,
               packed_weight = NULL,
               packed_box_count = NULL,
               packed_pallet_count = NULL,

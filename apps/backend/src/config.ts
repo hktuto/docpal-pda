@@ -151,7 +151,7 @@ export const docpalGroupMapping: Record<string, string[]> = {
 //
 // pdaListTemplates (spec 2026-09-21-pda-list-row-templates-design.md):
 // per-PDA-list {title, meta} free-form templates for the six PDA list pages
-// (receiving, picking, put-away, goods-verify, verify, measuring); missing
+// (receiving, picking, put-away, goods-verify, verify); missing
 // lists/fields keep the built-in defaults (= today's hardcoded rows). Served
 // to the PDA via GET /config `listTemplates` and applied client-side.
 // DEPRECATED by pdaViewConfig (still accepted; see below).
@@ -200,13 +200,12 @@ export const docpalGroupMapping: Record<string, string[]> = {
 // Unset everywhere = defaults (every step enabled except the opt-in
 // `receiving-cn` CN-receiving step, dock stock allocatable = current
 // cross-dock behavior). Changes need a backend restart (the PDA fetches
-// GET /config once after login). `measuring`/`verify` change the picking
-// finish chain, `goods-verify` gates the day-end job,
+// GET /config once after login). `goods-verify` gates the day-end job,
 // picking.allocation.allowDockStock=false makes put-away a hard gate for
 // allocation; the rest only hide PDA home tiles.
 //
 // Legacy fallback: when FLOW_CONFIG is unset, FLOW_STEPS_DISABLED
-// (comma-separated step keys, e.g. "measuring,verify") still disables those
+// (comma-separated step keys, e.g. "goods-verify,verify") still disables those
 // steps on top of the DB row (deprecated — a startup warning says to move the
 // flags into the row). Both FLOW_CONFIG and FLOW_STEPS_DISABLED set →
 // FLOW_CONFIG wins with a warning.
@@ -220,7 +219,6 @@ export const FLOW_STEPS = [
   "label-printing",
   "labeling",
   "goods-verify",
-  "measuring",
   "verify",
   "packaging",
   "shipping",
@@ -231,6 +229,12 @@ export const FLOW_STEPS = [
   "internal-transfer",
 ] as const;
 export type FlowStep = (typeof FLOW_STEPS)[number];
+
+/** Retired step keys (pack-at-verify phase 2, 2026-11-21): stored flow
+ *  configs may still carry them — the validator skips them silently instead
+ *  of failing boot / the admin PUT round-trip. Truly unknown keys still
+ *  throw. */
+const RETIRED_FLOW_STEPS: readonly string[] = ["measuring"];
 
 export interface PickingAllocationConfig {
   /** false = received stock must be put away (inventory_lots) before it can allocate. */
@@ -297,9 +301,12 @@ export const PDA_LIST_KEYS = [
   "put-away",
   "goods-verify",
   "verify",
-  "measuring",
 ] as const;
 export type PdaListKey = (typeof PDA_LIST_KEYS)[number];
+
+/** Retired PDA list keys (pack-at-verify phase 2): stored pdaListTemplates /
+ *  pdaViewConfig.lists entries are skipped, not rejected. */
+const RETIRED_PDA_LIST_KEYS: readonly string[] = ["measuring"];
 
 export interface PdaListTemplate {
   title: string;
@@ -383,12 +390,16 @@ export function defaultPdaListTemplates(): PdaListTemplates {
     picking: { title: "[order_no]", meta: "[customer_code] · [po_no]" },
     "put-away": { title: "[batch_no]", meta: "[supplier_name]" },
     "goods-verify": { title: "[wcl_item_no]", meta: "[shelf_code] · [box_id]" },
-    verify: { title: "[shipping_box_id]", meta: "[order_nos] · [destination_country]" },
-    measuring: { title: "[box_id]", meta: "[order_nos]" },
+    verify: { title: "[order_no]", meta: "[rescanned_qty]/[total_qty] · [remaining_count]" },
   };
 }
 
-/** PDA list pages addressable by pdaViewConfig.lists — the six pdaListTemplates
+/** Pre-pack-at-verify default for the `verify` list (retired box queue). A
+ *  stored row equal to this was never customized — it must not override the
+ *  new pack-queue default through the legacy-merge customization check. */
+const LEGACY_VERIFY_TEMPLATE = { title: "[shipping_box_id]", meta: "[order_nos] · [destination_country]" };
+
+/** PDA list pages addressable by pdaViewConfig.lists — the pdaListTemplates
  *  lists plus stock-search (spec 2026-10-04-pda-app-rewrite-design.md) and the
  *  labeling queue (spec 2026-10-28-picking-labeling-step-design.md; labeling
  *  never had a legacy pdaListTemplates entry), the label-printing queue
@@ -446,8 +457,9 @@ export const PDA_LIST_CHIP_FIELDS: Record<PdaViewListKey, readonly string[]> = {
   picking: ["status", "allocation_status", "working_by_name", "none"],
   "put-away": ["status", "unboxed_items", "received_items", "none"],
   "goods-verify": ["status", "verified_by", "none"],
-  verify: ["box_status", "package_count", "verify_verified_count", "none"],
-  measuring: ["status", "package_count", "verified_count", "none"],
+  // Pack queue (spec 2026-11-20-pack-at-verify): the `verify` list key stays,
+  // its meaning changes — pack progress chips.
+  verify: ["remaining_count", "rescanned_qty", "working_by_name", "none"],
   "stock-search": ["none"],
   "label-printing": ["status", "allocation_status", "working_by_name", "labelCount", "none"],
   labeling: ["status", "allocation_status", "working_by_name", "labelCount", "none"],
@@ -480,9 +492,12 @@ export function defaultPdaViewConfig(): PdaViewConfig {
   const lists = Object.fromEntries(
     PDA_LIST_KEYS.map((key) => [
       key,
-      { title: listDefaults[key].title, meta: [listDefaults[key].meta], chip: key === "verify" ? "box_status" : "status" },
+      { title: listDefaults[key].title, meta: [listDefaults[key].meta], chip: "status" },
     ]),
   ) as Record<PdaViewListKey, PdaListViewConfig>;
+  // Pack queue (spec 2026-11-20-pack-at-verify): the `verify` key styles the
+  // pack queue now — order no + pack progress.
+  lists["verify"] = { title: "[order_no]", meta: ["[rescanned_qty]/[total_qty] · [remaining_count]"], chip: "remaining_count" };
   lists["stock-search"] = { title: "[wcl_item_no]", meta: ["[part_no]"], chip: "none" };
   lists["label-printing"] = { title: "[order_no]", meta: ["[customer_code] · [ship_to]"], chip: "labelCount" };
   lists["labeling"] = { title: "[order_no]", meta: ["[customer_code] · [ship_to]"], chip: "labelCount" };
@@ -696,6 +711,7 @@ function validatePdaViewConfig(value: unknown): PdaViewConfigOverrides {
       const lists: NonNullable<PdaViewConfigOverrides["lists"]> = {};
       for (const [listKey, listValue] of Object.entries(sectionValue as Record<string, unknown>)) {
         const at = `flow config.pdaViewConfig.lists.${listKey}`;
+        if (RETIRED_PDA_LIST_KEYS.includes(listKey)) continue;
         if (!(PDA_VIEW_LIST_KEYS as readonly string[]).includes(listKey)) {
           throw new Error(`[config] flow config.pdaViewConfig.lists: unknown list key "${listKey}"`);
         }
@@ -849,6 +865,7 @@ export function mergeFlowConfigJson(parsed: unknown): FlowConfig {
       }
       for (const [listKey, listValue] of Object.entries(value as Record<string, unknown>)) {
         const at = `flow config.pdaListTemplates.${listKey}`;
+        if (RETIRED_PDA_LIST_KEYS.includes(listKey)) continue;
         if (!(PDA_LIST_KEYS as readonly string[]).includes(listKey)) {
           throw new Error(`[config] flow config.pdaListTemplates: unknown list key "${listKey}"`);
         }
@@ -897,6 +914,7 @@ export function mergeFlowConfigJson(parsed: unknown): FlowConfig {
       throw new Error("[config] flow config.steps must be an object");
     }
     for (const [step, stepCfg] of Object.entries(value as Record<string, unknown>)) {
+      if (RETIRED_FLOW_STEPS.includes(step)) continue;
       if (!(FLOW_STEPS as readonly string[]).includes(step)) {
         throw new Error(`[config] flow config.steps: unknown step "${step}"`);
       }
@@ -1063,7 +1081,8 @@ export function pdaViewConfig(): PdaViewConfig {
     if ((PDA_LIST_KEYS as readonly string[]).includes(key)) {
       const legacy = flowConfig.pdaListTemplates[key as PdaListKey];
       const def = listDefaults[key as PdaListKey];
-      if (legacy.title !== def.title || legacy.meta !== def.meta) {
+      const isRetiredDefault = key === "verify" && legacy.title === LEGACY_VERIFY_TEMPLATE.title && legacy.meta === LEGACY_VERIFY_TEMPLATE.meta;
+      if (!isRetiredDefault && (legacy.title !== def.title || legacy.meta !== def.meta)) {
         resolved.lists[key] = { ...resolved.lists[key], title: legacy.title, meta: [legacy.meta] };
       }
     }

@@ -1,13 +1,12 @@
 <script setup lang="ts">
-// picking_finished / measuring_finished view (staged-views refactor, spec
+// picking_finished view (staged-views refactor, spec
 // docs/superpowers/specs/2026-11-12-picking-order-detail-staged-views-design.md):
 // a summary of what was actually picked — per-package REAL scan data (the
-// scanned batch fields, re-scan credit, source label barcode), which shipping
-// box each package went into, and per-box measuring / verify assignees.
+// scanned batch fields, re-scan credit, source label barcode) and which
+// shipping box each package went into.
 // Allocation columns are intentionally absent here — see AllocationView.
 import type { AdminColumnDef } from "~/composables/useAdminTable";
 import type { OrderLogsParams, OrderLogsPage, PickingOrderDetail } from "~/utils/flowApi";
-import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 const props = defineProps<{
   order: PickingOrderDetail;
@@ -25,18 +24,11 @@ const { formatLabel: formatDcLabel } = useDateCodeDisplay();
 const route = useRoute();
 const orderId = route.params.id as string;
 const flow = useFlowApi();
-const error = ref("");
 
 // The audit-log table fetches itself; the page bumps logsKey after
 // mutations that write logs (both view-internal and page-head actions).
 const fetchLogs = (p: OrderLogsParams): Promise<OrderLogsPage> => flow.listPickingOrderLogs(orderId, p);
 
-// Shared per-step assignee pickers (measuring / verify per box here).
-const { assigneeOptions, assigneeSaving, assigneeValue, saveStepAssignee, initFromOrder, loadUsers } = useStepAssignees(orderId);
-function onAssigneeSaved() {
-  error.value = "";
-  return props.refresh();
-}
 
 // ---------------------------------------------------------------------------
 // Summary stats
@@ -210,27 +202,13 @@ const { table: scanTable, resetColumnState: resetScanColumns } = useAdminTable({
 });
 
 // ---------------------------------------------------------------------------
-// Boxes summary — packages per box + measuring / verify assignees
+// Boxes summary — packages per box (read-only; pack assignees are managed
+// per order on the task-assignments page, spec 2026-11-20-pack-at-verify)
 // ---------------------------------------------------------------------------
 
 const boxesColumnDefs = computed<AdminColumnDef<PickingOrderDetail["boxes"][number]>[]>(() => [
   { key: "id", label: t("admin.pages.pickingOrders.boxId"), size: 130 },
-  { key: "status", label: t("admin.pages.pickingOrders.status"), size: 140 },
-  { key: "boxSize", label: t("admin.pages.pickingOrders.size"), size: 80 },
   { key: "packageCount", label: t("admin.pages.pickingOrders.packages"), size: 100 },
-  { key: "destinationCountry", label: t("admin.pages.pickingOrders.destination"), size: 130 },
-  {
-    key: "measuringAssignee",
-    label: t("admin.pages.pickingOrders.measuringAssignee"),
-    accessor: (b) => b.assignee ?? "",
-    size: 170,
-  },
-  {
-    key: "verifyAssignee",
-    label: t("admin.pages.pickingOrders.verifyAssignee"),
-    accessor: (b) => b.verifyAssignee ?? "",
-    size: 170,
-  },
 ]);
 
 const boxesRows = computed(() => props.order.boxes ?? []);
@@ -243,16 +221,6 @@ const { table: boxesTable, resetColumnState: resetBoxesColumns } = useAdminTable
   defaultPageSize: 100,
 });
 
-onMounted(() => {
-  loadUsers();
-});
-
-watch(
-  () => props.order,
-  (o) => initFromOrder(o),
-  { immediate: true }
-);
-
 defineExpose({
   changeBusy: computed(() => false),
 });
@@ -260,8 +228,6 @@ defineExpose({
 
 <template>
   <div>
-    <div v-if="error" class="error-banner">{{ error }}</div>
-
     <!-- Summary: packaged orders show the PACKING record table (the 打包
          figures); otherwise the scan-stat cards. -->
     <template v-if="packaged">
@@ -335,36 +301,6 @@ defineExpose({
       :empty-text="$t('admin.pages.pickingOrders.noBoxes')"
       :on-reset-columns="resetBoxesColumns"
     >
-      <template #cell-status="{ row }">
-        {{ $t(`status.box.${row.status}`) }}
-        <div v-if="row.shippedAt" class="muted">{{ formatDateTime(row.shippedAt) }}</div>
-      </template>
-      <template #cell-boxSize="{ row }">{{ row.boxSize ?? "—" }}</template>
-      <template #cell-destinationCountry="{ row }">{{ row.destinationCountry ?? "—" }}</template>
-      <template #cell-measuringAssignee="{ row }">
-        <SearchableSelect
-          :model-value="assigneeValue('measuring', row.id)"
-          :options="assigneeOptions"
-          :all-label="$t('taskAssignments.unassigned')"
-          :aria-label="$t('admin.pages.pickingOrders.measuringAssignee')"
-          :multiple="false"
-          :disabled="!!assigneeSaving['measuring:' + row.id]"
-          @update:model-value="saveStepAssignee('measuring', row.id, $event, (m) => (error = m), onAssigneeSaved)"
-        />
-      </template>
-      <template #cell-verifyAssignee="{ row }">
-        <SearchableSelect
-          v-if="row.verifyTaskId"
-          :model-value="assigneeValue('verify', row.verifyTaskId)"
-          :options="assigneeOptions"
-          :all-label="$t('taskAssignments.unassigned')"
-          :aria-label="$t('admin.pages.pickingOrders.verifyAssignee')"
-          :multiple="false"
-          :disabled="!!assigneeSaving['verify:' + row.verifyTaskId]"
-          @update:model-value="saveStepAssignee('verify', row.verifyTaskId, $event, (m) => (error = m), onAssigneeSaved)"
-        />
-        <span v-else class="muted">—</span>
-      </template>
     </DataTable>
 
     <AuditLogTable :fetch-logs="fetchLogs" :refresh-key="logsKey" />

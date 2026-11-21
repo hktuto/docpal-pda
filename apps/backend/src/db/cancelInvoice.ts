@@ -215,24 +215,33 @@ async function applyCancel(tx: DbOrTx, source: CancelSource, row: CancelSourceRo
           data: { taskId: task.id, pickingOrderId: order.id, orderNo: order.orderNo },
         });
       }
-      // Un-box the returned packages, then drop boxes left empty.
+      // Un-box the returned packages, then drop boxes left empty. The
+      // cancelled units' credited scan rows are void too (pack-at-verify
+      // 2026-11-21) — shared boxes keep other orders' scans/packages.
       const boxIds = [...new Set(pkgs.map((p) => p.shippingBoxId).filter((b): b is string => !!b))];
       await queryRun(tx, sql`UPDATE picking_packages SET shipping_box_id = NULL WHERE ${inArray(sql`id`, pkgs.map((p) => p.id))}`);
+      await queryRun(tx, sql`DELETE FROM pack_scans WHERE ${inArray(sql`picking_package_id`, pkgs.map((p) => p.id))}`);
       for (const boxId of boxIds) {
         const left = await queryGet<{ c: number }>(
           tx,
-          sql`SELECT COUNT(*)::int AS c FROM picking_packages WHERE shipping_box_id = ${boxId}`
+          sql`SELECT COUNT(*)::int AS c FROM (
+            SELECT ps.picking_package_id AS pid FROM pack_scans ps WHERE ps.shipping_box_id = ${boxId}
+            UNION
+            SELECT pp.id FROM picking_packages pp WHERE pp.shipping_box_id = ${boxId}
+          ) box_pkgs`
         );
         if (!left || left.c === 0) {
-          const box = await queryGet<{ status: string; pickingOrderId: string | null }>(
+          const box = await queryGet<{ pickingOrderId: string | null }>(
             tx,
-            sql`SELECT status, picking_order_id AS "pickingOrderId" FROM shipping_boxes WHERE id = ${boxId}`
+            sql`SELECT picking_order_id AS "pickingOrderId" FROM shipping_boxes WHERE id = ${boxId}`
           );
           if (box) {
+            // No box status since pack-at-verify (spec 2026-11-20) — the log
+            // records the constant from-state.
             await logTransition(tx, {
               entityType: "shipping_box",
               entityId: boxId,
-              fromState: box.status,
+              fromState: "packed",
               toState: "cancelled",
               actorId: null,
               metadata: { picking_order: box.pickingOrderId, reason: ledgerReason },

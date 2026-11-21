@@ -10,20 +10,6 @@
         {{ $t('picking.detail.heldBy', { name: heldByOther }) }}
       </div>
 
-      <div v-if="order.suggestedBox && actionable" class="box-match-banner">
-        <span>
-          {{ $t('picking.detail.boxMatchHint', { box: order.suggestedBox.id }) }}<template v-if="order.suggestedBox.shelfCode"> ({{ order.suggestedBox.shelfCode }})</template>
-        </span>
-        <button class="btn btn--small" :disabled="claimingBox" @click="claimBox">
-          <template v-if="claimingBox">
-            <InlineSpinner /> {{ $t('picking.detail.claimingBox') }}
-          </template>
-          <template v-else>
-            {{ $t('picking.detail.useWholeBox') }}
-          </template>
-        </button>
-      </div>
-
       <div
         v-if="requireShelfScan && !completed && (pendingShelf || shelfWorkRemaining)"
         class="shelf-banner"
@@ -45,41 +31,10 @@
         :aggregate="aggregateScan"
         :queue-rows="rows"
         :actionable="actionable"
-        :box-selections="boxSelections"
-        :adding="adding"
-        :removing="removing"
         :removing-scans="removingScans"
-        :open-boxes="openBoxes"
         :collapsed-style="collapsedStyle"
         @remove-queue="session.removeGroup"
-        @add-to-box="addToBox"
-        @remove-from-box="removeFromBox"
         @remove-scan="removeScan"
-        @update:box-selections="updateBoxSelections"
-      />
-      <PickingBoxesSection
-        v-model:expanded="boxesExpanded"
-        :boxes="displayBoxes"
-        :box-contents="boxContents"
-        :actionable="actionable"
-        :creating-box="creatingBox"
-        :boxing-each="boxingEach"
-        :closable="!flowSteps.measuring"
-        :closing-box="closingBox"
-        :cancelling-box="cancellingBox"
-        :adding-all="addingAll"
-        :any-adding-all="anyAddingAll"
-        :unboxed-count="unboxedCountForOrder"
-        :removing="removing"
-        :foreign-box-ids="foreignBoxIds"
-        @create-box="createBox"
-        @choose-box="openChooseBox"
-        @unchoose-box="onUnchooseBox"
-        @box-each-unboxed="boxEachUnboxed"
-        @close-box="closeBox"
-        @cancel-box="cancelBox"
-        @add-all-to-box="addAllToBox"
-        @remove-from-box="removeFromBox"
       />
 
       <footer v-if="actionable" class="unified-footer">
@@ -97,9 +52,10 @@
           <template v-else>{{ $t('picking.scanSession.ocrCapture') }}</template>
         </button>
         <!-- Complete Picking: prominent bottom confirmation (2026-10-20) —
-             appears the moment every item is picked into a box. -->
+             appears the moment every item is picked (boxing moved to the
+             pack stage — spec 2026-11-20-pack-at-verify). -->
         <button
-          v-if="allItemsFullyBoxed"
+          v-if="allItemsPicked"
           class="btn unified-footer__finish"
           :disabled="finishing"
           @click="finish"
@@ -129,14 +85,6 @@
         @close="session.closeBoxPick"
       />
 
-      <ChooseBoxDialog
-        :open="chooseBoxOpen"
-        :boxes="chooseBoxes"
-        :current-order-id="orderId"
-        @select="onChooseBox"
-        @close="chooseBoxOpen = false"
-      />
-
       <LabelPrintPrompt
         v-if="order"
         v-model:open="printPromptOpen"
@@ -158,7 +106,7 @@ import { useBrandSymbologyScope } from "~/composables/useScannerConfig";
 import { usePickingScanSession } from "~/composables/usePickingScanSession";
 import { useViewConfig } from "~/composables/useViewConfig";
 import { useFlowSteps } from "~/composables/useFlowSteps";
-import { captureLabel, ocrResultToInput, useLabelScan } from "~/composables/useLabelScan";
+import { captureLabel, ocrResultToInput } from "~/composables/useLabelScan";
 import { badgeClass } from "~/composables/useStatusBadge";
 import {
   extractPickingScanDrafts,
@@ -167,21 +115,18 @@ import {
   type ScanMultiRowResult,
 } from "~/utils/parseOcrScan";
 import { playScanComplete, playScanError, playScanSuccess } from "~/utils/scanBeep";
-import { rawCode } from "~/utils/text";
 import { resolvePickingFinishRoute } from "~/utils/labeling";
 import { ApiError } from "~/services/apiClient";
 import EmptyState from "~/components/EmptyState.vue";
 import InlineSpinner from "~/components/InlineSpinner.vue";
-import PickingBoxesSection, { type BoxContentEntry } from "~/components/picking/PickingBoxesSection.vue";
 import PickingIssueBanner from "~/components/picking/PickingIssueBanner.vue";
 import PickingScanReviewModal from "~/components/picking/PickingScanReviewModal.vue";
 import PickFromBoxDialog from "~/components/picking/PickFromBoxDialog.vue";
-import ChooseBoxDialog from "~/components/picking/ChooseBoxDialog.vue";
 import PickingUnifiedItems from "~/components/picking/PickingUnifiedItems.vue";
 import { normalizePartNo } from "~/utils/text";
 import LabelPrintPrompt from "~/components/picking/LabelPrintPrompt.vue";
 import type { OcrInput } from "~/utils/ocrNormalize";
-import type { LabelPrintRuleMatch, OpenShippingBox, PickingBox, PickingOrderDetail } from "~/services/types";
+import type { LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
 import type { ScanSessionResult } from "~/composables/usePickingScanSession";
 
 definePageMeta({ title: "meta.pickingDetail" });
@@ -200,7 +145,6 @@ const { flowSteps, pickingShelfScan: shelfScanMode, dateCodeFormat, pickingScanR
 // row per scan, per-part room checks (2026-11-19 spec).
 const aggregateScan = computed(() => pickingScanRecord.value === "aggregate");
 const { viewConfig } = useViewConfig();
-const { parseRawValue } = useLabelScan();
 
 useHead({ title: t("picking.detail.title") });
 
@@ -214,24 +158,9 @@ const order = ref<PickingOrderDetail | null>(null);
 function withVisibleItems(data: PickingOrderDetail): PickingOrderDetail {
   return { ...data, items: (data.items ?? []).filter((i) => i.status !== "cancelled") };
 }
-const adding = ref<Record<string, boolean>>({});
-const removing = ref<Record<string, boolean>>({});
 const removingScans = ref<Record<string, boolean>>({});
-const creatingBox = ref(false);
-const cancellingBox = ref<Record<string, boolean>>({});
-const addingAll = ref<Record<string, boolean>>({});
 const finishing = ref(false);
-const claimingBox = ref(false);
-const boxesExpanded = ref(false);
-const boxSelections = ref<Record<string, string>>({});
 const ocrCapturing = ref(false);
-const scanIntoBoxId = ref<string | null>(null);
-const boxingEach = ref(false);
-const closingBox = ref<Record<string, boolean>>({});
-const chooseBoxOpen = ref(false);
-const chooseBoxes = ref<OpenShippingBox[] | null>(null);
-/** The OpenShippingBox row of the last chosen cross-order box (for the card). */
-const chosenBox = ref<OpenShippingBox | null>(null);
 
 const review = ref<{
   rows: { parsed: OcrInput; options: CandidateOptions }[];
@@ -244,7 +173,8 @@ const reviewApplying = ref(false);
 // Post-finish label-print prompt (spec 2026-10-27): after a successful finish
 // the matching label print rules open in a prompt; the post-finish route
 // (labeling detail when the order entered the labeling stage, else the
-// measuring-off /verify jump — spec 2026-10-28) waits until the prompt closes.
+// /pack jump — spec 2026-11-20-pack-at-verify) waits until the
+// prompt closes.
 const printPromptOpen = ref(false);
 const printPromptMatches = ref<LabelPrintRuleMatch[]>([]);
 const routeAfterPrintPrompt = ref<string | null>(null);
@@ -322,10 +252,6 @@ const displayItems = computed(() => {
 });
 const orderPartNos = computed(() => orderItems.value.map((i) => i.partNo));
 
-function updateBoxSelections(value: Record<string, string>) {
-  boxSelections.value = value;
-}
-
 // "All barcode types" footer toggle: on = no decoder restriction, so
 // barcodes of other types reach the app (e.g. a KOA carton's Code128 vs its
 // PDF417 item labels). Rides the scope's empty-brand-list semantic (no
@@ -342,15 +268,9 @@ useBrandSymbologyScope(symbologyScopeBrands, { withShelfCodes: true });
 // old itemFields-driven meta line when the admin configured "fields".
 const collapsedStyle = computed(() => viewConfig.value.pickingDetail.collapsedStyle ?? "allocations");
 
-// Cross-order packing: with a box armed ("scan into box"), item barcode
-// scans from ANY order pick straight into that box (404
-// no_matching_picking_item / 409 ambiguous_picking_item surface as toasts).
-
-
-
-// The scan router: the armed "scan into box" takes every scan, then the
-// pick-from-box dialog, then the scan-session routing (label → carton →
-// shelf/box). Success kinds map to toasts here; the composable owns logic.
+// The scan router: the pick-from-box dialog, then the scan-session routing
+// (label → carton → shelf/box). Success kinds map to toasts here; the
+// composable owns logic.
 async function deliverScan(rawValue: string): Promise<boolean> {
   if (!order.value) return false;
   try {
@@ -550,7 +470,7 @@ async function confirm() {
         // record it on every portion; OCR rows have no scan string.
         barcode: row.source === "qr" ? row.raw : undefined,
         // The label's part keys as scanned — the backend stores them on the
-        // package so measuring/verify show + match the scanned part, not
+        // package so pack shows + matches the scanned part, not
         // the allocated item's part.
         scannedPartNo: row.scannedPartNo,
         scannedWclItemNo: row.scannedWclItemNo ?? undefined,
@@ -588,10 +508,9 @@ async function confirm() {
 }
 
 // Finish button gate: aggregate mode checks per-part totals (bound +
-// order-level scan record ≥ demand — the scanned packages may not be
-// boxed yet, like item mode's picked_qty semantics); item mode keeps the
-// per-item picked_qty check.
-const allItemsFullyBoxed = computed(() => {
+// order-level scan record ≥ demand); item mode keeps the per-item
+// picked_qty check. Boxing is NOT part of picking (pack-at-verify).
+const allItemsPicked = computed(() => {
   const detail = order.value;
   if (!detail) return false;
   const items = detail.items ?? [];
@@ -623,73 +542,13 @@ const allItemsFullyBoxed = computed(() => {
 });
 const headerBadgeClass = computed(() => badgeClass(order.value?.status));
 const headerStatus = computed(() => statusLabel.picking(order.value?.status ?? ""));
-const anyAddingAll = computed(() => Object.values(addingAll.value).some(Boolean));
-
-const unboxedCountForOrder = computed(() => {
-  // Item-bound packages + the aggregate order-level scan record (unbound
-  // rows live only in orderScanRecord — an items-only count breaks the
-  // Box each unboxed / Add all buttons in aggregate mode).
-  const bound = (order.value?.items ?? []).reduce((sum, item) => {
-    const unboxed = (item.packages ?? []).filter((p) => !p.shippingBoxId);
-    return sum + unboxed.length;
-  }, 0);
-  const record = (order.value?.orderScanRecord ?? []).filter((p) => !p.shippingBoxId);
-  return bound + record.length;
-});
 
 const actionable = computed(
   () =>
     order.value?.status !== "picking_finished" &&
-    order.value?.status !== "measuring_finished" &&
     order.value?.status !== "issue" &&
     !heldByOther.value
 );
-
-// The boxes' contents derived from the order's packages — feeds each box
-// card's expandable contents list, the mixed-COO warning chip, and the
-// client-side one-COO-per-box guard (spec 2026-10-16).
-const boxContents = computed<Record<string, BoxContentEntry[]>>(() => {
-  const map: Record<string, BoxContentEntry[]> = {};
-  for (const item of order.value?.items ?? []) {
-    const partLabel = item.wclItemNo ?? item.partNo;
-    for (const pkg of item.packages ?? []) {
-      if (!pkg.shippingBoxId) continue;
-      (map[pkg.shippingBoxId] ??= []).push({
-        packageId: pkg.id,
-        partLabel,
-        qty: pkg.qty,
-        dateCode: pkg.dateCode,
-        lotCode: pkg.lotCode,
-        coo: pkg.coo,
-        cow: pkg.cow,
-      });
-    }
-  }
-  return map;
-});
-
-/** The chosen cross-order box is "foreign" to this order: its card may pack
- *  items in (Select box / Add all / scan) but must not be closed/cancelled
- *  from here. */
-const foreignBoxIds = computed(() =>
-  scanIntoBoxId.value && order.value && !order.value.boxes.some((b) => (b.id === scanIntoBoxId.value))
-    ? [scanIntoBoxId.value]
-    : []
-);
-
-/** Distinct non-null COOs currently in a box. */
-function boxCoos(boxId: string): string[] {
-  return [...new Set((boxContents.value[boxId] ?? []).map((e) => e.coo).filter((c): c is string => !!c))];
-}
-
-/** One COO per box (spec 2026-10-16): true when packing a package with a
- *  non-null COO into a box that already holds other non-null COOs. */
-function cooConflict(boxId: string, coo: string | null): boolean {
-  const c = coo?.trim() ? coo.trim() : null;
-  if (!c) return false;
-  const coos = boxCoos(boxId);
-  return coos.length > 0 && !coos.includes(c);
-}
 
 // Title, status badge, header info rows and actions render in the AppHeader.
 usePageHeader({
@@ -723,236 +582,12 @@ async function load() {
   error.value = null;
   try {
     order.value = withVisibleItems(await warehouse.getPickingOrder(orderId));
-    const nextBoxSelections: Record<string, string> = {};
-    for (const item of order.value.items) {
-      for (const pkg of item.packages ?? []) {
-        if (!pkg.shippingBoxId) {
-          nextBoxSelections[pkg.id] = boxSelections.value[pkg.id] ?? "";
-        }
-      }
-    }
-    boxSelections.value = nextBoxSelections;
   } catch (e) {
     error.value = errorMessage(e);
   } finally {
     pending.value = false;
   }
 }
-
-async function createBox() {
-  creatingBox.value = true;
-  boxesExpanded.value = true;
-  try {
-    await warehouse.createShippingBoxForPickingOrder(orderId);
-    await load();
-  } catch (e) {
-    error.value = errorMessage(e);
-  } finally {
-    creatingBox.value = false;
-  }
-}
-
-// Whole-box exact-match claim: the hinted shelf carton becomes this order's
-// (prefilled) shipping box with everything already packed.
-async function claimBox() {
-  const box = order.value?.suggestedBox;
-  if (!box || claimingBox.value) return;
-  const confirmed = window.confirm(t("picking.detail.useWholeBoxConfirm", { box: box.id }));
-  if (!confirmed) return;
-  claimingBox.value = true;
-  try {
-    const result = await warehouse.claimShelfBox(orderId, box.id);
-    boxesExpanded.value = true;
-    await load();
-    showToast(t("picking.detail.boxMatchClaimed", { box: result.shippingBoxId }));
-  } catch (e) {
-    showToast(errorMessage(e));
-  } finally {
-    claimingBox.value = false;
-  }
-}
-
-async function cancelBox(boxId: string) {
-  cancellingBox.value[boxId] = true;
-  try {
-    await warehouse.cancelShippingBox(boxId);
-    await load();
-  } catch (e) {
-    error.value = errorMessage(e);
-  } finally {
-    cancellingBox.value[boxId] = false;
-  }
-}
-
-// One new box per scanned-but-unboxed package (spec 2026-11-01).
-async function boxEachUnboxed() {
-  console.log("boxingEach", boxingEach.value)
-  if (boxingEach.value) return;
-  if (unboxedCountForOrder.value === 0) return;
-  const confirmed = window.confirm(t("picking.boxesSection.boxEachConfirm"));
-  if (!confirmed) return;
-  boxingEach.value = true;
-  try {
-    const result = await warehouse.createBoxPerUnboxedPackage(orderId);
-    showToast(t("picking.boxesSection.boxEachDone", { count: result.created }));
-    boxesExpanded.value = true;
-    await load();
-  } catch (e) {
-    error.value = errorMessage(e);
-  } finally {
-    boxingEach.value = false;
-  }
-}
-
-// Close from the picking page (measuring step off — no size/weights needed).
-async function closeBox(boxId: string) {
-  if (closingBox.value[boxId]) return;
-  const confirmed = window.confirm(t("picking.boxesSection.closeBoxConfirm", { box: boxId }));
-  if (!confirmed) return;
-  closingBox.value[boxId] = true;
-  try {
-    await warehouse.closeShippingBox(boxId);
-    showToast(t("picking.boxesSection.closedBox", { box: boxId }));
-    await load();
-  } catch (e) {
-    showToast(errorMessage(e));
-  } finally {
-    closingBox.value[boxId] = false;
-  }
-}
-
-// Choose box dialog: any open box (incl. other orders') can be armed for
-// scan-into-box — cross-order packing via POST /shipping-boxes/:id/scan.
-async function openChooseBox() {
-  chooseBoxOpen.value = true;
-  chooseBoxes.value = null;
-  try {
-    chooseBoxes.value = await warehouse.listOpenShippingBoxes();
-  } catch (e) {
-    chooseBoxOpen.value = false;
-    showToast(errorMessage(e));
-  }
-}
-
-function onChooseBox(boxId: string) {
-  chooseBoxOpen.value = false;
-  scanIntoBoxId.value = boxId;
-  chosenBox.value = chooseBoxes.value?.find((b) => b.id === boxId) ?? null;
-  boxesExpanded.value = true;
-}
-
-/** Remove the chosen cross-order box from this page (the box itself stays
- *  open on its own order — this only unchooses it here). Packages of THIS
- *  order sitting in the box are moved out first. */
-async function onUnchooseBox() {
-  const boxId = scanIntoBoxId.value;
-  if (!boxId || !order.value) return;
-  const mine = order.value.items
-    .flatMap((i) => i.packages ?? [])
-    .filter((p) => p.shippingBoxId === boxId);
-  if (mine.length > 0) {
-    const confirmed = window.confirm(
-      t("picking.boxesSection.unchooseConfirm", { count: mine.length })
-    );
-    if (!confirmed) return;
-    try {
-      for (const pkg of mine) {
-        await warehouse.removePackageFromBox(boxId, pkg.id);
-      }
-    } catch (e) {
-      error.value = errorMessage(e);
-      await load();
-      return;
-    }
-  }
-  scanIntoBoxId.value = null;
-  chosenBox.value = null;
-  await load();
-}
-
-
-
-/** The boxes rendered in the boxes section: the order's own boxes plus the
- *  chosen cross-order box, shown as a normal card (Select-box dropdown / Add
- *  all / contents, no Close/Cancel since this order doesn't own it). */
-
-
-const displayBoxes = computed(() => {
-  const own = order.value?.boxes ?? [];
-  const boxId = scanIntoBoxId.value;
-  // Chosen cross-order box stays until unchosen (Choose box again / page
-  // reload), even after this order's packages land in it — the operator may
-  // keep packing or move items out.
-  if (!boxId || !order.value || own.some((b) => b.id === boxId)) return own;
-  // Items of OTHER orders already packed in the armed box (cross-order packing
-  // by scans from the armed box's own page) — surfaced via boxContents.
-  const cross: BoxContentEntry[] = [];
-  for (const row of rows.value ?? []) {
-    const detail = (row as { detail?: PickingOrderDetail["items"][number] }).detail;
-    if (!detail) continue;
-    const partLabel = detail.wclItemNo ?? detail.partNo;
-    for (const pkg of detail.packages ?? []) {
-      if (pkg.shippingBoxId !== boxId) continue;
-      cross.push({
-        packageId: pkg.id,
-        partLabel,
-        qty: pkg.qty,
-        dateCode: pkg.dateCode,
-        lotCode: pkg.lotCode,
-        coo: pkg.coo,
-        cow: pkg.cow,
-      });
-    }
-  }
-  const found = chosenBox.value?.id === boxId ? chosenBox.value : null;
-  const openBox = found ?? {
-    id: boxId,
-    orderId: null,
-    orderNo: null,
-    packageCount: 0,
-    boxSize: null,
-    netWeight: null,
-    grossWeight: null,
-    destinationCountry: null,
-    createdDate: "",
-  };
-  const owned = own as unknown as PickingBox[];
-  // Rendered like an own box but with no creator order: no Close/Cancel row.
-  const mixed: PickingBox = {
-    id: openBox.id,
-    status: "open",
-    packageCount: cross.length,
-    boxSize: openBox.boxSize,
-    netWeight: openBox.netWeight,
-    grossWeight: openBox.grossWeight,
-    destinationCountry: openBox.destinationCountry,
-    shippedAt: null,
-    shippedBy: null,
-  };
-  return [...owned, mixed] as unknown as typeof own;
-});
-
-// openBoxes feeds the unboxed-package "Select box" dropdown — derived from
-// displayBoxes so a chosen cross-order box is a valid target too.
-const openBoxes = computed(() => displayBoxes.value.filter((b) => b.status === "open"));
-
-async function addAllToBox(boxId: string) {
-  if (anyAddingAll.value) return;
-  if (unboxedCountForOrder.value === 0) return;
-  const confirmed = window.confirm(t("picking.boxesSection.addAllConfirm"));
-  if (!confirmed) return;
-  addingAll.value[boxId] = true;
-  error.value = null;
-  try {
-    await warehouse.addAllUnboxedPackagesToBox(boxId, orderId);
-    await load();
-  } catch (e) {
-    error.value = errorMessage(e);
-  } finally {
-    addingAll.value[boxId] = false;
-  }
-}
-
 
 /** Find a package across the item-bound views and the order-level scan
  *  record (aggregate reel scans live only in orderScanRecord). */
@@ -961,45 +596,6 @@ function findPackage(packageId: string) {
     .flatMap((i) => i.packages ?? [])
     .find((p) => p.id === packageId)
     ?? (order.value?.orderScanRecord ?? []).find((p) => p.id === packageId);
-}
-
-async function addToBox(packageId: string) {
-  const boxId = boxSelections.value[packageId];
-  if (!boxId) return;
-  // One COO per box (spec 2026-10-16) — client-side guard for a friendly
-  // message; the backend's 409 box_coo_mismatch is the safety net.
-  const pkg = findPackage(packageId);
-  if (pkg && cooConflict(boxId, pkg.coo)) {
-    showToast(t("errors.box_coo_mismatch", { coos: boxCoos(boxId).join(" / ") }));
-    return;
-  }
-  adding.value[packageId] = true;
-  try {
-    await warehouse.addPackageToBox(packageId, boxId);
-    await load();
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 409 && e.body?.message === "box_coo_mismatch") {
-      showToast(t("errors.box_coo_mismatch", { coos: boxCoos(boxId).join(" / ") }));
-    } else {
-      error.value = errorMessage(e);
-    }
-  } finally {
-    adding.value[packageId] = false;
-  }
-}
-
-async function removeFromBox(packageId: string) {
-  const pkg = findPackage(packageId);
-  if (!pkg?.shippingBoxId) return;
-  removing.value[packageId] = true;
-  try {
-    await warehouse.removePackageFromBox(pkg.shippingBoxId, packageId);
-    await load();
-  } catch (e) {
-    error.value = errorMessage(e);
-  } finally {
-    removing.value[packageId] = false;
-  }
 }
 
 /** Undo a confirmed scan (mis-scan correction): the backend reverses the
@@ -1027,19 +623,17 @@ async function removeScan(packageId: string) {
 async function finish() {
   finishing.value = true;
   try {
-    // Finish only flips the order — measuring follows the boxes, not the
-    // order. With the measuring step off the finish spawned the boxes'
-    // verify tasks instead, so hand the operator straight over to verify.
+    // Finish only flips the order — pack (boxing) follows at the pack bench,
+    // not here (spec 2026-11-20-pack-at-verify).
     // labelPrintingPending (spec 2026-11-02) wins over labelingPending: the
     // order waits in the label-printing queue first — route to its
-    // label-printing detail instead (the verify chain is held backend-side
+    // label-printing detail instead (the pack chain is held backend-side
     // until both label stages are done).
     const result = await warehouse.finishPickingOrder(orderId);
     await load();
     const postFinishRoute = resolvePickingFinishRoute({
       labelPrintingPending: result.labelPrintingPending === true,
       labelingPending: result.labelingPending === true,
-      measuringEnabled: flowSteps.value.measuring,
       verifyEnabled: flowSteps.value.verify,
       orderId,
     });
@@ -1117,20 +711,6 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
   margin-bottom: 1rem;
 }
 
-.box-match-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  background: #ecfdf5;
-  border: 1px solid #10b981;
-  border-radius: 0.375rem;
-  color: #065f46;
-  font-size: 0.875rem;
-  padding: 0.6rem 1rem;
-  margin-bottom: 1rem;
-}
-
 .shelf-banner {
   display: flex;
   align-items: center;
@@ -1153,24 +733,6 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 }
 
 .shelf-banner-label {
-  font-weight: 700;
-}
-
-.armed-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  background: #dbeafe;
-  border: 1px solid #3b82f6;
-  border-radius: 0.375rem;
-  color: #1e40af;
-  font-size: 1rem;
-  padding: 0.75rem 1rem;
-  margin-bottom: 1rem;
-}
-
-.armed-banner-label {
   font-weight: 700;
 }
 

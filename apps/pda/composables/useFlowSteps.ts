@@ -23,7 +23,6 @@ const steps = ref<Record<FlowStep, boolean>>({
   "label-printing": true,
   labeling: true,
   "goods-verify": true,
-  measuring: true,
   verify: true,
   packaging: false, // opt-in CN packaging stage (spec 2026-11-10) — backend default disabled
   shipping: true,

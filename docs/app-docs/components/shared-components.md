@@ -41,9 +41,9 @@ Placeholder shown when a list has no items.
 
 `components/AppListPage.vue` · `components/AppListRow.vue`
 
-Shared work-queue list shell used by the ten flow queue list pages (receiving,
+Shared work-queue list shell used by the flow queue list pages (receiving,
 receiving-cn-scan, put-away, put-back, picking, labeling, label-printing,
-measuring, verify, goods-verify). `AppListPage`
+pack, packaging, goods-verify). `AppListPage`
 renders the sticky `.list-toolbar` (search input + filter chips) under the app
 header, loading/error/empty states, a `shown/total` load-more footer, and the
 `useVisibleReload` wiring (pass `reload` + SSE `topics`). `AppListRow` renders
@@ -105,11 +105,3 @@ Mounted once for the whole app, not by pages:
 - `components/CountrySelect.vue` — COO/COW dropdown over the `country_list` master (`useCountryList`); keeps the current value and non-matching OCR candidates selectable.
 - `components/InlineSpinner.vue` — small inline loading spinner for buttons and rows.
 
-## MeasureBox
-
-`components/MeasureBox.vue`
-
-Shared closed-box re-measure body used by both the measuring and the verify
-box pages: scans packages in (hardware scan aware) and shows dimensions /
-weight; the pages differ only in which per-package flag (`verified` vs
-`verifyVerified`) gates the scan.

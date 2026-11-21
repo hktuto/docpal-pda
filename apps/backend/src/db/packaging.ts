@@ -10,15 +10,14 @@ import { assigneeFilter, type UserScopeEntry } from "./user-scope.js";
 
 // ---------------------------------------------------------------------------
 // Packaging stage (打包, spec 2026-11-10-packaging-shipping-steps-design.md)
-// — an opt-in step after verify, ORDER-keyed (one confirm per picking order).
-// The queue is fully DERIVED (no *_pending flag, no creation hook): an order
-// is ready when it is picking-complete, no labeling stages are pending, every
-// package is boxed, every box holding its packages is closed (+ its verify
-// task completed when the verify step is on, mirroring shipping's
-// readyToShipWhere) and it was never packaged. Confirming records total
+// — an opt-in step after the pack stage, ORDER-keyed (one confirm per picking
+// order). The queue is fully DERIVED (no *_pending flag, no creation hook): an
+// order is ready when it is picking-complete, no labeling stages are pending,
+// every non-cancelled package is boxed + fully rescanned (pack completion,
+// spec 2026-11-20-pack-at-verify) and it was never packaged. Confirming records total
 // weight + the server-recomputed box count (auto count) + optional pallet
 // count and stamps packaged_at/packaged_by — the order status stays
-// 'measuring_finished' until the per-box ship derives 'shipped'. Assignee
+// 'picking_finished' until the per-box ship derives 'shipped'. Assignee
 // rides the picking_tasks side table (step='packaging', CR-048 pattern).
 // ---------------------------------------------------------------------------
 
@@ -42,8 +41,6 @@ export interface PackagingOrderRow {
   poNo: string | null;
   boxCount: number;
   packageCount: number;
-  /** Σ gross_weight of the order's boxes — display hint only, never written. */
-  grossWeightHint: number | null;
   assignee: string | null;
   packagedAt: Date | null;
   packagedBy: string | null;
@@ -58,35 +55,32 @@ export interface PackagingOrderRow {
   lastUpdateDate: Date;
 }
 
-/** Pending-queue predicate for `picking_orders po` (bare conditions, AND-joined). */
+/** Pending-queue predicate for `picking_orders po` (bare conditions, AND-joined).
+ *  Pack completion (pack-at-verify, spec 2026-11-20): every non-cancelled
+ *  package has a shipping_box_id AND rescanned_qty >= qty. */
 export function packagingPendingWhere(): SQL {
   return sql`
-    po.status IN ('picking_finished', 'measuring_finished')
+    po.status = 'picking_finished'
     AND po.labeling_pending = false AND po.label_printing_pending = false
     AND po.packaged_at IS NULL
     AND NOT EXISTS (
       SELECT 1 FROM picking_packages x
-      WHERE x.picking_order_id = po.id AND x.shipping_box_id IS NULL)
-    AND NOT EXISTS (
-      SELECT 1 FROM picking_packages x
-      JOIN shipping_boxes y ON y.id = x.shipping_box_id
-      WHERE x.picking_order_id = po.id AND y.status <> 'closed')
-    AND (${!isStepEnabled("verify")} OR NOT EXISTS (
-      SELECT 1 FROM picking_packages x
-      WHERE x.picking_order_id = po.id AND x.shipping_box_id IS NOT NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM verify_tasks vt
-          WHERE vt.shipping_box_id = x.shipping_box_id AND vt.status = 'completed')))`;
+      LEFT JOIN picking_items ci ON ci.id = x.picking_item_id AND ci.status <> 'cancelled'
+      WHERE x.picking_order_id = po.id
+        AND (ci.id IS NOT NULL OR x.picking_item_id IS NULL)
+        AND (x.shipping_box_id IS NULL OR x.rescanned_qty < x.qty))`;
 }
 
 const PACKAGING_COUNTS = sql`
-  (SELECT COUNT(DISTINCT p.shipping_box_id)::int
-     FROM picking_packages p
-     WHERE p.picking_order_id = po.id AND p.shipping_box_id IS NOT NULL) AS "boxCount",
-  (SELECT COUNT(*)::int FROM picking_packages p WHERE p.picking_order_id = po.id) AS "packageCount",
-  (SELECT SUM(s.gross_weight)::real FROM shipping_boxes s
-     WHERE s.id IN (SELECT DISTINCT p.shipping_box_id FROM picking_packages p
-                    WHERE p.picking_order_id = po.id AND p.shipping_box_id IS NOT NULL)) AS "grossWeightHint"`;
+  (SELECT COUNT(*)::int
+     FROM (
+       SELECT ps.shipping_box_id AS box_id FROM pack_scans ps
+        WHERE ps.picking_order_id = po.id AND ps.shipping_box_id IS NOT NULL
+       UNION
+       SELECT p.shipping_box_id FROM picking_packages p
+        WHERE p.picking_order_id = po.id AND p.shipping_box_id IS NOT NULL
+     ) boxes) AS "boxCount",
+  (SELECT COUNT(*)::int FROM picking_packages p WHERE p.picking_order_id = po.id) AS "packageCount"`;
 
 /** Packaging queue. status='completed' lists packaged orders (history,
  *  shipped included); anything else lists the pending queue. */
@@ -126,13 +120,8 @@ export async function listPackagingOrders(
 
 export interface PackagingBoxRow {
   id: string;
-  status: string;
-  grossWeight: number | null;
-  netWeight: number | null;
-  boxSize: string | null;
-  destinationCountry: string | null;
   packageCount: number;
-  closedAt: Date;
+  lastActivityAt: Date;
 }
 
 export interface PackagingOrderDetail extends PackagingOrderRow {
@@ -170,13 +159,20 @@ export async function getPackagingOrderDetail(
   const boxes = await queryAll<PackagingBoxRow>(
     db,
     sql`
-      SELECT sb.id, sb.status, sb.gross_weight AS "grossWeight", sb.net_weight AS "netWeight",
-             sb.box_size AS "boxSize", sb.destination_country AS "destinationCountry",
-             COUNT(pp.id)::int AS "packageCount", sb.last_update_date AS "closedAt"
+      SELECT sb.id,
+             (SELECT COUNT(*)::int FROM (
+                SELECT ps.picking_package_id AS pid FROM pack_scans ps WHERE ps.shipping_box_id = sb.id
+                UNION
+                SELECT pp.id FROM picking_packages pp WHERE pp.shipping_box_id = sb.id
+              ) box_pkgs) AS "packageCount",
+             sb.last_update_date AS "lastActivityAt"
       FROM shipping_boxes sb
-      JOIN picking_packages pp ON pp.shipping_box_id = sb.id
-      WHERE pp.picking_order_id = ${orderId}
-      GROUP BY sb.id
+      WHERE sb.id IN (
+        SELECT ps.shipping_box_id FROM pack_scans ps
+         WHERE ps.picking_order_id = ${orderId} AND ps.shipping_box_id IS NOT NULL
+        UNION
+        SELECT p.shipping_box_id FROM picking_packages p
+         WHERE p.picking_order_id = ${orderId} AND p.shipping_box_id IS NOT NULL)
       ORDER BY sb.id`
   );
   return { ...row, boxes };
@@ -185,7 +181,7 @@ export async function getPackagingOrderDetail(
 /**
  * Validate a confirm payload (spec 2026-11-16-packaging-box-cart-modes-design.md).
  * Returns the typed input or throws the snake_code error. kg weights are
- * rounded to ≤3 dp (same rule as box gross_weight).
+ * rounded to ≤3 dp.
  */
 export function parseConfirmPackagingInput(raw: {
   weight?: unknown;
@@ -234,7 +230,25 @@ export async function confirmPackaging(
   db: AppDb,
   params: { orderId: string; input: ConfirmPackagingInput; actorId: string }
 ): Promise<{ id: string; boxCount: number }> {
+  // Direct callers (tests, admin tools) bypass the route's parse — validate
+  // the same invariants here (the parser above is the reference).
   const input = params.input;
+  if (input.mode === "pallet") {
+    if (!Array.isArray(input.pallets) || input.pallets.length < 1) throw new HTTPException(400, { message: "invalid_pallets" });
+    for (const cart of input.pallets) {
+      if (!Number.isInteger(cart.boxCount) || cart.boxCount < 1) throw new HTTPException(400, { message: "invalid_pallets" });
+      if (typeof cart.weight !== "number" || !Number.isFinite(cart.weight) || cart.weight <= 0) {
+        throw new HTTPException(400, { message: "invalid_pallets" });
+      }
+    }
+  } else {
+    if (typeof input.weight !== "number" || !Number.isFinite(input.weight) || input.weight <= 0) {
+      throw new HTTPException(400, { message: "invalid_weight" });
+    }
+    if (input.boxCount !== undefined && input.boxCount !== null && (!Number.isInteger(input.boxCount) || input.boxCount < 1)) {
+      throw new HTTPException(400, { message: "invalid_box_count" });
+    }
+  }
   return db.transaction(async (tx) => {
     const order = await queryGet<{ id: string; status: string }>(
       tx,
@@ -251,9 +265,14 @@ export async function confirmPackaging(
 
     const boxRow = await queryGet<{ boxCount: number }>(
       tx,
-      sql`SELECT COUNT(DISTINCT shipping_box_id)::int AS "boxCount"
-          FROM picking_packages
-          WHERE picking_order_id = ${order.id} AND shipping_box_id IS NOT NULL`
+      sql`SELECT COUNT(*)::int AS "boxCount"
+          FROM (
+            SELECT ps.shipping_box_id AS box_id FROM pack_scans ps
+             WHERE ps.picking_order_id = ${order.id} AND ps.shipping_box_id IS NOT NULL
+            UNION
+            SELECT p.shipping_box_id FROM picking_packages p
+             WHERE p.picking_order_id = ${order.id} AND p.shipping_box_id IS NOT NULL
+          ) boxes`
     );
     const boxCount = boxRow?.boxCount ?? 0;
 
@@ -266,7 +285,7 @@ export async function confirmPackaging(
     const palletCount = isCart ? input.pallets.length : (input.palletCount ?? null);
     const weight = isCart
       ? Math.round(input.pallets.reduce((s, p) => s + p.weight, 0) * 1000) / 1000
-      : input.weight;
+      : Math.round(input.weight * 1000) / 1000; // kg ≤3 dp (parse also rounds; direct callers may not)
     const inputBoxCount = isCart
       ? input.pallets.reduce((s, p) => s + p.boxCount, 0)
       : input.boxCount;

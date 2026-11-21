@@ -1,3 +1,116 @@
-# Verify / Measuring Re-scan (Aggregate)
+# Pack (裝箱) — boxing at the reworked verify stage
 
-`picking_packages.rescanned_qty` is the mode-agnostic re-scan credit — `POST /packages/:id/verify` accepts `{qty}` (default the package's remaining; capped increment; `verified`/`verify_verified` flags set per mode on first credit); completion everywhere is `rescanned_qty >= qty` (`completeVerifyTask` 409 `packages_not_all_rescanned`, `closeShippingBox` 409 `all_packages_must_be_verified` — measuring step enabled only; with measuring disabled `closeShippingBox` skips the rescan and box-size/weights guards so the PDA picking page can close a freshly packed box directly, spec `docs/superpowers/specs/2026-11-01-picking-box-operations-design.md`). The close that spawns the box's verify task resets the credit to zero (the verify pass re-scans from scratch), and `reopenShippingBox` resets flags + credit. A **labeling stage** sits between picking finish and measuring/verify (spec `docs/superpowers/specs/2026-10-28-picking-labeling-step-design.md`): when the `labeling` step is enabled and the finishing order matches ≥ 1 active `label_print_rules` row, `finishPickingOrder` sets `picking_orders.labeling_pending` (a queue on the PDA `/labeling` pages, cleared by `POST /picking-orders/:id/labeling-finish`) and defers the measuring-off verify-task spawn; `listMeasuringBoxes` and the spawn's cross-order gate additionally require `labeling_pending = false`, so a cross-order box waits for ALL its orders to clear labeling. When the `measuring` step is disabled and `verify` enabled (flow config), `finishPickingOrder` itself spawns the pending verify task on the order's still-open boxes (a cross-order box waits until every order in it is finished — the same gate as the measuring list), the verify pass runs on the open box, and `completeVerifyTask` closes it (no weights/size, ship_to destination fallback) so it can ship; the PDA finish navigates straight to `/verify` in that configuration. Client-side matching is aggregate — totals per part + batch fields, qty ≤ group remaining, FIFO partial credits (`apps/pda/utils/measuringAggregateMatch.ts` + `matchMeasuring` in `apps/pda/composables/useScanMatchers.ts`); `picking_packages.label_barcode` is traceability/display only and no longer drives matching (spec `docs/superpowers/specs/2026-10-03-picking-scan-truth-and-aggregate-verify-design.md`). The batch fields anchor to the pick-time scanned values (`picking_packages.scanned_date_code/scanned_lot_code/scanned_coo/scanned_cow`, stored by the pick scan since 2026-10-14), falling back to the stored source snapshot for legacy NULL rows — so a verify re-scan is judged against the physical label that was picked, not upstream lot data. The pick scan itself validates batch fields client-side in `usePickingScanQueue` (`apps/pda/composables/usePickingScanQueue.ts`): COO/COW exact when the source carries them, date code equal-or-earlier (canonical YYWW compare — the scanned label code canonicalized per `dateCodeFormat` first; implausible/other-convention codes skip), lot code hard match when the source has one (spec `docs/superpowers/specs/2026-10-14-picking-scan-batch-validation-design.md`). **Label-aware verify (2026-10-30, spec `docs/superpowers/specs/2026-10-30-label-source-and-label-verify-design.md`):** per package, the verify/measuring pass splits by whether the package's order matches ≥ 1 active **internal** label rule (`labelMode` on the `GET /verify-tasks/:id` / `GET /measuring-boxes/:id` packages) — unlabeled packages (rule-less or external-only orders) show as per-item totals rows credited in any combination; label-mode packages additionally need their printed label scanned (`POST /verify-tasks/:id/scan-label`, raw-string equality against any param value of the recorded `label_prints` payload → `picking_packages.label_verified`), after which item scans pass their batch fields to `POST /packages/:id/verify` for a server-side hard compare (part_no/wcl_item_no + COO + date code, 409 `label_item_mismatch`); a box with a carton print record needs its carton label scanned too (`GET /verify-tasks/lookup-by-label?raw=` — the PDA verify-list scan tries this before box-id matching — stamps `shipping_boxes.carton_label_verified`). `completeVerifyTask` adds 409 `labels_not_all_verified`; `reopenShippingBox` resets the label/carton flags with the rest; packages never actually printed fall back to plain aggregate matching. The PDA side: two sections in `components/MeasureBox.vue` (labels-to-verify per package + items-to-re-scan grouped per part/batch via `apps/pda/utils/verifyDisplayGroups.ts`), label-first scan dispatch, external rules as info rows in `LabelPrintRulesPanel.vue`.
+> Rewritten for pack-at-verify (spec `docs/superpowers/specs/2026-11-20-pack-at-verify-design.md`,
+> 2026-11-21). This document previously described the retired box-scoped
+> verify/measuring re-scan flow; only the pack flow below is live.
+
+`picking_packages.rescanned_qty` is the pack credit — completion everywhere is
+`rescanned_qty >= qty` AND `shipping_box_id IS NOT NULL`. Pick scans create
+UNBOXED packages (boxing moved off the picking page entirely); the pack stage
+is one scan stream where every accepted scan credits the aggregate re-scan
+AND writes the current box in one transaction. Matching is the aggregate
+matcher moved server-side (`src/db/pack.ts` `matchCandidates`, a port of the
+retired client `measuringAggregateMatch`):
+
+- **Part identity** — scanned partNo/wclItemNo (space-insensitive normalize,
+  TE `AMP(...)` unwrap) against the package's pick-truth keys
+  `COALESCE(scanned_part_no, item part_no, picking_part_no)` /
+  `COALESCE(scanned_wcl_item_no, parts-master wcl_item_no, picking_part_no)`.
+  A scanned WCL item no narrows the pool first (part_no is not unique across
+  WCL item numbers).
+- **Batch anchor** — pick-time `scanned_*` values falling back to the stored
+  source snapshot (legacy NULL rows). Scan values constrain only when BOTH
+  sides carry one; the scanned date code is canonicalized (label format →
+  YYWW per flow-config `dateCodeFormat`) before the compare.
+- **Exact-label gate** — a raw equal to a package's `label_barcode` credits
+  only that package (one physical reel) and hard-compares the decoded batch
+  fields against the anchored values (409 `label_item_mismatch` with a
+  `fields` array — the 2026-11-19 rule).
+- **FIFO partial credits** capped at the remaining; a scan qty beyond the
+  remaining rejects the whole scan (the client never sends more than the
+  label's physical qty). The candidate pool includes fully-credited packages
+  so a re-scan of a completed part reports 409 `pack_already_done` (distinct
+  from `no_pack_match`).
+- **Cross-order** — the page order matches first; on no match every other
+  pack-ready order (`picking_finished` + both label stages clear) is tried.
+  One match credits into the current box (cross-order boxes are required);
+  matches in ≥ 2 orders 409 `ambiguous_pack_match`; an unfinished/label-
+  pending order is never a candidate. One scan never spans two boxes.
+
+**Label mode (2026-10-30 semantics, folded into the one scan):** when the
+credited order matches ≥ 1 active INTERNAL `label_print_rules` row, a raw
+equal to any string param value of the order's recorded `label_prints`
+item/item_box payload rows pins the credit to that row's linked package (the
+physical inner label identifies exactly one package — no FIFO spanning),
+stamps `label_verified`, and hard-compares the decoded part/COO/date code
+against the package anchors (409 `label_item_mismatch`). A raw matching no
+print row falls back to plain aggregate matching (damaged/missing inner
+label path). A re-scan of an already-used label 409s `label_already_used`
+(checked before the generic `pack_already_done`).
+
+**One COO per box** (`assertBoxCooCompatible`, 2026-10-16 rule): a scan (or a
+package move) whose non-null COO differs from the box's existing non-null COO
+set 409s `box_coo_mismatch` and rolls back.
+
+**Pack completion** = every non-cancelled package (same set as the picking
+finish check) `rescanned_qty >= qty AND shipping_box_id IS NOT NULL`. The
+completing scan releases the order work-lock; the order drops off the derived
+pack queue; a correction (move a package out of its box) re-queues it.
+`rescanned_qty` is monotonic within a pack session — no close/reopen resets.
+
+**Pack scans are records (2026-11-21 operator feedback):** every credited scan
+portion inserts a `pack_scans` row (raw + the SCANNED batch fields + qty +
+credited package + box). The box card shows a grouped summary (part + total
+pcs / scan count) with one row per scan below — scans are the movable/
+removable unit (`POST /pack-scans/:id/move`, `DELETE /pack-scans/:id`).
+Consequences: (1) the same raw scans **once per order** — a repeat is 409
+`pack_scan_duplicate` even while aggregate remaining exists; (2) matching is
+**part-level** — the scan's date/lot/COO/COW may legitimately differ from the
+pick-time anchor (they are recorded as scanned, never a rejection reason); the
+raw-equality physical-label gate still attributes the exact package when the
+stored pick-time raw matches; (3) the box's COO is judged by what the scan
+carries.
+
+**Completion is operator-confirmed (2026-11-21):** all units packed is only
+READY — the page shows a confirm action (`POST /pack-orders/:id/complete`)
+that stamps `pack_confirmed_at/by` and releases the work-lock. The pack queue
+lists unconfirmed orders even when nothing remains; removing a scan after
+confirmation re-opens the order.
+
+**Work lock:** the pack page holds the picking work-lock
+(`working_by/working_at`, 10-min expiry) via `POST /pack-orders/:id/lock`
+(`acquireWorkLock` with `openStatuses` accepting finished orders). Scans
+assert the caller holds it (409 `pack_lock_required` / `lock_held`). Every
+scan persists in its own tx, so an interrupted session (app killed) is
+resumed by anyone after lock expiry.
+
+**Boxes:** no open/close status, no measuring size/weight entry (migration
+0073 dropped `shipping_boxes.status` + the `carton_label_verified*` columns;
+phase 2 drops the inert size/weight/destination/`source_shelf_box_id`/
+`assignee` columns). A box is "a carton with contents" until shipped. Empty
+unshipped boxes are deletable; `listShippingBoxes` (the pack-page switcher)
+lists only unshipped boxes with ≥1 package. The outer (carton) label prints
+per box from the pack page (`POST /shipping-boxes/:id/print-carton`, reprints
+allowed, recorded in `label_prints` with the `shippingBoxId` link) — carton
+rules are filtered out of the picking-finish print prompt and 409
+(`carton_rule_mismatch`) through the order-level print endpoint.
+
+**Box contents truth (2026-11-21):** every box-content derivation — packaging
+queue/detail/auto-count, admin picking-order detail box table, shipping
+feed/readiness gates/ship actions/box detail, carton-label param rows, the
+pack `box_empty` guard, cancel-invoice empty-box detection — reads
+`pack_scans.shipping_box_id` UNION `picking_packages.shipping_box_id`,
+because a package's credited qty can span several boxes and the package-level
+pointer alone is last-write-wins. Cancel-invoice and admin Reset order also
+delete the affected `pack_scans` rows (leftovers would FK-fail box deletes
+and duplicate-guard re-tests); Reset clears `pack_confirmed_*` too.
+
+**Order status:** nothing flips at pack completion — orders stay
+`picking_finished` (`measuring_finished` was retired in phase 2, 2026-11-21 —
+migration 0076 flipped any remaining rows to `picking_finished`). The packaging queue
+predicate is the per-package pack completion above; the shipping feed is
+unshipped boxes with ≥1 package (+ the packaging gate when that step is on).
+
+**Put-back (cancel invoice)** is unchanged in spirit: boxes emptied by a
+cancel are deleted; boxed packages of a cancelled order become
+`put_back_tasks` while the box keeps other orders' items.

@@ -13,10 +13,8 @@ import {
   parts,
   shelves,
   countryList,
-  boxSizeList,
   dateCodeCounterPeriods,
   seqCounters,
-  netWeightFormula,
   customerProfiles,
   subInventories,
   subInventoryShareMembers,
@@ -34,7 +32,6 @@ import { realParts } from "./seed-real-data.js";
 import { builtinSupplierProfiles } from "./seed-supplier-profiles.js";
 import { invalidateDecodeCache } from "../decode/cache.js";
 import { realSubInventories } from "./seed-subinventories-data.js";
-import { realNetWeights } from "./seed-net-weight-data.js";
 import { hkShelves, shelfDisplayName } from "./seed-shelves-hk.js";
 import { szShelves } from "./seed-shelves-sz.js";
 import {
@@ -91,7 +88,6 @@ export const ALL_TABLES = [
   "inventory_transactions",
   "transaction_logs",
   "goods_verify_tasks",
-  "verify_tasks",
   "picking_packages",
   "shipping_box_items",
   "shipping_boxes",
@@ -117,13 +113,11 @@ export const ALL_TABLES = [
   "cancel_records",
   "put_back_tasks",
   "put_back_task_items",
-  "net_weight_formula",
   "shelves",
   "sub_inventory_share_members",
   "org_info",
   "customer_accounts",
   "customer_profiles",
-  "box_size_list",
   "country_list",
   "date_code_counter_periods",
   "seq_counters",
@@ -182,44 +176,6 @@ const COUNTRIES = [
 ];
 
 // Default box sizes from the POC sheet, normalized to "L X W X H" (cm).
-const BOX_SIZES = [
-  "18 X 11 X 29",
-  "20 X 16 X 20",
-  "21 X 21 X 9",
-  "25 X 22 X 30",
-  "26 X 20 X 20",
-  "26 X 22 X 22",
-  "26.5 X 10 X 34",
-  "26.5 X 10 X 35",
-  "26.5 X 17 X 34",
-  "26.5 X 17 X 35",
-  "28 X 32.5 X 35",
-  "32 X 22 X 30",
-  "32.5 X 28 X 35",
-  "33 X 24 X 16",
-  "33 X 24 X 18",
-  "33 X 24 X 25",
-  "33 X 33 X 22",
-  "34 X 25 X 9",
-  "35 X 35 X 22",
-  "35.5 X 35.5 X 30.5",
-  "36 X 22 X 22",
-  "37 X 15 X 37",
-  "37 X 8.5 X 37",
-  "40 X 40 X 28",
-  "41 X 17 X 41",
-  "41 X 41 X 28",
-  "41 X 8.5 X 41",
-  "42 X 40 X 42",
-  "44 X 20 X 20",
-  "45 X 44 X 33",
-  "46 X 24 X 21.5",
-  "46.5 X 21.5 X 30",
-  "47 X 24 X 21.5",
-  "58.5 X 20 X 10",
-  "58.5 X 20 X 20",
-  "63 X 16 X 12",
-];
 
 // KOA label month-counter periods (spec
 // docs/superpowers/specs/2026-10-16-koa-date-code-periods-design.md): the
@@ -422,7 +378,6 @@ async function seedAll(db: AppDb, opts?: { stockBoxes?: boolean; bulkParts?: boo
 
   await db.insert(countryList).values(COUNTRIES.map((c, i) => ({ id: uid(100 + i), ...c, shortCode: c.code.slice(0, 1) })));
 
-  await db.insert(boxSizeList).values(BOX_SIZES.map((code, i) => ({ id: uid(140 + i), code })));
 
   await seedKoaCounterPeriods(db);
   await seedSeqCounters(db);
@@ -471,21 +426,6 @@ async function seedAll(db: AppDb, opts?: { stockBoxes?: boolean; bulkParts?: boo
   ]);
 
   await db.insert(shelves).values(SHELVES.map((s, i) => ({ id: uid(200 + i), ...s })));
-
-  // Net-weight reference: 1000 pcs of each 0603 resistor ≈ 6.3 g.
-  await db.insert(netWeightFormula).values([
-    { id: uid(26), partNo: "RK73H1JTTD1002F", qty: 1000, weight: 6.3 },
-    { id: uid(27), partNo: "RK73H1JTTD2202F", qty: 1000, weight: 6.3 },
-  ]);
-  // Real net-weight master (generated from new_seed/weight/*.xls — unit
-  // weight per 1 pc in grams; FK into the bulk parts master).
-  if (bulk) {
-    await insertChunked(
-      db,
-      netWeightFormula,
-      realNetWeights.map((w) => ({ id: newId(), partNo: w.partNo, qty: 1, weight: w.weight }))
-    );
-  }
 
   // --- demo scenario (new_seed/demo-scenario.xlsx → seed-demo-scenario.ts) ---
   // Parts first (FK target; merges with the demo/bulk master keep-first).
@@ -549,7 +489,6 @@ const HK_FLOW_CONFIG = {
     verify: { enabled: true },
     picking: { enabled: true, allocation: { allowDockStock: true } },
     "put-away": { enabled: true, suggestShelf: "existing-stock", autoCreateTasks: false, skipScan: true },
-    measuring: { enabled: true },
     receiving: { enabled: true },
     "goods-verify": { enabled: true },
     "stock-search": { enabled: true },
@@ -605,7 +544,6 @@ const SZ_FLOW_CONFIG = {
     verify: { enabled: true },
     picking: { enabled: true, allocation: { allowDockStock: true } },
     "put-away": { enabled: true, suggestShelf: "existing-stock", autoCreateTasks: false, skipScan: true },
-    measuring: { enabled: true },
     receiving: { enabled: true },
     "goods-verify": { enabled: true },
     "stock-search": { enabled: true },
@@ -626,7 +564,6 @@ async function seedReferenceOnly(db: AppDb): Promise<void> {
 
   await db.insert(countryList).values(COUNTRIES.map((c, i) => ({ id: uid(100 + i), ...c, shortCode: c.code.slice(0, 1) })));
 
-  await db.insert(boxSizeList).values(BOX_SIZES.map((code, i) => ({ id: uid(140 + i), code })));
 
   await seedKoaCounterPeriods(db);
   await seedSeqCounters(db);
@@ -652,17 +589,6 @@ async function seedReferenceOnly(db: AppDb): Promise<void> {
       .onConflictDoNothing({ target: supplierProfiles.supplierCode });
   }
 
-  // Net-weight reference: the two demo rows + the real master (part_no is
-  // plain text with no FK to parts, so this is safe before parts sync in).
-  await db.insert(netWeightFormula).values([
-    { id: uid(26), partNo: "RK73H1JTTD1002F", qty: 1000, weight: 6.3 },
-    { id: uid(27), partNo: "RK73H1JTTD2202F", qty: 1000, weight: 6.3 },
-  ]);
-  await insertChunked(
-    db,
-    netWeightFormula,
-    realNetWeights.map((w) => ({ id: newId(), partNo: w.partNo, qty: 1, weight: w.weight }))
-  );
 }
 
 /** Seed when the warehouse_config table is empty (fresh database). Default

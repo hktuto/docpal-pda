@@ -318,10 +318,11 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { allocateAll } from "./allocate.js";
 import {
-  addAllUnboxedToShippingBox,
-  createShippingBox,
+  acquireWorkLock,
+  finishPickingOrder,
   scanPickingItem,
 } from "./picking.js";
+import { createPackBox, printCartonLabel, scanPack } from "./pack.js";
 import { queryAll } from "./query.js";
 
 interface PrintRecordRow {
@@ -354,7 +355,8 @@ async function allocationIdOf(itemId: string): Promise<string> {
   return row!.id;
 }
 
-/** Scan all three seeded items in full and box them. */
+/** Scan all three seeded items in full, finish, and pack everything into one
+ *  box (pack-at-verify flow). */
 async function boxedOrder(): Promise<{ orderId: string; boxId: string; packageIds: string[]; actor: string }> {
   const actor = await actorId();
   await allocateAll(client.db);
@@ -369,9 +371,23 @@ async function boxedOrder(): Promise<{ orderId: string; boxId: string; packageId
     });
     packageIds.push(...ids);
   }
-  const box = await createShippingBox(client.db, { pickingOrderId: id, actorId: actor });
-  await addAllUnboxedToShippingBox(client.db, { shippingBoxId: box.id, actorId: actor });
-  return { orderId: id, boxId: box.id, packageIds, actor };
+  await finishPickingOrder(client.db, { pickingOrderId: id, actorId: actor });
+  await acquireWorkLock(client.db, { orderId: id, actorId: actor, openStatuses: ["picking_finished"] });
+  const { id: boxId } = await createPackBox(client.db, { orderId: id, actorId: actor });
+  for (const packageId of packageIds) {
+    const pkg = await queryGet<{ partNo: string; qty: number }>(
+      client.db,
+      sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${packageId}`
+    );
+    await scanPack(client.db, {
+      orderId: id,
+      raw: `RAW-${packageId}`,
+      boxId,
+      identity: { parsed: { itemId: pkg!.partNo, qty: pkg!.qty } },
+      actorId: actor,
+    });
+  }
+  return { orderId: id, boxId, packageIds, actor };
 }
 
 async function withStubPrintServer<T>(fn: (requests: Record<string, unknown>[]) => Promise<T>): Promise<T> {
@@ -398,12 +414,12 @@ async function withStubPrintServer<T>(fn: (requests: Record<string, unknown>[]) 
   }
 }
 
-test("printOrderLabel records one label_prints row per print, reprint = new row, linkage stripped upstream", async () => {
-  const { orderId, boxId, packageIds, actor } = await boxedOrder();
+test("printCartonLabel records one label_prints row per print, reprint = new row, linkage stripped upstream", async () => {
+  const { orderId, boxId, actor } = await boxedOrder();
   const ruleId = await insertRule({ labelType: "carton", orderNoGlob: "SO-DEMO-*" });
 
   await withStubPrintServer(async (requests) => {
-    const first = await printOrderLabel(client.db, { orderId, ruleId, actorId: actor });
+    const first = await printCartonLabel(client.db, { boxId, ruleId, actorId: actor });
     assert.equal(first.labelCount, 1);
     assert.deepEqual(first.jobs, ["job-1", "job-2"]);
     // Linkage is stripped from what goes upstream.
@@ -412,7 +428,7 @@ test("printOrderLabel records one label_prints row per print, reprint = new row,
     assert.ok(!("shippingBoxId" in upstream.printingParams[0]) || upstream.printingParams[0].shippingBoxId === undefined);
     assert.ok(!("packageId" in upstream.printingParams[0]));
 
-    await printOrderLabel(client.db, { orderId, ruleId, actorId: actor }); // reprint
+    await printCartonLabel(client.db, { boxId, ruleId, actorId: actor }); // reprint
   });
 
   const rows = await queryAll<PrintRecordRow>(
