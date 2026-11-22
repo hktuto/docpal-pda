@@ -52,7 +52,7 @@ export interface GuidedPickingOptions {
 /** Scanned qty + outstanding still to scan for one part (per-part, across
  *  all of the part's picking lines, because aggregate reel scans are not
  *  per-item). */
-function partProgress(
+export function partProgress(
   order: PickingOrderDetail,
   queuedQtyByItem: Record<string, number>,
   partKey: string

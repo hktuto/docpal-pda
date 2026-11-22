@@ -152,7 +152,7 @@ import PickFromBoxDialog from "~/components/picking/PickFromBoxDialog.vue";
 import PickingUnifiedItems from "~/components/picking/PickingUnifiedItems.vue";
 import GuidedPickView from "~/components/picking/GuidedPickView.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
-import { useGuidedPicking } from "~/composables/useGuidedPicking";
+import { useGuidedPicking, partProgress } from "~/composables/useGuidedPicking";
 import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
 import LabelPrintPrompt from "~/components/picking/LabelPrintPrompt.vue";
 import type { OcrInput } from "~/utils/ocrNormalize";
@@ -273,9 +273,16 @@ const guided = useGuidedPicking({
 
 // True when the order has no usable allocations yet (never re-allocated):
 // an empty steps list is then "waiting", not "done".
-const guidedNoAllocations = computed(
-  () => !(order.value?.items ?? []).some((i) => (i.allocations ?? []).some((a) => a.qty > 0 && !a.transfer))
-);
+const guidedNoAllocations = computed(() => {
+  const data = order.value;
+  if (!data) return false;
+  if ((data.items ?? []).some((i) => (i.allocations ?? []).some((a) => a.qty > 0 && !a.transfer))) return false;
+  // No live allocations: show the waiting card only when demand remains
+  // unscanned — a fully scanned order (diverted transfer promises included,
+  // whose allocation rows sit at qty 0) is DONE, not waiting.
+  const parts = new Set((data.items ?? []).filter((i) => i.status !== "cancelled").map((i) => normalizePartNo(i.partNo)));
+  return [...parts].some((k) => partProgress(data, session.queuedQtyByItem.value, k).outstanding > 0);
+});
 
 // Guided mode: when the scanned shelf's step completes (no remaining step
 // carries its shelfCode), clear the sticky shelf so the next-location card
