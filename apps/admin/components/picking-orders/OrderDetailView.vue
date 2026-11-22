@@ -172,6 +172,30 @@ type ItemsViewRow = PickingItemRow & {
 
 const itemsView = ref<"flat" | "grouped">("flat");
 
+/** Unbound reel-scan packages (orderScanRecord — incl. diverted transfer
+ *  promises, whose allocation rows are fully consumed) attach to the part's
+ *  first open line so the items table shows them in the packages/picked
+ *  columns. A row matches under ANY decoded identity: the bare part no and
+ *  the wcl item no can normalize differently (KOA*…). */
+const partKey = (v: string) => v.toUpperCase().replace(/\s+/g, "");
+const displayItems = computed<PickingOrderDetail["items"]>(() => {
+  const items = props.order.items ?? [];
+  const record = props.order.orderScanRecord ?? [];
+  if (record.length === 0) return items;
+  const attached = items.map((i) => ({ ...i, packages: [...(i.packages ?? [])] }));
+  for (const r of record) {
+    const keys = [r.scannedPartNo, r.scannedWclItemNo]
+      .filter((k): k is string => !!k?.trim())
+      .map((k) => partKey(k));
+    const target = attached.find((i) => i.status !== "cancelled" && keys.includes(partKey(i.partNo)));
+    if (target) {
+      target.packages.push(r);
+      target.pickedQty += r.qty;
+    }
+  }
+  return attached;
+});
+
 function allocationGroupKey(a: PickingItemRow["allocations"][number]): string {
   if (a.lot) {
     // Lot source: location = shelf + box, plus date code and COO.
@@ -196,7 +220,7 @@ function mergeAllocations(list: PickingItemRow["allocations"]): PickingItemRow["
 
 const groupedItems = computed<ItemsViewRow[]>(() => {
   const groups = new Map<string, { row: ItemsViewRow; lines: Set<string> }>();
-  for (const item of props.order.items ?? []) {
+  for (const item of displayItems.value) {
     const key = item.wclItemNo ?? item.partNo;
     let g = groups.get(key);
     if (!g) {
@@ -233,7 +257,7 @@ const groupedItems = computed<ItemsViewRow[]>(() => {
 });
 
 const itemsViewRows = computed<ItemsViewRow[]>(() =>
-  itemsView.value === "grouped" ? groupedItems.value : (props.order.items ?? [])
+  itemsView.value === "grouped" ? groupedItems.value : (displayItems.value ?? [])
 );
 
 // Cancelled lines (cancel-invoice cron) strike through in the flat item table.
