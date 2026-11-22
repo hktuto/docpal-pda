@@ -31,6 +31,9 @@ export interface UnifiedAllocation {
     orderId: string;
     orderNo: string;
     status: string;
+    /** From-side shelf display names (FIFO by date code) — where the goods
+     *  physically sit before the transfer finishes. */
+    shelves?: string[];
   } | null;
   qty: number;
 }
@@ -99,7 +102,8 @@ export function allocationChipLabel(a: UnifiedAllocation, t: TranslateFn, format
       .filter((v): v is string => !!v && v.trim() !== "")
       .join("-");
   }
-  if (a.transfer) return `IT ${a.transfer.orderNo}`;
+  if (a.transfer)
+    return ["IT", a.transfer.orderNo, ...(a.transfer.shelves ?? [])].join(" ");
   if (a.boxId) return `CTN ${a.boxId}`;
   return t("picking.itemsSection.receivingArea");
 }
