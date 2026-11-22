@@ -14,6 +14,9 @@ export interface ScanSessionResult {
   ok: boolean;
   /** i18n suffix under `picking.scanSession.` when not ok. */
   message?: string;
+  /** Interpolation params for the failure message (e.g. coo_mismatch's
+   *  scanned/expected) — the queue's ScanRejection params, flattened here. */
+  params?: Record<string, string>;
   /** What happened on success — the page maps it to a toast. */
   kind?: "queued" | "carton" | "shelf" | "boxpick";
   /** Carton auto-queue summary (kind "carton"). */
@@ -195,7 +198,7 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
       if (committed) return { ok: false, message: "duplicate" };
     }
     const result = isAggregate() ? addScanAggregate(parsed, raw, source) : addScan(parsed, raw, source);
-    return result.ok ? { ok: true, kind: "queued" } : { ok: false, message: result.message };
+    return result.ok ? { ok: true, kind: "queued" } : { ok: false, message: result.message, params: result.params };
   }
 
   /** Shelf/box scan handling. In the require-* modes a shelf scan ONLY
@@ -261,7 +264,7 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
     const entry = boxPickEntries.value.find((e) => normalizePartNo(e.partNo) === wanted);
     if (!entry) return { ok: false, message: "part_not_in_box" };
     const result = addAllocationScan(entry.itemId, entry.allocationId, parsed, rawValue, "qr");
-    return result.ok ? { ok: true, kind: "queued" } : { ok: false, message: result.message };
+    return result.ok ? { ok: true, kind: "queued" } : { ok: false, message: result.message, params: result.params };
   }
 
   /** Queued qty per picking item id (for the collapsed progress line). */

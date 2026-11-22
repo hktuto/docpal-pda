@@ -312,7 +312,7 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     parsed: OcrInput,
     raw: string,
     source: ScanQueueRow["source"]
-  ): { ok: boolean; message?: string } {
+  ): { ok: boolean; message?: string; params?: Record<string, string> } {
     if (appliedRaws.has(raw) || rows.value.some((r) => r.status === "queued" && r.raw === raw)) {
       return { ok: false, message: "duplicate" };
     }

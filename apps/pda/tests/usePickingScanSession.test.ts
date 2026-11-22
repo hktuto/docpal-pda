@@ -146,7 +146,7 @@ describe('usePickingScanSession', () => {
     const { session } = setup('off');
     parseRawValue.mockResolvedValue(label('PART-1', 1000, { coo: 'US' }));
     const r = await session.handleQrOrBoxScan(':A::1:X:L:S:F');
-    expect(r).toEqual({ ok: false, message: 'coo_mismatch' });
+    expect(r).toEqual({ ok: false, message: 'coo_mismatch', params: { scanned: 'US', expected: 'CN' } });
   });
 
   it('auto-queues a receiving-carton scan', async () => {

@@ -336,7 +336,7 @@ async function deliverScan(rawValue: string): Promise<boolean> {
       // every failed scan manually before scanning resumes.
       scanBlock.value = {
         raw: rawValue.trim(),
-        reason: t(`picking.scanSession.${result.message}`),
+        reason: t(`picking.scanSession.${result.message}`, result.params ?? undefined),
       };
       playScanError();
       return false;
