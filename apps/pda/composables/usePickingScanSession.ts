@@ -5,7 +5,7 @@ import type { DateCodeFormat } from "~/utils/dateCode";
 import { usePickingScanQueue, type ScanQueueRow } from "~/composables/usePickingScanQueue";
 import { useLabelScan, ocrResultToInput } from "~/composables/useLabelScan";
 import { createShelfStockChecker } from "~/utils/shelfStockCheck";
-import { normalizePartNo } from "~/utils/text";
+import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
 import type { PickFromBoxEntry } from "~/components/picking/PickFromBoxDialog.vue";
 
 export type PickingShelfScanMode = "off" | "require-match" | "require-any";
@@ -304,10 +304,11 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
       for (const p of item.packages ?? []) bump(item.partNo, p.qty);
     }
     for (const p of order?.orderScanRecord ?? []) {
-    // scannedWclItemNo is null on non-QR scans (manual/OCR entry) — fall
-    // back to scannedPartNo / picking_part_no for the part mapping.
-    const key = p.scannedWclItemNo ?? p.scannedPartNo ?? "";
-    bump(orderItems.value.find((i) => normalizePartNo(i.partNo) === normalizePartNo(key))?.partNo ?? key, p.qty);
+    // Map by ANY decoded identity — the wcl no (KOA*…) can normalize
+    // differently from the part no.
+    for (const key of reelRecordPartKeys(p)) {
+      bump(orderItems.value.find((i) => normalizePartNo(i.partNo) === key)?.partNo ?? key, p.qty);
+    }
   }
     return totals;
   }

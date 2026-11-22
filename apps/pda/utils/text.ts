@@ -18,6 +18,23 @@ export function normalizePartNo(value: string): string {
   return wrapped ? wrapped[1] : collapsed;
 }
 
+/** Normalized part identities carried by an order-level scan-record row —
+ *  the bare part no AND the wcl item no when both decoded (they can normalize
+ *  differently, e.g. `SG73P2ATTD4701F` vs `KOA*SG73P2ATTD4701F`); the row
+ *  matches a picking item under ANY of them. */
+export function reelRecordPartKeys(r: {
+  scannedPartNo?: string | null;
+  scannedWclItemNo?: string | null;
+}): string[] {
+  return [
+    ...new Set(
+      [r.scannedPartNo, r.scannedWclItemNo]
+        .filter((k): k is string => !!k?.trim())
+        .map((k) => normalizePartNo(k))
+    ),
+  ];
+}
+
 export interface ScannedPartKeys {
   partNo?: string | null;
   wclItemNo?: string | null;

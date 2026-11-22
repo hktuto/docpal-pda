@@ -165,7 +165,7 @@
 import type { PickingOrderDetail } from "~/services/types";
 import type { ScanQueueRow } from "~/composables/usePickingScanQueue";
 import type { PdaDetailCollapsedStyle } from "~/utils/viewConfig";
-import { normalizePartNo } from "~/utils/text";
+import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
 import { toLabelDateCode } from "~/utils/dateCode";
 import {
   pendingScanGroups,
@@ -290,7 +290,7 @@ const displayGroups = computed<ItemGroup[]>(() => {
       key,
       items,
       queuedQtyByItem.value,
-      record.filter((r) => normalizePartNo(r.scannedWclItemNo ?? r.scannedPartNo ?? "") === key)
+      record.filter((r) => reelRecordPartKeys(r).includes(key))
     )
   );
 });

@@ -1,6 +1,6 @@
 import { computed, type ComputedRef, type Ref } from "vue";
 import type { PickingOrderDetail } from "~/services/types";
-import { normalizePartNo } from "~/utils/text";
+import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
 
 /**
  * Guided picking walk order (spec
@@ -62,10 +62,10 @@ function partProgress(
   for (const item of items) {
     for (const p of item.packages ?? []) scanned += p.qty;
   }
-  // Aggregate order-level reel scans: map each record row to its part.
+  // Aggregate order-level reel scans: map each record row to its part (by
+  // ANY decoded identity — part no or wcl no normalize differently).
   for (const p of order.orderScanRecord ?? []) {
-    const key = normalizePartNo(p.scannedWclItemNo ?? p.scannedPartNo ?? "");
-    if (key === partKey) scanned += p.qty;
+    if (reelRecordPartKeys(p).includes(partKey)) scanned += p.qty;
   }
   let demand = 0;
   let queued = 0;

@@ -153,7 +153,7 @@ import PickingUnifiedItems from "~/components/picking/PickingUnifiedItems.vue";
 import GuidedPickView from "~/components/picking/GuidedPickView.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import { useGuidedPicking } from "~/composables/useGuidedPicking";
-import { normalizePartNo } from "~/utils/text";
+import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
 import LabelPrintPrompt from "~/components/picking/LabelPrintPrompt.vue";
 import type { OcrInput } from "~/utils/ocrNormalize";
 import type { LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
@@ -301,15 +301,17 @@ const orderItems = computed(() => order.value?.items ?? []);
 const displayItems = computed(() => {
   const items = order.value?.items ?? [];
   const record = order.value?.orderScanRecord ?? [];
-  console.log("orderScanRecord", record)
   if (record.length === 0) return items;
   const byPart = new Map<string, typeof record>();
   for (const r of record) {
-    const k = normalizePartNo(r.scannedWclItemNo ?? r.scannedPartNo ?? "");
-    console.log('k',k, r.scannedWclItemNo ?? r.scannedPartNo)
-    const list = byPart.get(k) ?? [];
-    list.push(r);
-    byPart.set(k, list);
+    // A record row may carry the bare part no, the wcl item no, or both —
+    // index it under EVERY identity it decoded so the part match is by the
+    // label's part no even when the wcl no (KOA*…) normalizes differently.
+    for (const k of reelRecordPartKeys(r)) {
+      const list = byPart.get(k) ?? [];
+      list.push(r);
+      byPart.set(k, list);
+    }
   }
   const attachedParts = new Set<string>();
   return items.map((i) => {
@@ -618,20 +620,19 @@ const allItemsPicked = computed(() => {
     if (!part) return;
     totals.set(part, (totals.get(part) ?? 0) + qty);
   };
-  console.log("bump",items)
   for (const item of items) {
     for (const p of item.packages ?? []) bump(item.partNo, p.qty);
   }
   for (const p of detail.orderScanRecord ?? []) {
-    // scannedWclItemNo is null on non-QR scans (manual/OCR entry) — fall
-    // back to scannedPartNo for the part mapping.
-    const key = p.scannedWclItemNo ?? p.scannedPartNo ?? "";
-    const item = items.find((i) => normalizePartNo(i.partNo) === normalizePartNo(key));
-    bump(item?.partNo ?? key, p.qty);
+    // Map by ANY decoded identity — the wcl no (KOA*…) can normalize
+    // differently from the part no.
+    for (const key of reelRecordPartKeys(p)) {
+      const item = items.find((i) => normalizePartNo(i.partNo) === key);
+      bump(item?.partNo ?? key, p.qty);
+    }
   }
   const demand = new Map<string, number>();
   for (const item of items) demand.set(item.partNo, (demand.get(item.partNo) ?? 0) + item.qty);
-  console.log("totals",totals)
   for (const [part, qty] of demand) {
     if ((totals.get(part) ?? 0) < qty) return false;
   }
