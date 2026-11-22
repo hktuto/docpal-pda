@@ -123,6 +123,20 @@ describe('useGuidedPicking', () => {
     expect(g.steps.value[0].totalQty).toBe(3);
   });
 
+  it('a fully diverted transfer promise hides the waiting-for-transfer note', () => {
+    const order = makeOrder([
+      item('i1', 'SG73P2ATTD 4701F', 1500, [
+        allocation({ qty: 1500, transfer: { orderId: 't1', orderNo: 'TR-1', status: 'allocated', shelves: ['S-39'], shelfCodes: ['S39'], dateCodes: ['2639'] } }),
+      ]),
+    ], [
+      // the divert committed as an unbound reel scan carrying the wcl no
+      { id: 'r1', qty: 1500, scannedPartNo: 'SG73P2ATTD4701F', scannedWclItemNo: 'KOA*SG73P2ATTD 4701F' } as never,
+    ]);
+    const g = useGuidedPicking({ order: ref(order), queuedQtyByItem: ref({}) });
+    expect(g.transferPendingParts.value).toEqual([]);
+    expect(g.steps.value.length).toBe(0);
+  });
+
   it('dock steps sort by receiving batchNo then carton no, after shelf steps', () => {
     const order = makeOrder([
       item('i1', 'PART-A', 2, [allocation({ qty: 2, lot: shelfLot('Z09') })]),
