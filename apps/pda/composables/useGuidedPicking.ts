@@ -70,6 +70,19 @@ function partOutstanding(
   return Math.max(0, demand - scanned - queued);
 }
 
+function appendMerged(
+  step: GuidedStep,
+  partKey: string,
+  entry: GuidedStepEntry,
+  take: number
+) {
+  // Merge same-part allocations into one entry line.
+  const last = step.entries[step.entries.length - 1];
+  if (last && normalizePartNo(last.partNo) === partKey) last.qty += take;
+  else step.entries.push(entry);
+  step.totalQty += take;
+}
+
 function pushDockEntry(
   dockSteps: Map<string, GuidedStep & { sortBatch: string }>,
   partKey: string,
@@ -90,11 +103,7 @@ function pushDockEntry(
     };
     dockSteps.set(key, step);
   }
-  // Merge same-part allocations into one entry line.
-  const last = step.entries[step.entries.length - 1];
-  if (last && normalizePartNo(last.partNo) === partKey) last.qty += take;
-  else step.entries.push(entry);
-  step.totalQty += take;
+  appendMerged(step, partKey, entry, take);
 }
 
 export function useGuidedPicking(options: GuidedPickingOptions) {
@@ -144,11 +153,7 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
               step = { kind: "shelf", key, shelfCode: shelf, batchNo: null, cartonNo: null, entries: [], totalQty: 0 };
               shelfSteps.set(key, step);
             }
-            // Merge same-part allocations into one entry line.
-            const last = step.entries[step.entries.length - 1];
-            if (last && normalizePartNo(last.partNo) === partKey) last.qty += take;
-            else step.entries.push(entry);
-            step.totalQty += take;
+            appendMerged(step, partKey, entry, take);
           } else {
             pushDockEntry(dockSteps, partKey, entry, take, allocation);
           }
