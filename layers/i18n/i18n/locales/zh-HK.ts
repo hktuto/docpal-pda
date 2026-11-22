@@ -566,6 +566,29 @@ export default {
           addToQueue: "加入清單",
           heldBy: "此訂單正由 {name} 揀貨——無法掃描"
         },
+    guided: {
+      start: "開始揀貨",
+      exit: "返回清單",
+      goTo: "去下一個位置",
+      shelfLabel: "貨架",
+      dockLabel: "收貨區",
+      noShelf: "未指定貨架",
+      batchLabel: "收貨單",
+      cartonLabel: "紙箱",
+      scanShelfPrompt: "到達後掃描貨架二維碼（{shelf}）",
+      scanCartonPrompt: "掃描紙箱二維碼（{carton}）",
+      scanItemsPrompt: "請掃描物品標籤——尚需 {count} 件",
+      upcoming: "之後要去的位置（{count}）",
+      allDone: "所有位置已完成",
+      donePrompt: "撣下方「完成揀貨」確認。",
+      transferNote: "有 {count} 個料號由內部調撥供應——調撥完成後會自動出現。"
+    },
+    scanBlocked: {
+      title: "掃描失敗",
+      scanned: "掃描內容：",
+      hint: "請檢查後再重新掃描。",
+      confirm: "知道了，重新掃描"
+    },
     unified: {
       pendingTitle: "待確認掃描（未提交）",
       pending: "待確認"

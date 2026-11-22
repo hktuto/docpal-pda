@@ -557,6 +557,17 @@ export interface PickingAllocation {
   receivingInvoiceItemId: string | null;
   receivingOrderId: string | null;
   boxId: string | null;
+  /** Dock-source detail (backend-joined): the receiving order's batch no +
+   *  the source invoice line's fields; null on lot-sourced allocations. */
+  receiving?: {
+    orderId: string;
+    batchNo: string;
+    invoiceNo: string | null;
+    partNo: string | null;
+    poNo: string | null;
+    receivedQty: number | null;
+    dateCode: string | null;
+  } | null;
   /** Internal-transfer promise (spec 2026-11-17): the allocation is promised
    *  against a confirmed transfer item; it becomes pickable when the transfer
    *  finishes and the re-allocate swaps this row for the materialized lots. */

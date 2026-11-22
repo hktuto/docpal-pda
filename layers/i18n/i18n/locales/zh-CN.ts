@@ -566,6 +566,29 @@ export default {
           addToQueue: "加入列表",
           heldBy: "此订单正由 {name} 拣货——无法扫描"
         },
+    guided: {
+      start: "开始拣货",
+      exit: "返回列表",
+      goTo: "去下一个位置",
+      shelfLabel: "货架",
+      dockLabel: "收货区",
+      noShelf: "未指定货架",
+      batchLabel: "收货单",
+      cartonLabel: "纸箱",
+      scanShelfPrompt: "到达后扫描货架二维码（{shelf}）",
+      scanCartonPrompt: "扫描纸箱二维码（{carton}）",
+      scanItemsPrompt: "请扫描物品标签——尚需 {count} 件",
+      upcoming: "之后要去的位置（{count}）",
+      allDone: "所有位置已完成",
+      donePrompt: "点下方「完成拣货」确认。",
+      transferNote: "有 {count} 个料号由内部调拨供应——调拨完成后会自动出现。"
+    },
+    scanBlocked: {
+      title: "扫描失败",
+      scanned: "扫描内容：",
+      hint: "请检查后再重新扫描。",
+      confirm: "知道了，重新扫描"
+    },
     unified: {
       pendingTitle: "待确认扫描（未提交）",
       pending: "待确认"

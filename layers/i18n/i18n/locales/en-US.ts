@@ -567,6 +567,29 @@ export default {
           addToQueue: "Add to list",
           heldBy: "This order is being picked by {name} — scanning disabled"
         },
+    guided: {
+      start: "Start picking",
+      exit: "Back to list",
+      goTo: "Go to next location",
+      shelfLabel: "Shelf",
+      dockLabel: "Receiving area",
+      noShelf: "No shelf assigned",
+      batchLabel: "Receiving order",
+      cartonLabel: "Carton",
+      scanShelfPrompt: "When you arrive, scan the shelf QR ({shelf})",
+      scanCartonPrompt: "Scan the carton QR ({carton})",
+      scanItemsPrompt: "Scan the item labels — {count} more to scan",
+      upcoming: "Upcoming locations ({count})",
+      allDone: "All locations done",
+      donePrompt: "Tap “Finish picking” below to confirm.",
+      transferNote: "{count} part(s) are supplied by an internal transfer — they appear once the transfer finishes."
+    },
+    scanBlocked: {
+      title: "Scan failed",
+      scanned: "Scanned value:",
+      hint: "Check and scan again.",
+      confirm: "OK, scan again"
+    },
     unified: {
       pendingTitle: "Pending scans (unconfirmed)",
       pending: "pending"

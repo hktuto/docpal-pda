@@ -1,0 +1,168 @@
+import { computed, type ComputedRef, type Ref } from "vue";
+import type { PickingOrderDetail } from "~/services/types";
+import { normalizePartNo } from "~/utils/text";
+
+/**
+ * Guided picking walk order (spec
+ * docs/superpowers/specs/2026-12-01-picking-guided-scan-mode-design.md):
+ * derives the operator's location steps from the order's allocations, net of
+ * what is already scanned (packages + aggregate scan record) and queued.
+ *
+ * Step ordering (user decision 2026-12-01):
+ * - shelf steps: grouped by `lot.shelfCode`, sorted by shelfCode name
+ *   ascending — a temporary rule; the user will supply a physical route
+ *   ordering later (shelf steps ONLY, dock steps stay on batchNo/ctnNo).
+ *   The comparator below is the single seam for that swap.
+ * - dock steps: grouped by receiving order + carton no, sorted by
+ *   receiving order batchNo, then carton no. Carton-less dock allocations
+ *   form one "receiving area" step.
+ * - internal-transfer-promise allocations are not pickable — excluded.
+ */
+
+export interface GuidedStepEntry {
+  partNo: string;
+  wclItemNo: string | null;
+  /** Outstanding qty still to scan for this part at this location. */
+  qty: number;
+}
+
+export interface GuidedStep {
+  kind: "shelf" | "dock";
+  key: string;
+  /** Shelf steps: the shelf to walk to (null = unknown shelf). */
+  shelfCode: string | null;
+  /** Dock steps: receiving order batch no + carton no. */
+  batchNo: string | null;
+  cartonNo: string | null;
+  entries: GuidedStepEntry[];
+  totalQty: number;
+}
+
+export interface GuidedPickingOptions {
+  order: Ref<PickingOrderDetail | null>;
+  /** Queued qty per picking item id (in-flight scans, from the scan session). */
+  queuedQtyByItem: Ref<Record<string, number>>;
+}
+
+/** Remaining qty still to scan for one part (per-part FIFO across the
+ *  part's items, because aggregate reel scans are not per-item). */
+function partOutstanding(
+  order: PickingOrderDetail,
+  queuedQtyByItem: Record<string, number>,
+  partKey: string
+): number {
+  const items = order.items.filter((i) => normalizePartNo(i.partNo) === partKey);
+  let scanned = 0;
+  for (const item of items) {
+    for (const p of item.packages ?? []) scanned += p.qty;
+  }
+  // Aggregate order-level reel scans: map each record row to its part.
+  for (const p of order.orderScanRecord ?? []) {
+    const key = normalizePartNo(p.scannedWclItemNo ?? p.scannedPartNo ?? "");
+    if (key === partKey) scanned += p.qty;
+  }
+  let demand = 0;
+  let queued = 0;
+  for (const item of items) {
+    demand += item.qty;
+    queued += queuedQtyByItem[item.id] ?? 0;
+  }
+  return Math.max(0, demand - scanned - queued);
+}
+
+export function useGuidedPicking(options: GuidedPickingOptions) {
+  const { order, queuedQtyByItem } = options;
+
+  const steps = computed<GuidedStep[]>(() => {
+    const data = order.value;
+    if (!data) return [];
+    const queued = queuedQtyByItem.value;
+
+    const shelfSteps = new Map<string, GuidedStep>();
+    const dockSteps = new Map<string, GuidedStep & { batchNo: string | null; sortBatch: string }>();
+    const transferParts = new Set<string>();
+
+    for (const item of data.items) {
+      const partKey = normalizePartNo(item.partNo);
+      let outstanding = partOutstanding(data, queued, partKey);
+      if (outstanding <= 0) continue;
+      for (const allocation of item.allocations ?? []) {
+        if (outstanding <= 0) break;
+        if (allocation.qty <= 0) continue;
+        if (allocation.transfer) {
+          transferParts.add(partKey);
+          continue;
+        }
+        const take = Math.min(allocation.qty, outstanding);
+        outstanding -= take;
+        if (take <= 0) continue;
+        const entry: GuidedStepEntry = {
+          partNo: item.partNo,
+          wclItemNo: item.wclItemNo,
+          qty: take,
+        };
+        if (allocation.lot != null) {
+          const shelf = allocation.lot.shelfCode;
+          const key = `shelf|${shelf ?? ""}`;
+          let step = shelfSteps.get(key);
+          if (!step) {
+            step = { kind: "shelf", key, shelfCode: shelf, batchNo: null, cartonNo: null, entries: [], totalQty: 0 };
+            shelfSteps.set(key, step);
+          }
+          step.entries.push(entry);
+          step.totalQty += take;
+        } else {
+          // Dock/receiving source: carton no lives on allocation.boxId,
+          // receiving order batch no on allocation.receiving.batchNo.
+          const carton = allocation.boxId ?? null;
+          const batchNo = allocation.receiving?.batchNo ?? null;
+          const key = `dock|${allocation.receivingOrderId ?? ""}|${carton ?? ""}`;
+          let step = dockSteps.get(key);
+          if (!step) {
+            step = {
+              kind: "dock", key, shelfCode: null, batchNo, cartonNo: carton,
+              sortBatch: batchNo ?? "", entries: [], totalQty: 0,
+            };
+            dockSteps.set(key, step);
+          }
+          step.entries.push(entry);
+          step.totalQty += take;
+        }
+      }
+    }
+
+    // Shelf steps: shelfCode name ascending (temporary rule — swap the
+    // comparator when the physical route ordering arrives).
+    const shelves = [...shelfSteps.values()].sort((a, b) =>
+      (a.shelfCode ?? "").localeCompare(b.shelfCode ?? "")
+    );
+    // Dock steps: receiving order batch no, then carton no.
+    const docks = [...dockSteps.values()].sort((a, b) =>
+      a.sortBatch.localeCompare(b.sortBatch) || (a.cartonNo ?? "").localeCompare(b.cartonNo ?? "")
+    );
+    return [...shelves, ...docks];
+  });
+
+  /** Transfer-promise allocations with outstanding demand (not pickable). */
+  const transferPendingParts = computed(() => {
+    const data = order.value;
+    if (!data) return [];
+    const queued = queuedQtyByItem.value;
+    const parts: string[] = [];
+    for (const item of data.items) {
+      const partKey = normalizePartNo(item.partNo);
+      if (parts.includes(partKey)) continue;
+      if (partOutstanding(data, queued, partKey) <= 0) continue;
+      if ((item.allocations ?? []).some((a) => a.transfer && a.qty > 0)) parts.push(partKey);
+    }
+    return parts;
+  });
+
+  const currentStep = computed(() => steps.value[0] ?? null);
+
+  return { steps, currentStep, transferPendingParts } as {
+    steps: ComputedRef<GuidedStep[]>;
+    currentStep: ComputedRef<GuidedStep | null>;
+    transferPendingParts: ComputedRef<string[]>;
+  };
+}

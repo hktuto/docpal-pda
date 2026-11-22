@@ -27,6 +27,7 @@
       </div>
 
       <PickingUnifiedItems
+        v-if="!guidedMode"
         :items="displayItems"
         :aggregate="aggregateScan"
         :queue-rows="rows"
@@ -36,8 +37,24 @@
         @remove-queue="session.removeGroup"
         @remove-scan="removeScan"
       />
+      <GuidedPickView
+        v-else
+        :steps="guided.steps.value"
+        :current="guided.currentStep.value"
+        :pending-shelf="pendingShelf"
+        :transfer-pending-parts="guided.transferPendingParts.value"
+      />
 
       <footer v-if="actionable" class="unified-footer">
+        <button
+          type="button"
+          class="btn btn--small"
+          :class="guidedMode ? 'btn--primary' : 'btn--ghost'"
+          :aria-pressed="guidedMode"
+          @click="toggleGuided"
+        >
+          {{ guidedMode ? $t('picking.guided.exit') : $t('picking.guided.start') }}
+        </button>
         <button
           type="button"
           class="btn btn--small"
@@ -47,7 +64,7 @@
         >
           {{ $t('picking.scanSession.scanAllTypes') }}
         </button>
-        <button class="btn btn--small" :disabled="applying || ocrCapturing || !!heldByOther" @click="captureOcr">
+        <button class="btn btn--small" :disabled="applying || ocrCapturing || !!heldByOther || !!scanBlock" @click="captureOcr">
           <template v-if="ocrCapturing"><InlineSpinner /> {{ $t('picking.scanSession.ocrCapture') }}</template>
           <template v-else>{{ $t('picking.scanSession.ocrCapture') }}</template>
         </button>
@@ -83,6 +100,15 @@
         :box-id="boxPickId"
         :entries="boxPickEntries"
         @close="session.closeBoxPick"
+      />
+
+      <!-- Blocking scan-failure dialog: a failed scan must be acknowledged
+           manually (manual OK only — no auto-dismiss on a new scan). -->
+      <ScanBlockDialog
+        :open="!!scanBlock"
+        :raw="scanBlock?.raw ?? ''"
+        :reason="scanBlock?.reason ?? ''"
+        @confirm="scanBlock = null"
       />
 
       <LabelPrintPrompt
@@ -123,6 +149,9 @@ import PickingIssueBanner from "~/components/picking/PickingIssueBanner.vue";
 import PickingScanReviewModal from "~/components/picking/PickingScanReviewModal.vue";
 import PickFromBoxDialog from "~/components/picking/PickFromBoxDialog.vue";
 import PickingUnifiedItems from "~/components/picking/PickingUnifiedItems.vue";
+import GuidedPickView from "~/components/picking/GuidedPickView.vue";
+import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
+import { useGuidedPicking } from "~/composables/useGuidedPicking";
 import { normalizePartNo } from "~/utils/text";
 import LabelPrintPrompt from "~/components/picking/LabelPrintPrompt.vue";
 import type { OcrInput } from "~/utils/ocrNormalize";
@@ -140,6 +169,13 @@ const statusLabel = useStatusLabel();
 const errorMessage = useErrorMessage();
 const { showToast } = useToast();
 const { flowSteps, pickingShelfScan: shelfScanMode, dateCodeFormat, pickingScanRecord } = useFlowSteps();
+// Guided picking mode (spec 2026-12-01-picking-guided-scan-mode): the
+//傻瓜式 step-by-step walk screen; the choice persists per device.
+const GUIDED_PREF_KEY = "pda-guided-picking";
+const guidedMode = ref(false);
+// Blocking scan-failure dialog: every failed scan requires a manual OK
+// before scanning resumes (hardware intake pauses while open).
+const scanBlock = ref<{ raw: string; reason: string } | null>(null);
 // Aggregate scan-record mode (flow config pickingScanRecord=aggregate): label
 // scans queue against the ORDER and confirm posts to scan-reel — one package
 // row per scan, per-part room checks (2026-11-19 spec).
@@ -161,6 +197,7 @@ function withVisibleItems(data: PickingOrderDetail): PickingOrderDetail {
 const removingScans = ref<Record<string, boolean>>({});
 const finishing = ref(false);
 const ocrCapturing = ref(false);
+let guidedRestored = false;
 
 const review = ref<{
   rows: { parsed: OcrInput; options: CandidateOptions }[];
@@ -218,6 +255,22 @@ const {
   shelfWorkRemaining,
   applying,
 } = session;
+
+// Guided walk order (shelf: shelfCode name asc — temporary rule; dock:
+// receiving batchNo → carton no). Presentation-only: all scan handling
+// stays in deliverScan / the session.
+const guided = useGuidedPicking({
+  order: computed(() => order.value),
+  queuedQtyByItem: session.queuedQtyByItem,
+});
+
+function toggleGuided() {
+  guidedMode.value = !guidedMode.value;
+  try {
+    if (guidedMode.value) localStorage.setItem(GUIDED_PREF_KEY, "1");
+    else localStorage.removeItem(GUIDED_PREF_KEY);
+  } catch { /* storage unavailable — session-only mode */ }
+}
 
 const orderItems = computed(() => order.value?.items ?? []);
 /** Display-only items: aggregate order-level reel scans (unbound packages)
@@ -278,7 +331,14 @@ async function deliverScan(rawValue: string): Promise<boolean> {
       ? await session.handleBoxPickScan(rawValue)
       : await session.handleQrOrBoxScan(rawValue);
     if (!result.ok) {
-      showToast(t(`picking.scanSession.${result.message}`));
+      // Blocking failure dialog (spec 2026-12-01-picking-guided-scan-mode):
+      // a toast vanishes mid burst-scan — the operator must acknowledge
+      // every failed scan manually before scanning resumes.
+      scanBlock.value = {
+        raw: rawValue.trim(),
+        reason: t(`picking.scanSession.${result.message}`),
+      };
+      playScanError();
       return false;
     }
     if (result.kind === "queued") {
@@ -296,7 +356,8 @@ async function deliverScan(rawValue: string): Promise<boolean> {
     }
     return true;
   } catch (e) {
-    showToast(errorMessage(e));
+    scanBlock.value = { raw: "", reason: errorMessage(e) };
+    playScanError();
     return false;
   }
 }
@@ -308,6 +369,7 @@ useHardwareScanner({
     !ocrCapturing.value &&
     !completed.value &&
     !reviewOpen.value &&
+    !scanBlock.value &&
     !heldByOther.value &&
     !!order.value,
   onScan: async (rawValue: string) => await deliverScan(rawValue),
@@ -352,6 +414,7 @@ async function captureOcr() {
     reviewOpen.value = true;
     playScanSuccess();
   } catch (e) {
+    scanBlock.value = { raw: "", reason: errorMessage(e) };
     playScanError();
     showToast(errorMessage(e));
   } finally {
@@ -582,6 +645,11 @@ async function load() {
   error.value = null;
   try {
     order.value = withVisibleItems(await warehouse.getPickingOrder(orderId));
+    // Restore the per-device guided-mode preference once real data exists.
+    if (!guidedRestored) {
+      guidedRestored = true;
+      try { guidedMode.value = localStorage.getItem(GUIDED_PREF_KEY) === "1"; } catch { /* ignore */ }
+    }
   } catch (e) {
     error.value = errorMessage(e);
   } finally {
