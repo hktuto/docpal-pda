@@ -1,0 +1,14 @@
+{
+  "id": "CR-067",
+  "dateRaised": "2026-11-22",
+  "raisedBy": "Sean",
+  "app": "PDA",
+  "functionId": "PDA-013",
+  "feature": "CN put-away box dialog now requires a physical item scan: after scanning the carton QR, tapping a row no longer selects it — the operator must scan the physical item's QR code, and the scanned label becomes the batch source of truth. The scanned date code / lot code / COO / COW / drawing no ride on the batch commit (POST /put-away-cn/tasks/:id/complete gained optional per-item batch fields); the backend uses a provided field over the receiving declaration (absent falls back), writes the effective values onto the inventory lot (now including drawing_no) and the PUT_AWAY ledger row, and stamps them back onto the receiving_invoice_items_cn row. A declaration mismatch on date code / COO / COW toasts a warning but the scanned values win (the old blocking COO/COW guard is gone in the CN paths). The selected dialog row shows the scanned batch identity for verification before the shelf scan.",
+  "reason": "Warehouse feedback: put-away from an Excel-uploaded CN order could be completed without ever scanning the physical goods, so the lot's date code / COO / COW came from the (unreliable) declaration instead of the physical label",
+  "priority": "Must have",
+  "status": "In progress",
+  "owner": "dev",
+  "targetDate": "",
+  "remarks": "Spec docs/superpowers/specs/2026-11-22-cn-putaway-box-item-scan-design.md. Operator decisions 2026-11-22: tap-to-select removed entirely; only the box dialog changes (supplier-carton whole-box staging and skip-scan keep the declaration fields); warn-and-accept on batch mismatch. Delivered in this commit. Verified: backend putawayCn.test.ts 12/12 (new override/fallback/null-clear cases), PDA vitest 464/464, tsc clean."
+}

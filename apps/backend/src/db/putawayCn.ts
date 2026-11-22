@@ -240,6 +240,15 @@ export interface CompleteCnPutAwayItemInput {
   shelfCode: string;
   /** Optional scanned physical box QR — the lot's box_id (plain text, no FK). */
   boxId?: string | null;
+  /** Scanned physical-label batch fields (spec
+   *  2026-11-22-cn-putaway-box-item-scan-design.md). The label is the source
+   *  of truth: a field that is present (even null) wins over the receiving
+   *  declaration; absent (undefined) falls back to the declaration. */
+  dateCode?: string | null;
+  lotCode?: string | null;
+  coo?: string | null;
+  cow?: string | null;
+  drawingNo?: string | null;
 }
 
 interface CnItemRow {
@@ -254,6 +263,7 @@ interface CnItemRow {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  drawingNo: string | null;
   orgId: number | null;
   subInventoryCode: string | null;
 }
@@ -265,6 +275,7 @@ async function loadCnItem(tx: DbOrTx, itemId: string): Promise<CnItemRow> {
                ri.receiving_order_id AS "receivingOrderCnId",
                rii.received_qty AS "received", rii.picked_qty AS "picked", rii.put_away_qty AS "putAway",
                rii.date_code AS "dateCode", rii.lot_code AS "lotCode", rii.coo, rii.cow,
+               rii.drawing_no AS "drawingNo",
                rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode"
         FROM receiving_invoice_items_cn rii
         JOIN receiving_invoices_cn ri ON ri.id = rii.receiving_invoice_id
@@ -324,9 +335,44 @@ export async function completeCnPutAwayTx(
     const lotPartNo = master?.partNo ?? item.partNo;
     const partWclItemNo = master?.wclItemNo ?? item.wclItemNo;
 
+    // Effective batch identity (spec 2026-11-22-cn-putaway-box-item-scan-design.md):
+    // the scanned physical label is the source of truth — a provided field
+    // (even null) wins; an absent field falls back to the receiving
+    // declaration. Provided fields are also stamped back onto the item row so
+    // downstream reads stay consistent (same convention as the receiving
+    // scan-aggregate overwrite).
+    const scanned = {
+      dateCode: entry.dateCode !== undefined ? entry.dateCode : item.dateCode,
+      lotCode: entry.lotCode !== undefined ? entry.lotCode : item.lotCode,
+      coo: entry.coo !== undefined ? entry.coo : item.coo,
+      cow: entry.cow !== undefined ? entry.cow : item.cow,
+      drawingNo: entry.drawingNo !== undefined ? entry.drawingNo : item.drawingNo,
+    };
+    if (
+      entry.dateCode !== undefined || entry.lotCode !== undefined ||
+      entry.coo !== undefined || entry.cow !== undefined || entry.drawingNo !== undefined
+    ) {
+      await queryRun(
+        tx,
+        sql`UPDATE receiving_invoice_items_cn SET
+              ${sql.join(
+                [
+                  ...(entry.dateCode !== undefined ? [sql`date_code = ${entry.dateCode}`] : []),
+                  ...(entry.lotCode !== undefined ? [sql`lot_code = ${entry.lotCode}`] : []),
+                  ...(entry.coo !== undefined ? [sql`coo = ${entry.coo}`] : []),
+                  ...(entry.cow !== undefined ? [sql`cow = ${entry.cow}`] : []),
+                  ...(entry.drawingNo !== undefined ? [sql`drawing_no = ${entry.drawingNo}`] : []),
+                ],
+                sql`, `
+              )},
+              last_update_date = ${at}
+            WHERE id = ${item.id}`
+      );
+    }
+
     // Enclave → canonical: the CN item's date code stays in the label format;
     // the lot stores canonical YYWW (spec 2026-10-22-datecode-format-config-design.md).
-    const canonicalDateCode = toCanonicalDateCode(item.dateCode, dateCodeFormat());
+    const canonicalDateCode = toCanonicalDateCode(scanned.dateCode, dateCodeFormat());
 
     // Lot upsert mirrors assignScanToBoxTx's key, with the location pair from
     // the CN item (a CN lot has no shelf box to stamp from).
@@ -335,9 +381,9 @@ export async function completeCnPutAwayTx(
       sql`SELECT id FROM inventory_lots
           WHERE part_no = ${lotPartNo} AND shelf_code = ${entry.shelfCode} AND box_id IS NOT DISTINCT FROM ${boxId}
             AND date_code IS NOT DISTINCT FROM ${canonicalDateCode}
-            AND lot_code IS NOT DISTINCT FROM ${item.lotCode}
-            AND coo IS NOT DISTINCT FROM ${item.coo}
-            AND cow IS NOT DISTINCT FROM ${item.cow}
+            AND lot_code IS NOT DISTINCT FROM ${scanned.lotCode}
+            AND coo IS NOT DISTINCT FROM ${scanned.coo}
+            AND cow IS NOT DISTINCT FROM ${scanned.cow}
             AND org_id IS NOT DISTINCT FROM ${item.orgId}
             AND sub_inventory_code IS NOT DISTINCT FROM ${item.subInventoryCode}`
     );
@@ -348,17 +394,18 @@ export async function completeCnPutAwayTx(
         tx,
         sql`UPDATE inventory_lots
             SET total_qty = total_qty + ${entry.qty},
-                wcl_item_no = COALESCE(wcl_item_no, ${partWclItemNo})
+                wcl_item_no = COALESCE(wcl_item_no, ${partWclItemNo}),
+                drawing_no = COALESCE(drawing_no, ${scanned.drawingNo})
             WHERE id = ${lotId}`
       );
     } else {
       lotId = newId();
       await queryRun(
         tx,
-        sql`INSERT INTO inventory_lots (id, part_no, wcl_item_no, date_code, lot_code, coo, cow, shelf_code, box_id,
+        sql`INSERT INTO inventory_lots (id, part_no, wcl_item_no, date_code, lot_code, coo, cow, drawing_no, shelf_code, box_id,
                                        org_id, sub_inventory_code, total_qty, allocated_qty)
-            VALUES (${lotId}, ${lotPartNo}, ${partWclItemNo}, ${canonicalDateCode}, ${item.lotCode}, ${item.coo}, ${item.cow},
-                    ${entry.shelfCode}, ${boxId}, ${item.orgId}, ${item.subInventoryCode},
+            VALUES (${lotId}, ${lotPartNo}, ${partWclItemNo}, ${canonicalDateCode}, ${scanned.lotCode}, ${scanned.coo}, ${scanned.cow},
+                    ${scanned.drawingNo}, ${entry.shelfCode}, ${boxId}, ${item.orgId}, ${item.subInventoryCode},
                     ${entry.qty}, 0)`
       );
     }
@@ -381,9 +428,9 @@ export async function completeCnPutAwayTx(
       qtyType: "on_hand",
       qtyDelta: entry.qty,
       dateCode: canonicalDateCode,
-      lotCode: item.lotCode,
-      coo: item.coo,
-      cow: item.cow,
+      lotCode: scanned.lotCode,
+      coo: scanned.coo,
+      cow: scanned.cow,
       referenceType: "receiving_order_cn",
       referenceId: task.receivingOrderCnId,
       actorId: input.actorId,

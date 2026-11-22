@@ -69,13 +69,14 @@
     />
 
       <!-- CN carton-QR box dialog: scan a box label to work that physical
-           carton line by line (spec 2026-11-18-cn-putaway-box-qr-design.md). -->
+           carton line by line — each line must be selected by scanning the
+           physical item's QR (spec 2026-11-22-cn-putaway-box-item-scan-design.md). -->
       <CnBoxDialog
         v-model="boxDialogOpen"
         :box="boxDialog"
         :lines="boxDialogLines"
         :selected-item-id="boxSelectedItemId"
-        @select="onBoxLineTap"
+        :selected-batch="boxSelection?.batch ?? null"
       />
   </div>
 </template>
@@ -445,6 +446,7 @@ useHardwareScanner({
           lotCode: parsed.lotCode,
           coo: parsed.coo,
           cow: parsed.cow,
+          drawingNo: parsed.drawingNo,
           serialNo: parsed.serialNo,
         }, value);
       }
@@ -673,6 +675,7 @@ const boxSelection = ref<{
     lotCode: string | null;
     coo: string | null;
     cow: string | null;
+    drawingNo: string | null;
     serialNo: string | null;
   };
 } | null>(null);
@@ -747,25 +750,30 @@ function stageBoxSelection(shelfCode: string): boolean {
   return true;
 }
 
-/** Row tap: select the line's full remaining qty (receiving-declaration batch
- *  fields — same rule as the whole-carton path). */
-function onBoxLineTap(itemId: string) {
-  const line = boxDialogLines.value.find((l) => l.item.id === itemId);
-  if (!line || line.remaining <= 0) return;
-  boxSelection.value = {
-    portions: [{ item: line.item, qty: line.remaining }],
-    batch: {
-      dateCode: rawCode(line.item.dateCode),
-      lotCode: rawCode(line.item.lotCode),
-      coo: rawCode(line.item.coo),
-      cow: rawCode(line.item.cow),
-      serialNo: null,
-    },
+/** Warn-and-accept batch check (CN): the scanned physical label is the source
+ *  of truth (spec 2026-11-22-cn-putaway-box-item-scan-design.md). When the
+ *  declaration has a value and the scan differs, the scan still wins — the
+ *  operator just gets a warning toast listing the mismatches. */
+function warnCnBatchMismatch(
+  item: PutAwayExpectedItem,
+  batch: { dateCode?: string | null; coo?: string | null; cow?: string | null }
+) {
+  const diffs: string[] = [];
+  const check = (field: string, expected: string | null | undefined, scanned: string | null | undefined) => {
+    const e = (expected ?? "").trim();
+    const s = (scanned ?? "").trim();
+    if (e && s && e.toUpperCase() !== s.toUpperCase()) diffs.push(`${field}: ${e} → ${s}`);
   };
+  check("Date code", item.dateCode, batch.dateCode);
+  check("COO", item.coo, batch.coo);
+  check("COW", item.cow, batch.cow);
+  if (diffs.length > 0) showToast(t("putAway.cn.batchMismatchWarn", { details: diffs.join(", ") }));
 }
 
 /** Item-label scan while the dialog is open: decode and select within the
- *  box's lines (COO/COW guard + serial dedup mirror handleCnItemScan). */
+ *  box's lines. This is the ONLY way to select a line — the physical item's
+ *  QR supplies the real date code / COO / COW / drawing no (declaration
+ *  mismatches warn but the scanned values win). */
 async function scanBoxItem(raw: string): Promise<boolean> {
   if (!boxDialog.value) return false;
   scanning.value = true;
@@ -787,16 +795,7 @@ async function scanBoxItem(raw: string): Promise<boolean> {
       return false;
     }
     for (const portion of portions) {
-      const cooErr = checkBatchAttr("coo", portion.item.coo, parsed.coo);
-      if (cooErr) {
-        showToast(t(cooErr, { scanned: parsed.coo, expected: portion.item.coo }));
-        return false;
-      }
-      const cowErr = checkBatchAttr("cow", portion.item.cow, parsed.cow);
-      if (cowErr) {
-        showToast(t(cowErr, { scanned: parsed.cow, expected: portion.item.cow }));
-        return false;
-      }
+      warnCnBatchMismatch(portion.item, parsed);
     }
     const serial = rawCode(parsed.serialNo);
     if (serial && cnSeenSerials.value.has(serial)) {
@@ -810,6 +809,7 @@ async function scanBoxItem(raw: string): Promise<boolean> {
         lotCode: rawCode(parsed.lotCode),
         coo: rawCode(parsed.coo),
         cow: rawCode(parsed.cow),
+        drawingNo: rawCode(parsed.drawingNo),
         serialNo: serial,
       },
     };
@@ -825,7 +825,7 @@ async function scanBoxItem(raw: string): Promise<boolean> {
 /** Stage one scanned label's portions onto the locally pending list. */
 function addCnPieces(
   portions: { item: PutAwayExpectedItem; qty: number }[],
-  batch: { dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null; serialNo: string | null },
+  batch: { dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null; drawingNo?: string | null; serialNo: string | null },
   opts: { shelfCode?: string | null; boxId?: string | null } = {}
 ) {
   for (const [idx, portion] of portions.entries()) {
@@ -839,6 +839,7 @@ function addCnPieces(
       lotCode: batch.lotCode,
       coo: batch.coo,
       cow: batch.cow,
+      drawingNo: batch.drawingNo ?? null,
       // Box-dialog pieces carry the resolved carton number so the created
       // lot's box_id matches the allocation view of the box.
       shelfCode: opts.shelfCode ?? selectedShelf.value,
@@ -863,7 +864,7 @@ async function handleCnItemScan(
   partNo: string,
   wclItemNo: string | undefined,
   qty: number,
-  batch: { dateCode: string; lotCode: string; coo: string; cow: string; serialNo: string | undefined },
+  batch: { dateCode: string; lotCode: string; coo: string; cow: string; drawingNo?: string | undefined; serialNo: string | undefined },
   raw?: string
 ): Promise<boolean> {
   const cartonItems = raw ? matchPutAwayCarton(matchItems.value, raw) : [];
@@ -883,18 +884,9 @@ async function handleCnItemScan(
     showToast(t("errors.scanned_part_does_not_match_item"));
     return false;
   }
-  // COO/COW check: when the receiving item has a value, the scan must match.
+  // Batch mismatch: warn but accept — the scanned label is the source of truth.
   for (const portion of portions) {
-    const cooErr = checkBatchAttr("coo", portion.item.coo, batch.coo);
-    if (cooErr) {
-      showToast(t(cooErr, { scanned: batch.coo, expected: portion.item.coo }));
-      return false;
-    }
-    const cowErr = checkBatchAttr("cow", portion.item.cow, batch.cow);
-    if (cowErr) {
-      showToast(t(cowErr, { scanned: batch.cow, expected: portion.item.cow }));
-      return false;
-    }
+    warnCnBatchMismatch(portion.item, batch);
   }
   const serial = rawCode(batch.serialNo);
   if (serial && cnSeenSerials.value.has(serial)) {
@@ -906,6 +898,7 @@ async function handleCnItemScan(
     lotCode: rawCode(batch.lotCode),
     coo: rawCode(batch.coo),
     cow: rawCode(batch.cow),
+    drawingNo: rawCode(batch.drawingNo),
     serialNo: serial,
   });
   showToast(t("common.scanSuccess"));
@@ -975,11 +968,18 @@ async function commitCn() {
   committingAll.value = true;
   error.value = null;
   try {
+    // The staged batch fields ride along — the scanned physical label is the
+    // lot's source of truth backend-side (declaration fallback when absent).
     const itemsPayload: CnPutAwayCompleteItem[] = scans.value.map((s) => ({
       itemId: s.receivingInvoiceItemId!,
       qty: s.qty,
       shelfCode: s.shelfCode!,
       boxId: s.boxId,
+      dateCode: s.dateCode,
+      lotCode: s.lotCode,
+      coo: s.coo,
+      cow: s.cow,
+      drawingNo: s.drawingNo ?? null,
     }));
     const result = await warehouse.completeCnPutAwayTask(taskId, itemsPayload);
     showToast(
@@ -1240,6 +1240,7 @@ async function openScan(group: PutAwayItemGroup) {
           lotCode: result.parsed.lotCode ?? "",
           coo: result.parsed.coo ?? "",
           cow: result.parsed.cow ?? "",
+          drawingNo: result.parsed.drawingNo,
           serialNo: result.parsed.serialNo,
         }
       );

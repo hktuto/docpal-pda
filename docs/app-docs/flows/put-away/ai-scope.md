@@ -56,11 +56,19 @@
   detail page — the invoice's items filtered to the resolved `ctn_no`
   (distinct numeric ctn_no sorted numerically, 1-based boxSeq index; the
   aggregate's items carry `invoiceNo` for per-invoice scoping). Inside the
-  dialog an item label scan or a row tap selects the line, and the next
-  shelf scan stages the piece with `boxId = ctn_no` (the complete call
-  already persists box_id onto the lot); closing the dialog keeps staged
-  pieces for the unchanged batch commit. The QR's item tail is never parsed
-  — the DB is authoritative.
+  dialog a line is selected ONLY by scanning the physical item's QR
+  (`scanBoxItem` — spec
+  `docs/superpowers/specs/2026-11-22-cn-putaway-box-item-scan-design.md`;
+  row taps do nothing). The scanned label is the batch source of truth: the
+  staged piece carries the decoded dateCode/lotCode/coo/cow/drawingNo, a
+  declaration mismatch toasts a warning but the scanned values win, and the
+  batch commit posts them per item — `completeCnPutAwayTx` uses a provided
+  field over the receiving declaration (absent falls back), writes the
+  effective values onto the lot (incl. `inventory_lots.drawing_no`) and the
+  ledger, and stamps them back onto the `receiving_invoice_items_cn` row.
+  The next shelf scan stages the selected piece with `boxId = ctn_no`;
+  closing the dialog keeps staged pieces for the unchanged batch commit. The
+  QR's item tail is never parsed — the DB is authoritative.
 - Show the put-away detail as **one aggregate read**
   (`GET /receiving-orders/:id/put-away`): expected invoice items (with
   remaining qty and a per-item shelf/box suggestion —

@@ -64,11 +64,13 @@ scanning.
 
 **Carton QR — CN flow only:** each shipping carton carries a printed QR
 label. Scanning it opens a **box dialog** listing exactly what is inside that
-carton (part, qty left, suggested shelf). Scan the part's label — or tap its
-row — to select it, then scan the shelf to put it away; repeat per item,
-then scan the next carton's QR. Wrong-order or unknown boxes show a message
-and change nothing. (The app identifies the box from the order data, not
-from what the QR claims is inside, so a misprinted label cannot put the
+carton (part, qty left, suggested shelf). Scan the physical part's QR code to
+select it — the label supplies the real date code, lot code, COO, COW and
+drawing no (if any of them differ from the order, a warning shows and the
+scanned values are used) — then scan the shelf to put it away; repeat per
+item, then scan the next carton's QR. Wrong-order or unknown boxes show a
+message and change nothing. (The app identifies the box from the order data,
+not from what the QR claims is inside, so a misprinted label cannot put the
 wrong stock away.)
 
 ## 5. Scan the shelf

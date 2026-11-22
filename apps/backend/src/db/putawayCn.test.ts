@@ -195,6 +195,90 @@ test("complete: partial put-away creates on-hand lot + ledger, task stays pendin
   assert.equal(order!.status, "in_hand");
 });
 
+test("complete: scanned label batch fields win over the declaration and are stamped back", async () => {
+  await reseed(client);
+  const { itemId, taskId } = await seedCnPutAwayWorld();
+  const actorId = await actorIdOf("operator");
+  await client.db.transaction(async (tx) =>
+    completeCnPutAwayTx(tx, {
+      taskId,
+      items: [{
+        itemId,
+        qty: 60,
+        shelfCode: "A0103",
+        dateCode: "2501",
+        lotCode: "L9",
+        coo: "CN",
+        cow: "TW",
+        drawingNo: "D-123",
+      }],
+      actorId,
+    })
+  );
+
+  // Lot carries the scanned values (date code canonicalized: label "2501" →
+  // canonical "0125" under the test warehouse's wwyy format).
+  const lot = await queryGet<{
+    dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null; drawingNo: string | null;
+  }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode", lot_code AS "lotCode", coo, cow, drawing_no AS "drawingNo"
+        FROM inventory_lots WHERE part_no = 'RK73B1JTTD181G' AND shelf_code = 'A0103'`
+  );
+  assert.deepEqual(lot, { dateCode: "0125", lotCode: "L9", coo: "CN", cow: "TW", drawingNo: "D-123" });
+
+  const txn = await queryGet<{ dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode", lot_code AS "lotCode", coo, cow
+        FROM inventory_transactions WHERE part_no = 'RK73B1JTTD181G' AND shelf_code = 'A0103'`
+  );
+  assert.deepEqual(txn, { dateCode: "0125", lotCode: "L9", coo: "CN", cow: "TW" });
+
+  // The declaration row is stamped with the scanned truth too.
+  const item = await queryGet<{ dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null; drawingNo: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode", lot_code AS "lotCode", coo, cow, drawing_no AS "drawingNo"
+        FROM receiving_invoice_items_cn WHERE id = ${itemId}`
+  );
+  assert.deepEqual(item, { dateCode: "2501", lotCode: "L9", coo: "CN", cow: "TW", drawingNo: "D-123" });
+});
+
+test("complete: absent scanned fields fall back to the declaration; a scanned null clears it", async () => {
+  await reseed(client);
+  const { itemId, taskId } = await seedCnPutAwayWorld();
+  const actorId = await actorIdOf("operator");
+  // Only coo scanned — date code stays the declaration's ("2641" → "4126").
+  await client.db.transaction(async (tx) =>
+    completeCnPutAwayTx(tx, {
+      taskId,
+      items: [{ itemId, qty: 60, shelfCode: "A0103", coo: "JP" }],
+      actorId,
+    })
+  );
+  const lot = await queryGet<{ dateCode: string | null; coo: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode", coo FROM inventory_lots WHERE part_no = 'RK73B1JTTD181G' AND shelf_code = 'A0103'`
+  );
+  assert.deepEqual(lot, { dateCode: "4126", coo: "JP" });
+
+  // Second put on a fresh world: a scanned null date code overrides the
+  // declaration (the label physically has none → the lot must not invent one).
+  await reseed(client);
+  await seedCnPutAwayWorld();
+  await client.db.transaction(async (tx) =>
+    completeCnPutAwayTx(tx, {
+      taskId,
+      items: [{ itemId, qty: 60, shelfCode: "A0103", dateCode: null }],
+      actorId,
+    })
+  );
+  const lot2 = await queryGet<{ dateCode: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode" FROM inventory_lots WHERE part_no = 'RK73B1JTTD181G' AND shelf_code = 'A0103'`
+  );
+  assert.equal(lot2!.dateCode, null);
+});
+
 test("complete: full put-away completes the task + clears the order; over-remaining and repeats rejected", async () => {
   await reseed(client);
   const { orderId, itemId, taskId } = await seedCnPutAwayWorld();

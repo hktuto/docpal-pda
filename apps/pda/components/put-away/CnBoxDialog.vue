@@ -22,17 +22,24 @@
       <div class="modal__body">
         <ul class="box-lines">
           <li v-for="line in lines" :key="line.item.id">
-            <button
-              type="button"
+            <div
               class="box-line"
               :class="{ 'box-line--selected': line.item.id === selectedItemId, 'box-line--done': line.remaining <= 0 }"
-              :disabled="line.remaining <= 0"
-              @click="$emit('select', line.item.id)"
             >
               <span class="box-line__main">
                 <span class="box-line__part">{{ line.item.partNo }}</span>
                 <span v-if="line.item.wclItemNo && line.item.wclItemNo !== line.item.partNo" class="box-line__wcl">
                   {{ line.item.wclItemNo }}
+                </span>
+                <!-- Selected via a physical item QR scan: show the scanned
+                     batch identity so the operator can verify before the
+                     shelf scan. -->
+                <span v-if="line.item.id === selectedItemId && selectedBatch" class="box-line__batch">
+                  <template v-if="selectedBatch.dateCode">{{ $t('putAway.cn.box.scannedDateCode', { value: selectedBatch.dateCode }) }}</template>
+                  <template v-if="selectedBatch.lotCode"> · {{ $t('putAway.cn.box.scannedLotCode', { value: selectedBatch.lotCode }) }}</template>
+                  <template v-if="selectedBatch.coo"> · {{ $t('putAway.cn.box.scannedCoo', { value: selectedBatch.coo }) }}</template>
+                  <template v-if="selectedBatch.cow"> · {{ $t('putAway.cn.box.scannedCow', { value: selectedBatch.cow }) }}</template>
+                  <template v-if="selectedBatch.drawingNo"> · {{ $t('putAway.cn.box.scannedDrawingNo', { value: selectedBatch.drawingNo }) }}</template>
                 </span>
               </span>
               <span class="box-line__meta">
@@ -44,7 +51,7 @@
                   <template v-else>{{ $t('putAway.cn.box.qty', { remaining: line.remaining, line: line.item.lineQty ?? '?' }) }}</template>
                 </span>
               </span>
-            </button>
+            </div>
           </li>
         </ul>
         <p class="box-hint">{{ $t('putAway.cn.box.hint') }}</p>
@@ -66,16 +73,25 @@ export interface CnBoxDialogLine {
   remaining: number;
 }
 
+/** Batch identity decoded from the selected line's physical item QR. */
+export interface CnBoxScannedBatch {
+  dateCode: string | null;
+  lotCode: string | null;
+  coo: string | null;
+  cow: string | null;
+  drawingNo: string | null;
+}
+
 defineProps<{
   modelValue: boolean;
   box: { invoiceNo: string; ctnNo: string; boxSeq: number; totalBoxes: number } | null;
   lines: CnBoxDialogLine[];
   selectedItemId: string | null;
+  selectedBatch?: CnBoxScannedBatch | null;
 }>();
 
 const emit = defineEmits<{
   (e: "update:modelValue", value: boolean): void;
-  (e: "select", itemId: string): void;
 }>();
 
 function close() {
@@ -162,7 +178,6 @@ function close() {
   color: inherit;
   font: inherit;
   text-align: left;
-  cursor: pointer;
 }
 
 .box-line--selected {
@@ -173,7 +188,6 @@ function close() {
 .box-line--done {
   opacity: 0.55;
   text-decoration: line-through;
-  cursor: default;
 }
 
 .box-line__main {
@@ -192,6 +206,12 @@ function close() {
 .box-line__wcl {
   font-size: 0.75rem;
   color: var(--muted);
+  word-break: break-word;
+}
+
+.box-line__batch {
+  font-size: 0.75rem;
+  color: var(--primary);
   word-break: break-word;
 }
 

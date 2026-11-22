@@ -1054,6 +1054,8 @@ export interface PutAwayScan {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  /** Drawing no decoded from the scanned label (NCC); null when absent. */
+  drawingNo?: string | null;
   /** The shelf the scan is committed to; null = still pending (staging). */
   shelfCode: string | null;
   /** The (invisible) shelf box holding the committed scan; null when pending. */
@@ -1127,6 +1129,13 @@ export interface CnPutAwayCompleteItem {
   shelfCode: string;
   /** Optional scanned physical box QR — the lot's box_id (plain text). */
   boxId?: string | null;
+  /** Scanned physical-label batch fields — the label is the source of truth;
+   *  a present field (even null) wins over the receiving declaration. */
+  dateCode?: string | null;
+  lotCode?: string | null;
+  coo?: string | null;
+  cow?: string | null;
+  drawingNo?: string | null;
 }
 
 // ------------------------------------------------------------------
