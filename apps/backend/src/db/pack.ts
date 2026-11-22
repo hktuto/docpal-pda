@@ -594,6 +594,10 @@ async function loadCandidates(tx: DbOrTx, orderId: string): Promise<CandidatePac
       WHERE pp.picking_order_id = ${orderId}
         AND (pi.id IS NOT NULL OR pp.picking_item_id IS NULL)
       ORDER BY pp.created_date, pp.id
+      // Row locks: a concurrent cross-order scan on the same package must
+      // read the credited rescanned_qty, not a stale value (over-credit).
+      // OF pp — FOR UPDATE is not allowed on the nullable side of a join.
+      FOR UPDATE OF pp
     `
   );
 }
@@ -721,6 +725,8 @@ export async function scanPack(
     identity?: ScanIdentity;
     qty?: number;
     actorId: string;
+    /** Caller's org/user scope — bounds the cross-order credit fallback. */
+    scope?: UserScopeEntry[] | null;
   }
 ): Promise<PackScanResult> {
   return db.transaction(async (tx) => {
@@ -797,6 +803,7 @@ export async function scanPack(
             WHERE status = 'picking_finished'
               AND labeling_pending = false AND label_printing_pending = false
               AND id <> ${order.id}
+              ${pickingOrderOrgFilter(sql`picking_orders.org_id`, sql`picking_orders.sub_inventory_code`, sql`picking_orders.picking_order_type`, input.scope)}
               AND EXISTS (
                 SELECT 1 FROM picking_packages pp
                 ${NON_CANCELLED_PKG}
@@ -1041,9 +1048,9 @@ export async function movePackScan(
   input: { scanId: string; boxId: string; actorId: string }
 ): Promise<void> {
   return db.transaction(async (tx) => {
-    const scan = await queryGet<{ id: string; packageId: string }>(
+    const scan = await queryGet<{ id: string; packageId: string; coo: string | null }>(
       tx,
-      sql`SELECT id, picking_package_id AS "packageId" FROM pack_scans WHERE id = ${input.scanId}`
+      sql`SELECT id, picking_package_id AS "packageId", coo FROM pack_scans WHERE id = ${input.scanId}`
     );
     if (!scan) throw new HTTPException(404, { message: "pack_scan_not_found" });
     const box = await queryGet<{ id: string }>(
@@ -1052,6 +1059,8 @@ export async function movePackScan(
     );
     if (!box) throw new HTTPException(404, { message: "box_not_found" });
     await assertActor(tx, input.actorId);
+    // Same one-COO-per-box rule the scan path enforces (review 2026-11-22).
+    await assertBoxCooCompatible(tx, box.id, scan.coo);
     await queryRun(tx, sql`UPDATE pack_scans SET shipping_box_id = ${box.id}, last_update_date = ${now()} WHERE id = ${scan.id}`);
     await queryRun(tx, sql`UPDATE picking_packages SET shipping_box_id = ${box.id}, last_update_date = ${now()} WHERE id = ${scan.packageId}`);
     await emitEvent(tx, {
