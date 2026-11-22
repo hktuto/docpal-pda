@@ -187,6 +187,45 @@ test("scan: aggregate credit writes rescanned_qty + shipping_box_id; FIFO spanni
   assert.equal(again.message, "pack_already_done");
 });
 
+test("scan: one label spanning two packages credits both (one scan row per portion)", async () => {
+  await reset();
+  const actorId = await actorIdOf();
+  await allocateAll(client.db);
+  const orderId = await pickingOrderIdOf("SO-DEMO-0001");
+  // Two packages of the SAME part (600 + 400) — a pack scan can span both.
+  const itemId = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
+  const allocationId = await allocationIdOf(itemId);
+  const { packageIds: idsA } = await scanPickingItem(client.db, itemId, { actorId, allocationId, qty: 600 });
+  const { packageIds: idsB } = await scanPickingItem(client.db, itemId, { actorId, allocationId, qty: 400 });
+  for (const [partNo, qty] of [["RK73H1JTTD2202F", 500], ["RK73B1JTTD181G", 300]] as const) {
+    const iid = await pickingItemIdOf(orderId, partNo);
+    await scanPickingItem(client.db, iid, { actorId, allocationId: await allocationIdOf(iid), qty });
+  }
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  await acquireWorkLock(client.db, { orderId, actorId, openStatuses: ["picking_finished"] });
+  const { id: boxId } = await createPackBox(client.db, { orderId, actorId });
+
+  // 500 lands on the first package; the next 300 must span A(100) + B(200) —
+  // two pack_scans rows with ONE raw (regression: the (order, raw) unique
+  // index used to 500 this scan).
+  await scanPack(client.db, { orderId, raw: "RAW-SPLIT-0", boxId, identity: identity("RK73H1JTTD1002F", 500), actorId });
+  const span = await scanPack(client.db, { orderId, raw: "RAW-SPLIT-1", boxId, identity: identity("RK73H1JTTD1002F", 300), actorId });
+  assert.deepEqual(span.credited, [
+    { packageId: idsA[0], qty: 100 },
+    { packageId: idsB[0], qty: 200 },
+  ]);
+  assert.equal((await pkgOf(idsA[0])).rescannedQty, 600);
+  assert.equal((await pkgOf(idsB[0])).rescannedQty, 200);
+  const detail = await getPackOrderDetail(client.db, orderId);
+  assert.equal(detail.scans.filter((r) => r.raw === "RAW-SPLIT-1").length, 2);
+  // the order-level dup rule still rejects a re-scan of that raw
+  const dup = await catchHttp(
+    scanPack(client.db, { orderId, raw: "RAW-SPLIT-1", boxId, identity: identity("RK73H1JTTD1002F", 100), actorId })
+  );
+  assert.equal(dup.status, 409);
+  assert.equal(dup.message, "pack_scan_duplicate");
+});
+
 test("scan: part-level matching — a different batch on the scan no longer rejects; the scan row records what was scanned", async () => {
   await reset();
   const fx = await packReadyOrder();

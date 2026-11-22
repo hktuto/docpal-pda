@@ -251,7 +251,12 @@ export const packScans = pgTable(
   (t) => ({
     orderIdx: index("idx_pack_scans_order").on(t.pickingOrderId),
     boxIdx: index("idx_pack_scans_box").on(t.shippingBoxId),
-    orderRawUq: uniqueIndex("idx_pack_scans_order_raw").on(t.pickingOrderId, t.raw),
+    // One physical scan can credit SEVERAL packages (FIFO split) — one row
+    // per credited portion, all carrying the same raw. The order-level "one
+    // barcode credits once" rule lives in scanPack's dup guard; this index
+    // only backs the per-package half of it (same label can't credit the
+    // same package twice).
+    orderRawUq: uniqueIndex("idx_pack_scans_order_raw").on(t.pickingOrderId, t.pickingPackageId, t.raw),
   })
 );
 
