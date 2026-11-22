@@ -594,9 +594,9 @@ async function loadCandidates(tx: DbOrTx, orderId: string): Promise<CandidatePac
       WHERE pp.picking_order_id = ${orderId}
         AND (pi.id IS NOT NULL OR pp.picking_item_id IS NULL)
       ORDER BY pp.created_date, pp.id
-      // Row locks: a concurrent cross-order scan on the same package must
-      // read the credited rescanned_qty, not a stale value (over-credit).
-      // OF pp — FOR UPDATE is not allowed on the nullable side of a join.
+      -- Row locks: a concurrent cross-order scan on the same package must
+      -- read the credited rescanned_qty, not a stale value (over-credit).
+      -- OF pp — FOR UPDATE is not allowed on the nullable side of a join.
       FOR UPDATE OF pp
     `
   );

@@ -350,8 +350,9 @@ test("scan: no cross-order fallback — another order's part 409s naming its ord
     scanPack(client.db, { orderId: fx.orderId, raw: "RAW-AMBIG", boxId: fx.boxId, identity: identity("CROSS-PART-A", 100), actorId })
   );
   assert.equal(otherOrder.status, 409);
-  assert.equal((await otherOrder.getResponse().json()).error, "label_belongs_to_other_order");
-  assert.equal((await otherOrder.getResponse().json()).orderNo, "SO-PACK-B");
+  const otherBody = (await otherOrder.getResponse().json()) as { error: string; orderNo: string };
+  assert.equal(otherBody.error, "label_belongs_to_other_order");
+  assert.equal(otherBody.orderNo, "SO-PACK-B");
   // an unknown part still rejects generically
   const noMatch = await catchHttp(
     scanPack(client.db, { orderId: fx.orderId, raw: "RAW-NOBODY", boxId: fx.boxId, identity: identity("NO-SUCH-PART", 10), actorId })

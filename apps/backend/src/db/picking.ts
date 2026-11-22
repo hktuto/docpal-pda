@@ -754,6 +754,12 @@ export interface PickingAllocationDetail {
     orderId: string;
     orderNo: string;
     status: string;
+    /** Distinct shelf display names of the transfer item's from-side lot
+     *  allocations, FIFO by date code — where the goods physically sit before
+     *  the transfer finishes. Empty when the item's rows are dock-sourced. */
+    shelves: string[];
+    /** Distinct canonical date codes of those lots, same order. */
+    dateCodes: string[];
   } | null;
   /** Source date code (WWYY, coalesced lot → receiving item) is older than the
    *  flow-config outdatedStockYears threshold (spec 2026-10-20); invalid/null
@@ -1027,6 +1033,46 @@ export async function getPickingOrderDetail(
     a.recvDateCode = lines.map((r) => r.dateCode).filter(Boolean).join(", ") || null;
   }
 
+  // Transfer promises: surface where the goods physically sit — the transfer
+  // item's from-side lot allocations (shelf display names + date codes, FIFO
+  // by date code). A promise maps to the whole item (finish consumes its rows
+  // FIFO), so every allocation row of the item is a candidate source.
+  const transferItemIds = [...new Set(
+    allocations.map((a) => a.internalTransferItemId).filter((id): id is string => Boolean(id))
+  )];
+  const transferSourceShelves = new Map<string, string[]>();
+  const transferSourceDateCodes = new Map<string, string[]>();
+  if (transferItemIds.length) {
+    const srcRows = await queryAll<{
+      transferItemId: string;
+      shelfCode: string | null;
+      shelfDisplayName: string | null;
+      dateCode: string | null;
+    }>(
+      db,
+      sql`
+        SELECT ita.transfer_item_id AS "transferItemId",
+               il.shelf_code AS "shelfCode", sh.display_name AS "shelfDisplayName",
+               il.date_code AS "dateCode"
+        FROM internal_transfer_allocations ita
+        LEFT JOIN inventory_lots il ON il.id = ita.inventory_lot_id
+        LEFT JOIN shelves sh ON sh.code = il.shelf_code
+        WHERE ${inArray(sql`ita.transfer_item_id`, transferItemIds)}
+          AND ita.inventory_lot_id IS NOT NULL
+        ORDER BY il.date_code ASC NULLS LAST, ita.created_date, ita.id
+      `
+    );
+    for (const r of srcRows) {
+      const shelf = r.shelfDisplayName ?? r.shelfCode;
+      const shelves = transferSourceShelves.get(r.transferItemId) ?? [];
+      if (shelf && !shelves.includes(shelf)) shelves.push(shelf);
+      transferSourceShelves.set(r.transferItemId, shelves);
+      const codes = transferSourceDateCodes.get(r.transferItemId) ?? [];
+      if (r.dateCode && !codes.includes(r.dateCode)) codes.push(r.dateCode);
+      transferSourceDateCodes.set(r.transferItemId, codes);
+    }
+  }
+
   const packages = itemIds.length
     ? await queryAll<PickingPackageDetail & { pickingItemId: string }>(
         db,
@@ -1145,6 +1191,8 @@ export async function getPickingOrderDetail(
                 orderId: a.transferOrderId ?? "",
                 orderNo: a.transferOrderNo ?? "",
                 status: a.transferStatus ?? "",
+                shelves: transferSourceShelves.get(a.internalTransferItemId) ?? [],
+                dateCodes: transferSourceDateCodes.get(a.internalTransferItemId) ?? [],
               }
             : null,
           outdated: isOutdatedSource(a.lotDateCode ?? toCanonicalDateCode(a.recvDateCode, dateCodeFormat())),
@@ -1254,6 +1302,17 @@ async function throwTransferSourcePending(
         JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
         WHERE iti.id = ${internalTransferItemId}`
   );
+  const shelves = await queryAll<{ shelf: string | null }>(
+    tx,
+    sql`SELECT COALESCE(sh.display_name, il.shelf_code) AS shelf
+        FROM internal_transfer_allocations ita
+        LEFT JOIN inventory_lots il ON il.id = ita.inventory_lot_id
+        LEFT JOIN shelves sh ON sh.code = il.shelf_code
+        WHERE ita.transfer_item_id = ${internalTransferItemId}
+          AND ita.inventory_lot_id IS NOT NULL
+        ORDER BY il.date_code ASC NULLS LAST, ita.created_date, ita.id`
+  );
+  const distinctShelves = [...new Set(shelves.map((s) => s.shelf).filter((s): s is string => Boolean(s)))];
   throw new HTTPException(409, {
     res: new Response(
       JSON.stringify({
@@ -1261,6 +1320,7 @@ async function throwTransferSourcePending(
         message: "transfer_source_pending",
         transferOrderId: src?.orderId ?? null,
         transferOrderNo: src?.orderNo ?? null,
+        shelves: distinctShelves,
       }),
       { status: 409, headers: { "content-type": "application/json" } }
     ),

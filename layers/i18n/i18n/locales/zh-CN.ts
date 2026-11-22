@@ -1107,6 +1107,7 @@ export default {
     receiving_source_qty_not_available: "收货单上的数量不再可用",
     allocation_has_no_source: "分配没有来源",
     transfer_source_pending: "货物仍在内部转货单 {transferOrderNo} 上——请先完成该转货单",
+    transfer_source_pending_shelves: "货物仍在内部转货单 {transferOrderNo} 上（现存于货架 {shelves}）——请先完成该转货单",
     no_orders_selected: "未选择订单",
     select_at_least_two_orders_to_merge: "请选择至少两个订单以申请合并",
     actual_quantity_required: "实际数量为必填项",
@@ -2193,7 +2194,8 @@ export default {
         ctnNo: "箱号",
         status: "状态",
         transferOrder: "内部转货",
-        transferStatus: "转货状态"
+        transferStatus: "转货状态",
+        transferShelves: "来源架位"
       },
       reorder: {
         title: "调整拣货优先级",

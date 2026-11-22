@@ -620,7 +620,9 @@ function allocationSource(a: PickingOrderDetail["items"][number]["allocations"][
     });
   if (a.receivingInvoiceItemId) return t("admin.pages.pickingOrders.allocReceivingBox", { box: a.boxId ?? "" });
   if (a.receivingOrderId) return t("admin.pages.pickingOrders.allocReceivingOrder");
-  if (a.transfer) return t("admin.pages.pickingOrders.allocTransfer", { orderNo: a.transfer.orderNo });
+  if (a.transfer)
+    return t("admin.pages.pickingOrders.allocTransfer", { orderNo: a.transfer.orderNo })
+      + (a.transfer.shelves.length ? ` · ${a.transfer.shelves.join(", ")}` : "");
   return "—";
 }
 

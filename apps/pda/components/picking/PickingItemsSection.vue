@@ -111,6 +111,9 @@
             <template v-else-if="allocation.transfer">
               <DetailRow v-if="showAllocSource" :label="$t('picking.itemsSection.source')">
                 {{ $t('picking.itemsSection.internalTransfer', { orderNo: allocation.transfer.orderNo }) }}
+                <span v-if="allocation.transfer.shelves.length">
+                  · {{ allocation.transfer.shelves.join(', ') }}
+                </span>
               </DetailRow>
               <DetailRow v-if="showAllocQty" :label="$t('picking.itemsSection.allocatedQty')" :value="allocation.qty" />
             </template>

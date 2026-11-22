@@ -22,6 +22,17 @@ export function useErrorMessage() {
             : null;
       if (code && te(`errors.${code}`)) {
         const { error: _e, message: _m, ...params } = e.body;
+        // Shelf lists (e.g. transfer_source_pending) interpolate better joined.
+        if (Array.isArray(params.shelves)) {
+          const joined = params.shelves.join(", ");
+          if (joined && code === "transfer_source_pending" && te("errors.transfer_source_pending_shelves")) {
+            return t("errors.transfer_source_pending_shelves", {
+              transferOrderNo: params.transferOrderNo ?? "",
+              shelves: joined,
+            });
+          }
+          params.shelves = joined;
+        }
         return t(`errors.${code}`, params as Record<string, unknown>);
       }
     }

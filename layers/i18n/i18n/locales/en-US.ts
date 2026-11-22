@@ -1108,6 +1108,7 @@ export default {
     receiving_source_qty_not_available: "Quantity no longer available on the receiving order",
     allocation_has_no_source: "Allocation has no source",
     transfer_source_pending: "Stock is still on internal transfer {transferOrderNo} — finish that transfer first",
+    transfer_source_pending_shelves: "Stock is still on internal transfer {transferOrderNo} (on shelves {shelves}) — finish that transfer first",
     no_orders_selected: "No orders selected",
     select_at_least_two_orders_to_merge: "Select at least two orders to request a merge",
     actual_quantity_required: "Actual quantity is required",
@@ -2195,7 +2196,8 @@ export default {
         ctnNo: "Carton no",
         status: "Status",
         transferOrder: "Internal transfer",
-        transferStatus: "Transfer status"
+        transferStatus: "Transfer status",
+        transferShelves: "Source shelves"
       },
       reorder: {
         title: "Reorder Picking Priority",

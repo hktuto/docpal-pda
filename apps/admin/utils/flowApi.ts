@@ -98,6 +98,11 @@ export interface PickingItemRow {
       orderId: string;
       orderNo: string;
       status: string;
+      /** Distinct shelf display names of the transfer item's from-side lot
+       *  allocations (FIFO by date code) — where the goods physically sit
+       *  before the transfer finishes. */
+      shelves: string[];
+      dateCodes: string[];
     } | null;
     /** Source date code (canonical YYWW) older than the outdatedStockYears
      *  threshold (spec 2026-10-20). */

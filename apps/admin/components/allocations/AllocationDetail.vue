@@ -99,5 +99,9 @@ const { format: formatDc, formatLabel: formatDcLabel } = useDateCodeDisplay();
       <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.transferStatus") }}</span>
       <span>{{ $t(`internalTransfer.status.${a.transfer.status}`) }}</span>
     </div>
+    <div v-if="a.transfer.shelves.length" class="alloc-tip-row">
+      <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.transferShelves") }}</span>
+      <span>{{ a.transfer.shelves.join(", ") }}</span>
+    </div>
   </template>
 </template>

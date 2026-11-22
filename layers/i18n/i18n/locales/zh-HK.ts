@@ -1107,6 +1107,7 @@ export default {
     receiving_source_qty_not_available: "收貨單上的數量不再可用",
     allocation_has_no_source: "分配沒有來源",
     transfer_source_pending: "貨物仍在內部轉貨單 {transferOrderNo} 上——請先完成該轉貨單",
+    transfer_source_pending_shelves: "貨物仍在內部轉貨單 {transferOrderNo} 上（現存於貨架 {shelves}）——請先完成該轉貨單",
     no_orders_selected: "未選擇訂單",
     select_at_least_two_orders_to_merge: "請選擇至少兩張訂單以申請合併",
     actual_quantity_required: "實際數量為必填項",
@@ -2193,7 +2194,8 @@ export default {
         ctnNo: "箱號",
         status: "狀態",
         transferOrder: "內部轉貨",
-        transferStatus: "轉貨狀態"
+        transferStatus: "轉貨狀態",
+        transferShelves: "來源架位"
       },
       reorder: {
         title: "調整揀貨優先級",

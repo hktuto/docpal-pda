@@ -139,7 +139,9 @@ async function insertPickingItem(orderId: string, partNo: string, qty: number): 
   return id;
 }
 
-/** Confirmed internal transfer order with one item (display/scan fixture). */
+/** Confirmed internal transfer order with one item (display/scan fixture).
+ *  Also pins the item's from-side supply to one real lot of the same part
+ *  (internal_transfer_allocations) so the promise can name the shelf. */
 async function insertTransferOrder(orderNo: string, partNo: string, qty: number): Promise<{ orderId: string; itemId: string }> {
   const orderId = randomUUID();
   const itemId = randomUUID();
@@ -149,6 +151,15 @@ async function insertTransferOrder(orderNo: string, partNo: string, qty: number)
   await client.db.execute(sql`
     INSERT INTO internal_transfer_items (id, transfer_order_id, part_no, qty, line_number, created_date, last_update_date)
     VALUES (${itemId}, ${orderId}, ${partNo}, ${qty}, 1, now(), now())`);
+  const lot = (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM inventory_lots WHERE part_no = ${partNo} AND total_qty > 0 ORDER BY date_code ASC NULLS LAST LIMIT 1`
+  ))!;
+  if (lot) {
+    await client.db.execute(sql`
+      INSERT INTO internal_transfer_allocations (id, transfer_item_id, inventory_lot_id, qty, created_date, last_update_date)
+      VALUES (${randomUUID()}, ${itemId}, ${lot.id}, ${qty}, now(), now())`);
+  }
   return { orderId, itemId };
 }
 
@@ -837,7 +848,21 @@ test("detail: transfer-sourced allocations carry the transfer order identity", a
   const alloc = detail.items[0].allocations.find((a) => a.transfer);
   assert.ok(alloc, "transfer promise should be exposed on the detail payload");
   assert.equal(alloc.lot, null);
-  assert.deepEqual(alloc.transfer, { orderId: transfer.orderId, orderNo: "ITO-DETAIL-1", status: "allocated" });
+  assert.equal(alloc.transfer!.orderId, transfer.orderId);
+  assert.equal(alloc.transfer!.orderNo, "ITO-DETAIL-1");
+  assert.equal(alloc.transfer!.status, "allocated");
+  // the promise names the physical shelf/date of the transfer's from-side lot
+  const expectedShelf = await queryGet<{ shelf: string | null }>(
+    client.db,
+    sql`SELECT COALESCE(sh.display_name, il.shelf_code) AS shelf
+        FROM internal_transfer_allocations ita
+        JOIN inventory_lots il ON il.id = ita.inventory_lot_id
+        LEFT JOIN shelves sh ON sh.code = il.shelf_code
+        WHERE ita.transfer_item_id = ${transfer.itemId}`
+  );
+  assert.ok(expectedShelf?.shelf, "fixture lot must carry a shelf");
+  assert.deepEqual(alloc.transfer!.shelves, [expectedShelf.shelf]);
+  assert.equal(alloc.transfer!.dateCodes.length, 1);
 });
 
 test("scan-reel: transfer promise skipped FIFO — the real lot source is consumed", async () => {
@@ -880,6 +905,7 @@ test("scan: promise-only part — 409 transfer_source_pending naming the transfe
   const reelBody = await reel.res!.text();
   assert.ok(reelBody.includes("transfer_source_pending"));
   assert.ok(reelBody.includes("ITO-REEL-2"));
+  assert.ok(reelBody.includes("shelves"), "the 409 body names the physical shelves");
 
   // item-bound scan against the promise itself
   const direct = await catchHttp(scanPickingItem(client.db, itemId, { actorId, allocationId: promiseId, qty: 100 }));
