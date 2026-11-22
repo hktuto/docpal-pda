@@ -11,7 +11,7 @@
       </div>
 
       <div
-        v-if="requireShelfScan && !completed && (pendingShelf || shelfWorkRemaining)"
+        v-if="requireShelfScan && !guidedMode && !completed && (pendingShelf || shelfWorkRemaining)"
         class="shelf-banner"
         :class="{ 'shelf-banner--empty': !pendingShelf }"
       >
@@ -262,6 +262,17 @@ const {
 const guided = useGuidedPicking({
   order: computed(() => order.value),
   queuedQtyByItem: session.queuedQtyByItem,
+});
+
+// Guided mode: when the scanned shelf's step completes (no remaining step
+// carries its shelfCode), clear the sticky shelf so the next-location card
+// takes over at once — 掃完一個架即刻叫用戶掃下一個.
+watch(guided.steps, (steps) => {
+  if (!guidedMode.value) return;
+  const shelf = pendingShelf.value?.shelfCode;
+  if (shelf && !steps.some((s) => s.kind === "shelf" && s.shelfCode === shelf)) {
+    session.clearPendingShelf();
+  }
 });
 
 function toggleGuided() {

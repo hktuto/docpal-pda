@@ -12,17 +12,17 @@
     </div>
 
     <template v-else-if="current">
-      <!-- Pick state: the operator scanned this location's shelf and it is the
-           current step — show exactly what to scan and how many. -->
+      <!-- Pick state: the operator scanned a shelf and it still has work —
+           show exactly what to scan and how many, whichever step it is. -->
       <div
-        v-if="current.kind === 'shelf' && current.shelfCode && pendingShelf?.shelfCode === current.shelfCode"
+        v-if="activeStep"
         class="guided__card guided__card--picking"
       >
         <p class="guided__shelf-label">{{ $t('picking.guided.shelfLabel') }}</p>
-        <p class="guided__shelf-name">{{ current.shelfCode }}</p>
-        <p class="guided__prompt">{{ $t('picking.guided.scanItemsPrompt', { count: current.totalQty }) }}</p>
+        <p class="guided__shelf-name">{{ activeStep.shelfCode }}</p>
+        <p class="guided__prompt">{{ $t('picking.guided.scanItemsPrompt', { count: activeStep.totalQty }) }}</p>
         <ul class="guided__entries">
-          <li v-for="(entry, i) in current.entries" :key="i" class="guided__entry">
+          <li v-for="(entry, i) in activeStep.entries" :key="i" class="guided__entry">
             <span class="guided__entry-part">{{ entry.wclItemNo ?? entry.partNo }}</span>
             <span class="guided__entry-qty">×{{ entry.qty }}</span>
           </li>
@@ -86,8 +86,18 @@ const props = defineProps<{
   transferPendingParts: string[];
 }>();
 
-// The shelf pick state reads the live current step — entries shrink as the
-// apply drain commits (the page refetches after every applied scan).
+// The pick state matches the sticky shelf against ANY remaining step — the
+// operator may scan shelves in any order. When the scanned shelf's step is
+// gone (fully scanned), activeStep is null and the go-to card of steps[0]
+// (the next location) takes over.
+const activeStep = computed(() =>
+  props.pendingShelf?.shelfCode
+    ? props.steps.find(
+        (s) => s.kind === "shelf" && s.shelfCode === props.pendingShelf!.shelfCode
+      ) ?? null
+    : null
+);
+
 const current = computed(() => props.steps[0] ?? null);
 </script>
 
