@@ -381,6 +381,8 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
   /**
    * Box/shelf lookup: return every allocation whose shelf box id
    * (`lot.boxId`) or shelf code (`lot.shelfCode`) equals the scanned value.
+   * Transfer promises match through their from-side shelf codes/names — the
+   * goods sit there until the transfer finishes (promise direct pick).
    * Used to open the "pick from box" dialog — the operator then scans the
    * parts inside one by one. Receiving cartons are deliberately NOT matched
    * here: a carton scan auto-queues its contents (matchCartonAllocations).
@@ -388,7 +390,12 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
   function matchBoxAllocations(
     raw: string
   ): { item: OrderItems[number]; allocation: PickingAllocation }[] {
-    return matchBy(raw, (a) => [a.lot?.boxId, a.lot?.shelfCode]);
+    return matchBy(raw, (a) => [
+      a.lot?.boxId,
+      a.lot?.shelfCode,
+      ...(a.transfer?.shelfCodes ?? []),
+      ...(a.transfer?.shelves ?? []),
+    ]);
   }
 
   /**

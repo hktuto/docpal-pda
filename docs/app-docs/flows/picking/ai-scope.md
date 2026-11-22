@@ -65,18 +65,22 @@
   [Pack](../pack/ai-scope.md) flow; the boxes field on the detail DTO is
   read-only and ignored here.
 - Internal-transfer-sourced allocations (spec
-  `docs/superpowers/specs/2026-11-21-transfer-allocation-source-display-design.md`):
+  `docs/superpowers/specs/2026-11-21-transfer-allocation-source-display-design.md`,
+  `2026-11-23-transfer-promise-direct-pick-design.md`):
   a promise on a confirmed transfer item
   (`allocations.internal_transfer_item_id`) surfaces as
-  `transfer: { orderId, orderNo, status }` — the PDA planned section renders
-  "Internal transfer <order_no>" (collapsed chip `IT <orderNo>`), the admin
-  tooltip links to the transfer order. Promises are not scannable:
-  `consumeAllocationSource` rejects them with a structured 409
-  `transfer_source_pending` naming the transfer order, and the reel FIFO walk
-  skips them so an older promise never blocks a real lot/receiving source.
-  The promise becomes pickable when the transfer finishes — the promised qty
-  materializes as unshelved lots at the promised order's pair and the
-  per-order re-allocation swaps the promise for lot allocations.
+  `transfer: { orderId, orderNo, status, shelves, shelfCodes, dateCodes }` — the
+  PDA planned section renders "Internal transfer <order_no>" plus the source
+  shelves (collapsed chip `IT <orderNo> <shelf>`), the admin tooltip links to
+  the transfer order. The scan consumes the promise DIRECTLY from the
+  transfer's from-side lot allocations (date/lot-code label match, FIFO) and
+  records the qty as picked on the transfer item — the operator fetches the
+  goods from the named shelf without finishing the transfer first; the
+  transfer finish never materializes diverted qty. Dock-sourced promises (no
+  from-side lots) still 409 `transfer_source_pending` naming the transfer
+  order, and the reel FIFO falls through a promise it cannot divert so real
+  sources still scan. Removing a diverted package restores the transfer's
+  reservation and promise.
 - Shelf warnings: an allocation lot carries `shelfWarning` (`shelves.warning`
   of the lot's shelf — admin-editable free text, e.g. outdated-stock shelves;
   spec `docs/superpowers/specs/2026-09-17-shelf-warning-design.md`). Display

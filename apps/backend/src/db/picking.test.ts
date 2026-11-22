@@ -26,6 +26,7 @@ import {
   listPickingOrderLogs,
 } from "./picking.js";
 import { createPackBox, scanPack } from "./pack.js";
+import { finishInternalTransferOrder } from "./internalTransferPicking.js";
 
 let client: TestDb;
 
@@ -875,19 +876,26 @@ test("scan-reel: transfer promise skipped FIFO — the real lot source is consum
   // manual pin reserves 500 → the engine tops up the remaining 500 from the lot
   await allocateForPickingOrder(client.db, orderId);
 
-  // The backdated promise is FIRST in the FIFO walk — it must be skipped, not
-  // block a scan the real lot allocation can satisfy.
+  // The backdated promise is FIRST in the FIFO walk — it now DIVERTS (spec
+  // 2026-11-23): the scan consumes the transfer's from-side lot and the
+  // transfer counts the qty as picked.
   const scan = await scanPickingOrderReel(client.db, orderId, { actorId, qty: 500, partNo: "RK73H1JTTD1002F" });
   assert.equal(scan.packageIds.length, 1);
 
-  // promise untouched; the lot allocation was consumed to zero
+  // promise fully consumed via divert; the lot allocation (second in FIFO)
+  // was never reached — the promise covered the whole scan
   const promise = await queryGet<{ qty: number }>(client.db, sql`SELECT qty FROM allocations WHERE id = ${promiseId}`);
-  assert.equal(promise!.qty, 500);
+  assert.equal(promise!.qty, 0);
   const lotAlloc = await queryGet<{ qty: number }>(
     client.db,
     sql`SELECT qty FROM allocations WHERE picking_item_id = ${itemId} AND inventory_lot_id IS NOT NULL`
   );
-  assert.equal(lotAlloc!.qty, 0);
+  assert.equal(lotAlloc!.qty, 500);
+  const itp = await queryGet<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.equal(itp!.qty, 500);
 });
 
 test("scan: promise-only part — 409 transfer_source_pending naming the transfer order", async () => {
@@ -897,6 +905,8 @@ test("scan: promise-only part — 409 transfer_source_pending naming the transfe
   const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
   const transfer = await insertTransferOrder("ITO-REEL-2", "RK73H1JTTD1002F", 500);
   const promiseId = await insertTransferPromise(itemId, transfer.itemId, 500);
+  // dock-sourced promise (no from-side lot rows): nothing to divert → 409
+  await client.db.execute(sql`DELETE FROM internal_transfer_allocations WHERE transfer_item_id = ${transfer.itemId}`);
   await allocateForPickingOrder(client.db, orderId); // pin covers full demand → no lot rows
 
   // order-level reel scan
@@ -913,6 +923,184 @@ test("scan: promise-only part — 409 transfer_source_pending naming the transfe
   const directBody = await direct.res!.text();
   assert.ok(directBody.includes("transfer_source_pending"));
   assert.ok(directBody.includes("ITO-REEL-2"));
+});
+
+test("scan: promise divert — item-bound scan picks the transfer's from-side lot", async () => {
+  await reseed(client);
+  const orderId = await insertPickingOrder("SO-DIVERT-1", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  const transfer = await insertTransferOrder("ITO-DIVERT-1", "RK73H1JTTD1002F", 500);
+  await insertTransferPromise(itemId, transfer.itemId, 500);
+  await allocateForPickingOrder(client.db, orderId); // pin covers full demand → no lot rows
+  const actorId = await actorIdOf();
+  const promise = await queryGet<{ id: string; qty: number }>(
+    client.db,
+    sql`SELECT id, qty FROM allocations WHERE internal_transfer_item_id = ${transfer.itemId}`
+  );
+  const ita = await queryGet<{ qty: number; lotId: string }>(
+    client.db,
+    sql`SELECT qty, inventory_lot_id AS "lotId" FROM internal_transfer_allocations WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.ok(promise && ita);
+  const lotBefore = await queryGet<{ totalQty: number }>(
+    client.db,
+    sql`SELECT total_qty AS "totalQty" FROM inventory_lots WHERE id = ${ita.lotId}`
+  );
+
+  const { packageIds } = await scanPickingItem(client.db, itemId, { actorId, allocationId: promise.id, qty: 300 });
+  assert.equal(packageIds.length, 1);
+
+  // plain lot-sourced picking package on the transfer's from-side lot
+  const pkg = await queryGet<{ sourceType: string; sourceId: string; qty: number }>(
+    client.db,
+    sql`SELECT source_type AS "sourceType", source_id AS "sourceId", qty FROM picking_packages WHERE id = ${packageIds[0]}`
+  );
+  assert.equal(pkg!.sourceType, "inventory_lot");
+  assert.equal(pkg!.sourceId, ita.lotId);
+  assert.equal(pkg!.qty, 300);
+
+  // lot decremented, reservation row shrunk
+  const lotAfter = await queryGet<{ totalQty: number }>(
+    client.db,
+    sql`SELECT total_qty AS "totalQty" FROM inventory_lots WHERE id = ${ita.lotId}`
+  );
+  assert.equal(lotAfter!.totalQty, lotBefore!.totalQty - 300);
+  const itaAfter = await queryGet<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM internal_transfer_allocations WHERE id IN (
+          SELECT id FROM internal_transfer_allocations WHERE transfer_item_id = ${transfer.itemId}) LIMIT 1`
+  );
+  assert.equal(itaAfter!.qty, ita.qty - 300);
+
+  // transfer side counts the diverted qty as picked, linked to the package
+  const itp = await queryGet<{ qty: number; pickingPackageId: string | null }>(
+    client.db,
+    sql`SELECT qty, picking_package_id AS "pickingPackageId" FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.ok(itp);
+  assert.equal(itp!.qty, 300);
+  assert.equal(itp!.pickingPackageId, packageIds[0]);
+  const item = await queryGet<{ pickedQty: number; status: string }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty", status FROM internal_transfer_items WHERE id = ${transfer.itemId}`
+  );
+  assert.equal(item!.pickedQty, 300);
+  assert.equal(item!.status, "pending");
+  // promise reduced, not deleted
+  const promiseAfter = await queryGet<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM allocations WHERE id = ${promise.id}`
+  );
+  assert.equal(promiseAfter!.qty, 200);
+});
+
+test("scan: diverted transfer finish — diverted qty never materializes at the destination", async () => {
+  await reseed(client);
+  const orderId = await insertPickingOrder("SO-DIVERT-2", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  const transfer = await insertTransferOrder("ITO-DIVERT-2", "RK73H1JTTD1002F", 500);
+  await insertTransferPromise(itemId, transfer.itemId, 500);
+  await allocateForPickingOrder(client.db, orderId);
+  const actorId = await actorIdOf();
+  const promise = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM allocations WHERE internal_transfer_item_id = ${transfer.itemId}`
+  );
+  await scanPickingItem(client.db, itemId, { actorId, allocationId: promise!.id, qty: 500 });
+
+  await finishInternalTransferOrder(client.db, transfer.orderId, actorId);
+  const order = await queryGet<{ status: string }>(
+    client.db,
+    sql`SELECT status FROM internal_transfer_orders WHERE id = ${transfer.orderId}`
+  );
+  assert.equal(order!.status, "finished");
+  // the diverted units never appear as destination-pair stock
+  const destLots = await queryAll<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM inventory_lots WHERE part_no = 'RK73H1JTTD1002F' AND org_id = 5`
+  );
+  assert.equal(destLots.length, 0);
+  // and no put-away task (nothing to shelve)
+  const tasks = await queryAll<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM put_away_tasks WHERE internal_transfer_order_id = ${transfer.orderId}`
+  );
+  assert.equal(tasks.length, 0);
+});
+
+test("scan: diverted package removal restores the transfer's reservation + promise", async () => {
+  await reseed(client);
+  const orderId = await insertPickingOrder("SO-DIVERT-3", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  const transfer = await insertTransferOrder("ITO-DIVERT-3", "RK73H1JTTD1002F", 500);
+  await insertTransferPromise(itemId, transfer.itemId, 500);
+  await allocateForPickingOrder(client.db, orderId);
+  const actorId = await actorIdOf();
+  const promise = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM allocations WHERE internal_transfer_item_id = ${transfer.itemId}`
+  );
+  const ita = await queryGet<{ qty: number; lotId: string }>(
+    client.db,
+    sql`SELECT qty, inventory_lot_id AS "lotId" FROM internal_transfer_allocations WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  const { packageIds } = await scanPickingItem(client.db, itemId, { actorId, allocationId: promise!.id, qty: 300 });
+
+  await removeScannedPackage(client.db, { packageId: packageIds[0], actorId });
+
+  const itaAfter = await queryGet<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM internal_transfer_allocations WHERE transfer_item_id = ${transfer.itemId} AND inventory_lot_id = ${ita!.lotId}`
+  );
+  assert.equal(itaAfter!.qty, ita!.qty);
+  const itp = await queryAll<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.equal(itp.length, 0);
+  const item = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM internal_transfer_items WHERE id = ${transfer.itemId}`
+  );
+  assert.equal(item!.pickedQty, 0);
+  const promiseAfter = await queryGet<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM allocations WHERE internal_transfer_item_id = ${transfer.itemId} AND picking_item_id = ${itemId}`
+  );
+  assert.equal(promiseAfter!.qty, 500);
+  const lotAfter = await queryGet<{ totalQty: number }>(
+    client.db,
+    sql`SELECT total_qty AS "totalQty" FROM inventory_lots WHERE id = ${ita!.lotId}`
+  );
+  assert.ok(lotAfter);
+});
+
+test("scan-reel: promise divert via reel scan — the transfer's lot feeds the order", async () => {
+  await reseed(client);
+  const orderId = await insertPickingOrder("SO-DIVERT-4", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 300);
+  const transfer = await insertTransferOrder("ITO-DIVERT-4", "RK73H1JTTD1002F", 500);
+  await insertTransferPromise(itemId, transfer.itemId, 500);
+  await allocateForPickingOrder(client.db, orderId);
+  const actorId = await actorIdOf();
+
+  const scan = await scanPickingOrderReel(client.db, orderId, { actorId, qty: 300, partNo: "RK73H1JTTD1002F" });
+  assert.equal(scan.packageIds.length, 1);
+  const pkg = await queryGet<{ sourceType: string; sourceId: string }>(
+    client.db,
+    sql`SELECT source_type AS "sourceType", source_id AS "sourceId" FROM picking_packages WHERE id = ${scan.packageIds[0]}`
+  );
+  assert.equal(pkg!.sourceType, "inventory_lot");
+  const itp = await queryGet<{ pickingPackageId: string | null }>(
+    client.db,
+    sql`SELECT picking_package_id AS "pickingPackageId" FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.equal(itp!.pickingPackageId, scan.packageIds[0]);
+  const item = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM internal_transfer_items WHERE id = ${transfer.itemId}`
+  );
+  assert.equal(item!.pickedQty, 300);
 });
 
 test("scan race: two orders draining one lot — guarded decrement, lot never negative", async () => {

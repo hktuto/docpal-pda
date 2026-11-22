@@ -128,12 +128,14 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
   });
 
   /** Set/replace the sticky shelf context from a scan that matched an
-   *  allocation's shelf box / shelf code. */
+   *  allocation's shelf box / shelf code. Transfer promises carry no lot —
+   *  the scanned shelf code itself is the location (their from-side stock). */
   function setPendingShelfFromMatch(rawValue: string) {
-    const lot = matchBoxAllocations(rawValue)[0]?.allocation.lot;
+    const match = matchBoxAllocations(rawValue)[0];
+    const lot = match?.allocation.lot;
     pendingShelf.value = {
       label: rawValue.trim(),
-      shelfCode: lot?.shelfCode ?? null,
+      shelfCode: lot?.shelfCode ?? (match?.allocation.transfer ? rawValue.trim() : null),
       boxId: lot?.boxId ?? null,
     };
   }
@@ -168,10 +170,18 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
         { partNo: String(parsed.partNo ?? ""), wclItemNo: parsed.wclItemNo },
         qty
       );
-      const needsShelf = !!targets?.some((p) => p.allocation.lot != null);
+      const needsShelf = !!targets?.some(
+        (p) => p.allocation.lot != null || !!p.allocation.transfer?.shelfCodes?.length
+      );
+      // Transfer-promise stock lives at the transfer's from-pair, outside the
+      // order's own scope — the require-match presence pre-check (scoped to
+      // the order) would false-negative; the backend divert path is the net.
+      const transferOnly =
+        !!targets?.length &&
+        targets.every((p) => !p.allocation.lot && !!p.allocation.transfer?.shelfCodes?.length);
       if (needsShelf) {
         if (!pendingShelf.value) return { ok: false, message: "scanShelfFirst" };
-        if (shelfMode.value === "require-match") {
+        if (shelfMode.value === "require-match" && !transferOnly) {
           const stocked = await shelfStockChecker.hasStock({
             partNo: String(parsed.partNo ?? ""),
             wclItemNo: parsed.wclItemNo || undefined,

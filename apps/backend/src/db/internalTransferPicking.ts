@@ -114,7 +114,7 @@ export async function listInternalTransferQueue(db: AppDb): Promise<InternalTran
                (SELECT COALESCE(SUM(iti.qty), 0)::int FROM internal_transfer_items iti WHERE iti.transfer_order_id = ito.id) AS "totalQty",
                (SELECT COALESCE(SUM(iti.picked_qty), 0)::int FROM internal_transfer_items iti WHERE iti.transfer_order_id = ito.id) AS "pickedQty",
                (SELECT COALESCE(SUM(itp.qty), 0)::int FROM internal_transfer_packages itp
-                WHERE itp.transfer_order_id = ito.id AND itp.shelf_code IS NULL) AS "unshelvedQty",
+                WHERE itp.transfer_order_id = ito.id AND itp.shelf_code IS NULL AND itp.picking_package_id IS NULL) AS "unshelvedQty",
                ito.working_by AS "workingBy", u.display_name AS "workingByName"
         FROM internal_transfer_orders ito
         LEFT JOIN users u ON u.id = ito.working_by
@@ -123,7 +123,7 @@ export async function listInternalTransferQueue(db: AppDb): Promise<InternalTran
                            WHERE iti_p.transfer_order_id = ito.id AND iti_p.qty > 0))
            OR (ito.status = 'finished'
                AND EXISTS (SELECT 1 FROM internal_transfer_packages itp
-                           WHERE itp.transfer_order_id = ito.id AND itp.shelf_code IS NULL))
+                           WHERE itp.transfer_order_id = ito.id AND itp.shelf_code IS NULL AND itp.picking_package_id IS NULL))
         ORDER BY ito.priority_seq, ito.created_date DESC, ito.order_no`
   );
 }
@@ -736,6 +736,7 @@ export async function removeInternalTransferPackage(
       sourceId: string;
       qty: number;
       shelfCode: string | null;
+      pickingPackageId: string | null;
       dateCode: string | null;
       lotCode: string | null;
       coo: string | null;
@@ -745,7 +746,8 @@ export async function removeInternalTransferPackage(
       sql`SELECT itp.id, itp.transfer_item_id AS "transferItemId", itp.transfer_order_id AS "transferOrderId",
                  iti.part_no AS "partNo",
                  itp.source_type AS "sourceType", itp.source_id AS "sourceId", itp.qty,
-                 itp.shelf_code AS "shelfCode", itp.date_code AS "dateCode", itp.lot_code AS "lotCode",
+                 itp.shelf_code AS "shelfCode", itp.picking_package_id AS "pickingPackageId",
+                 itp.date_code AS "dateCode", itp.lot_code AS "lotCode",
                  itp.coo, itp.cow
           FROM internal_transfer_packages itp
           JOIN internal_transfer_items iti ON iti.id = itp.transfer_item_id
@@ -753,6 +755,11 @@ export async function removeInternalTransferPackage(
     );
     if (!pkg) throw new HTTPException(404, { message: "package_not_found" });
     if (pkg.shelfCode !== null) throw new HTTPException(409, { message: "package_already_shelved" });
+    if (pkg.pickingPackageId !== null) {
+      // Diverted to a picking order (spec 2026-11-23) — the picking side owns
+      // the reversal (its package removal restores this row's counters).
+      throw new HTTPException(409, { message: "package_diverted_to_picking" });
+    }
     await assertActor(tx, input.actorId);
     const order = await loadTransferForWrite(tx, pkg.transferOrderId);
     assertTransferWritable(order);
@@ -928,6 +935,7 @@ async function takeTransferPackages(
         WHERE itp.transfer_order_id = ${transferOrderId}
           AND itp.transfer_item_id = ${transferItemId}
           AND itp.shelf_code IS NULL
+          AND itp.picking_package_id IS NULL
         ORDER BY itp.created_date, itp.id`
   );
   const taken: TakenPackage[] = [];
@@ -1157,7 +1165,7 @@ export async function finishInternalTransferOrder(
     const remainder = await queryGet<{ qty: number }>(
       tx,
       sql`SELECT COALESCE(SUM(qty), 0)::int AS qty FROM internal_transfer_packages
-          WHERE transfer_order_id = ${order.id} AND shelf_code IS NULL`
+          WHERE transfer_order_id = ${order.id} AND shelf_code IS NULL AND picking_package_id IS NULL`
     );
     if ((remainder?.qty ?? 0) > 0) {
       await queryRun(
@@ -1231,6 +1239,7 @@ export async function shelveInternalTransferPackages(
           JOIN internal_transfer_items iti ON iti.id = itp.transfer_item_id
           WHERE itp.transfer_order_id = ${order.id}
             AND itp.shelf_code IS NULL
+            AND itp.picking_package_id IS NULL
             AND (iti.part_no = ${input.partNo} OR iti.wcl_item_no = ${input.partNo})
             ${input.dateCode
               ? // Exact match: the caller passes the detail payload's stored
@@ -1315,7 +1324,7 @@ export async function shelveInternalTransferPackages(
     const unshelved = await queryGet<{ n: number }>(
       tx,
       sql`SELECT COUNT(*)::int AS n FROM internal_transfer_packages
-          WHERE transfer_order_id = ${order.id} AND shelf_code IS NULL`
+          WHERE transfer_order_id = ${order.id} AND shelf_code IS NULL AND picking_package_id IS NULL`
     );
     const taskCompleted = (unshelved?.n ?? 0) === 0;
     if (taskCompleted) {

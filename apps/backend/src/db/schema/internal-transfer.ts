@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { pgTable, text, integer, bigint, boolean, timestamp, index, foreignKey, check, jsonb } from "drizzle-orm/pg-core";
 import { now } from "../now.js";
 import { users, subInventories, shelves } from "./master.js";
-import { pickingOrders } from "./picking.js";
+import { pickingOrders, pickingPackages } from "./picking.js";
 import { inventoryLots } from "./inventory.js";
 import { receivingInvoiceItems, receivingOrders } from "./receiving.js";
 
@@ -127,11 +127,16 @@ export const internalTransferPackages = pgTable(
     coo: text("coo"),
     cow: text("cow"),
     shelfCode: text("shelf_code").references(() => shelves.code), // destination shelf — stamped at put-away
+    /** Set when the qty was diverted to a picking order (promise direct
+     *  pick, spec 2026-11-23): excluded from the finish materialization; the
+     *  picking-side package reversal restores the transfer's counters. */
+    pickingPackageId: text("picking_package_id").references(() => pickingPackages.id),
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
     lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
   },
   (t) => ({
     itemIdx: index("idx_internal_transfer_packages_item").on(t.transferItemId),
     orderIdx: index("idx_internal_transfer_packages_order").on(t.transferOrderId),
+    pickingPackageIdx: index("idx_internal_transfer_packages_picking_package").on(t.pickingPackageId),
   })
 );

@@ -547,6 +547,13 @@
    "when": 1795306813580,
    "tag": "0078_purple_doctor_doom",
    "breakpoints": true
+  },
+  {
+   "idx": 79,
+   "version": "7",
+   "when": 1795306814580,
+   "tag": "0079_silent_prowler",
+   "breakpoints": true
   }
  ]
 }

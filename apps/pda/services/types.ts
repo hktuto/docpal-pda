@@ -579,6 +579,8 @@ export interface PickingAllocation {
      *  allocations (FIFO by date code) — where the goods physically sit
      *  before the transfer finishes. */
     shelves: string[];
+    /** Raw shelf codes for the same lots (the value shelf labels scan). */
+    shelfCodes: string[];
     dateCodes: string[];
   } | null;
   /** Source date code (canonical YYWW) older than the outdatedStockYears

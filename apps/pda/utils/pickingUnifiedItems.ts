@@ -34,6 +34,8 @@ export interface UnifiedAllocation {
     /** From-side shelf display names (FIFO by date code) — where the goods
      *  physically sit before the transfer finishes. */
     shelves?: string[];
+    /** Raw shelf codes for the same lots (the value shelf labels scan). */
+    shelfCodes?: string[];
   } | null;
   qty: number;
 }

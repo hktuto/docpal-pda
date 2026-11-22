@@ -1,0 +1,14 @@
+{
+  "id": "CR-068",
+  "dateRaised": "2026-11-23",
+  "raisedBy": "Sean",
+  "app": "PDA",
+  "functionId": "PDA-014",
+  "feature": "Internal-transfer promise direct pick: a picking order allocated against a confirmed internal transfer no longer requires the transfer's own PDA flow first — scanning the reel at the shelf named on the promise (e.g. S-39) consumes the transfer's from-side lot directly, records the qty as picked on the transfer item, and the transfer finish never materializes the diverted qty. Dock-sourced promises (no shelf) still 409 transfer_source_pending naming the transfer order; removing a diverted package restores the transfer's reservation and promise",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Warehouse feedback: with the display-only gating the operator had to walk the transfer PDA flow first (pick + finish) before the picking order could scan the same physical goods — two trips for one shelf visit",
+  "status": "In progress",
+  "targetDate": "",
+  "remarks": "Spec docs/superpowers/specs/2026-11-23-transfer-promise-direct-pick-design.md. Delivered in this commit. Verified: backend picking/pack suites 602/602 (new divert/finish-reversal/reel cases), PDA vitest 471/471, tsc clean."
+}
