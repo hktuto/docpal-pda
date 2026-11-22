@@ -581,6 +581,8 @@ export default {
       upcoming: "之後要去的位置（{count}）",
       allDone: "所有位置已完成",
       donePrompt: "撣下方「完成揀貨」確認。",
+      waitingAllocation: "此訂單尚未完成揀貨分配——請先喺 admin 按 Re-allocate。",
+      wrongLocation: "此步驟要掃描貨架 {shelf}——請先去正確嘅位置。",
       transferNote: "有 {count} 個料號由內部調撥供應——調撥完成後會自動出現。"
     },
     scanBlocked: {

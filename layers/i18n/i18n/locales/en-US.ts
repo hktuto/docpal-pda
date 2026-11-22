@@ -582,6 +582,8 @@ export default {
       upcoming: "Upcoming locations ({count})",
       allDone: "All locations done",
       donePrompt: "Tap “Finish picking” below to confirm.",
+      waitingAllocation: "This order has no picking allocation yet — run Re-allocate in the admin first.",
+      wrongLocation: "This step needs shelf {shelf} — go to the right location first.",
       transferNote: "{count} part(s) are supplied by an internal transfer — they appear once the transfer finishes."
     },
     scanBlocked: {

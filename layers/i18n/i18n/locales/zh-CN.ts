@@ -581,6 +581,8 @@ export default {
       upcoming: "之后要去的位置（{count}）",
       allDone: "所有位置已完成",
       donePrompt: "点下方「完成拣货」确认。",
+      waitingAllocation: "此订单尚未完成拣货分配——请先在 admin 按 Re-allocate。",
+      wrongLocation: "此步骤要扫描货架 {shelf}——请先去正确的位置。",
       transferNote: "有 {count} 个料号由内部调拨供应——调拨完成后会自动出现。"
     },
     scanBlocked: {

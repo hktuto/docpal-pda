@@ -4,11 +4,18 @@
       {{ $t('picking.guided.transferNote', { count: transferPendingParts.length }) }}
     </p>
 
-    <!-- All locations done -->
+    <!-- All locations done / not yet allocated: an order with no usable
+         allocations (never re-allocated) has no steps either — that is a
+         waiting state, not completion. -->
     <div v-if="steps.length === 0" class="guided__done">
-      <div class="guided__done-icon">✓</div>
-      <p class="guided__done-title">{{ $t('picking.guided.allDone') }}</p>
-      <p class="guided__done-hint">{{ $t('picking.guided.donePrompt') }}</p>
+      <template v-if="noAllocations">
+        <p class="guided__done-title">{{ $t('picking.guided.waitingAllocation') }}</p>
+      </template>
+      <template v-else>
+        <div class="guided__done-icon">✓</div>
+        <p class="guided__done-title">{{ $t('picking.guided.allDone') }}</p>
+        <p class="guided__done-hint">{{ $t('picking.guided.donePrompt') }}</p>
+      </template>
     </div>
 
     <template v-else-if="current">
@@ -18,8 +25,8 @@
         v-if="activeStep"
         class="guided__card guided__card--picking"
       >
-        <p class="guided__shelf-label">{{ $t('picking.guided.shelfLabel') }}</p>
-        <p class="guided__shelf-name">{{ activeStep.shelfCode }}</p>
+        <p class="guided__shelf-label">{{ $t('picking.guided.shelfLabel') }} {{ activeStep.shelfCode }}</p>
+        <!-- <p class="guided__shelf-name">{{ activeStep.shelfCode }}</p> -->
         <p class="guided__prompt">{{ $t('picking.guided.scanItemsPrompt', { count: activeStep.totalQty }) }}</p>
         <ul class="guided__entries">
           <li v-for="(entry, i) in activeStep.entries" :key="i" class="guided__entry">
@@ -34,7 +41,8 @@
 
       <!-- Go-to state: where to walk to next + what to scan there. -->
       <div v-else class="guided__card" :class="{ 'guided__card--dock': current.kind === 'dock' }">
-        <p class="guided__go-label">{{ $t('picking.guided.goTo') }}</p>
+        <p class="guided__go-label">{{ $t('picking.guided.goTo') }}
+        </p>
         <template v-if="current.kind === 'shelf'">
           <p class="guided__shelf-name">{{ current.shelfCode ?? $t('picking.guided.noShelf') }}</p>
           <p class="guided__prompt">
@@ -51,7 +59,7 @@
             {{ current.cartonNo ? $t('picking.guided.scanCartonPrompt', { carton: current.cartonNo }) : $t('picking.guided.scanItemsPrompt', { count: current.totalQty }) }}
           </p>
         </template>
-        <ul class="guided__entries">
+        <!-- <ul class="guided__entries">
           <li v-for="(entry, i) in current.entries" :key="i" class="guided__entry">
             <span class="guided__entry-main">
               <span class="guided__entry-part">{{ entry.wclItemNo ?? entry.partNo }}</span>
@@ -59,7 +67,7 @@
             </span>
             <span class="guided__entry-qty">×{{ fmtK(entry.qty) }} ({{ fmtK(entry.scannedQty) }}/{{ fmtK(entry.scannedQty + entry.qty) }})</span>
           </li>
-        </ul>
+        </ul> -->
       </div>
 
       <!-- Remaining steps after the current one. -->
@@ -91,6 +99,9 @@ const props = defineProps<{
   current: GuidedStep | null;
   pendingShelf: { label: string; shelfCode: string | null; boxId: string | null } | null;
   transferPendingParts: string[];
+  /** True when the order carries no usable allocations yet (never
+   *  re-allocated) — an empty steps list then means waiting, not done. */
+  noAllocations?: boolean;
 }>();
 
 // The pick state matches the sticky shelf against ANY remaining step — the
@@ -124,7 +135,7 @@ function fmtK(n: number): string {
 
 <style scoped>
 .guided__card {
-  background: var(--bg, #fff);
+  background-color: #edf8f1;
   border: 2px solid var(--primary, #2563eb);
   border-radius: 0.75rem;
   padding: 1.25rem 1rem;
@@ -133,6 +144,7 @@ function fmtK(n: number): string {
 
 .guided__card--picking {
   border-color: #16a34a;
+  background-color: #edf8f1;
 }
 
 .guided__card--dock {

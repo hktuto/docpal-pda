@@ -43,6 +43,7 @@
         :current="guided.currentStep.value"
         :pending-shelf="pendingShelf"
         :transfer-pending-parts="guided.transferPendingParts.value"
+        :no-allocations="guidedNoAllocations"
       />
 
       <footer v-if="actionable" class="unified-footer">
@@ -176,8 +177,9 @@ const errorMessage = useErrorMessage();
 const { showToast } = useToast();
 const { flowSteps, pickingShelfScan: shelfScanMode, dateCodeFormat, pickingScanRecord } = useFlowSteps();
 // Guided picking mode (spec 2026-12-01-picking-guided-scan-mode): the
-//傻瓜式 step-by-step walk screen; the choice persists per device.
-const GUIDED_PREF_KEY = "pda-guided-picking";
+//傻瓜式 step-by-step walk screen. NOT persisted — every page entry starts
+// in list mode; the operator taps 開始揀貨 to enter guided mode (user
+// decision 2026-12).
 const guidedMode = ref(false);
 // Blocking scan-failure dialog: every failed scan requires a manual OK
 // before scanning resumes (hardware intake pauses while open).
@@ -203,7 +205,6 @@ function withVisibleItems(data: PickingOrderDetail): PickingOrderDetail {
 const removingScans = ref<Record<string, boolean>>({});
 const finishing = ref(false);
 const ocrCapturing = ref(false);
-let guidedRestored = false;
 
 const review = ref<{
   rows: { parsed: OcrInput; options: CandidateOptions }[];
@@ -270,6 +271,12 @@ const guided = useGuidedPicking({
   queuedQtyByItem: session.queuedQtyByItem,
 });
 
+// True when the order has no usable allocations yet (never re-allocated):
+// an empty steps list is then "waiting", not "done".
+const guidedNoAllocations = computed(
+  () => !(order.value?.items ?? []).some((i) => (i.allocations ?? []).some((a) => a.qty > 0 && !a.transfer))
+);
+
 // Guided mode: when the scanned shelf's step completes (no remaining step
 // carries its shelfCode), clear the sticky shelf so the next-location card
 // takes over at once — 掃完一個架即刻叫用戶掃下一個.
@@ -283,10 +290,6 @@ watch(guided.steps, (steps) => {
 
 function toggleGuided() {
   guidedMode.value = !guidedMode.value;
-  try {
-    if (guidedMode.value) localStorage.setItem(GUIDED_PREF_KEY, "1");
-    else localStorage.removeItem(GUIDED_PREF_KEY);
-  } catch { /* storage unavailable — session-only mode */ }
 }
 
 const orderItems = computed(() => order.value?.items ?? []);
@@ -369,6 +372,20 @@ async function deliverScan(rawValue: string): Promise<boolean> {
         })
       );
     } else if (result.kind === "shelf") {
+      // Guided mode: the screen names ONE shelf — scanning any other shelf
+      // fails with the blocking dialog and the sticky shelf is not set.
+      const cur = guided.currentStep.value;
+      const expected = cur?.kind === "shelf" ? cur.shelfCode : null;
+      const scanned = pendingShelf.value?.shelfCode ?? null;
+      if (guidedMode.value && (!expected || !scanned || scanned !== expected)) {
+        session.clearPendingShelf();
+        scanBlock.value = {
+          raw: rawValue.trim(),
+          reason: t("picking.guided.wrongLocation", { shelf: expected ?? "" }),
+        };
+        playScanError();
+        return false;
+      }
       showToast(t("picking.scanSession.shelfContext", { shelf: rawValue.trim() }));
     }
     return true;
@@ -662,11 +679,6 @@ async function load() {
   error.value = null;
   try {
     order.value = withVisibleItems(await warehouse.getPickingOrder(orderId));
-    // Restore the per-device guided-mode preference once real data exists.
-    if (!guidedRestored) {
-      guidedRestored = true;
-      try { guidedMode.value = localStorage.getItem(GUIDED_PREF_KEY) === "1"; } catch { /* ignore */ }
-    }
   } catch (e) {
     error.value = errorMessage(e);
   } finally {
