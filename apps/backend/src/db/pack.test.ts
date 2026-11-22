@@ -313,7 +313,7 @@ test("scan: requires the caller's work lock (pack_lock_required)", async () => {
 
 // --- cross-order ------------------------------------------------------------------
 
-test("scan: credits another finished order's package; ambiguity rejects; unfinished orders are never touched", async () => {
+test("scan: no cross-order fallback — another order's part 409s naming its order; unfinished orders are never touched", async () => {
   await reset();
   const fx = await packReadyOrder();
   const actorId = fx.actorId;
@@ -330,10 +330,11 @@ test("scan: credits another finished order's package; ambiguity rejects; unfinis
     return orderId;
   }
 
-  // two finished orders share CROSS-PART-A → ambiguous; C has its own part
+  // another finished order shares CROSS-PART-A → the scan names it (no
+  // cross-order credit since operator decision 2026-11-22)
   await seedFinished("SO-PACK-B", "CROSS-PART-A", 250);
   await seedFinished("SO-PACK-E", "CROSS-PART-A", 100);
-  const orderC = await seedFinished("SO-PACK-C", "CROSS-PART-C", 250);
+  await seedFinished("SO-PACK-C", "CROSS-PART-C", 250);
   // an unfinished order carrying the same part is never a candidate
   const orderD = randomUUID();
   const itemD = randomUUID();
@@ -344,23 +345,20 @@ test("scan: credits another finished order's package; ambiguity rejects; unfinis
   await client.db.execute(sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
       VALUES (${randomUUID()}, ${itemD}, 'CROSS-PART-A', ${orderD}, 'inventory_lot', 'src-D', 7, now(), now())`);
 
-  // ambiguous: both finished orders match at part level
-  const ambiguous = await catchHttp(
+  // cross-order part → 409 with the owning order named in the body
+  const otherOrder = await catchHttp(
     scanPack(client.db, { orderId: fx.orderId, raw: "RAW-AMBIG", boxId: fx.boxId, identity: identity("CROSS-PART-A", 100), actorId })
   );
-  assert.equal(ambiguous.status, 409);
-  assert.equal(ambiguous.message, "ambiguous_pack_match");
-
-  // one finished order matches CROSS-PART-C → credited cross-order here
-  const cross = await scanPack(client.db, {
-    orderId: fx.orderId, raw: "RAW-CROSS", boxId: fx.boxId,
-    identity: identity("CROSS-PART-C", 250), actorId,
-  });
-  assert.equal(cross.orderId, fx.orderId, "page order hosts the session; the CREDIT is cross-order");
-  assert.equal(cross.credited.length, 1);
-  const creditedOrder = await queryGet<{ orderId: string }>(
-    client.db, sql`SELECT picking_order_id AS "orderId" FROM picking_packages WHERE id = ${cross.credited[0].packageId}`);
-  assert.equal(creditedOrder!.orderId, orderC);
+  assert.equal(otherOrder.status, 409);
+  assert.equal((await otherOrder.getResponse().json()).error, "label_belongs_to_other_order");
+  assert.equal((await otherOrder.getResponse().json()).orderNo, "SO-PACK-B");
+  // an unknown part still rejects generically
+  const noMatch = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-NOBODY", boxId: fx.boxId, identity: identity("NO-SUCH-PART", 10), actorId })
+  );
+  assert.equal(noMatch.status, 409);
+  assert.equal(noMatch.message, "no_pack_match");
+  // nothing was credited anywhere — the unfinished order is untouched
   const dQty = await queryGet<{ c: number }>(client.db, sql`SELECT COALESCE(SUM(rescanned_qty),0)::int AS c FROM picking_packages WHERE picking_order_id = ${orderD}`);
   assert.equal(dQty!.c, 0, "unfinished order never credited");
 });

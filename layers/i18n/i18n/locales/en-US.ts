@@ -269,7 +269,7 @@ export default {
       box_coo_mismatch: "This box already holds items with a different COO",
       no_pack_match: "No matching picked item for this scan",
       pack_already_done: "This item is already fully packed",
-      ambiguous_pack_match: "This scan matches more than one order — pack it from that order's page",
+      label_belongs_to_other_order: "This label belongs to order {orderNo} — pack it from that order's page",
       label_already_used: "This printed label was already scanned",
       label_print_not_found: "This label does not match any printed label of the order",
       label_item_mismatch: "The scanned item does not match its printed label ({fields})",

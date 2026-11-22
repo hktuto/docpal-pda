@@ -725,8 +725,6 @@ export async function scanPack(
     identity?: ScanIdentity;
     qty?: number;
     actorId: string;
-    /** Caller's org/user scope — bounds the cross-order credit fallback. */
-    scope?: UserScopeEntry[] | null;
   }
 ): Promise<PackScanResult> {
   return db.transaction(async (tx) => {
@@ -789,88 +787,76 @@ export async function scanPack(
       serialNo: parsed.serialNo ?? undefined,
     };
 
-    // 3. Match: this order first, then other pack-ready orders.
+    // 3. Match against THIS order only (operator decision 2026-11-22: the
+    // cross-order fallback is gone — a scan never credits another order's
+    // package; a mis-scanned label names the order that owns it instead).
     const own = await loadCandidates(tx, order.id);
     const ownMatch = matchCandidates(own, scan, raw, format);
-    let matchedOrderId = order.id;
     let credits: { packageId: string; qty: number }[] | null = null;
-    if (ownMatch && ownMatch !== "already-done") {
-      credits = ownMatch.credits;
-    } else {
-      const others = await queryAll<{ id: string }>(
-        tx,
-        sql`SELECT id FROM picking_orders
-            WHERE status = 'picking_finished'
-              AND labeling_pending = false AND label_printing_pending = false
-              AND id <> ${order.id}
-              ${pickingOrderOrgFilter(sql`picking_orders.org_id`, sql`picking_orders.sub_inventory_code`, sql`picking_orders.picking_order_type`, input.scope)}
-              AND EXISTS (
-                SELECT 1 FROM picking_packages pp
-                ${NON_CANCELLED_PKG}
-                WHERE pp.picking_order_id = picking_orders.id
-                  AND (pi.id IS NOT NULL OR pp.picking_item_id IS NULL)
-              )`
-      );
-      const otherMatches: { orderId: string; result: Exclude<ReturnType<typeof matchCandidates>, null> }[] = [];
-      for (const o of others) {
-        const cand = await loadCandidates(tx, o.id);
-        const result = matchCandidates(cand, scan, raw, format);
-        if (result !== null) otherMatches.push({ orderId: o.id, result });
-      }
-      const positive = otherMatches.filter((m) => m.result !== "already-done");
-      if (positive.length === 0) {
-        // Nothing matched, or everything that matched is already fully credited.
-        if (ownMatch === "already-done" || otherMatches.length > 0) {
-          // Label mode: a raw re-scan of an already-used inner label names the
-          // mistake precisely (dedupe wins over the generic message).
-          const matchedOrderIds = [
-            ...new Set([
-              ...(ownMatch === "already-done" ? [order.id] : []),
-              ...otherMatches.map((m) => m.orderId),
-            ]),
-          ];
-          for (const oid of matchedOrderIds) {
-            if (!(await labeledOrderIds(tx, [oid])).has(oid)) continue;
-            const used = await queryGet<{ packageId: string | null }>(
-              tx,
-              sql`SELECT el ->> 'packageId' AS "packageId"
-                  FROM label_prints lp, jsonb_array_elements(lp.payload) el
-                  WHERE lp.picking_order_id = ${oid}
-                    AND lp.label_type IN ('item', 'item_box')
-                    AND el ->> 'packageId' IS NOT NULL
-                    AND ${paramsContainRaw(raw)}
-                    AND EXISTS (
-                      SELECT 1 FROM picking_packages uv
-                      WHERE uv.id = el ->> 'packageId' AND uv.label_verified
-                    )
-                  LIMIT 1`
-            );
-            if (used) throw new HTTPException(409, { message: "label_already_used" });
-          }
-          throw new HTTPException(409, { message: "pack_already_done" });
-        }
-        // Exact-label reject: the raw IS some package's pick-time label, but
-        // the parsed fields ruled it out — fail loudly (2026-11-19 rule).
-        const labeled = await queryGet<{ id: string }>(
+    if (ownMatch === "already-done") {
+      // Label mode: a raw re-scan of an already-used inner label names the
+      // mistake precisely (dedupe wins over the generic message).
+      if ((await labeledOrderIds(tx, [order.id])).has(order.id)) {
+        const used = await queryGet<{ packageId: string | null }>(
           tx,
-          sql`SELECT id FROM picking_packages WHERE label_barcode = ${raw} AND rescanned_qty < qty LIMIT 1`
+          sql`SELECT el ->> 'packageId' AS "packageId"
+              FROM label_prints lp, jsonb_array_elements(lp.payload) el
+              WHERE lp.picking_order_id = ${order.id}
+                AND lp.label_type IN ('item', 'item_box')
+                AND el ->> 'packageId' IS NOT NULL
+                AND ${paramsContainRaw(raw)}
+                AND EXISTS (
+                  SELECT 1 FROM picking_packages uv
+                  WHERE uv.id = el ->> 'packageId' AND uv.label_verified
+                )
+              LIMIT 1`
         );
-        if (labeled) throw mismatch(["dateCode"]);
-        throw new HTTPException(409, { message: "no_pack_match" });
+        if (used) throw new HTTPException(409, { message: "label_already_used" });
       }
-      const orderIds = [...new Set(positive.map((m) => m.orderId))];
-      if (orderIds.length > 1) throw new HTTPException(409, { message: "ambiguous_pack_match" });
-      matchedOrderId = orderIds[0];
-      credits = (positive[0].result as { credits: { packageId: string; qty: number }[] }).credits;
+      throw new HTTPException(409, { message: "pack_already_done" });
     }
-    if (!credits || credits.length === 0) throw new HTTPException(409, { message: "no_pack_match" });
+    credits = ownMatch?.credits ?? null;
+    if (!credits || credits.length === 0) {
+      // Exact-label reject: the raw IS some package's pick-time label, but
+      // the parsed fields ruled it out — fail loudly (2026-11-19 rule).
+      const labeled = await queryGet<{ id: string }>(
+        tx,
+        sql`SELECT id FROM picking_packages WHERE label_barcode = ${raw} AND rescanned_qty < qty LIMIT 1`
+      );
+      if (labeled) throw mismatch(["dateCode"]);
+      // Scan-mistake hint: name the order that actually owns this label or
+      // part key, so the operator knows which pack page to open.
+      const owner = await queryGet<{ orderNo: string }>(
+        tx,
+        sql`SELECT po.order_no AS "orderNo"
+            FROM picking_packages pp
+            JOIN picking_orders po ON po.id = pp.picking_order_id
+            ${NON_CANCELLED_PKG}
+            WHERE pp.picking_order_id <> ${order.id}
+              AND po.status = 'picking_finished'
+              AND (pi.id IS NOT NULL OR pp.picking_item_id IS NULL)
+              AND (pp.label_barcode = ${raw}
+                ${scan.partNo ? sql`OR COALESCE(pp.scanned_part_no, pi.part_no, pp.picking_part_no) = ${scan.partNo}` : sql``}
+                ${scan.wclItemNo ? sql`OR COALESCE(pp.scanned_wcl_item_no, pp.picking_part_no) = ${scan.wclItemNo}` : sql``})
+            LIMIT 1`
+      );
+      if (owner) {
+        throw new HTTPException(409, {
+          res: new Response(JSON.stringify({ error: "label_belongs_to_other_order", orderNo: owner.orderNo }), {
+            status: 409,
+            headers: { "content-type": "application/json" },
+          }),
+        });
+      }
+      throw new HTTPException(409, { message: "no_pack_match" });
+    }
 
     // Duplicate guard (operator feedback 2026-11-21): one barcode credits
     // once per order's pack session — a repeat scan of the same raw is
     // rejected even while aggregate remaining exists.
     const dup = await queryGet<{ id: string }>(
       tx,
-      sql`SELECT id FROM pack_scans WHERE picking_order_id = ${matchedOrderId} AND raw = ${raw} LIMIT 1`
+      sql`SELECT id FROM pack_scans WHERE picking_order_id = ${order.id} AND raw = ${raw} LIMIT 1`
     );
     if (dup) throw new HTTPException(409, { message: "pack_scan_duplicate" });
 
@@ -893,15 +879,15 @@ export async function scanPack(
     );
     const byId = new Map(creditedPackages.map((p) => [p.id, p]));
 
-    const labeled = await labeledOrderIds(tx, [matchedOrderId]);
+    const labeled = await labeledOrderIds(tx, [order.id]);
     let labelModePackageId: string | null = null;
     let finalCredits = credits;
-    if (labeled.has(matchedOrderId)) {
+    if (labeled.has(order.id)) {
       const printRow = await queryGet<{ packageId: string | null }>(
         tx,
         sql`SELECT el ->> 'packageId' AS "packageId"
             FROM label_prints lp, jsonb_array_elements(lp.payload) el
-            WHERE lp.picking_order_id = ${matchedOrderId}
+            WHERE lp.picking_order_id = ${order.id}
               AND lp.label_type IN ('item', 'item_box')
               AND el ->> 'packageId' IS NOT NULL
               AND ${paramsContainRaw(raw)}
@@ -955,7 +941,7 @@ export async function scanPack(
         sql`INSERT INTO pack_scans
               (id, picking_order_id, picking_package_id, shipping_box_id, raw,
                part_no, wcl_item_no, date_code, lot_code, coo, cow, qty, actor_id, created_date, last_update_date)
-            VALUES (${newId()}, ${matchedOrderId}, ${credit.packageId}, ${box.id}, ${raw},
+            VALUES (${newId()}, ${order.id}, ${credit.packageId}, ${box.id}, ${raw},
                     ${scan.partNo ?? pkg?.partNo ?? ""}, ${scan.wclItemNo ?? null},
                     ${scan.dateCode ? toCanonicalDateCode(scan.dateCode, format) : null},
                     ${scan.lotCode ?? null}, ${scan.coo ?? null}, ${scan.cow ?? null},

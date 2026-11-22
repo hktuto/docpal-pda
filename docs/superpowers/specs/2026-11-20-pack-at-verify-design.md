@@ -358,3 +358,17 @@ packaging → shipping) per the manual check list in AGENTS.md.
   `schema-tables.md` (drop `verify_tasks`, box status).
 - `AGENTS.md` verify/measuring summary line; `docs/dev-guide-zh/` picking +
   verify chapters.
+
+## Operator decision 2026-11-22 — cross-order scan fallback removed
+
+The cross-order fallback (scan credits another finished order's package) is
+gone. A pack scan matches THIS order's packages only. Scanning a label/part
+that belongs to another pack-ready order returns
+409 `label_belongs_to_other_order` with the owning order's `orderNo` in the
+JSON body — the operator opens that order's pack page instead. Combined
+boxes still work through the explicit "use box in other order" flow.
+
+Reasons: the operator's workflow is one-order-per-scan-page; a wrong-label
+scan should fail loudly rather than silently credit another order; and the
+fallback was the N+1 slow path plus the only way two users could
+concurrently credit the same package.

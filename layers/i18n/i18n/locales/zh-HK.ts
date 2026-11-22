@@ -234,7 +234,7 @@ export default {
       box_coo_mismatch: "此箱已裝有其他 COO 嘅物料",
       no_pack_match: "掃描嘅物料冇匹配嘅已揀項目",
       pack_already_done: "該物料已全部裝完",
-      ambiguous_pack_match: "此掃描匹配多個訂單——請喺對應訂單嘅裝箱頁操作",
+      label_belongs_to_other_order: "呢張標籤屬於訂單 {orderNo} ——請開返嗰張訂單嘅裝箱頁掃",
       label_already_used: "此打印標籤已掃描過",
       label_print_not_found: "此標籤同訂單嘅打印標籤唔匹配",
       label_item_mismatch: "掃描嘅物料同打印標籤唔一致（{fields}）",

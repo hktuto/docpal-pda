@@ -86,16 +86,13 @@ packRoute.post("/pack-orders/:orderId/scan", async (c) => {
   const raw = body.raw?.trim();
   if (!raw) throw new HTTPException(400, { message: "raw_required" });
   if (!body.boxId) throw new HTTPException(400, { message: "box_id_required" });
-  const actor = actorFrom(c);
-  const scope = await getUserScope(db, actor.username);
   const result = await scanPack(db, {
     orderId: c.req.param("orderId"),
     raw,
     boxId: body.boxId,
     identity: body.identity,
     qty: body.qty,
-    actorId: actor.id,
-    scope,
+    actorId: actorFrom(c).id,
   });
   return c.json(result, 200);
 });
