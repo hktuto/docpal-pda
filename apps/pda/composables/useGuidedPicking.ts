@@ -24,6 +24,11 @@ export interface GuidedStepEntry {
   wclItemNo: string | null;
   /** Outstanding qty still to scan for this part at this location. */
   qty: number;
+  /** Part qty already scanned (packages + aggregate scan record) — shown
+   *  next to the remaining as the (scanned/total) progress pair. */
+  scannedQty: number;
+  /** Source batch date code (canonical YYWW; rendered in the label format). */
+  dateCode: string | null;
 }
 
 export interface GuidedStep {
@@ -44,13 +49,14 @@ export interface GuidedPickingOptions {
   queuedQtyByItem: Ref<Record<string, number>>;
 }
 
-/** Remaining qty still to scan for one part (per-part, across all of the
- *  part's picking lines, because aggregate reel scans are not per-item). */
-function partOutstanding(
+/** Scanned qty + outstanding still to scan for one part (per-part, across
+ *  all of the part's picking lines, because aggregate reel scans are not
+ *  per-item). */
+function partProgress(
   order: PickingOrderDetail,
   queuedQtyByItem: Record<string, number>,
   partKey: string
-): number {
+): { scanned: number; outstanding: number } {
   const items = order.items.filter((i) => normalizePartNo(i.partNo) === partKey);
   let scanned = 0;
   for (const item of items) {
@@ -67,7 +73,7 @@ function partOutstanding(
     demand += item.qty;
     queued += queuedQtyByItem[item.id] ?? 0;
   }
-  return Math.max(0, demand - scanned - queued);
+  return { scanned, outstanding: Math.max(0, demand - scanned - queued) };
 }
 
 function appendMerged(
@@ -76,10 +82,18 @@ function appendMerged(
   entry: GuidedStepEntry,
   take: number
 ) {
-  // Merge same-part allocations into one entry line.
+  // Merge consecutive same-part allocations (same lot/date code) into one
+  // entry line — a different date code starts a new line.
   const last = step.entries[step.entries.length - 1];
-  if (last && normalizePartNo(last.partNo) === partKey) last.qty += take;
-  else step.entries.push(entry);
+  if (
+    last &&
+    normalizePartNo(last.partNo) === partKey &&
+    (last.dateCode ?? null) === (entry.dateCode ?? null)
+  ) {
+    last.qty += take;
+  } else {
+    step.entries.push(entry);
+  }
   step.totalQty += take;
 }
 
@@ -129,7 +143,8 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
     }
 
     for (const [partKey, partItems] of itemsByPart) {
-      let outstanding = partOutstanding(data, queued, partKey);
+      const { scanned, outstanding: scannedOutstanding } = partProgress(data, queued, partKey);
+      let outstanding = scannedOutstanding;
       if (outstanding <= 0) continue;
       for (const item of partItems) {
         if (outstanding <= 0) break;
@@ -144,6 +159,10 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
             partNo: item.partNo,
             wclItemNo: item.wclItemNo,
             qty: take,
+            scannedQty: scanned,
+            // Lot date code first; dock sources carry the joined invoice
+            // lines' date codes — show the first one.
+            dateCode: allocation.lot?.dateCode ?? allocation.receiving?.dateCode ?? null,
           };
           if (allocation.lot != null) {
             const shelf = allocation.lot.shelfCode;
@@ -182,7 +201,7 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
     for (const item of data.items) {
       const partKey = normalizePartNo(item.partNo);
       if (parts.includes(partKey)) continue;
-      if (partOutstanding(data, queued, partKey) <= 0) continue;
+      if (partProgress(data, queued, partKey).outstanding <= 0) continue;
       if ((item.allocations ?? []).some((a) => a.transfer && a.qty > 0)) parts.push(partKey);
     }
     return parts;

@@ -23,8 +23,11 @@
         <p class="guided__prompt">{{ $t('picking.guided.scanItemsPrompt', { count: activeStep.totalQty }) }}</p>
         <ul class="guided__entries">
           <li v-for="(entry, i) in activeStep.entries" :key="i" class="guided__entry">
-            <span class="guided__entry-part">{{ entry.wclItemNo ?? entry.partNo }}</span>
-            <span class="guided__entry-qty">×{{ entry.qty }}</span>
+            <span class="guided__entry-main">
+              <span class="guided__entry-part">{{ entry.wclItemNo ?? entry.partNo }}</span>
+              <span v-if="labelDateCode(entry.dateCode)" class="guided__entry-date">{{ labelDateCode(entry.dateCode) }}</span>
+            </span>
+            <span class="guided__entry-qty">×{{ fmtK(entry.qty) }} ({{ fmtK(entry.scannedQty) }}/{{ fmtK(entry.scannedQty + entry.qty) }})</span>
           </li>
         </ul>
       </div>
@@ -50,8 +53,11 @@
         </template>
         <ul class="guided__entries">
           <li v-for="(entry, i) in current.entries" :key="i" class="guided__entry">
-            <span class="guided__entry-part">{{ entry.wclItemNo ?? entry.partNo }}</span>
-            <span class="guided__entry-qty">×{{ entry.qty }}</span>
+            <span class="guided__entry-main">
+              <span class="guided__entry-part">{{ entry.wclItemNo ?? entry.partNo }}</span>
+              <span v-if="labelDateCode(entry.dateCode)" class="guided__entry-date">{{ labelDateCode(entry.dateCode) }}</span>
+            </span>
+            <span class="guided__entry-qty">×{{ fmtK(entry.qty) }} ({{ fmtK(entry.scannedQty) }}/{{ fmtK(entry.scannedQty + entry.qty) }})</span>
           </li>
         </ul>
       </div>
@@ -72,6 +78,7 @@
 
 <script setup lang="ts">
 import type { GuidedStep } from "~/composables/useGuidedPicking";
+import { toLabelDateCode } from "~/utils/dateCode";
 
 /**
  * Guided picking view (spec 2026-12-01-picking-guided-scan-mode): the
@@ -99,6 +106,20 @@ const activeStep = computed(() =>
 );
 
 const current = computed(() => props.steps[0] ?? null);
+
+// Date code renders in the label format (canonical YYWW stored source-side).
+const { dateCodeFormat } = useFlowSteps();
+function labelDateCode(code: string | null | undefined): string {
+  return code ? toLabelDateCode(code, dateCodeFormat.value) || code : "";
+}
+
+/** 7000 → "7K", 2600 → "2.6K", 800 → "800". */
+function fmtK(n: number): string {
+  if (n < 1000) return String(n);
+  const k = n / 1000;
+  const rounded = Math.round(k * 10) / 10;
+  return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}K`;
+}
 </script>
 
 <style scoped>
@@ -162,6 +183,20 @@ const current = computed(() => props.steps[0] ?? null);
   padding: 0.5rem 0.25rem;
   border-top: 1px solid var(--muted-light, #e5e7eb);
   font-size: 1.05rem;
+}
+
+.guided__entry-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.guided__entry-date {
+  font-size: 0.8125rem;
+  color: var(--muted, #6b7280);
+  font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .guided__entry-part {
