@@ -137,6 +137,31 @@ describe('useGuidedPicking', () => {
     expect(g.steps.value.length).toBe(0);
   });
 
+  it('an unconsumed transfer promise with shelves becomes a guided shelf step', () => {
+    const order = makeOrder([
+      item('i1', 'SG73P2ATTD 4701F', 1500, [
+        allocation({ qty: 1500, transfer: { orderId: 't1', orderNo: 'TR-1', status: 'allocated', shelves: ['S-39'], shelfCodes: ['S39'], dateCodes: ['2639'] } }),
+      ]),
+    ]);
+    const g = useGuidedPicking({ order: ref(order), queuedQtyByItem: ref({}) });
+    expect(g.transferPendingParts.value).toEqual([]);
+    expect(g.steps.value.length).toBe(1);
+    expect(g.steps.value[0].kind).toBe('shelf');
+    expect(g.steps.value[0].shelfCode).toBe('S39');
+    expect(g.steps.value[0].totalQty).toBe(1500);
+  });
+
+  it('a dock-sourced transfer promise keeps the waiting note (no shelf step)', () => {
+    const order = makeOrder([
+      item('i1', 'SG73P2ATTD 4701F', 1500, [
+        allocation({ qty: 1500, transfer: { orderId: 't1', orderNo: 'TR-1', status: 'allocated', shelves: [], shelfCodes: [], dateCodes: [] } }),
+      ]),
+    ]);
+    const g = useGuidedPicking({ order: ref(order), queuedQtyByItem: ref({}) });
+    expect(g.transferPendingParts.value).toEqual(['SG73P2ATTD4701F']);
+    expect(g.steps.value.length).toBe(0);
+  });
+
   it('dock steps sort by receiving batchNo then carton no, after shelf steps', () => {
     const order = makeOrder([
       item('i1', 'PART-A', 2, [allocation({ qty: 2, lot: shelfLot('Z09') })]),

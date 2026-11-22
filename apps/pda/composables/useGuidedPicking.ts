@@ -151,7 +151,32 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
         for (const allocation of item.allocations ?? []) {
           if (outstanding <= 0) break;
           if (allocation.qty <= 0) continue;
-          if (allocation.transfer) continue;
+          if (allocation.transfer) {
+            // Transfer promise (spec 2026-11-23): with from-side shelf lots it
+            // is a real guided step at the named shelf — the scan consumes the
+            // promise directly. Dock-sourced promises (no shelves) fall
+            // through to the waiting note.
+            const code = allocation.transfer.shelfCodes?.[0] ?? null;
+            if (!code) continue;
+            const take = Math.min(allocation.qty, outstanding);
+            outstanding -= take;
+            if (take <= 0) continue;
+            const entry: GuidedStepEntry = {
+              partNo: item.partNo,
+              wclItemNo: item.wclItemNo,
+              qty: take,
+              scannedQty: scanned,
+              dateCode: allocation.transfer.dateCodes?.[0] ?? null,
+            };
+            const key = `shelf|${code}`;
+            let step = shelfSteps.get(key);
+            if (!step) {
+              step = { kind: "shelf", key, shelfCode: code, batchNo: null, cartonNo: null, entries: [], totalQty: 0 };
+              shelfSteps.set(key, step);
+            }
+            appendMerged(step, partKey, entry, take);
+            continue;
+          }
           const take = Math.min(allocation.qty, outstanding);
           outstanding -= take;
           if (take <= 0) continue;
@@ -192,7 +217,8 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
     return [...shelves, ...docks];
   });
 
-  /** Transfer-promise allocations with outstanding demand (not pickable). */
+  /** Dock-sourced transfer promises with outstanding demand — no shelf to
+   *  fetch from, the transfer's own picking must finish first. */
   const transferPendingParts = computed(() => {
     const data = order.value;
     if (!data) return [];
@@ -202,7 +228,7 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
       const partKey = normalizePartNo(item.partNo);
       if (parts.includes(partKey)) continue;
       if (partProgress(data, queued, partKey).outstanding <= 0) continue;
-      if ((item.allocations ?? []).some((a) => a.transfer && a.qty > 0)) parts.push(partKey);
+      if ((item.allocations ?? []).some((a) => a.transfer && a.qty > 0 && !a.transfer.shelfCodes?.length)) parts.push(partKey);
     }
     return parts;
   });
