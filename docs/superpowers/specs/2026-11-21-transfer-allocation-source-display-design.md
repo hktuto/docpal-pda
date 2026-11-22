@@ -38,6 +38,11 @@ promise **visible** and its refusal **explicit** before finish:
 2. **Admin**: the picking-order detail allocation list + tooltip show
    "Internal transfer <order_no>" with a purple dot, linked to the transfer
    order detail page; grouped mode merges transfer rows per transfer order.
+   The promise also surfaces where the goods physically sit — the transfer
+   item's from-side `internal_transfer_allocations` lots, as
+   `transfer.shelves` (distinct shelf display names, FIFO by date code) and
+   `transfer.dateCodes` — rendered after the order no in the cell/tooltip and
+   in the PDA source row (2026-11-22, BUG-060 follow-up).
 3. **PDA**: the planned-allocations section shows
    "Internal transfer <order_no>" (merged per transfer order); the collapsed
    chip shows `IT <orderNo>`.
@@ -57,7 +62,7 @@ promise **visible** and its refusal **explicit** before finish:
 
 ```json
 { "error": "transfer_source_pending", "message": "transfer_source_pending",
-  "transferOrderId": "…", "transferOrderNo": "ITO-…" }
+  "transferOrderId": "…", "transferOrderNo": "ITO-…", "shelves": ["S-30"] }
 ```
 
 HTTP 409, same structured-`res` pattern as `no_room_for_part`. The PDA

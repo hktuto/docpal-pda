@@ -10,5 +10,5 @@
  "owner": "dev",
  "closedDate": "",
  "tester": "",
- "remarks": "Fix commit 5fb8e3af; spec docs/superpowers/specs/2026-11-21-transfer-allocation-source-display-design.md. Detail payload now exposes transfer { orderId, orderNo, status }; admin tooltip + PDA planned show \"Internal transfer <order_no>\"; scans against a promise fail with a localized transfer_source_pending naming the transfer order; the reel FIFO skips promises so real sources still scan; finishInternalTransferOrder clears manual transfer pins so they can't go stale"
+ "remarks": "Fix commit 5fb8e3af; spec docs/superpowers/specs/2026-11-21-transfer-allocation-source-display-design.md. Detail payload now exposes transfer { orderId, orderNo, status } plus shelves/dateCodes of the transfer's from-side lots (2026-11-22 follow-up eb3fbbc1); admin tooltip + PDA planned show \"Internal transfer <order_no>\" with the source shelves; scans against a promise fail with a localized transfer_source_pending naming the transfer order and shelves; the reel FIFO skips promises so real sources still scan; finishInternalTransferOrder clears manual transfer pins so they can't go stale"
 }
