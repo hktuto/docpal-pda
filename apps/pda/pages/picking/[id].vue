@@ -63,7 +63,10 @@ import type {
   PickingOrderDetail,
 } from "~/services/types";
 
-definePageMeta({ title: "meta.pickingDetail" });
+definePageMeta({
+  title: "meta.pickingDetail",
+  key: (route) => route.fullPath,
+});
 
 const route = useRoute();
 const orderId = route.params.id as string;

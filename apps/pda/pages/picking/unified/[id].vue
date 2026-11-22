@@ -158,7 +158,13 @@ import type { OcrInput } from "~/utils/ocrNormalize";
 import type { LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
 import type { ScanSessionResult } from "~/composables/usePickingScanSession";
 
-definePageMeta({ title: "meta.pickingDetail" });
+// key = full path: navigating from one picking order to another (param
+// change) re-creates the page — all scan-session/order state is rebuilt
+// fresh, never carrying the previous order's completion status.
+definePageMeta({
+  title: "meta.pickingDetail",
+  key: (route) => route.fullPath,
+});
 
 const route = useRoute();
 const orderId = route.params.id as string;
