@@ -44,8 +44,8 @@ export interface GuidedPickingOptions {
   queuedQtyByItem: Ref<Record<string, number>>;
 }
 
-/** Remaining qty still to scan for one part (per-part FIFO across the
- *  part's items, because aggregate reel scans are not per-item). */
+/** Remaining qty still to scan for one part (per-part, across all of the
+ *  part's picking lines, because aggregate reel scans are not per-item). */
 function partOutstanding(
   order: PickingOrderDetail,
   queuedQtyByItem: Record<string, number>,
@@ -70,6 +70,33 @@ function partOutstanding(
   return Math.max(0, demand - scanned - queued);
 }
 
+function pushDockEntry(
+  dockSteps: Map<string, GuidedStep & { sortBatch: string }>,
+  partKey: string,
+  entry: GuidedStepEntry,
+  take: number,
+  allocation: PickingOrderDetail["items"][number]["allocations"][number]
+) {
+  // Dock/receiving source: carton no lives on allocation.boxId, receiving
+  // order batch no on allocation.receiving.batchNo.
+  const carton = allocation.boxId ?? null;
+  const batchNo = allocation.receiving?.batchNo ?? null;
+  const key = `dock|${allocation.receivingOrderId ?? ""}|${carton ?? ""}`;
+  let step = dockSteps.get(key);
+  if (!step) {
+    step = {
+      kind: "dock", key, shelfCode: null, batchNo, cartonNo: carton,
+      sortBatch: batchNo ?? "", entries: [], totalQty: 0,
+    };
+    dockSteps.set(key, step);
+  }
+  // Merge same-part allocations into one entry line.
+  const last = step.entries[step.entries.length - 1];
+  if (last && normalizePartNo(last.partNo) === partKey) last.qty += take;
+  else step.entries.push(entry);
+  step.totalQty += take;
+}
+
 export function useGuidedPicking(options: GuidedPickingOptions) {
   const { order, queuedQtyByItem } = options;
 
@@ -79,54 +106,52 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
     const queued = queuedQtyByItem.value;
 
     const shelfSteps = new Map<string, GuidedStep>();
-    const dockSteps = new Map<string, GuidedStep & { batchNo: string | null; sortBatch: string }>();
-    const transferParts = new Set<string>();
+    const dockSteps = new Map<string, GuidedStep & { sortBatch: string }>();
 
+    // One pass per PART: the part-level outstanding is distributed across
+    // the part's items' allocations exactly once — a part spanning several
+    // picking lines must not be counted per line (that over-counts).
+    const itemsByPart = new Map<string, PickingOrderDetail["items"]>();
     for (const item of data.items) {
       const partKey = normalizePartNo(item.partNo);
+      const list = itemsByPart.get(partKey) ?? [];
+      list.push(item);
+      itemsByPart.set(partKey, list);
+    }
+
+    for (const [partKey, partItems] of itemsByPart) {
       let outstanding = partOutstanding(data, queued, partKey);
       if (outstanding <= 0) continue;
-      for (const allocation of item.allocations ?? []) {
+      for (const item of partItems) {
         if (outstanding <= 0) break;
-        if (allocation.qty <= 0) continue;
-        if (allocation.transfer) {
-          transferParts.add(partKey);
-          continue;
-        }
-        const take = Math.min(allocation.qty, outstanding);
-        outstanding -= take;
-        if (take <= 0) continue;
-        const entry: GuidedStepEntry = {
-          partNo: item.partNo,
-          wclItemNo: item.wclItemNo,
-          qty: take,
-        };
-        if (allocation.lot != null) {
-          const shelf = allocation.lot.shelfCode;
-          const key = `shelf|${shelf ?? ""}`;
-          let step = shelfSteps.get(key);
-          if (!step) {
-            step = { kind: "shelf", key, shelfCode: shelf, batchNo: null, cartonNo: null, entries: [], totalQty: 0 };
-            shelfSteps.set(key, step);
+        for (const allocation of item.allocations ?? []) {
+          if (outstanding <= 0) break;
+          if (allocation.qty <= 0) continue;
+          if (allocation.transfer) continue;
+          const take = Math.min(allocation.qty, outstanding);
+          outstanding -= take;
+          if (take <= 0) continue;
+          const entry: GuidedStepEntry = {
+            partNo: item.partNo,
+            wclItemNo: item.wclItemNo,
+            qty: take,
+          };
+          if (allocation.lot != null) {
+            const shelf = allocation.lot.shelfCode;
+            const key = `shelf|${shelf ?? ""}`;
+            let step = shelfSteps.get(key);
+            if (!step) {
+              step = { kind: "shelf", key, shelfCode: shelf, batchNo: null, cartonNo: null, entries: [], totalQty: 0 };
+              shelfSteps.set(key, step);
+            }
+            // Merge same-part allocations into one entry line.
+            const last = step.entries[step.entries.length - 1];
+            if (last && normalizePartNo(last.partNo) === partKey) last.qty += take;
+            else step.entries.push(entry);
+            step.totalQty += take;
+          } else {
+            pushDockEntry(dockSteps, partKey, entry, take, allocation);
           }
-          step.entries.push(entry);
-          step.totalQty += take;
-        } else {
-          // Dock/receiving source: carton no lives on allocation.boxId,
-          // receiving order batch no on allocation.receiving.batchNo.
-          const carton = allocation.boxId ?? null;
-          const batchNo = allocation.receiving?.batchNo ?? null;
-          const key = `dock|${allocation.receivingOrderId ?? ""}|${carton ?? ""}`;
-          let step = dockSteps.get(key);
-          if (!step) {
-            step = {
-              kind: "dock", key, shelfCode: null, batchNo, cartonNo: carton,
-              sortBatch: batchNo ?? "", entries: [], totalQty: 0,
-            };
-            dockSteps.set(key, step);
-          }
-          step.entries.push(entry);
-          step.totalQty += take;
         }
       }
     }
