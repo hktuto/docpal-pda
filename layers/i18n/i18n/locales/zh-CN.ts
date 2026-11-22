@@ -747,6 +747,7 @@ export default {
       scanToOpenInvalid: "无效的二维码",
       batchMismatchWarn: "注意：{details} 与单上资料不同，已采用实物标签",
       box: {
+        ocrButton: "用相机拍摄标签 (OCR)",
         title: "箱号 {ctnNo}",
         subtitle: "{invoiceNo} · 第 {boxSeq}/{totalBoxes} 箱",
         qty: "{remaining} / {line}",

@@ -55,6 +55,14 @@
           </li>
         </ul>
         <p class="box-hint">{{ $t('putAway.cn.box.hint') }}</p>
+        <button
+          type="button"
+          class="box-ocr-btn"
+          :disabled="ocrBusy"
+          @click="$emit('camera')"
+        >
+          {{ $t('putAway.cn.box.ocrButton') }}
+        </button>
       </div>
     </div>
   </div>
@@ -88,10 +96,14 @@ defineProps<{
   lines: CnBoxDialogLine[];
   selectedItemId: string | null;
   selectedBatch?: CnBoxScannedBatch | null;
+  /** Camera OCR capture in flight — disables the camera button. */
+  ocrBusy?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "update:modelValue", value: boolean): void;
+  /** Camera (OCR) capture of the physical item label. */
+  (e: "camera"): void;
 }>();
 
 function close() {
@@ -207,6 +219,21 @@ function close() {
   font-size: 0.75rem;
   color: var(--muted);
   word-break: break-word;
+}
+
+.box-ocr-btn {
+  width: 100%;
+  margin-top: 0.75rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.box-ocr-btn:disabled {
+  opacity: 0.5;
 }
 
 .box-line__batch {

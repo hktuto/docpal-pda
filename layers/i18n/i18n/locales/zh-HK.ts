@@ -747,6 +747,7 @@ export default {
       scanToOpenInvalid: "無效的二維碼",
       batchMismatchWarn: "注意：{details} 與單上資料不同，已採用實物標籤",
       box: {
+        ocrButton: "用相機拍攝標籤 (OCR)",
         title: "箱號 {ctnNo}",
         subtitle: "{invoiceNo} · 第 {boxSeq}/{totalBoxes} 箱",
         qty: "{remaining} / {line}",

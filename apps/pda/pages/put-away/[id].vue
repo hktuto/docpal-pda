@@ -77,6 +77,8 @@
         :lines="boxDialogLines"
         :selected-item-id="boxSelectedItemId"
         :selected-batch="boxSelection?.batch ?? null"
+        :ocr-busy="scanning"
+        @camera="onBoxCameraScan"
       />
   </div>
 </template>
@@ -770,6 +772,45 @@ function warnCnBatchMismatch(
   if (diffs.length > 0) showToast(t("putAway.cn.batchMismatchWarn", { details: diffs.join(", ") }));
 }
 
+/** Shared box-dialog selection: match the decoded label against the box's
+ *  lines (declaration mismatches warn but the scanned values win), dedupe
+ *  the serial, and select the line. Returns false on any failure. */
+function applyBoxScan(
+  parsed: { partNo: string; qty: string | number | undefined; wclItemNo?: string; dateCode?: string; lotCode?: string; coo?: string; cow?: string; drawingNo?: string; serialNo?: string }
+): boolean {
+  const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
+  const portions = findCnPutAwayTargets(
+    boxDialogItems.value,
+    parsed.partNo,
+    qty,
+    parsed.wclItemNo
+  );
+  if (!portions) {
+    showToast(t("errors.scanned_part_does_not_match_item"));
+    return false;
+  }
+  for (const portion of portions) {
+    warnCnBatchMismatch(portion.item, parsed);
+  }
+  const serial = rawCode(parsed.serialNo);
+  if (serial && cnSeenSerials.value.has(serial)) {
+    showToast(t("adHocPutAway.duplicateSerial", { serialNo: serial }));
+    return false;
+  }
+  boxSelection.value = {
+    portions,
+    batch: {
+      dateCode: rawCode(parsed.dateCode),
+      lotCode: rawCode(parsed.lotCode),
+      coo: rawCode(parsed.coo),
+      cow: rawCode(parsed.cow),
+      drawingNo: rawCode(parsed.drawingNo),
+      serialNo: serial,
+    },
+  };
+  return true;
+}
+
 /** Item-label scan while the dialog is open: decode and select within the
  *  box's lines. This is the ONLY way to select a line — the physical item's
  *  QR supplies the real date code / COO / COW / drawing no (declaration
@@ -782,41 +823,46 @@ async function scanBoxItem(raw: string): Promise<boolean> {
       raw,
       order.value?.supplier?.code ?? undefined
     );
-    const parsed = ocrResultToInput(parsedResult.parsed);
-    const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
-    const portions = findCnPutAwayTargets(
-      boxDialogItems.value,
-      parsed.partNo,
-      qty,
-      parsed.wclItemNo
-    );
-    if (!portions) {
-      showToast(t("errors.scanned_part_does_not_match_item"));
-      return false;
-    }
-    for (const portion of portions) {
-      warnCnBatchMismatch(portion.item, parsed);
-    }
-    const serial = rawCode(parsed.serialNo);
-    if (serial && cnSeenSerials.value.has(serial)) {
-      showToast(t("adHocPutAway.duplicateSerial", { serialNo: serial }));
-      return false;
-    }
-    boxSelection.value = {
-      portions,
-      batch: {
-        dateCode: rawCode(parsed.dateCode),
-        lotCode: rawCode(parsed.lotCode),
-        coo: rawCode(parsed.coo),
-        cow: rawCode(parsed.cow),
-        drawingNo: rawCode(parsed.drawingNo),
-        serialNo: serial,
-      },
-    };
-    return true;
+    return applyBoxScan(ocrResultToInput(parsedResult.parsed));
   } catch (e) {
     showToast(errorMessage(e));
     return false;
+  } finally {
+    scanning.value = false;
+  }
+}
+
+/** Camera (OCR) capture from inside the box dialog — same decode pipeline as
+ *  the page-level CN camera scan (ad-hoc put-away pattern): a QR-only capture
+ *  goes to the backend decode authority, an image capture through the local
+ *  OCR heuristics; both then select the line via the shared applyBoxScan. */
+async function onBoxCameraScan() {
+  if (!boxDialog.value || scanning.value) return;
+  scanning.value = true;
+  try {
+    const capture = await captureLabel();
+    if (!capture) return;
+    const barcodes = JSON.parse(capture.barcodes || "[]");
+    const isQrOnly =
+      barcodes.length === 1 && barcodes[0]?.format === "4" && !capture.imagePath;
+    // Match pool: only this box's part numbers.
+    const targets = boxDialogItems.value.map((it) => it.partNo).filter(Boolean);
+    const result = isQrOnly
+      ? await decodeLabel(warehouse, barcodes[0].value, { targets })
+      : parseAndIdentify({ text: capture.text, barcodes }, targets);
+    if (!result.matched) {
+      playScanError();
+      showToast(t("adHocPutAway.scanError"));
+      return;
+    }
+    if (applyBoxScan(ocrResultToInput(result.parsed))) {
+      playScanSuccess();
+    } else {
+      playScanError();
+    }
+  } catch (e) {
+    playScanError();
+    showToast(errorMessage(e));
   } finally {
     scanning.value = false;
   }

@@ -748,6 +748,7 @@ export default {
       scanToOpenInvalid: "Not a valid put-away task QR",
       batchMismatchWarn: "Warning: {details} differ from the order — the scanned label values are used",
       box: {
+        ocrButton: "Capture the label with the camera (OCR)",
         title: "Box {ctnNo}",
         subtitle: "{invoiceNo} · box {boxSeq} of {totalBoxes}",
         qty: "{remaining} / {line}",
