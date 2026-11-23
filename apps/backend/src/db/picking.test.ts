@@ -1103,6 +1103,78 @@ test("scan-reel: promise divert via reel scan — the transfer's lot feeds the o
   assert.equal(item!.pickedQty, 300);
 });
 
+test("scan: dock-sourced promise divert — in-hand receiving batch feeds the order", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const roId = await receivingOrderIdOf("100002");
+  const orderId = await insertPickingOrder("SO-DIVERT-5", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  const transfer = await insertTransferOrder("ITO-DIVERT-5", "RK73H1JTTD1002F", 500);
+  await insertTransferPromise(itemId, transfer.itemId, 500);
+  await allocateForPickingOrder(client.db, orderId);
+  // Replace the fixture's shelf-lot reservation with a dock reservation on
+  // the seeded in-hand receiving line (no ctn_no → order-level pool? no —
+  // line-level ita row on the rii).
+  const riiId = await receivingItemIdOf(roId, "RK73H1JTTD1002F");
+  await client.db.execute(sql`DELETE FROM internal_transfer_allocations WHERE transfer_item_id = ${transfer.itemId}`);
+  await client.db.execute(sql`
+    INSERT INTO internal_transfer_allocations (id, transfer_item_id, receiving_invoice_item_id, qty, created_date, last_update_date)
+    VALUES (${randomUUID()}, ${transfer.itemId}, ${riiId}, 500, now(), now())`);
+  await client.db.execute(sql`UPDATE receiving_invoice_items SET line_qty = 1000, received_qty = 1000 WHERE id = ${riiId}`);
+
+  const promise = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM allocations WHERE internal_transfer_item_id = ${transfer.itemId}`
+  );
+  const { packageIds } = await scanPickingItem(client.db, itemId, { actorId, allocationId: promise!.id, qty: 300 });
+  assert.equal(packageIds.length, 1);
+  const pkg = await queryGet<{ sourceType: string; sourceId: string; receivingInvoiceItemId: string | null }>(
+    client.db,
+    sql`SELECT source_type AS "sourceType", source_id AS "sourceId", receiving_invoice_item_id AS "receivingInvoiceItemId"
+        FROM picking_packages WHERE id = ${packageIds[0]}`
+  );
+  assert.equal(pkg!.sourceType, "receiving_invoice_item");
+  assert.equal(pkg!.sourceId, riiId);
+  const rii = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM receiving_invoice_items WHERE id = ${riiId}`
+  );
+  assert.equal(rii!.pickedQty, 300);
+  const itp = await queryGet<{ pickingPackageId: string | null }>(
+    client.db,
+    sql`SELECT picking_package_id AS "pickingPackageId" FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.equal(itp!.pickingPackageId, packageIds[0]);
+  const item = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM internal_transfer_items WHERE id = ${transfer.itemId}`
+  );
+  assert.equal(item!.pickedQty, 300);
+
+  // reversal restores the dock pool + the transfer's reservation and promise
+  await removeScannedPackage(client.db, { packageId: packageIds[0], actorId });
+  const riiAfter = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM receiving_invoice_items WHERE id = ${riiId}`
+  );
+  assert.equal(riiAfter!.pickedQty, 0);
+  const itpAfter = await queryAll<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.equal(itpAfter.length, 0);
+  const promiseAfter = await queryGet<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM allocations WHERE internal_transfer_item_id = ${transfer.itemId} AND picking_item_id = ${itemId}`
+  );
+  assert.equal(promiseAfter!.qty, 500);
+  const itemAfter = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM internal_transfer_items WHERE id = ${transfer.itemId}`
+  );
+  assert.equal(itemAfter!.pickedQty, 0);
+});
+
 test("scan race: two orders draining one lot — guarded decrement, lot never negative", async () => {
   await reseed(client);
   const actorA = await actorIdOf("operator");
