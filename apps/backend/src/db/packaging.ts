@@ -3,7 +3,8 @@ import { sql, type SQL } from "drizzle-orm";
 import type { AppDb } from "../db.js";
 import { queryAll, queryGet, queryRun } from "./query.js";
 import { now } from "./now.js";
-import { isStepEnabled } from "../config.js";
+import { newId } from "./id.js";
+import { isStepEnabled, packagingBoxEntries } from "../config.js";
 import { emitEvent } from "./events.js";
 import { logTransition, pickingOrderOrgFilter } from "./picking.js";
 import { assigneeFilter, type UserScopeEntry } from "./user-scope.js";
@@ -31,7 +32,29 @@ export interface PackedCartEntry {
  *  (卡板) mode = one row per cart, each with its box count + weight. */
 export type ConfirmPackagingInput =
   | { mode: "box"; weight: number; boxCount: number | null; palletCount?: number | null }
-  | { mode: "pallet"; pallets: PackedCartEntry[] };
+  | { mode: "pallet"; pallets: PackedCartEntry[] }
+  | { mode: "per-box"; boxes: PackagingBoxEntryInput[] };
+
+/** Per-box mode entry (spec 2026-11-23-packaging-per-box-entries): one row
+ *  per physical box — size (box_size_list code or free text), net weight
+ *  (suggested from net_weight_formula, editable), gross weight (manual) and
+ *  COO (pre-filled from the box's packages, editable). kg ≤3 dp. */
+export interface PackagingBoxEntryInput {
+  boxId: string;
+  boxSize: string;
+  netWeight: number;
+  grossWeight: number;
+  coo?: string | null;
+}
+
+/** Box-size master for the per-box size dropdown (kept masters — 0076 keeps
+ *  box_size_list since operator decision 2026-11-22). */
+export async function listBoxSizes(db: AppDb): Promise<{ id: string; code: string; description: string | null }[]> {
+  return queryAll(
+    db,
+    sql`SELECT id, code, description FROM box_size_list ORDER BY code`
+  );
+}
 
 export interface PackagingOrderRow {
   id: string;
@@ -122,7 +145,22 @@ export interface PackagingBoxRow {
   id: string;
   packageCount: number;
   lastActivityAt: Date;
+  /** Per-box mode suggestions (spec 2026-11-23): Σ over the box's packages
+   *  of net_weight_formula(part).weight × pkg.qty / formula.qty (kg); 0
+   *  without a formula — the operator edits from there. */
+  suggestedNetWeight: number;
+  /** The box's packages' COO (single value by the one-COO-per-box rule; ""
+   *  when none). */
+  defaultCoo: string;
 }
+
+const BOX_SUGGESTIONS = sql`
+  (SELECT COALESCE(ROUND((SUM(nf.weight * bp.qty / NULLIF(nf.qty, 0)) / 1000.0)::numeric, 3), 0)::float8
+   FROM picking_packages bp
+   LEFT JOIN net_weight_formula nf ON nf.part_no = COALESCE(bp.scanned_part_no, bp.picking_part_no)
+   WHERE bp.shipping_box_id = sb.id) AS "suggestedNetWeight",
+  (SELECT COALESCE(MIN(DISTINCT bp.coo), '') FROM picking_packages bp
+   WHERE bp.shipping_box_id = sb.id AND bp.coo IS NOT NULL AND bp.coo <> '') AS "defaultCoo"`;
 
 export interface PackagingOrderDetail extends PackagingOrderRow {
   boxes: PackagingBoxRow[];
@@ -165,6 +203,7 @@ export async function getPackagingOrderDetail(
                 UNION
                 SELECT pp.id FROM picking_packages pp WHERE pp.shipping_box_id = sb.id
               ) box_pkgs) AS "packageCount",
+             ${BOX_SUGGESTIONS},
              sb.last_update_date AS "lastActivityAt"
       FROM shipping_boxes sb
       WHERE sb.id IN (
@@ -187,12 +226,37 @@ export function parseConfirmPackagingInput(raw: {
   weight?: unknown;
   boxCount?: unknown;
   pallets?: unknown;
+  boxes?: unknown;
 }): ConfirmPackagingInput {
   const round3 = (v: number) => Math.round(v * 1000) / 1000;
   const finitePos = (v: unknown): number | null =>
     typeof v === "number" && Number.isFinite(v) && v > 0 ? round3(v) : null;
   const intMin1 = (v: unknown): number | null =>
     typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : null;
+  if (Array.isArray(raw.boxes)) {
+    // Per-box mode (spec 2026-11-23-packaging-per-box-entries): one row per
+    // physical box; duplicates rejected.
+    if (!packagingBoxEntries()) throw new HTTPException(409, { message: "packaging_box_entries_disabled" });
+    if (raw.boxes.length < 1) throw new HTTPException(400, { message: "invalid_box_entries" });
+    const boxes: PackagingBoxEntryInput[] = raw.boxes.map((b) => {
+      const e = b as Partial<PackagingBoxEntryInput> | null;
+      const boxId = typeof e?.boxId === "string" && e.boxId.trim() ? e.boxId.trim() : null;
+      const boxSize = typeof e?.boxSize === "string" && e.boxSize.trim() ? e.boxSize.trim() : null;
+      const netWeight = finitePos(e?.netWeight);
+      const grossWeight = finitePos(e?.grossWeight);
+      const coo = typeof e?.coo === "string" && e.coo.trim() ? e.coo.trim() : null;
+      if (!boxId || !boxSize || netWeight === null || grossWeight === null) {
+        throw new HTTPException(400, { message: "invalid_box_entries" });
+      }
+      return { boxId, boxSize, netWeight, grossWeight, coo };
+    });
+    const ids = new Set<string>();
+    for (const b of boxes) {
+      if (ids.has(b.boxId)) throw new HTTPException(400, { message: "invalid_box_entries" });
+      ids.add(b.boxId);
+    }
+    return { mode: "per-box", boxes };
+  }
   if (Array.isArray(raw.pallets)) {
     // Cart (卡板) mode: one row per cart, each with box count + weight.
     if (raw.pallets.length < 1) throw new HTTPException(400, { message: "invalid_pallets" });
@@ -241,6 +305,17 @@ export async function confirmPackaging(
         throw new HTTPException(400, { message: "invalid_pallets" });
       }
     }
+  } else if (input.mode === "per-box") {
+    if (!packagingBoxEntries()) throw new HTTPException(409, { message: "packaging_box_entries_disabled" });
+    if (!Array.isArray(input.boxes) || input.boxes.length < 1) throw new HTTPException(400, { message: "invalid_box_entries" });
+    const seen = new Set<string>();
+    for (const b of input.boxes) {
+      if (!b.boxId || !b.boxSize?.trim()) throw new HTTPException(400, { message: "invalid_box_entries" });
+      if (typeof b.netWeight !== "number" || !Number.isFinite(b.netWeight) || b.netWeight <= 0) throw new HTTPException(400, { message: "invalid_box_entries" });
+      if (typeof b.grossWeight !== "number" || !Number.isFinite(b.grossWeight) || b.grossWeight <= 0) throw new HTTPException(400, { message: "invalid_box_entries" });
+      if (seen.has(b.boxId)) throw new HTTPException(400, { message: "invalid_box_entries" });
+      seen.add(b.boxId);
+    }
   } else {
     if (typeof input.weight !== "number" || !Number.isFinite(input.weight) || input.weight <= 0) {
       throw new HTTPException(400, { message: "invalid_weight" });
@@ -282,13 +357,35 @@ export async function confirmPackaging(
     // count rides through in palletCount). Auto box count is always
     // recomputed server-side — the input never overrides the scan records.
     const isCart = input.mode === "pallet";
-    const palletCount = isCart ? input.pallets.length : (input.palletCount ?? null);
-    const weight = isCart
-      ? Math.round(input.pallets.reduce((s, p) => s + p.weight, 0) * 1000) / 1000
-      : Math.round(input.weight * 1000) / 1000; // kg ≤3 dp (parse also rounds; direct callers may not)
-    const inputBoxCount = isCart
-      ? input.pallets.reduce((s, p) => s + p.boxCount, 0)
-      : input.boxCount;
+    const isPerBox = input.mode === "per-box";
+    // Per-box mode: every entry's box must belong to this order.
+    if (isPerBox) {
+      const orderBoxes = await queryAll<{ id: string }>(
+        tx,
+        sql`SELECT sb.id FROM shipping_boxes sb
+            WHERE sb.id IN (
+              SELECT ps.shipping_box_id FROM pack_scans ps
+               WHERE ps.picking_order_id = ${order.id} AND ps.shipping_box_id IS NOT NULL
+              UNION
+              SELECT p.shipping_box_id FROM picking_packages p
+               WHERE p.picking_order_id = ${order.id} AND p.shipping_box_id IS NOT NULL)`
+      );
+      const known = new Set(orderBoxes.map((b) => b.id));
+      for (const b of input.boxes) {
+        if (!known.has(b.boxId)) throw new HTTPException(409, { message: "box_not_in_order" });
+      }
+    }
+    const palletCount = isPerBox ? null : isCart ? input.pallets.length : (input.palletCount ?? null);
+    const weight = isPerBox
+      ? Math.round(input.boxes.reduce((s, b) => s + b.grossWeight, 0) * 1000) / 1000
+      : isCart
+        ? Math.round(input.pallets.reduce((s, p) => s + p.weight, 0) * 1000) / 1000
+        : Math.round(input.weight * 1000) / 1000; // kg ≤3 dp (parse also rounds; direct callers may not)
+    const inputBoxCount = isPerBox
+      ? input.boxes.length
+      : isCart
+        ? input.pallets.reduce((s, p) => s + p.boxCount, 0)
+        : input.boxCount;
     const carts = isCart ? input.pallets : null;
 
     const at = now();
@@ -303,6 +400,16 @@ export async function confirmPackaging(
               last_update_date = ${at}
           WHERE id = ${order.id}`
     );
+    if (isPerBox) {
+      for (const b of input.boxes) {
+        await queryRun(
+          tx,
+          sql`INSERT INTO packaging_box_entries
+                (id, picking_order_id, box_id, box_size, net_weight, gross_weight, coo, created_date, last_update_date)
+              VALUES (${newId()}, ${order.id}, ${b.boxId}, ${b.boxSize}, ${b.netWeight}, ${b.grossWeight}, ${b.coo ?? null}, ${at}, ${at})`
+        );
+      }
+    }
     await logTransition(tx, {
       entityType: "picking_order",
       entityId: order.id,

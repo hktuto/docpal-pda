@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
-import { queryGet } from "./query.js";
+import { queryAll, queryGet } from "./query.js";
 import { allocateAll } from "./allocate.js";
 import {
   acquireWorkLock,
@@ -15,7 +15,7 @@ import { createPackBox, scanPack } from "./pack.js";
 import { confirmPackaging, getPackagingOrderDetail, listPackagingOrders } from "./packaging.js";
 import { getShippingOrderDetail, listShippingOrders, shipShippingBox } from "./shipping.js";
 import { listTaskAssignments, setTaskAssignee } from "./taskAssignments.js";
-import { _setFlowStepsDisabledForTests, _setStepEnabledForTests, type FlowStep } from "../config.js";
+import { _setFlowStepsDisabledForTests, _setPackagingBoxEntriesForTests, _setStepEnabledForTests, type FlowStep } from "../config.js";
 
 let client: TestDb;
 
@@ -385,4 +385,103 @@ test("assignee: picking_tasks side row drives the admin picker + queue visibilit
 
   await setTaskAssignee(client.db, { flow: "packaging", id: fx.orderId, assignee: null, actorId: null });
   assert.equal((await listPackagingOrders(client.db, { username: "someone-else" })).find((r) => r.id === fx.orderId)?.assignee, null);
+});
+
+// --- per-box entries (spec 2026-11-23-packaging-per-box-entries) -----------------
+
+test("per-box: confirm writes one entry per box; Σ gross → packed_weight; detail carries suggestions", async () => {
+  await reset({ packaging: true });
+  _setPackagingBoxEntriesForTests(true);
+  const fx = await verifiedOrder();
+
+  // suggestions: no net_weight_formula rows for the demo parts → 0; the COO
+  // suggestion equals the box packages' own COO (seeded demo data carries one)
+  const detail = await getPackagingOrderDetail(client.db, fx.orderId);
+  const box = detail.boxes[0]!;
+  assert.equal(box.suggestedNetWeight, 0);
+  const pkgCoos = (await queryAll<{ coo: string | null }>(
+    client.db,
+    sql`SELECT DISTINCT coo FROM picking_packages WHERE id IN (${sql.join(fx.packageIds.map((p) => sql`${p}`), sql`, `)}) AND coo IS NOT NULL AND coo <> ''`
+  )).map((r) => r.coo!);
+  assert.equal(box.defaultCoo, pkgCoos[0] ?? "");
+
+  // seed a formula for part1 (1000 pcs @ 50 g per 100 units → 500 g = 0.5 kg)
+  await client.db.execute(sql`INSERT INTO net_weight_formula (id, part_no, qty, weight, created_date, last_update_date)
+      VALUES (${randomUUID()}, 'RK73H1JTTD1002F', 100, 50, now(), now())`);
+  const detail2 = await getPackagingOrderDetail(client.db, fx.orderId);
+  assert.equal(detail2.boxes[0]!.suggestedNetWeight, 0.5);
+
+  const result = await confirmPackaging(client.db, {
+    orderId: fx.orderId,
+    input: { mode: "per-box", boxes: [{ boxId: fx.boxId, boxSize: "26 X 20 X 20", netWeight: 0.5, grossWeight: 12.3, coo: "JP" }] },
+    actorId: fx.actorId,
+  });
+  assert.equal(result.boxCount, 1);
+  const row = await queryGet<{ packedWeight: number; packedBoxCount: number; packedInputBoxCount: number }>(
+    client.db,
+    sql`SELECT packed_weight AS "packedWeight", packed_box_count AS "packedBoxCount",
+               packed_input_box_count AS "packedInputBoxCount"
+        FROM picking_orders WHERE id = ${fx.orderId}`
+  );
+  assert.equal(row!.packedWeight, 12.3);
+  assert.equal(row!.packedBoxCount, 1);
+  assert.equal(row!.packedInputBoxCount, 1);
+  const entry = await queryGet<{ boxSize: string; netWeight: number; grossWeight: number; coo: string }>(
+    client.db,
+    sql`SELECT box_size AS "boxSize", net_weight AS "netWeight", gross_weight AS "grossWeight", coo
+        FROM packaging_box_entries WHERE picking_order_id = ${fx.orderId}`
+  );
+  assert.deepEqual(entry, { boxSize: "26 X 20 X 20", netWeight: 0.5, grossWeight: 12.3, coo: "JP" });
+});
+
+test("per-box: gate off → 409; bad box / duplicate box / bad weights rejected", async () => {
+  await reset({ packaging: true });
+  _setPackagingBoxEntriesForTests(false);
+  const fx = await verifiedOrder();
+  const gateOff = await catchHttp(
+    confirmPackaging(client.db, {
+      orderId: fx.orderId,
+      input: { mode: "per-box", boxes: [{ boxId: fx.boxId, boxSize: "S", netWeight: 1, grossWeight: 2 }] },
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(gateOff.status, 409);
+  assert.equal(gateOff.message, "packaging_box_entries_disabled");
+
+  _setPackagingBoxEntriesForTests(true);
+  const notInOrder = await catchHttp(
+    confirmPackaging(client.db, {
+      orderId: fx.orderId,
+      input: { mode: "per-box", boxes: [{ boxId: "BOX-S-NOPE", boxSize: "S", netWeight: 1, grossWeight: 2 }] },
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(notInOrder.status, 409);
+  assert.equal(notInOrder.message, "box_not_in_order");
+
+  const dup = await catchHttp(
+    confirmPackaging(client.db, {
+      orderId: fx.orderId,
+      input: {
+        mode: "per-box",
+        boxes: [
+          { boxId: fx.boxId, boxSize: "S", netWeight: 1, grossWeight: 2 },
+          { boxId: fx.boxId, boxSize: "S", netWeight: 1, grossWeight: 2 },
+        ],
+      },
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(dup.status, 400);
+  assert.equal(dup.message, "invalid_box_entries");
+
+  const badWeight = await catchHttp(
+    confirmPackaging(client.db, {
+      orderId: fx.orderId,
+      input: { mode: "per-box", boxes: [{ boxId: fx.boxId, boxSize: "S", netWeight: 1, grossWeight: 0 }] },
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(badWeight.status, 400);
+  assert.equal(badWeight.message, "invalid_box_entries");
 });

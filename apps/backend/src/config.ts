@@ -348,6 +348,10 @@ export interface FlowConfig {
   pickingAllocation: PickingAllocationConfig;
   putAway: PutAwayConfig;
   goodsVerify: GoodsVerifyConfig;
+  /** Per-box packaging entries (spec 2026-11-23-packaging-per-box-entries):
+   *  packaging confirm gains a per-box mode (size / net / gross / COO per
+   *  box). Off by default — only warehouses that weigh boxes flip it on. */
+  packagingBoxEntries: boolean;
   /** Org partitions this warehouse accepts; [] = all orgs (no filtering). */
   allowedOrgIds: number[];
   /** Stock age threshold (years): a lot whose WWYY date code is older counts
@@ -540,6 +544,7 @@ function defaultFlowConfig(): FlowConfig {
     pickingAllocation: { allowDockStock: true },
     putAway: { autoCreateTasks: false, suggestShelf: "existing-stock", skipScan: false },
     goodsVerify: { mode: "confirm" },
+    packagingBoxEntries: false,
     allowedOrgIds: [],
     outdatedStockYears: 2,
     receivingSubInventoryRules: [],
@@ -955,6 +960,11 @@ export function mergeFlowConfigJson(parsed: unknown): FlowConfig {
             throw new Error('[config] flow config.steps["put-away"].skipScan must be a boolean');
           }
           cfg.putAway.skipScan = stepValue;
+        } else if (stepKey === "boxEntries" && step === "packaging") {
+          if (typeof stepValue !== "boolean") {
+            throw new Error('[config] flow config.steps["packaging"].boxEntries must be a boolean');
+          }
+          cfg.packagingBoxEntries = stepValue;
         } else if (stepKey === "mode" && step === "goods-verify") {
           if (typeof stepValue !== "string" || !(GOODS_VERIFY_MODES as readonly string[]).includes(stepValue)) {
             throw new Error('[config] flow config.steps["goods-verify"].mode must be "confirm" or "count"');
@@ -1034,6 +1044,11 @@ export function putAwayConfig(): PutAwayConfig {
 /** Goods-verify mode (spec 2026-11-18-goods-verify-count-mode-design.md). */
 export function goodsVerify(): GoodsVerifyConfig {
   return flowConfig.goodsVerify;
+}
+
+/** Per-box packaging entries gate (spec 2026-11-23-packaging-per-box-entries). */
+export function packagingBoxEntries(): boolean {
+  return flowConfig.packagingBoxEntries;
 }
 
 /** Org partitions this warehouse accepts; [] = all orgs (no filtering). */
@@ -1184,6 +1199,11 @@ export function _setDateCodeFormatForTests(format: DateCodeFormat): void {
 /** Test-only override for the CN receiving flow flag. */
 export function _setCnReceivingForTests(value: boolean): void {
   flowConfig.steps["receiving-cn"].enabled = value;
+}
+
+/** Test-only override for the per-box packaging entries gate. */
+export function _setPackagingBoxEntriesForTests(value: boolean): void {
+  flowConfig.packagingBoxEntries = value;
 }
 
 /** Test-only override for one opt-in step (packaging etc. — default-off steps

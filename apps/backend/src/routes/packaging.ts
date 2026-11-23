@@ -1,11 +1,17 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { db } from "../db.js";
-import { confirmPackaging, getPackagingOrderDetail, listPackagingOrders, parseConfirmPackagingInput } from "../db/packaging.js";
+import { confirmPackaging, getPackagingOrderDetail, listBoxSizes, listPackagingOrders, parseConfirmPackagingInput } from "../db/packaging.js";
 import { getUserScope } from "../db/user-scope.js";
 import { actorFrom, visibilityUsername } from "../auth/middleware.js";
 
 export const packagingRoute = new Hono();
+
+// Box-size master for the per-box size dropdown (kept masters, operator
+// decision 2026-11-22).
+packagingRoute.get("/box-sizes", async (c) => {
+  return c.json({ rows: await listBoxSizes(db) }, 200);
+});
 
 // Packaging queue (打包, spec 2026-11-10-packaging-shipping-steps-design.md):
 // picking-complete, fully boxed + verified orders awaiting the weight/count

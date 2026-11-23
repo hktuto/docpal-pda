@@ -276,3 +276,30 @@ export const shippingBoxItems = pgTable(
     boxIdx: index("idx_shipping_box_items_box").on(t.shippingBoxId),
   })
 );
+
+// Per-box packaging entries (spec 2026-11-23-packaging-per-box-entries):
+// per-box mode at the packaging confirm — every physical box gets its
+// size (box_size_list code or free text), net weight (suggested from
+// net_weight_formula, editable), gross weight and COO (pre-filled from
+// the box's packages, editable). Re-confirm replaces the order's rows
+// (delete + insert in the confirm tx) — snapshot semantics like the
+// packed_weight/count overwrite. Only some warehouses enable this via
+// flow config steps.packaging.boxEntries.
+export const packagingBoxEntries = pgTable(
+  "packaging_box_entries",
+  {
+    id: text("id").primaryKey(),
+    pickingOrderId: text("picking_order_id").notNull().references(() => pickingOrders.id, { onDelete: "cascade" }),
+    boxId: text("box_id").notNull().references(() => shippingBoxes.id),
+    boxSize: text("box_size").notNull(), // dropdown code (box_size_list.code) or free text
+    netWeight: real("net_weight").notNull(), // kg
+    grossWeight: real("gross_weight").notNull(), // kg — Σ becomes packed_weight
+    coo: text("coo"),
+    createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+    lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+  },
+  (t) => ({
+    orderBoxUq: uniqueIndex("uq_packaging_box_entries_order_box").on(t.pickingOrderId, t.boxId),
+    boxIdx: index("idx_packaging_box_entries_box").on(t.boxId),
+  })
+);
