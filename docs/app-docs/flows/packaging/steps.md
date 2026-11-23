@@ -26,6 +26,13 @@ The form has two modes (spec `2026-11-16-packaging-box-cart-modes-design.md`):
   Each row takes its own **box count** and **weight**; add rows with
   **+ 添加卡板**, remove with ✕ (at least one row). The totals line shows the
   running sums (carts · boxes · kg) — the server re-derives them at confirm.
+- **每箱 (per box)** — only when the warehouse enables
+  `steps.packaging.boxEntries`. One card per physical box: **箱尺寸**
+  (dropdown of `box_size_list` codes + 自訂 free text), **淨重** (pre-filled
+  from the box's `net_weight_formula` contents, editable), **毛重**
+  (required) and **COO** (pre-filled from the box's packages, editable).
+  The totals line shows box count + Σ net + Σ gross; the server stores one
+  `packaging_box_entries` row per box and `packed_weight` = Σ gross.
 
 ## 4. Confirm
 

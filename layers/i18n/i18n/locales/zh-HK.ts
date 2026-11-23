@@ -287,7 +287,16 @@ export default {
     alreadyDone: "該訂單已確認打包",
     weightRequired: "請輸入大於 0 的重量",
     boxCountRequired: "請輸入不少於 1 的箱數",
-    cartRowsRequired: "請填寫每板的箱數（≥ 1）和重量（> 0）"
+    cartRowsRequired: "請填寫每板的箱數（≥ 1）和重量（> 0）",
+    modePerBox: "每箱",
+    boxSize: "箱尺寸",
+    boxSizeCustom: "自訂…",
+    boxSizeCustomHint: "自訂箱尺寸",
+    coo: "COO",
+    netWeight: "淨重 (kg)",
+    grossWeight: "毛重 (kg)",
+    perBoxTotals: "{boxes} 箱 · 淨重 {net} kg · 毛重 {gross} kg",
+    perBoxRequired: "請填寫每箱的尺寸、淨重（> 0）和毛重（> 0）"
   },
   printProductLabel: {
     title: "打印產品標籤",

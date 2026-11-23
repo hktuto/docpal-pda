@@ -312,6 +312,8 @@ export interface WarehouseService {
   getPackagingOrders(status?: string): Promise<PackagingOrderRow[]>;
   getPackagingOrder(orderId: string): Promise<PackagingOrderDetail>;
   confirmPackaging(orderId: string, payload: ConfirmPackagingPayload): Promise<ConfirmPackagingResult>;
+  /** Box-size master options for the per-box size dropdown (spec 2026-11-23). */
+  getBoxSizes(): Promise<{ id: string; code: string; description: string | null }[]>;
 
   // Flow config (GET /config) — which home tiles the backend's flow config
   // (warehouse_config row "flow") disables, plus the picking allocation

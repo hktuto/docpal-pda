@@ -722,6 +722,10 @@ export function createBackendWarehouseService(
     async confirmPackaging(orderId: string, payload: ConfirmPackagingPayload): Promise<ConfirmPackagingResult> {
       return client.post(`/packaging-orders/${orderId}/confirm`, payload);
     },
+    // Box-size master for the per-box size dropdown (spec 2026-11-23).
+    async getBoxSizes(): Promise<{ id: string; code: string; description: string | null }[]> {
+      return (await client.get("/box-sizes")).rows;
+    },
 
     // Flow-step config (GET /config) — env-driven, read once after login.
     async getFlowConfig(): Promise<FlowConfig> {

@@ -546,6 +546,27 @@ happens at the pack stage — every pack scan writes
 never appear in the shipping feed (which requires ≥1 package).
 only the unit semantics moved from grams to kg.
 
+### packaging_box_entries
+
+Per-box packaging confirm rows (spec
+`2026-11-23-packaging-per-box-entries`; gated on flow
+`steps.packaging.boxEntries`, default off): one row per physical box,
+written at the packaging confirm.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | text PK | UUID |
+| picking_order_id | text NOT NULL FK → picking_orders(id) ON DELETE CASCADE | The packaged order |
+| box_id | text NOT NULL FK → shipping_boxes(id) | The physical box (must belong to the order) |
+| box_size | text NOT NULL | `box_size_list.code` from the dropdown or free text (自訂) |
+| net_weight | real NOT NULL | Suggested from `net_weight_formula` × contents, editable (kg) |
+| gross_weight | real NOT NULL | Operator-entered; Σ across rows = `picking_orders.packed_weight` (kg) |
+| coo | text | Pre-filled from the box's packages' COO (one-COO-per-box rule), editable |
+| created_date / last_update_date | timestamp NOT NULL DEFAULT now() | Standard stamps |
+
+Unique `(picking_order_id, box_id)`; confirmed once per order (the confirm
+is one-shot — packaged orders leave the queue).
+
 ## picking_packages
 
 Picked units per source — the packing truth for what went into which box.

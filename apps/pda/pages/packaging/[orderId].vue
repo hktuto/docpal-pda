@@ -50,6 +50,14 @@
           <button class="btn" :class="{ 'btn-primary': mode === 'pallet' }" @click="mode = 'pallet'">
             {{ $t('packaging.modeByCart') }}
           </button>
+          <button
+            v-if="perBoxEnabled"
+            class="btn"
+            :class="{ 'btn-primary': mode === 'perBox' }"
+            @click="enterPerBox"
+          >
+            {{ $t('packaging.modePerBox') }}
+          </button>
         </div>
 
         <!-- 按箱: 打包記錄 box count + total weight (auto scan count as reference). -->
@@ -66,7 +74,7 @@
         </template>
 
         <!-- 按卡板: one row per cart (auto-numbered), each box count + weight. -->
-        <template v-else>
+        <template v-else-if="mode === 'pallet'">
           <div v-for="(cart, i) in carts" :key="i" class="cart-edit">
             <div class="cart-edit__head">
               <span class="cart-edit__label">{{ $t('packaging.cartNo', { no: i + 1 }) }}</span>
@@ -90,6 +98,52 @@
           </div>
           <button class="btn cart-add" @click="addCart">{{ $t('packaging.addCart') }}</button>
           <p class="hint">{{ $t('packaging.cartTotals', { carts: carts.length, boxes: cartTotalBoxes, weight: cartTotalWeight }) }}</p>
+        </template>
+
+        <!-- 每箱: one entry per physical box (spec 2026-11-23) — size
+             (box_size_list options + 自訂 free text), net weight (formula
+             suggestion, editable), gross weight, COO (pre-filled, editable). -->
+        <template v-else>
+          <div v-for="(b, i) in perBoxDrafts" :key="b.boxId" class="cart-edit">
+            <div class="cart-edit__head">
+              <span class="cart-edit__label">#{{ i + 1 }} · {{ b.boxId }}</span>
+              <span class="cart-edit__label">{{ $t('packaging.boxesValue', { count: b.packageCount }) }}</span>
+            </div>
+            <div class="cart-edit__fields">
+              <label class="cart-edit__field">
+                <span class="field__label">{{ $t('packaging.boxSize') }}</span>
+                <select v-model="b.sizeMode" class="field__input">
+                  <option v-for="opt in boxSizes" :key="opt.id" :value="opt.code">{{ opt.code }}</option>
+                  <option value="__custom">{{ $t('packaging.boxSizeCustom') }}</option>
+                </select>
+              </label>
+              <label class="cart-edit__field">
+                <span class="field__label">{{ $t('packaging.coo') }}</span>
+                <input v-model="b.cooText" class="field__input" type="text" autocomplete="off" />
+              </label>
+            </div>
+            <input
+              v-if="b.sizeMode === '__custom'"
+              v-model="b.customSizeText"
+              class="field__input cart-edit__custom"
+              type="text"
+              :placeholder="$t('packaging.boxSizeCustomHint')"
+              autocomplete="off"
+            />
+            <div class="cart-edit__fields">
+              <label class="cart-edit__field">
+                <span class="field__label">{{ $t('packaging.netWeight') }}</span>
+                <input v-model="b.netWeightText" class="field__input" type="number" min="0" step="0.001" inputmode="decimal" />
+              </label>
+              <label class="cart-edit__field">
+                <span class="field__label">{{ $t('packaging.grossWeight') }}</span>
+                <input v-model="b.grossWeightText" class="field__input" type="number" min="0" step="0.001" inputmode="decimal" />
+              </label>
+            </div>
+          </div>
+          <p class="hint">
+            {{ $t('packaging.perBoxTotals', { boxes: perBoxDrafts.length, net: perBoxNet, gross: perBoxGross }) }}
+          </p>
         </template>
       </div>
 
@@ -123,14 +177,59 @@ useHead({ title: t("packaging.title") });
 const warehouse = useWarehouse();
 const errorMessage = useErrorMessage();
 const { showToast } = useToast();
+const perBoxEnabled = useFlowSteps().packagingBoxEntries;
 
 const pending = ref(true);
 const error = ref<string | null>(null);
 const order = ref<PackagingOrderDetail | null>(null);
-const mode = ref<"box" | "pallet">("box");
+const mode = ref<"box" | "pallet" | "perBox">("box");
 const weightText = ref("");
 const boxCountText = ref("");
 const confirming = ref(false);
+
+// --- per-box mode (spec 2026-11-23-packaging-per-box-entries) -------------
+
+interface PerBoxDraft {
+  boxId: string;
+  packageCount: number;
+  /** Dropdown selection — a box_size_list code, or "__custom" for free text. */
+  sizeMode: string;
+  customSizeText: string;
+  netWeightText: string | number;
+  grossWeightText: string | number;
+  cooText: string;
+}
+const boxSizes = ref<{ id: string; code: string; description: string | null }[]>([]);
+const perBoxDrafts = ref<PerBoxDraft[]>([]);
+
+/** Build one draft per box: net weight pre-filled from the formula
+ *  suggestion, COO pre-filled from the box's packages; size defaults to the
+ *  first master option (falls back to 自訂). */
+async function enterPerBox(): Promise<void> {
+  mode.value = "perBox";
+  if (perBoxDrafts.value.length || !order.value) return;
+  try {
+    boxSizes.value = await warehouse.getBoxSizes();
+  } catch {
+    boxSizes.value = []; // 自訂 input still available
+  }
+  perBoxDrafts.value = order.value.boxes.map((b) => ({
+    boxId: b.id,
+    packageCount: b.packageCount,
+    sizeMode: boxSizes.value[0]?.code ?? "__custom",
+    customSizeText: "",
+    netWeightText: b.suggestedNetWeight ?? "",
+    grossWeightText: "",
+    cooText: b.defaultCoo ?? "",
+  }));
+}
+
+const perBoxNet = computed(() =>
+  Math.round(perBoxDrafts.value.reduce((s, b) => s + (Number.isFinite(num(b.netWeightText)) ? num(b.netWeightText) : 0), 0) * 1000) / 1000
+);
+const perBoxGross = computed(() =>
+  Math.round(perBoxDrafts.value.reduce((s, b) => s + (Number.isFinite(num(b.grossWeightText)) ? num(b.grossWeightText) : 0), 0) * 1000) / 1000
+);
 
 interface CartDraft {
   boxCountText: string | number;
@@ -187,13 +286,30 @@ async function confirm() {
       return;
     }
     payload = { mode: "box", weight, boxCount };
-  } else {
+  } else if (mode.value === "pallet") {
     const pallets = carts.value.map((c) => ({ boxCount: num(c.boxCountText), weight: num(c.weightText) }));
     if (pallets.some((p) => !Number.isInteger(p.boxCount) || p.boxCount < 1 || !Number.isFinite(p.weight) || p.weight <= 0)) {
       showToast(t("packaging.cartRowsRequired"));
       return;
     }
     payload = { mode: "pallet", pallets };
+  } else {
+    // Per-box mode: every box needs a size (dropdown or 自訂 text), net > 0
+    // and gross > 0; COO optional.
+    const entries = perBoxDrafts.value.map((b) => ({
+      boxId: b.boxId,
+      boxSize: b.sizeMode === "__custom" ? b.customSizeText.trim() : b.sizeMode,
+      netWeight: num(b.netWeightText),
+      grossWeight: num(b.grossWeightText),
+      coo: b.cooText.trim() || null,
+    }));
+    if (
+      entries.some((e) => !e.boxSize || !Number.isFinite(e.netWeight) || e.netWeight <= 0 || !Number.isFinite(e.grossWeight) || e.grossWeight <= 0)
+    ) {
+      showToast(t("packaging.perBoxRequired"));
+      return;
+    }
+    payload = { mode: "per-box", boxes: entries };
   }
   if (!window.confirm(t("packaging.confirmQuestion", { orderNo: order.value.orderNo }))) return;
   confirming.value = true;
@@ -339,6 +455,10 @@ useVisibleReload(load, ["/packaging-orders", "/picking-orders"]);
 .cart-add {
   width: 100%;
   margin-bottom: 0.75rem;
+}
+
+.cart-edit__custom {
+  margin: 0.5rem 0;
 }
 
 .packaging-footer {

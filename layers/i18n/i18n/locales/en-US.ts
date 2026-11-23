@@ -180,7 +180,16 @@ export default {
     alreadyDone: "Packaging was already confirmed",
     weightRequired: "Enter a weight greater than 0",
     boxCountRequired: "Enter a box count of at least 1",
-    cartRowsRequired: "Fill in every cart's box count (≥ 1) and weight (> 0)"
+    cartRowsRequired: "Fill in every cart's box count (≥ 1) and weight (> 0)",
+    modePerBox: "Per box",
+    boxSize: "Box size",
+    boxSizeCustom: "Custom…",
+    boxSizeCustomHint: "Custom box size",
+    coo: "COO",
+    netWeight: "Net weight (kg)",
+    grossWeight: "Gross weight (kg)",
+    perBoxTotals: "{boxes} box(es) · net {net} kg · gross {gross} kg",
+    perBoxRequired: "Fill in every box's size, net weight (> 0) and gross weight (> 0)"
   },
   pack: {
     title: "Pack",

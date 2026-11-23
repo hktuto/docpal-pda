@@ -78,6 +78,11 @@ const cnReceiving = ref<boolean>(false);
 // backends predating the key omit it.
 const goodsVerifyMode = ref<"confirm" | "count">("confirm");
 
+// Per-box packaging entries gate (GET /config packagingBoxEntries): when on,
+// the packaging confirm gains the 每箱 mode. Default false — backends
+// predating the key omit it.
+const packagingBoxEntries = ref<boolean>(false);
+
 let loading: Promise<void> | null = null;
 
 async function loadFlowSteps(): Promise<void> {
@@ -108,6 +113,9 @@ async function loadFlowSteps(): Promise<void> {
       if (config.goodsVerify?.mode) {
         goodsVerifyMode.value = config.goodsVerify.mode;
       }
+      if (config.packagingBoxEntries !== undefined) {
+        packagingBoxEntries.value = !!config.packagingBoxEntries;
+      }
       if (config.viewConfig) {
         applyViewConfig(config.viewConfig);
       } else {
@@ -135,6 +143,7 @@ export function useFlowSteps() {
     pickingScanRecord: readonly(pickingScanRecord),
     cnReceiving: readonly(cnReceiving),
     goodsVerifyMode: readonly(goodsVerifyMode),
+    packagingBoxEntries: readonly(packagingBoxEntries),
     loadFlowSteps,
   };
 }

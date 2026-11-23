@@ -24,6 +24,17 @@
   `transaction_logs` row (`packaging_pending → packaged`), emits SSE
   `picking.packaged` (topics `/packaging-orders`, `/picking-orders`,
   `/shipping-orders`). Order `status` is NOT extended. No stock movement.
+- Per-box mode (spec `2026-11-23-packaging-per-box-entries`) — third confirm
+  variant `{mode:"per-box", boxes:[{boxId, boxSize, netWeight, grossWeight,
+  coo?}]}`, gated on flow `steps.packaging.boxEntries` (409
+  `packaging_box_entries_disabled` when off). Validated in
+  `parseConfirmPackagingInput` + `confirmPackaging`: dup ids / bad fields →
+  400 `invalid_box_entries`, box not on the order → 409 `box_not_in_order`;
+  writes one `packaging_box_entries` row per box, `packed_weight` = Σ gross,
+  `packed_input_box_count` = box count. The detail's `boxes[]` carries
+  `suggestedNetWeight` (Σ `net_weight_formula`.weight × pkg.qty / formula.qty
+  over the box's packages, kg) and `defaultCoo` (the box's packages' COO);
+  `GET /box-sizes` serves the size dropdown (`listBoxSizes`).
 - Ship gate — `readyToShipWhere()` (`src/db/shipping.ts`) gains the packaging
   clause while the step is on: a box ships only when every
   **non-cancelled** order holding its packages has `packaged_at`. The feed row

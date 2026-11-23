@@ -6,9 +6,14 @@ Packaging is the **opt-in stage between pack and shipping** (spec
 `docs/superpowers/specs/2026-11-10-packaging-shipping-steps-design.md` +
 `2026-11-16-packaging-box-cart-modes-design.md`, CN warehouses). Once an
 order's goods are fully boxed and verified, an operator records the shipment
-figures in one of two input modes — **按箱 (by box)**: the packing-record box
-count + total weight, or **按卡板 (by cart)**: one row per cart, each with its
-own box count + weight — and confirms once. It is an attestation of what the
+figures in one of three input modes — **按箱 (by box)**: the packing-record box
+count + total weight, **按卡板 (by cart)**: one row per cart, each with its
+own box count + weight, or **每箱 (per box)** — gated per warehouse
+(`steps.packaging.boxEntries`, spec
+`2026-11-23-packaging-per-box-entries`): one entry per physical box, each
+with its size (`box_size_list` dropdown or free text), net weight
+(suggested from `net_weight_formula`, editable), gross weight and COO
+(pre-filled, editable) — and confirms once. It is an attestation of what the
 shipment weighs and how it is packed — no stock moves.
 
 ## Entry point

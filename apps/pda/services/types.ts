@@ -1525,16 +1525,33 @@ export interface PackagingOrderDetail extends PackagingOrderRow {
     status: string;
     packageCount: number;
     closedAt: string;
+    /** Per-box mode suggestions (spec 2026-11-23-packaging-per-box-entries):
+     *  net weight from net_weight_formula × contents (kg); COO from the
+     *  box's packages. Optional — older backends omit them. */
+    suggestedNetWeight?: number;
+    defaultCoo?: string;
   }[];
+}
+
+/** Per-box confirm entry: size = box_size_list code or free text; net
+ *  pre-filled from the suggestion, editable; gross manual; COO editable. */
+export interface PackagingBoxEntryInput {
+  boxId: string;
+  boxSize: string;
+  netWeight: number;
+  grossWeight: number;
+  coo?: string | null;
 }
 
 /** POST /packaging-orders/:orderId/confirm payload (spec
  *  2026-11-16-packaging-box-cart-modes-design.md): box mode = 打包記錄 box
  *  count + total weight; cart (卡板) mode = one row per cart, each with its
- *  box count + weight. */
+ *  box count + weight; per-box mode (spec 2026-11-23-packaging-per-box-entries)
+ *  = one entry per physical box, gated on steps.packaging.boxEntries. */
 export type ConfirmPackagingPayload =
   | { mode: "box"; weight: number; boxCount: number }
-  | { mode: "pallet"; pallets: { boxCount: number; weight: number }[] };
+  | { mode: "pallet"; pallets: { boxCount: number; weight: number }[] }
+  | { mode: "per-box"; boxes: PackagingBoxEntryInput[] };
 
 /** POST /packaging-orders/:orderId/confirm result. */
 export interface ConfirmPackagingResult {
@@ -1613,6 +1630,10 @@ export interface FlowConfig {
    *  admin compares against live totals and confirms/rejects). Optional —
    *  backends predating the key omit it (= "confirm"). */
   goodsVerify?: { mode?: "confirm" | "count" };
+  /** Per-box packaging entries gate (spec 2026-11-23-packaging-per-box-entries):
+   *  when on, the packaging confirm gains the 每箱 mode. Optional — older
+   *  backends omit it (= off). */
+  packagingBoxEntries?: boolean;
 }
 
 /** GET /config viewConfig section (fully resolved server-side; the client

@@ -71,6 +71,24 @@ describe('useFlowSteps putAway config', () => {
     });
   });
 
+  it('resolves the packagingBoxEntries gate (per-box packaging mode)', async () => {
+    getFlowConfigMock.mockResolvedValue({ flowSteps: {}, packagingBoxEntries: true });
+    const { packagingBoxEntries, loadFlowSteps } = await freshUseFlowSteps();
+
+    expect(packagingBoxEntries.value).toBe(false); // default before fetch
+    await loadFlowSteps();
+    expect(packagingBoxEntries.value).toBe(true);
+  });
+
+  it('keeps the per-box packaging gate off when the backend omits the key', async () => {
+    getFlowConfigMock.mockResolvedValue({ flowSteps: {} });
+    const { packagingBoxEntries, loadFlowSteps } = await freshUseFlowSteps();
+
+    await loadFlowSteps();
+
+    expect(packagingBoxEntries.value).toBe(false);
+  });
+
   it('keeps the defaults when the config fetch fails', async () => {
     getFlowConfigMock.mockRejectedValue(new Error('offline'));
     const { putAwayConfig, loadFlowSteps } = await freshUseFlowSteps();
