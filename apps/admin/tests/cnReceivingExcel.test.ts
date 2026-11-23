@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { checkCnDraft, cnDraftToEntry, fillMergedCells, parseCnManifestAoa, parseCnReceivingAoa, type CnReceivingDraft } from "~/utils/cnReceivingExcel";
+import { checkCnDraft, cnDraftToEntry, fillMergedCells, parseCnKoaPacklistAoa, parseCnManifestAoa, parseCnReceivingAoa, type CnReceivingDraft } from "~/utils/cnReceivingExcel";
 
 const require = createRequire(import.meta.url);
 
@@ -449,6 +449,111 @@ describe("cnDraftToEntry", () => {
     expect(invoices[1]!.items).toHaveLength(1);
   });
 
+  it("packlist draft: one entry, brand kept, items regrouped per Packlist with per-group carton counts", () => {
+    const item = (invoiceNo: string, uid: number, index: number, qty: string, ctnNo: string, cartonMerged?: boolean) => ({
+      uid,
+      index,
+      orderNo: `PO-${ctnNo}`, // Cus Po → wire poNo via the swap
+      ctnNo,
+      cartonNo: "1",
+      ...(cartonMerged ? { cartonMerged: true } : {}),
+      partNo: "SR732ATTDR300F",
+      dateCode: "",
+      qty,
+      weight: "",
+      office: "",
+      poNo: "",
+      remark: "",
+      invoiceNo,
+    });
+    const packDraft: CnReceivingDraft = {
+      uid: 1,
+      filename: "KOA-packlist.xlsx",
+      mode: "packlist",
+      brand: " koa ",
+      header: { receivedOffice: "", supplier: "", receiptNo: "", invoiceNo: "", receivedDate: "2026-11-04" },
+      items: [
+        item("2026032515", 2, 1, "100", "C1"),
+        item("2026032515", 3, 2, "200", "C2"),
+        item("2026032515", 4, 3, "50", "C2", true), // carton continuation — counts once
+        item("2026032545", 5, 4, "300", "C3"),
+      ],
+      totals: { carton: 3, qty: 650 },
+      sheetTotals: null,
+    };
+    const entry = cnDraftToEntry(packDraft);
+    expect(entry.filename).toBe("KOA-packlist.xlsx");
+    expect(entry.mode).toBe("packlist");
+    expect(entry.brand).toBe("KOA"); // branded order numbering — the packlist keeps it
+    expect(entry.payload.invoiceNo).toBeUndefined(); // no single 編號 on a packlist
+    expect(entry.payload.receivedDate).toBe("2026-11-04");
+    const invoices = entry.payload.invoices as {
+      invoiceNo: string;
+      totalCtn: number;
+      items: Record<string, unknown>[];
+    }[];
+    expect(invoices.map((i) => i.invoiceNo)).toEqual(["2026032515", "2026032545"]);
+    expect(invoices[0]!.totalCtn).toBe(2); // C1 + C2 once (the merged row skips)
+    expect(invoices[1]!.totalCtn).toBe(1);
+    const wire = invoices[0]!.items[0]!;
+    expect(wire.poNo).toBe("PO-C1"); // 訂單號 slot carries the Cus Po
+    expect(wire.orderNo).toBe("");
+    expect(wire.invoiceNo).toBeUndefined(); // client-only grouping key — stripped
+    expect(wire.uid).toBeUndefined();
+    expect(invoices[0]!.items).toHaveLength(3);
+    expect(invoices[1]!.items).toHaveLength(1);
+  });
+
+  it("packlist draft: a blank brand is omitted so the server derives it from the parts master", () => {
+    const packDraft: CnReceivingDraft = {
+      uid: 1,
+      filename: "KOA-packlist.xlsx",
+      mode: "packlist",
+      brand: "",
+      header: { receivedOffice: "", supplier: "", receiptNo: "", invoiceNo: "", receivedDate: "" },
+      items: [
+        { uid: 2, index: 1, orderNo: "PO-1", ctnNo: "C1", cartonNo: "1", partNo: "P-1", dateCode: "", qty: "100", weight: "", office: "", poNo: "", remark: "", invoiceNo: "2026032515" },
+      ],
+      totals: { carton: 1, qty: 100 },
+      sheetTotals: null,
+    };
+    const entry = cnDraftToEntry(packDraft);
+    expect(entry.mode).toBe("packlist");
+    expect(entry.brand).toBeUndefined();
+  });
+
+  it("packlist draft: every row needs its Packlist group (no single 編號)", () => {
+    const row = (uid: number, index: number, invoiceNo: string) => ({
+      uid,
+      index,
+      orderNo: `PO-${index}`,
+      ctnNo: `C${index}`,
+      cartonNo: "1",
+      partNo: "P-1",
+      dateCode: "",
+      qty: "100",
+      weight: "",
+      office: "",
+      poNo: "",
+      remark: "",
+      invoiceNo,
+    });
+    const packDraft: CnReceivingDraft = {
+      uid: 1,
+      filename: "KOA-packlist.xlsx",
+      mode: "packlist",
+      brand: "KOA",
+      header: { receivedOffice: "", supplier: "", receiptNo: "", invoiceNo: "", receivedDate: "" },
+      items: [row(2, 1, "2026032515"), row(3, 2, "2026032545")],
+      totals: { carton: 2, qty: 200 },
+      sheetTotals: null,
+    };
+    expect(checkCnDraft(packDraft, () => true)).toEqual([]);
+    const missing = structuredClone(packDraft);
+    missing.items[1]!.invoiceNo = " ";
+    expect(checkCnDraft(missing, () => true)).toEqual([{ code: "noInvoiceNo", row: 2 }]);
+  });
+
   it("manifest draft: invalid-qty rows are dropped from their invoice group", () => {
     const manifestDraft: CnReceivingDraft = {
       uid: 1,
@@ -646,5 +751,75 @@ describe("parseCnManifestAoa — CSZ00-manifest-20261102.xls", () => {
   it("leaves the confirmation parsers cold on a manifest sheet", () => {
     expect(parseCnReceivingAoa(manifestAoa()).items).toHaveLength(0);
     expect(parseCnManifestAoa(fixtureAoa())).toHaveLength(0);
+  });
+});
+
+// --- KOA Packlist format (spec
+// docs/superpowers/specs/2026-11-24-receiving-cn-koa-packlist-upload-design.md)
+
+const KOA_FIXTURE = path.resolve(
+  fileURLToPath(import.meta.url),
+  "../../../../supporting_doc/cn_receiving/KOA-packlist-20261105.xlsx"
+);
+
+function koaAoa(): unknown[][] {
+  const XLSX = require("xlsx");
+  const wb = XLSX.read(readFileSync(KOA_FIXTURE));
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  return XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+}
+
+describe("parseCnKoaPacklistAoa — KOA-packlist-20261105.xlsx", () => {
+  const results = parseCnKoaPacklistAoa(koaAoa());
+
+  it("splits the file into one payload per Packlist (13 groups)", () => {
+    expect(results).toHaveLength(13);
+    expect(new Set(results.map((r) => r.invoiceNo)).size).toBe(13);
+    expect(results[0]!.invoiceNo).toBe("2026032515");
+    // Ship Date serial 46330 → the group's first valid date (Sched Date P is
+    // a different column — not parsed).
+    expect(results[0]!.receivedDate).toBe("2026-11-04");
+    expect(results[1]!.receivedDate).toBe("2026-11-04");
+    // The trailing `430箱` carton-summary row carries no Packlist → skipped.
+    const items = results.flatMap((r) => r.items);
+    expect(items).toHaveLength(536);
+    expect(items.every((i) => i.invoiceNo !== "")).toBe(true);
+  });
+
+  it("maps the first item row to the standard fields", () => {
+    const g = results[0]!;
+    expect(g.items).toHaveLength(9);
+    expect(g.items[0]).toEqual({
+      index: 1,
+      orderNo: "339A08365K2", // Cus Po → wire poNo via the swap
+      ctnNo: "8500",
+      cartonNo: "1",
+      partNo: "SR732ATTDR300F", // MPN column
+      dateCode: "",
+      qty: "300000",
+      weight: "1.3620", // Net Weight (KG)
+      office: "",
+      poNo: "",
+      remark: "",
+      invoiceNo: "2026032515",
+    });
+    expect(g.totals).toEqual({ carton: 3, qty: 894000 });
+  });
+
+  it("counts each distinct carton once per Packlist (merge-marked repeats)", () => {
+    // Packlist 2026032545: 45 rows over 44 cartons — one carton repeated.
+    const g = results.find((r) => r.invoiceNo === "2026032545")!;
+    expect(g.items).toHaveLength(45);
+    expect(g.items.filter((i) => i.cartonMerged === true)).toHaveLength(1);
+    expect(g.totals.carton).toBe(44);
+    // Whole file: the Σ distinct cartons equals the sheet's trailing `430箱`.
+    expect(results.reduce((s, r) => s + r.totals.carton, 0)).toBe(430);
+    expect(results.reduce((s, r) => s + r.totals.qty, 0)).toBe(149464000);
+    expect(results.every((r) => r.sheetTotals === null)).toBe(true);
+  });
+
+  it("leaves the other two parsers cold on a KOA packlist sheet", () => {
+    expect(parseCnReceivingAoa(koaAoa()).items).toHaveLength(0);
+    expect(parseCnManifestAoa(koaAoa())).toHaveLength(0);
   });
 });

@@ -812,7 +812,107 @@ export async function createCnManualReceipt(
  *  put-away task in the same tx — no scan step. */
 export type CnExcelFileInput =
   | { filename: string; mode?: undefined; brand?: string; payload: CnUploadPayload }
-  | { filename: string; mode: "manifest"; payload: CnManifestPayload };
+  | { filename: string; mode: "manifest"; payload: CnManifestPayload }
+  | { filename: string; mode: "packlist"; brand?: string; payload: CnManifestPayload };
+
+/** Insert one KOA packlist file's order + N invoices + items into tx — the
+ *  pending multi-invoice twin of insertCnManifestOrderTx (spec
+ *  docs/superpowers/specs/2026-11-24-receiving-cn-koa-packlist-upload-design.md):
+ *  each Packlist group becomes one invoice row on the SAME order, but unlike
+ *  the manifest the order stays `pending` with received_qty 0 and no put-away
+ *  task — the admin confirm → PDA scan → finalize chain runs afterwards (the
+ *  scan is order-centric, so N invoices need no scan changes). Order number =
+ *  branded namespace, brand from the admin entry or the first item's
+ *  parts-master brand (same rule as the TE excel path). */
+async function insertCnPacklistOrderTx(
+  tx: DbOrTx,
+  file: { filename: string; brand?: string; payload: CnManifestPayload },
+  actor: { id: string; username: string }
+): Promise<{ orderId: string; batchNo: string }> {
+  const at = now();
+  const payload = file.payload;
+  let brand = file.brand;
+  if (!brand) {
+    const first = payload.invoices[0]!.items[0]!;
+    const master = await resolvePartByKey(tx, first.partNo);
+    brand = (master?.brand ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!brand) {
+      throw new HTTPException(400, {
+        message: `invalid_payload: brand — first item ${first.partNo} has no unique parts-master brand; set the brand explicitly`,
+      });
+    }
+  }
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(payload.receivedDate ?? "");
+  const deliveryDate = dm
+    ? new Date(Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3])))
+    : new Date(Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()));
+  const batchNo = await nextCnBrandedNo(tx, brand, at);
+  const orderId = newId();
+  const orderOrgId = deriveCnManualOrgSub(payload.invoices[0]!.items[0]!.poNo!).orgId;
+  await tx.insert(receivingOrdersCn).values({
+    id: orderId,
+    batchNo,
+    deliveryDate,
+    status: "pending",
+    orgId: orderOrgId,
+    createdDate: at,
+    lastUpdateDate: at,
+  });
+  for (const inv of payload.invoices) {
+    const invoiceId = newId();
+    await tx.insert(receivingInvoicesCn).values({
+      id: invoiceId,
+      receivingOrderId: orderId,
+      invoiceNo: inv.invoiceNo,
+      deliveryDate,
+      totalQty: inv.items.reduce((s, i) => s + i.qty, 0),
+      totalCtn: inv.totalCtn ?? null,
+      orgId: deriveCnManualOrgSub(inv.items[0]!.poNo!).orgId,
+      createdDate: at,
+      lastUpdateDate: at,
+    });
+    for (const item of inv.items) {
+      const master = await resolvePartByKey(tx, item.partNo);
+      const pair = deriveCnManualOrgSub(item.poNo!);
+      await tx.insert(receivingInvoiceItemsCn).values({
+        id: newId(),
+        receivingInvoiceId: invoiceId,
+        partNo: master?.partNo ?? item.partNo,
+        wclItemNo: master?.wclItemNo ?? null,
+        poNo: item.poNo,
+        poLine: String(item.index ?? 0),
+        lineQty: item.qty,
+        receivedQty: 0, // pending — the PDA scan fills these
+        dateCode: item.dateCode ?? null,
+        ctnNo: item.ctnNo ?? null,
+        additionalData: {
+          source: "excel-packlist",
+          filename: file.filename,
+          invoiceNo: inv.invoiceNo,
+        },
+        orgId: pair.orgId,
+        subInventoryCode: pair.subInventoryCode,
+        createdDate: at,
+        lastUpdateDate: at,
+      });
+    }
+  }
+  await tx.insert(transactionLogs).values({
+    id: newId(),
+    entityType: "receiving_order_cn",
+    entityId: orderId,
+    fromState: null,
+    toState: "pending",
+    actorId: actor.id,
+    metadata: {
+      source: "excel-packlist",
+      filename: file.filename,
+      invoiceNos: payload.invoices.map((i) => i.invoiceNo),
+    },
+    createdDate: at,
+  });
+  return { orderId, batchNo };
+}
 
 /** Insert one file's order + invoice + items into tx — the pending twin of
  *  createCnManualReceipt (shares its numbering/org-derivation helpers). */
@@ -1044,13 +1144,15 @@ export async function createCnExcelUploads(
       const { orderId, batchNo } =
         file.mode === "manifest"
           ? await insertCnManifestOrderTx(tx, file, actor)
-          : await insertCnExcelOrderTx(tx, file, actor);
+          : file.mode === "packlist"
+            ? await insertCnPacklistOrderTx(tx, file, actor)
+            : await insertCnExcelOrderTx(tx, file, actor);
       out.orders.push({ id: orderId, batchNo });
       const wfId = newId();
       await tx.insert(receivingCnWorkflows).values({
         id: wfId,
         phase: "excel",
-        invoiceNo: file.mode === "manifest" ? null : (file.payload.invoiceNo ?? null),
+        invoiceNo: file.mode ? null : (file.payload.invoiceNo ?? null),
         supplier: file.payload.supplier ?? null,
         filename: file.filename,
         batchNo,
@@ -1071,7 +1173,7 @@ export async function createCnExcelUploads(
         actorId: actor.id,
         metadata: {
           receivingOrderCnId: orderId,
-          source: file.mode === "manifest" ? "excel-manifest" : "excel",
+          source: file.mode ? (file.mode === "manifest" ? "excel-manifest" : "excel-packlist") : "excel",
           filename: file.filename,
         },
         createdDate: at,

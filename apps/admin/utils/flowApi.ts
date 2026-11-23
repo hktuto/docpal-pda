@@ -1241,13 +1241,15 @@ export interface CnExcelFileEntry {
   filename: string;
   /** Truck-manifest (車單) file: ONE order with every invoice on it, created
    *  arrived (`in_hand`) with the CN put-away task — no confirm/scan step
-   *  (spec 2026-11-17-receiving-cn-manifest-single-order-design.md). Omitted =
-   *  a single-invoice confirmation sheet → one pending order on the scan
-   *  chain. */
-  mode?: "manifest";
+   *  (spec 2026-11-17-receiving-cn-manifest-single-order-design.md).
+   *  "packlist" = KOA Packlist (spec 2026-11-24-receiving-cn-koa-packlist-
+   *  upload-design.md): same invoices[] payload, but ONE pending order — the
+   *  confirm → scan chain runs. Omitted = a single-invoice confirmation
+   *  sheet → one pending order on the scan chain. */
+  mode?: "manifest" | "packlist";
   /** Drives the `[brand]-yyyymmdd-seq` batch/invoice numbering (confirmation
-   *  files only — manifest orders number from the truck Ref :). Blank =
-   *  derived server-side from the first item's parts-master brand. */
+   *  and KOA packlist files — manifest orders number from the truck Ref :).
+   *  Blank = derived server-side from the first item's parts-master brand. */
   brand?: string;
   payload: unknown;
 }

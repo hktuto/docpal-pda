@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { checkCnDraft, cnDraftToEntry, fillMergedCells, parseCnManifestAoa, parseCnReceivingAoa, type AoaMergeRange, type CnDraftIssue, type CnReceivingDraft, type CnReceivingParseResult } from "~/utils/cnReceivingExcel";
+import { checkCnDraft, cnDraftToEntry, fillMergedCells, parseCnKoaPacklistAoa, parseCnManifestAoa, parseCnReceivingAoa, type AoaMergeRange, type CnDraftIssue, type CnReceivingDraft, type CnReceivingDraftMode, type CnReceivingParseResult } from "~/utils/cnReceivingExcel";
 import { submitCnExcelUpload, submitCnPdfUpload } from "~/utils/flowApi";
 
 const { t } = useI18n();
@@ -114,7 +114,7 @@ async function addExcelDraft(picked: File): Promise<CnReceivingDraft[]> {
   // docs/superpowers/specs/2026-11-17-receiving-cn-manifest-single-order-
   // design.md).
   let results: CnReceivingParseResult[] | null = null;
-  let isManifest = false;
+  let sheetMode: CnReceivingDraftMode | undefined = undefined;
   for (const name of wb.SheetNames) {
     const ws = wb.Sheets[name];
     if (!ws) continue;
@@ -122,22 +122,38 @@ async function addExcelDraft(picked: File): Promise<CnReceivingDraft[]> {
     if (aoa.length === 0) continue;
     const merged = fillMergedCells(aoa as unknown[][], (ws["!merges"] as AoaMergeRange[] | undefined) ?? []);
     const single = parseCnReceivingAoa(merged.aoa, merged.filled);
-    const manifestDecode = single.items.length === 0;
-    const sheetResults = manifestDecode ? parseCnManifestAoa(merged.aoa) : [single];
+    // Fallback chain: truck manifest (車單), then KOA Packlist (spec
+    // 2026-11-24-receiving-cn-koa-packlist-upload-design.md — one pending
+    // order, each Packlist an invoice).
+    let mode: CnReceivingDraftMode | undefined = undefined;
+    let sheetResults: CnReceivingParseResult[] = [single];
+    if (single.items.length === 0) {
+      sheetResults = parseCnManifestAoa(merged.aoa);
+      if (sheetResults.length > 0) mode = "manifest";
+      else {
+        sheetResults = parseCnKoaPacklistAoa(merged.aoa);
+        if (sheetResults.length > 0) mode = "packlist";
+      }
+    }
     if (sheetResults.length > 0) {
       results = sheetResults;
-      isManifest = manifestDecode;
+      sheetMode = mode;
       break;
     }
     results ??= [single]; // keep the first decode for the error path below
-    isManifest = false;
+    sheetMode = undefined;
   }
   const decoded = (results ?? []).filter((r) => r.items.length > 0);
   if (decoded.length === 0) {
     throw new Error(`${picked.name}: ${t("admin.pages.receivingCn.noItems")}`);
   }
   const created: CnReceivingDraft[] = [];
-  if (isManifest) {
+  if (sheetMode !== undefined) {
+    // Grouped format (manifest / KOA packlist): ONE order for the whole file
+    // — flat items each carrying their group key (the wire builder regroups
+    // them per invoice). Manifest trucks are created arrived; KOA packlists
+    // stay pending for the confirm → scan chain. The packlist keeps the
+    // brand field (its order number is branded); manifests ignore it.
     // One order for the whole truck: flat items each carrying their INVOICE
     // NO (the wire builder regroups them per invoice). The Date:/Ref:/office
     // header fields are truck-level — identical on every decoded group.
@@ -147,7 +163,7 @@ async function addExcelDraft(picked: File): Promise<CnReceivingDraft[]> {
       {
         uid: nextUid++,
         filename: picked.name,
-        mode: "manifest",
+        mode: sheetMode,
         brand: "",
         header: {
           receivedOffice: truck.receivedOffice,

@@ -20,6 +20,12 @@
  * that order, created arrived with its put-away task (spec
  * 2026-11-17-receiving-cn-manifest-single-order-design.md) — while
  * confirmation (TE) sheets keep the one-pending-order-per-file scan chain.
+ *
+ * KOA Packlists (spec 2026-11-24-receiving-cn-koa-packlist-upload-design.md)
+ * are a third English-headed format (Packlist | Invoice | Carton | Cus Po |
+ * MPN | Ship Quantity | Ship Date | …); `parseCnKoaPacklistAoa` groups the
+ * rows per Packlist — ONE pending order for the whole file, each Packlist an
+ * invoice, then the confirm → scan chain like a TE sheet.
  */
 
 export interface CnReceivingItem {
@@ -473,6 +479,115 @@ export function parseCnManifestAoa(aoa: unknown[][]): CnReceivingParseResult[] {
   });
 }
 
+// --- KOA packlist format (spec
+// docs/superpowers/specs/2026-11-24-receiving-cn-koa-packlist-upload-design.md)
+
+/** KOA Packlist column labels (normHeader + uppercased) → item fields. The
+ *  col-0 `Packlist` value is the invoice grouping key, handled separately
+ *  (the `Invoice` column ships blank). `Cus Po` maps to orderNo — the wire
+ *  swap turns it into poNo, like the manifest's PONO. Ship Date feeds the
+ *  header receivedDate; COO / U8 Invoice Date / Drop Ship … have no wire
+ *  home → dropped (same call as the manifest's Size / 產品 / Description). */
+const KOA_PACKLIST_COLUMNS: Record<string, keyof Pick<CnReceivingItem, "ctnNo" | "weight" | "orderNo" | "partNo" | "qty">> = {
+  CARTON: "ctnNo",
+  CUSPO: "orderNo",
+  MPN: "partNo",
+  "SHIPQUANTITY": "qty",
+  "NETWEIGHT(KG)": "weight",
+};
+
+/**
+ * Decode a KOA Packlist sheet (sample 金领导-科博达 11-05.xlsx): English-headed
+ * export whose col-0 `Packlist` groups the rows — each distinct Packlist
+ * becomes one invoice on the SAME pending order (the wire builder regroups
+ * per invoiceNo). Rows without a Packlist value (the trailing `430箱`
+ * carton-summary row) are skipped. Carton counting mirrors the manifest:
+ * each distinct Carton value counts once per group, rows sharing it are
+ * merge-marked. receivedDate = the group's first valid Ship Date serial.
+ */
+export function parseCnKoaPacklistAoa(aoa: unknown[][]): CnReceivingParseResult[] {
+  const rows = (aoa ?? []).filter((r) => Array.isArray(r));
+
+  // ---- item table header row: col 0 "Packlist" ----
+  let headerIdx = -1;
+  for (let i = 0; i < rows.length; i++) {
+    if (normHeader(rows[i][0]).toUpperCase() === "PACKLIST") {
+      headerIdx = i;
+      break;
+    }
+  }
+  if (headerIdx < 0) return [];
+
+  const colMap = rows[headerIdx].map(
+    (h) => KOA_PACKLIST_COLUMNS[normHeader(h).toUpperCase()] ?? null
+  );
+  const ctnIdx = colMap.indexOf("ctnNo");
+  const dateIdx = rows[headerIdx].findIndex((h) => normHeader(h).toUpperCase() === "SHIPDATE");
+
+  interface Group {
+    receivedDate: string;
+    cartons: Set<string>;
+    items: CnReceivingItem[];
+  }
+  const groups = new Map<string, Group>();
+  for (let r = headerIdx + 1; r < rows.length; r++) {
+    const row = rows[r];
+    const packlist = text(row[0]);
+    if (packlist === "" || isBlankRow(row)) continue;
+
+    const item: CnReceivingItem = {
+      index: 0, orderNo: "", ctnNo: "", cartonNo: "", partNo: "",
+      dateCode: "", qty: "", weight: "", office: "", poNo: "", remark: "",
+    };
+    for (let c = 0; c < colMap.length; c++) {
+      const field = colMap[c];
+      if (!field || field === "ctnNo") continue;
+      // String() on purpose (same as the other parsers): qty stringify on
+      // the wire and long PO numbers must not lose precision.
+      item[field] = String(row[c] ?? "").trim();
+    }
+    item.ctnNo = ctnIdx >= 0 ? text(row[ctnIdx]) : "";
+
+    let g = groups.get(packlist);
+    if (!g) {
+      g = { receivedDate: "", cartons: new Set<string>(), items: [] };
+      groups.set(packlist, g);
+    }
+    if (g.receivedDate === "" && dateIdx >= 0) {
+      // Ship Date ships as an Excel serial (46329/46330 in the sample) —
+      // toDateString gates the plausible serial range for us.
+      g.receivedDate = toDateString(row[dateIdx]);
+    }
+    // Carton count per Packlist group: each distinct Carton value counts
+    // once, the rows sharing it are merge-marked (Σ totals stay right).
+    item.cartonNo = "1";
+    if (item.ctnNo !== "") {
+      if (g.cartons.has(item.ctnNo)) item.cartonMerged = true;
+      else g.cartons.add(item.ctnNo);
+    }
+    item.invoiceNo = packlist;
+    g.items.push(item);
+  }
+
+  return [...groups.entries()].map(([invoiceNo, g]) => {
+    const items = g.items.map((item, i) => ({ ...item, index: i + 1 }));
+    return {
+      receivedOffice: "",
+      supplier: "",
+      receiptNo: "",
+      invoiceNo,
+      receivedDate: g.receivedDate,
+      items,
+      totals: {
+        carton: items.reduce((s, i) => s + (i.cartonMerged ? 0 : (toNumber(i.cartonNo) ?? 0)), 0),
+        qty: items.reduce((s, i) => s + (toNumber(i.qty) ?? 0), 0),
+      },
+      sheetTotals: null, // packlists print no 合计 row — the editor falls
+      // back to the parse-time totals for its cross-check.
+    };
+  });
+}
+
 // --- upload wizard drafts -----------------------------------------------------
 
 /** One decoded sheet + the admin's edits (uid = stable row key for the table). */
@@ -482,9 +597,11 @@ export interface CnReceivingDraftItem extends CnReceivingItem {
 
 /** `manifest` = truck 車單 decoded sheet: ONE order for the whole truck —
  *  every invoice on it, created arrived with its put-away task, auto-create
- *  without the verify/edit step (spec 2026-11-17). Absent = a single-invoice
+ *  without the verify/edit step (spec 2026-11-17). `packlist` = KOA Packlist
+ *  (spec 2026-11-24): ONE pending order for the whole file, every Packlist on
+ *  it as an invoice, then the confirm → scan chain. Absent = a single-invoice
  *  confirmation (TE) sheet: one pending order, the confirm → scan chain. */
-export type CnReceivingDraftMode = "manifest";
+export type CnReceivingDraftMode = "manifest" | "packlist";
 
 export interface CnReceivingDraft {
   uid: number;
@@ -530,7 +647,7 @@ function cnDraftItemToWire({
 export function cnDraftToEntry(draft: CnReceivingDraft): {
   filename: string;
   brand?: string;
-  mode?: "manifest";
+  mode?: "manifest" | "packlist";
   payload: Record<string, unknown>;
 } {
   if (draft.mode === "manifest") {
@@ -556,6 +673,36 @@ export function cnDraftToEntry(draft: CnReceivingDraft): {
           totalCtn: items.reduce((s, i) => s + (i.cartonMerged ? 0 : (toNumber(i.cartonNo) ?? 0)), 0),
           // Rows with no valid qty are dropped on submit — the gate routes
           // them to the editor's warning banner, and the backend re-validates.
+          items: items.filter((item) => isCnQtyValid(item.qty)).map(cnDraftItemToWire),
+        })),
+      },
+    };
+  }
+  // KOA packlist (spec 2026-11-24): the invoices[] payload shape of the
+  // manifest, but pending — the backend derives the branded order number
+  // from `brand` (admin-entered, e.g. KOA, or blank → the first item's
+  // parts-master brand).
+  if (draft.mode === "packlist") {
+    const groups = new Map<string, CnReceivingDraftItem[]>();
+    for (const item of draft.items) {
+      const key = (item.invoiceNo ?? "").trim();
+      const list = groups.get(key);
+      if (list) list.push(item);
+      else groups.set(key, [item]);
+    }
+    const brand = draft.brand.trim().toUpperCase();
+    return {
+      filename: draft.filename,
+      mode: "packlist",
+      ...(brand ? { brand } : {}),
+      payload: {
+        receivedOffice: draft.header.receivedOffice,
+        supplier: draft.header.supplier,
+        receiptNo: draft.header.receiptNo,
+        receivedDate: draft.header.receivedDate,
+        invoices: [...groups.entries()].map(([invoiceNo, items]) => ({
+          invoiceNo,
+          totalCtn: items.reduce((s, i) => s + (i.cartonMerged ? 0 : (toNumber(i.cartonNo) ?? 0)), 0),
           items: items.filter((item) => isCnQtyValid(item.qty)).map(cnDraftItemToWire),
         })),
       },
@@ -610,12 +757,12 @@ export function checkCnDraft(
   partKnown: (key: string) => boolean | "ambiguous"
 ): CnDraftIssue[] {
   const issues: CnDraftIssue[] = [];
-  if (draft.mode !== "manifest" && draft.header.invoiceNo.trim() === "") {
+  if (draft.mode === undefined && draft.header.invoiceNo.trim() === "") {
     issues.push({ code: "noInvoiceNo" });
   }
   const seenUnknown = new Set<string>();
   for (const item of draft.items) {
-    if (draft.mode === "manifest" && (item.invoiceNo ?? "").trim() === "") {
+    if (draft.mode !== undefined && (item.invoiceNo ?? "").trim() === "") {
       issues.push({ code: "noInvoiceNo", row: item.index });
     }
     if (item.orderNo.trim() === "") issues.push({ code: "noOrderNo", row: item.index });

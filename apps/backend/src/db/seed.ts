@@ -121,6 +121,7 @@ export const ALL_TABLES = [
   "country_list",
   "date_code_counter_periods",
   "seq_counters",
+  "net_weight_formula",
   "parts",
   "supplier_profiles",
   "suppliers",

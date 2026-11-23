@@ -548,7 +548,132 @@ test("manifest upload: payload shape errors → 400 invalid_payload", async () =
   assert.match(await blankInvoiceNo.text(), /invoiceNo must be non-empty/);
   const badMode = await postExcel(token, [excelFile({ mode: "something" })]);
   assert.equal(badMode.status, 400);
-  assert.match(await badMode.text(), /mode must be "manifest"/);
+  assert.match(await badMode.text(), /mode must be "manifest" or "packlist"/);
+});
+
+// --- KOA packlist (HK) upload: one PENDING order, N invoices, scan chain —
+// Spec docs/superpowers/specs/2026-11-24-receiving-cn-koa-packlist-upload-
+// design.md
+
+function packlistFile(overrides: Record<string, unknown> = {}) {
+  return { filename: "KOA-packlist.xlsx", mode: "packlist", brand: "KOA", payload: VALID_PACKLIST_PAYLOAD, ...overrides };
+}
+
+const VALID_PACKLIST_PAYLOAD = {
+  receivedDate: "2026-11-04",
+  invoices: [
+    {
+      invoiceNo: "2026032515",
+      totalCtn: 3,
+      items: [
+        { orderNo: "339A08365K2", ctnNo: "8500", cartonNo: "1", partNo: "iC-HAUS-001", qty: "300000", poNo: "339A08365K2" },
+        { orderNo: "339084533K2", ctnNo: "8502", cartonNo: "1", partNo: "iC-HAUS-001", qty: "30000", poNo: "339084533K2", index: 2 },
+      ],
+    },
+    {
+      invoiceNo: "2026032545",
+      totalCtn: 1,
+      items: [{ orderNo: "339083898K2-1", ctnNo: "W6336", cartonNo: "1", partNo: "iC-HAUS-001", qty: "70000", poNo: "339083898K2-1" }],
+    },
+  ],
+};
+
+test("packlist upload: one file → ONE pending order + N invoices, no put-away task, scan chain follows", async () => {
+  await reseed(client);
+  const token = await login("admin", "DocPalAdmin2026!");
+  const res = await postExcel(token, [packlistFile()]);
+  assert.equal(res.status, 201);
+  const { orders } = (await res.json()) as { orders: { id: string; batchNo: string }[] };
+  assert.equal(orders.length, 1);
+  const orderId = orders[0].id;
+  const ymd = ymdToday();
+  assert.equal(orders[0].batchNo, `KOA-${ymd}-01`); // branded numbering, brand = KOA
+
+  const order = await queryGet<{ status: string; arrivedAt: Date | null; deliveryDate: Date }>(
+    client.db,
+    sql`SELECT status, arrived_at AS "arrivedAt", delivery_date AS "deliveryDate"
+        FROM receiving_orders_cn WHERE id = ${orderId}`
+  );
+  assert.equal(order!.status, "pending"); // NOT arrived — unlike the manifest
+  assert.equal(order!.arrivedAt, null);
+  assert.equal(order!.deliveryDate.toISOString(), "2026-11-04T00:00:00.000Z");
+
+  const invoices = await queryAll<{ invoiceNo: string; totalQty: number; totalCtn: number | null }>(
+    client.db,
+    sql`SELECT invoice_no AS "invoiceNo", total_qty AS "totalQty", total_ctn AS "totalCtn"
+        FROM receiving_invoices_cn WHERE receiving_order_id = ${orderId} ORDER BY invoice_no`
+  );
+  assert.deepEqual(invoices, [
+    { invoiceNo: "2026032515", totalQty: 330000, totalCtn: 3 },
+    { invoiceNo: "2026032545", totalQty: 70000, totalCtn: 1 },
+  ]);
+
+  const items = await queryAll<{ invoiceNo: string; poNo: string; lineQty: number; receivedQty: number; additionalData: { source: string } }>(
+    client.db,
+    sql`SELECT ri.invoice_no AS "invoiceNo", i.po_no AS "poNo", i.line_qty AS "lineQty",
+               i.received_qty AS "receivedQty", i.additional_data AS "additionalData"
+        FROM receiving_invoice_items_cn i
+        JOIN receiving_invoices_cn ri ON ri.id = i.receiving_invoice_id
+        WHERE ri.receiving_order_id = ${orderId} ORDER BY i.po_no`
+  );
+  assert.equal(items.length, 3);
+  assert.ok(items.every((i) => i.receivedQty === 0)); // pending — the scan fills these
+  assert.ok(items.every((i) => i.additionalData.source === "excel-packlist"));
+  assert.deepEqual(
+    items.map((i) => `${i.invoiceNo}:${i.poNo}`),
+    ["2026032515:339084533K2", "2026032515:339A08365K2", "2026032545:339083898K2-1"]
+  );
+
+  // No put-away task yet — it comes from the scan finalize.
+  const task = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM put_away_tasks_cn WHERE receiving_order_cn_id = ${orderId}`
+  );
+  assert.equal(task!.c, 0);
+
+  // The admin confirm chain runs on a multi-invoice pending order.
+  const confirm = await app.request(`/admin/receiving-cn/orders/${orders[0].batchNo}/confirm`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+  assert.equal(confirm.status, 200);
+  const after = await queryGet<{ status: string }>(
+    client.db,
+    sql`SELECT status FROM receiving_orders_cn WHERE id = ${orderId}`
+  );
+  assert.equal(after!.status, "scanning");
+
+  const wf = await queryGet<{ status: string; invoiceNo: string | null; payload: { invoices: unknown[] } }>(
+    client.db,
+    sql`SELECT status, invoice_no AS "invoiceNo", payload FROM receiving_cn_workflows WHERE batch_no = ${orders[0].batchNo}`
+  );
+  assert.equal(wf!.status, "completed");
+  assert.equal(wf!.invoiceNo, null);
+  assert.equal(wf!.payload.invoices.length, 2);
+});
+
+test("packlist upload: blank brand derives from the first item's parts-master brand", async () => {
+  await reseed(client);
+  const token = await login("admin", "DocPalAdmin2026!");
+  const res = await postExcel(token, [packlistFile({ brand: undefined })]);
+  assert.equal(res.status, 201);
+  const { orders } = (await res.json()) as { orders: { id: string; batchNo: string }[] };
+  // iC-HAUS-001's master brand (uppercase, sanitized) prefixes the number.
+  assert.match(orders[0].batchNo, /^WH1-[A-Z0-9]+-\d{8}-01$/);
+});
+
+test("packlist upload: bad brand → 400; mixed submit stays all-or-nothing", async () => {
+  await reseed(client);
+  const token = await login("admin", "DocPalAdmin2026!");
+  const badBrand = await postExcel(token, [packlistFile({ brand: "koa x" })]);
+  assert.equal(badBrand.status, 400);
+  assert.match(await badBrand.text(), /brand must match/);
+
+  const badTe = excelFile({ payload: { ...VALID_PAYLOAD, items: [{ ...VALID_PAYLOAD.items[0], poNo: "" }] } });
+  const res = await postExcel(token, [packlistFile(), badTe]);
+  assert.equal(res.status, 400);
+  const n = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM receiving_orders_cn WHERE batch_no LIKE 'KOA-%'`
+  );
+  assert.equal(n!.c, 0); // the packlist order was rolled back with it
 });
 
 test("excel upload: created pending order flows through the admin confirm chain", async () => {

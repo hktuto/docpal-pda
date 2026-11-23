@@ -20,12 +20,17 @@ const emit = defineEmits<{ remove: [] }>();
 const { t } = useI18n();
 
 const isManifest = computed(() => props.draft.mode === "manifest");
+// KOA packlist (spec 2026-11-24): rows carry their Packlist group like the
+// manifest's INVOICE NO, but the order number is branded — the brand field
+// stays editable (as on TE sheets).
+const isGrouped = computed(() => props.draft.mode !== undefined);
 
 const columnDefs = computed<AdminColumnDef<CnReceivingDraftItem>[]>(() => [
   { key: "index", label: t("admin.pages.receivingCn.fields.index"), size: 56 },
-  // Manifests: the INVOICE NO grouping column — the order carries one invoice
-  // row per distinct value (editable: a mis-grouped row can be re-assigned).
-  ...(isManifest.value ? [{ key: "invoiceNo", label: t("admin.pages.receivingCn.fields.invoiceNo"), size: 120 } as AdminColumnDef<CnReceivingDraftItem>] : []),
+  // Grouped sheets: the INVOICE NO / Packlist grouping column — the order
+  // carries one invoice row per distinct value (editable: a mis-grouped row
+  // can be re-assigned).
+  ...(isGrouped.value ? [{ key: "invoiceNo", label: t("admin.pages.receivingCn.fields.invoiceNo"), size: 120 } as AdminColumnDef<CnReceivingDraftItem>] : []),
   { key: "orderNo", label: t("admin.pages.receivingCn.fields.orderNo"), size: 130 },
   { key: "ctnNo", label: t("admin.pages.receivingCn.fields.ctnNo"), size: 90 },
   { key: "cartonNo", label: t("admin.pages.receivingCn.fields.cartonNo"), size: 80 },
@@ -73,9 +78,9 @@ function addItem() {
     office: "",
     poNo: "",
     remark: "",
-    // Manifest rows must land in an invoice group — start blank and let the
+    // Grouped rows must land in an invoice group — start blank and let the
     // gate flag it until the admin fills it (TE sheets ignore the field).
-    ...(isManifest.value ? { invoiceNo: "" } : {}),
+    ...(isGrouped.value ? { invoiceNo: "" } : {}),
   });
 }
 
@@ -94,11 +99,11 @@ const itemTotals = computed(() => ({
 
 const sheetTotals = computed(() => props.draft.sheetTotals ?? props.draft.totals);
 
-// Manifests skip the cross-check: with no printed 合计 row the fallback is
+// Grouped sheets skip the cross-check: with no printed 合计 row the fallback is
 // the parse-time sum, which any intentional edit departs from — the banner
 // could never clear. The per-row gate + server validation stay the guards.
 const totalsMismatch = computed(() => {
-  if (isManifest.value) return false;
+  if (isGrouped.value) return false;
   const sheet = sheetTotals.value;
   return itemTotals.value.carton !== sheet.carton || itemTotals.value.qty !== sheet.qty;
 });
@@ -122,7 +127,7 @@ const invalidQtyCount = computed(() => props.draft.items.filter((i) => !isCnQtyV
           <span class="dt">{{ $t("admin.pages.receivingCn.supplier") }}:</span>
           {{ draft.header.supplier || "—" }}
         </div>
-        <div v-if="!isManifest">
+        <div v-if="!isGrouped">
           <span class="dt">{{ $t("admin.pages.receivingCn.invoiceNo") }}:</span>
           {{ draft.header.invoiceNo || "—" }}
         </div>
@@ -153,7 +158,7 @@ const invalidQtyCount = computed(() => props.draft.items.filter((i) => !isCnQtyV
         <label :for="`cn-supplier-${draft.uid}`">{{ $t("admin.pages.receivingCn.fields.supplier") }}</label>
         <input :id="`cn-supplier-${draft.uid}`" v-model="draft.header.supplier" type="text" />
       </div>
-      <div v-if="!isManifest" class="form-row">
+      <div v-if="!isGrouped" class="form-row">
         <label :for="`cn-invoiceNo-${draft.uid}`">{{ $t("admin.pages.receivingCn.fields.invoiceNo") }}</label>
         <input :id="`cn-invoiceNo-${draft.uid}`" v-model="draft.header.invoiceNo" type="text" />
       </div>
@@ -187,7 +192,7 @@ const invalidQtyCount = computed(() => props.draft.items.filter((i) => !isCnQtyV
 
     <DataTable :table="table" :empty-text="$t('admin.pages.receivingCn.noItems')" :on-reset-columns="resetColumnState">
       <template #cell-index="{ row }">{{ row.index }}</template>
-      <template v-if="isManifest" #cell-invoiceNo="{ row }">
+      <template v-if="isGrouped" #cell-invoiceNo="{ row }">
         <input v-model="row.invoiceNo" class="cell-input" type="text" />
       </template>
       <template #cell-orderNo="{ row }">

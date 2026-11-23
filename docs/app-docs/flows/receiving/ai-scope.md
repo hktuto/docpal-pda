@@ -95,7 +95,8 @@
   the workflow creator) and tracks the workflow in `receiving_cn_workflows`
   (list `GET /admin/receiving-cn`, tracking page
   `apps/admin/pages/receiving-cn/index.vue`); (c) admin local Excel upload
-  (specs `2026-11-08` + `2026-11-10` + `2026-11-17` + `2026-11-18`) on the same page →
+  (specs `2026-11-08` + `2026-11-10` + `2026-11-17` + `2026-11-18` +
+  `2026-11-24`) on the same page →
   `POST /admin/receiving-cn/excel` — the browser decodes the sheet
   (`apps/admin/utils/cnReceivingExcel.ts`) and posts the verified payload,
   no DocPal. Format-detected per sheet, and **every decode — clean or gated —
@@ -108,7 +109,12 @@
   row, numbered `[truckRef]-YYYYMMDD(-seq)` from the sheet `Ref :` — created
   **arrived** (`in_hand` + arrival stamps, `received_qty = line_qty`, the
   sheet is the verification) with the `put_away_tasks_cn` task in the same
-  tx: no confirm, no PDA receiving scan, straight to CN put-away. Gate
+  tx: no confirm, no PDA receiving scan, straight to CN put-away; a KOA
+  Packlist sheet (spec `2026-11-24`) becomes **ONE pending order for the
+  whole file** — each Packlist value its own `receiving_invoices_cn` row
+  (invoices[] wire shape of the manifest, `received_qty` 0), branded
+  `nextCnBrandedNo` numbering (admin brand or the first item's parts-master
+  brand) — and runs the confirm → scan chain like a TE sheet. Gate
   issues (ambiguous part key / invalid qty / anything else) ride the same
   step-2 screen as warning/error banners — the manifest
   variant of the editor hides the brand + single-編號 inputs and shows an
@@ -395,18 +401,22 @@
   `POST /admin/receiving-cn/excel` (`createCnExcelUploads` — one tx,
   all-or-nothing: confirmation files → pending orders on the scan chain;
   `mode: "manifest"` files → one arrived order per truck, N invoices,
-  `put_away_tasks_cn` in the same tx, `nextCnTruckNo` numbering); schema
+  `put_away_tasks_cn` in the same tx, `nextCnTruckNo` numbering;
+  `mode: "packlist"` files (KOA) → one pending order, N Packlist invoices,
+  `nextCnBrandedNo` numbering, no put-away task); schema
   `apps/backend/src/db/schema/receivingCn.ts`.
 - `apps/admin/pages/receiving-cn/index.vue` +
   `apps/admin/pages/receiving-cn/new.vue` +
   `apps/admin/utils/cnReceivingExcel.ts` +
   `apps/admin/components/receiving-cn/ReceivingCnPartNoSelect.vue` — admin CN
   tracking list and the local-decoding upload page (per-sheet format
-  detection: confirmation sheets and truck manifests both build drafts and
-  ride the same verify/edit wizard with inline cell editing — each item
-  carries a 1-based `index` = its excel row order; a manifest is ONE
-  whole-truck draft, and its editor variant hides the brand + single-編號
-  inputs for an editable per-row INVOICE NO column).
+  detection: confirmation sheets, truck manifests and KOA Packlists all
+  build drafts and ride the same verify/edit wizard with inline cell
+  editing — each item carries a 1-based `index` = its excel row order; a
+  manifest is ONE whole-truck draft, and its editor variant hides the brand
+  + single-編號 inputs for an editable per-row INVOICE NO column; a KOA
+  packlist draft shows the same per-row Packlist column but keeps the brand
+  input (its order number is branded).
 - `apps/pda/pages/receiving-cn-scan/index.vue` +
   `apps/pda/pages/receiving-cn-scan/[id].vue` +
   `apps/pda/utils/cnScanGroups.ts` (+ `utils/cnReceivingScan.ts` —

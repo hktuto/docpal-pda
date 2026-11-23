@@ -256,8 +256,21 @@ adminReceivingCnRoute.post("/receiving-cn/excel", async (c) => {
     if (f.mode === "manifest") {
       return { filename, mode: "manifest", payload: validateCnManifestPayload(f.payload) };
     }
+    // KOA packlist file (spec 2026-11-24): same invoices[] payload shape as
+    // the manifest, but the order stays pending — brand names the order
+    // number (optional, derives from the first item's parts-master brand).
+    if (f.mode === "packlist") {
+      let packBrand: string | undefined;
+      if (typeof f.brand === "string" && f.brand.trim() !== "") {
+        packBrand = f.brand.trim().toUpperCase();
+        if (!CN_BRAND_RE.test(packBrand)) {
+          throw new HTTPException(400, { message: `invalid_payload: files[${i}].brand must match ${CN_BRAND_RE}` });
+        }
+      }
+      return { filename, mode: "packlist", ...(packBrand ? { brand: packBrand } : {}), payload: validateCnManifestPayload(f.payload) };
+    }
     if (f.mode !== undefined) {
-      throw new HTTPException(400, { message: `invalid_payload: files[${i}].mode must be "manifest"` });
+      throw new HTTPException(400, { message: `invalid_payload: files[${i}].mode must be "manifest" or "packlist"` });
     }
     let brand: string | undefined;
     if (typeof f.brand === "string" && f.brand.trim() !== "") {

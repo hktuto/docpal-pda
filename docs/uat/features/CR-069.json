@@ -1,0 +1,14 @@
+{
+  "id": "CR-069",
+  "dateRaised": "2026-11-24",
+  "raisedBy": "Sean",
+  "app": "Admin",
+  "functionId": "ADM-023",
+  "feature": "CN receiving Excel upload supports a third sheet format — KOA Packlist (e.g. 金领导-科博达 11-05.xlsx): English-headed export grouped by the Packlist column. One file decodes to ONE pending receiving order with every Packlist value as its own invoice row (invoices[] wire shape, received_qty 0), part key = MPN column, carton count = distinct Carton values per Packlist (trailing `430箱` summary row skipped), order number from the admin-entered brand (e.g. KOA) or the first item's parts-master brand — then the existing admin confirm → PDA receiving-scan chain runs unchanged",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "KOA ships packlists in this format which neither the TE confirmation nor the truck-manifest decoder could read — uploads failed with noItems",
+  "status": "In progress",
+  "targetDate": "",
+  "remarks": "Spec docs/superpowers/specs/2026-11-24-receiving-cn-koa-packlist-upload-design.md. New parseCnKoaPacklistAoa (admin/utils/cnReceivingExcel.ts) in the sheet-probe chain after TE → manifest; backend mode \"packlist\" (insertCnPacklistOrderTx). Verified: real-file admin vitest 44/44, backend suite 604/604 (3 new packlist route tests incl. confirm-chain and all-or-nothing rollback)."
+}
