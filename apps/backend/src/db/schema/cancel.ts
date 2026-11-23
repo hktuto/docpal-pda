@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { pgTable, text, varchar, integer, bigint, timestamp, index, uniqueIndex, check } from "drizzle-orm/pg-core";
 import { now } from "../now.js";
 import { pickingOrders, pickingItems, pickingPackages } from "./picking.js";
+import { internalTransferOrders } from "./internal-transfer.js";
 
 // ---------------------------------------------------------------------------
 // Cancel-invoice ingest + put-back queue (spec
@@ -29,6 +30,10 @@ export const cancelRecords = pgTable(
     /** What we matched; both NULL for outcome no_match. */
     pickingOrderId: text("picking_order_id").references(() => pickingOrders.id, { onDelete: "set null" }),
     pickingItemId: text("picking_item_id").references(() => pickingItems.id, { onDelete: "set null" }),
+    /** TN line cancels that matched an internal transfer order (spec
+     *  2026-11-23-cancel-tn-release-transfer-promises-design.md) — the admin
+     *  ingest log links the TN cell to the transfer order detail. */
+    transferOrderId: text("transfer_order_id").references(() => internalTransferOrders.id, { onDelete: "set null" }),
     outcome: text("outcome").notNull(), // cancelled | cancelled_with_putback | ignored | no_match | error
     message: text("message"),
     /** The corrected invoice the office raised instead of the cancelled one

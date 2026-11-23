@@ -144,12 +144,18 @@ async function confirmPutBack(row: CancelRecordRow) {
               <NuxtLink v-if="row.pickingOrderId" :to="`/picking-orders/${row.pickingOrderId}`">
                 {{ row.invoiceNum ?? "—" }}
               </NuxtLink>
+              <NuxtLink v-else-if="row.transferOrderId" :to="`/internal-transfer-orders/${row.transferOrderId}`">
+                {{ row.invoiceNum ?? "—" }}
+              </NuxtLink>
               <span v-else>{{ row.invoiceNum ?? "—" }}</span>
             </td>
             <td>{{ row.tnLineId ?? "—" }}</td>
             <td>
               <NuxtLink v-if="row.pickingOrderId" :to="`/picking-orders/${row.pickingOrderId}`">
                 {{ row.orderNo }}
+              </NuxtLink>
+              <NuxtLink v-else-if="row.transferOrderId" :to="`/internal-transfer-orders/${row.transferOrderId}`">
+                {{ row.transferOrderNo }}
               </NuxtLink>
               <span v-else>—</span>
             </td>

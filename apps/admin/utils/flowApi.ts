@@ -757,6 +757,10 @@ export interface CancelRecordRow {
   tnLineId: number | null;
   orderNo: string | null;
   pickingOrderId: string | null;
+  /** Transfer-order matches (TN cancels on internal transfer orders) — the
+   *  invoice/TN cell links here when there is no picking-order match. */
+  transferOrderNo: string | null;
+  transferOrderId: string | null;
   outcome: string; // cancelled | cancelled_with_putback | ignored | no_match | error
   message: string | null;
   status: string; // done | error

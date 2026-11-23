@@ -455,6 +455,236 @@ test("cancelled TN line is never re-allocated (allocateAll after a line cancel)"
   await client.db.execute(sql`DELETE FROM picking_orders WHERE id = ${orderId}`); // cascades items/lots? lots survive — truncate handles next test
 });
 
+// --- TN = internal transfer order branch (2026-11-23) -----------------------
+
+async function insertTransferOrderWithLine(
+  orderNo: string,
+  lineId: number,
+  opts?: { status?: string; itemStatus?: string; partNo?: string }
+): Promise<{ orderId: string; itemId: string }> {
+  const orderId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO internal_transfer_orders (id, order_no, status, created_date, last_update_date)
+        VALUES (${orderId}, ${orderNo}, ${opts?.status ?? "allocated"}, now(), now())`
+  );
+  const itemId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO internal_transfer_items (id, transfer_order_id, part_no, qty, line_id, status, created_date, last_update_date)
+        VALUES (${itemId}, ${orderId}, ${opts?.partNo ?? "ZZZ/TPART"}, 100, ${lineId}, ${opts?.itemStatus ?? "pending"}, now(), now())`
+  );
+  return { orderId, itemId };
+}
+
+/** Downstream picking order + one item promised to the transfer item. */
+async function insertPromisedPickingOrder(orderNo: string, transferItemId: string, partNo = "ZZZ/TPART") {
+  const orderId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO picking_orders (id, order_no, status, created_date, last_update_date)
+        VALUES (${orderId}, ${orderNo}, 'pending', now(), now())`
+  );
+  const itemId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO picking_items (id, picking_order_id, part_no, qty, line_id, line_number, status, created_date, last_update_date)
+        VALUES (${itemId}, ${orderId}, ${partNo}, 100, 1, 1, 'pending', now(), now())`
+  );
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, internal_transfer_item_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${itemId}, ${transferItemId}, 100, now(), now())`
+  );
+  return { orderId, itemId };
+}
+
+test("cancel_invoice_tn on a transfer order: promises released, downstream re-allocated, TN line cancelled", async () => {
+  const shelf = await queryGet<{ code: string }>(client.db, sql`SELECT code FROM shelves LIMIT 1`);
+  const { orderId: transferId, itemId: transferItemId } = await insertTransferOrderWithLine("TN-XFER-01", 881001);
+  // The TN's own from_-partition reservation on a real lot.
+  const lotId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO inventory_lots (id, part_no, shelf_code, org_id, sub_inventory_code, total_qty, allocated_qty, created_date, last_update_date)
+        VALUES (${lotId}, 'ZZZ/TPART', ${shelf!.code}, 2, 'STORE1', 500, 100, now(), now())`
+  );
+  await client.db.execute(
+    sql`INSERT INTO internal_transfer_allocations (id, transfer_item_id, inventory_lot_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${transferItemId}, ${lotId}, 100, now(), now())`
+  );
+  const { orderId: downstreamOrderId, itemId: downstreamItemId } = await insertPromisedPickingOrder("SO-XFER-DOWN", transferItemId);
+
+  const sourceId = await insertTnCancel("TN-XFER-01", 881001);
+  await runCancelInvoiceSyncOnce(client.db);
+
+  const rec = await cancelRecordOf("cancel_invoice_tn", sourceId);
+  assert.equal(rec!.outcome, "cancelled");
+  assert.equal(rec!.message, "line cancelled on transfer order TN-XFER-01");
+  const recRow = await queryGet<{ transfer_order_id: string | null }>(
+    client.db,
+    sql`SELECT transfer_order_id FROM cancel_records WHERE source = 'cancel_invoice_tn' AND source_id = ${sourceId}`
+  );
+  assert.equal(recRow!.transfer_order_id, transferId);
+
+  // Downstream promise wiped, allocated_qty refreshed, scoped re-allocate ran.
+  const promises = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM allocations WHERE internal_transfer_item_id = ${transferItemId}`
+  );
+  assert.equal(promises!.c, 0);
+  const downstream = await queryGet<{ allocatedQty: number }>(
+    client.db,
+    sql`SELECT allocated_qty AS "allocatedQty" FROM picking_items WHERE id = ${downstreamItemId}`
+  );
+  assert.equal(downstream!.allocatedQty, 0);
+  // The TN's own reservation released too — the lot's allocated_qty is back to 0.
+  const lot = await queryGet<{ total: number; alloc: number }>(
+    client.db,
+    sql`SELECT total_qty AS total, allocated_qty AS alloc FROM inventory_lots WHERE id = ${lotId}`
+  );
+  assert.equal(lot!.total, 500);
+  assert.equal(lot!.alloc, 0);
+
+  const item = await queryGet<{ status: string; allocatedQty: number }>(
+    client.db,
+    sql`SELECT status, allocated_qty AS "allocatedQty" FROM internal_transfer_items WHERE id = ${transferItemId}`
+  );
+  assert.equal(item!.status, "cancelled");
+  const order = await queryGet<{ status: string }>(
+    client.db,
+    sql`SELECT status FROM internal_transfer_orders WHERE id = ${transferId}`
+  );
+  assert.equal(order!.status, "cancelled"); // the only line → order closes
+  // Fan-out re-allocate ran on the downstream order without throwing.
+  assert.equal(await queryGet<{ c: number }>(client.db, sql`SELECT COUNT(*)::int AS c FROM cancel_records WHERE outcome = 'error'`).then((r) => r!.c), 0);
+
+  await client.db.execute(sql`DELETE FROM picking_orders WHERE id = ${downstreamOrderId}`);
+});
+
+test("cancel_invoice_tn: transfer order closes only when the LAST line cancels", async () => {
+  const orderId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO internal_transfer_orders (id, order_no, status, created_date, last_update_date)
+        VALUES (${orderId}, 'TN-XFER-02', 'allocated', now(), now())`
+  );
+  const itemA = randomUUID();
+  const itemB = randomUUID();
+  for (const [id, lineId] of [[itemA, 882001], [itemB, 882002]] as const) {
+    await client.db.execute(
+      sql`INSERT INTO internal_transfer_items (id, transfer_order_id, part_no, qty, line_id, status, created_date, last_update_date)
+          VALUES (${id}, ${orderId}, 'ZZZ/TPART', 100, ${lineId}, 'pending', now(), now())`
+    );
+  }
+
+  await insertTnCancel("TN-XFER-02", 882001);
+  await runCancelInvoiceSyncOnce(client.db);
+  let order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM internal_transfer_orders WHERE id = ${orderId}`);
+  assert.equal(order!.status, "allocated"); // one line still open
+
+  await insertTnCancel("TN-XFER-02", 882002);
+  await runCancelInvoiceSyncOnce(client.db);
+  order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM internal_transfer_orders WHERE id = ${orderId}`);
+  assert.equal(order!.status, "cancelled");
+});
+
+test("cancel_invoice_tn: un-diverted picked package is restored to its source lot", async () => {
+  const shelf = await queryGet<{ code: string }>(client.db, sql`SELECT code FROM shelves LIMIT 1`);
+  const { orderId: transferId, itemId } = await insertTransferOrderWithLine("TN-XFER-03", 883001);
+  const lotId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO inventory_lots (id, part_no, shelf_code, org_id, sub_inventory_code, total_qty, allocated_qty, created_date, last_update_date)
+        VALUES (${lotId}, 'ZZZ/TPART', ${shelf!.code}, 2, 'STORE1', 400, 0, now(), now())`
+  );
+  // The transfer picked 100 units out of the lot (PICK): lot 400, package exists.
+  await client.db.execute(
+    sql`INSERT INTO internal_transfer_packages (id, transfer_item_id, transfer_order_id, source_type, source_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${itemId}, ${transferId}, 'inventory_lot', ${lotId}, 100, now(), now())`
+  );
+  await client.db.execute(sql`UPDATE internal_transfer_items SET picked_qty = 100, status = 'picked' WHERE id = ${itemId}`);
+
+  await insertTnCancel("TN-XFER-03", 883001);
+  await runCancelInvoiceSyncOnce(client.db);
+
+  const lot = await queryGet<{ total: number }>(client.db, sql`SELECT total_qty AS total FROM inventory_lots WHERE id = ${lotId}`);
+  assert.equal(lot!.total, 500); // 100 units back on the shelf
+  const pkgs = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM internal_transfer_packages WHERE transfer_item_id = ${itemId}`
+  );
+  assert.equal(pkgs!.c, 0);
+  const ledger = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM inventory_transactions WHERE inventory_lot_id = ${lotId} AND txn_reason = 'cancel TN line' AND qty_type = 'on_hand'`
+  );
+  assert.equal(ledger!.c, 1);
+  const item = await queryGet<{ status: string; pickedQty: number }>(
+    client.db,
+    sql`SELECT status, picked_qty AS "pickedQty" FROM internal_transfer_items WHERE id = ${itemId}`
+  );
+  assert.equal(item!.status, "cancelled");
+  assert.equal(item!.pickedQty, 0);
+});
+
+test("cancel_invoice_tn: diverted (direct-pick) packages → awaiting put-back task, admin confirm releases it", async () => {
+  const { orderId: transferId, itemId } = await insertTransferOrderWithLine("TN-XFER-04", 884001);
+  const { orderId: downstreamOrderId, itemId: downstreamItemId } = await insertPromisedPickingOrder("SO-XFER-DOWN-04", itemId);
+  // The downstream order direct-picked 100 units (promise direct-pick) — the
+  // transfer package is diverted to the picking package.
+  const pickingPackageId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO picking_packages (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty, created_date, last_update_date)
+        VALUES (${pickingPackageId}, ${downstreamItemId}, ${downstreamOrderId}, 'ZZZ/TPART', 'inventory_lot', ${randomUUID()}, 100, now(), now())`
+  );
+  await client.db.execute(
+    sql`INSERT INTO internal_transfer_packages (id, transfer_item_id, transfer_order_id, source_type, source_id, qty, picking_package_id, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${itemId}, ${transferId}, 'inventory_lot', ${randomUUID()}, 100, ${pickingPackageId}, now(), now())`
+  );
+
+  const sourceId = await insertTnCancel("TN-XFER-04", 884001);
+  await runCancelInvoiceSyncOnce(client.db);
+
+  const rec = await cancelRecordOf("cancel_invoice_tn", sourceId);
+  assert.equal(rec!.outcome, "cancelled_with_putback");
+  const task = await queryGet<{ id: string; status: string }>(
+    client.db,
+    sql`SELECT id, status FROM put_back_tasks WHERE cancel_source = 'cancel_invoice_tn' AND cancel_source_id = ${sourceId}`
+  );
+  assert.ok(task);
+  assert.equal(task!.status, "awaiting");
+  const taskItem = await queryGet<{ pickingPackageId: string }>(
+    client.db,
+    sql`SELECT picking_package_id AS "pickingPackageId" FROM put_back_task_items WHERE put_back_task_id = ${task!.id}`
+  );
+  assert.equal(taskItem!.pickingPackageId, pickingPackageId);
+
+  const actorId = await anyUserId();
+  await confirmCancelPutBack(client.db, { recordId: rec!.id, actorId });
+  const released = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM put_back_tasks WHERE id = ${task!.id}`);
+  assert.equal(released!.status, "pending");
+
+  await client.db.execute(sql`DELETE FROM picking_orders WHERE id = ${downstreamOrderId}`);
+});
+
+test("cancel_invoice_tn: finished transfer order → ignored", async () => {
+  const { orderId } = await insertTransferOrderWithLine("TN-XFER-05", 885001, { status: "finished" });
+  const sourceId = await insertTnCancel("TN-XFER-05", 885001);
+  await runCancelInvoiceSyncOnce(client.db);
+  const rec = await cancelRecordOf("cancel_invoice_tn", sourceId);
+  assert.equal(rec!.outcome, "ignored");
+  assert.match(rec!.message ?? "", /already finished/);
+  const order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM internal_transfer_orders WHERE id = ${orderId}`);
+  assert.equal(order!.status, "finished");
+});
+
+test("cancel_invoice_tn: transfer branch is idempotent (reprocess → ignored)", async () => {
+  await insertTransferOrderWithLine("TN-XFER-06", 886001);
+  const sourceId = await insertTnCancel("TN-XFER-06", 886001);
+  await runCancelInvoiceSyncOnce(client.db);
+  assert.equal((await cancelRecordOf("cancel_invoice_tn", sourceId))!.outcome, "cancelled");
+
+  const ts = new Date(Date.now() + 3_600_000);
+  await client.db.execute(sql`UPDATE cancel_invoice_tn SET last_update_date = ${ts}`);
+  await runCancelInvoiceSyncOnce(client.db);
+  const rec = await cancelRecordOf("cancel_invoice_tn", sourceId);
+  assert.equal(rec!.outcome, "ignored");
+  assert.match(rec!.message ?? "", /already cancelled/);
+});
+
 test("missing upstream tables → tolerated (idle cron, no throw)", async () => {
   // Runs last in this file — drops and recreates the externally-managed tables.
   await client.db.execute(sql`DROP TABLE cancel_invoice`);

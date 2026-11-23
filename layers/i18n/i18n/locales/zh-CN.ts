@@ -2404,6 +2404,7 @@ export default {
           ctnNo: "箱号",
           cartonNo: "箱数",
           partNo: "型号",
+          wclItemNo: "WCL 料号",
           dateCode: "摘要(D/C)",
           qty: "数量(PCS)",
           weight: "重量（KG)",
@@ -3051,7 +3052,8 @@ export default {
       allocated: "已分配",
       picking: "拣货中",
       issue: "异常",
-      finished: "已完成"
+      finished: "已完成",
+      cancelled: "取消"
     },
     reallocate: "重新分配",
     reallocateConfirm: "清空并按来源分区的库存重新计算此单的分配？",

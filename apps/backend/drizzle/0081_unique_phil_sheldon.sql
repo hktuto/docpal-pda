@@ -1,0 +1,2 @@
+ALTER TABLE "cancel_records" ADD COLUMN "transfer_order_id" text;--> statement-breakpoint
+ALTER TABLE "cancel_records" ADD CONSTRAINT "cancel_records_transfer_order_id_internal_transfer_orders_id_fk" FOREIGN KEY ("transfer_order_id") REFERENCES "public"."internal_transfer_orders"("id") ON DELETE set null ON UPDATE no action;

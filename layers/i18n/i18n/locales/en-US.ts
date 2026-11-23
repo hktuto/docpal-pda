@@ -2407,6 +2407,7 @@ export default {
           ctnNo: "Carton No.",
           cartonNo: "Cartons",
           partNo: "Part No.",
+          wclItemNo: "WCL Item No",
           dateCode: "Date Code",
           qty: "Qty (PCS)",
           weight: "Weight (KG)",
@@ -3055,7 +3056,8 @@ export default {
       allocated: "Allocated",
       picking: "Picking",
       issue: "Issue",
-      finished: "Finished"
+      finished: "Finished",
+      cancelled: "Cancelled"
     },
     reallocate: "Re-allocate",
     reallocateConfirm: "Wipe and rebuild this order's allocations from its from_ partition?",

@@ -10,7 +10,7 @@ import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 const flow = useFlowApi();
 const { t } = useI18n();
 
-const STATUSES = ["pending", "allocated", "picking", "issue", "finished"];
+const STATUSES = ["pending", "allocated", "picking", "issue", "finished", "cancelled"];
 
 const status = ref("");
 const search = ref("");

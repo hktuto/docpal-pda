@@ -38,7 +38,7 @@ export const internalTransferOrders = pgTable(
     issueRemark: text("issue_remark"),
     issueReportedAt: timestamp("issue_reported_at", { mode: "date" }),
     issueReportedBy: text("issue_reported_by").references(() => users.id),
-    status: text("status").notNull().default("pending"), // pending | allocated | picking | issue | finished — picking model minus skip/shipped (never ships)
+    status: text("status").notNull().default("pending"), // pending | allocated | picking | issue | finished | cancelled — picking model minus skip/shipped (never ships)
     // Allocation coverage of the order's open items, maintained by allocateAll:
     // unallocated | partial | allocated (Σ allocated_qty vs Σ open qty).
     allocationStatus: text("allocation_status").notNull().default("unallocated"),
@@ -69,7 +69,7 @@ export const internalTransferItems = pgTable(
     // 上游订单行标识（sync 透传，可空 — 上游缺失时以 part_no reconcile）
     lineId: bigint("line_id", { mode: "number" }),
     lineNumber: integer("line_number"),
-    status: text("status").notNull().default("pending"), // pending | picked — backend-maintained from picked_qty vs qty
+    status: text("status").notNull().default("pending"), // pending | picked | cancelled — backend-maintained from picked_qty vs qty (cancelled = TN line cancelled upstream, cron)
     poNo: text("po_no"),
     additionalData: jsonb("additional_data"), // 上游额外字段透传（无固定结构）
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
