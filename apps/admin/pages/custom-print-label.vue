@@ -156,7 +156,11 @@ async function print() {
     if (!isBox) {
       printParams.serviceId = printer.serviceId
       printParams.deviceKey =  printer.deviceKey
+    } else {
+      printParams.orientation = 'landscape'
     }
+    console.log("printParams", printParams)
+    // return
     const res = await printDynamic(printParams);
     for (const [i, job] of res.jobs.entries()) {
       progress.value = t("admin.pages.customPrintLabel.job", { n: i + 1, total: res.jobs.length });

@@ -59,7 +59,7 @@ adminCustPartRefsRoute.post("/cust-part-refs", async (c) => {
   // Distinct (orderNo, wclItemNo) pairs — the DocPal API is keyed per pair.
   const pairs = new Map<string, { order_no: string; wcl_item_no: string }>();
   for (const l of lines as RefLine[]) {
-    pairs.set(`${l.orderNo}|${l.wclItemNo}`, { order_no: l.orderNo, wcl_item_no: l.wclItemNo });
+    pairs.set(`${l.orderNo}|${l.wclItemNo}`, { order_no: '117293523', wcl_item_no: l.wclItemNo });
   }
 
   const results = new Map<string, RefResult>();
@@ -93,6 +93,5 @@ adminCustPartRefsRoute.post("/cust-part-refs", async (c) => {
       console.error(`[docpal] order-item-refs failed after ${Date.now() - started}ms (cust part nos left blank):`, err);
     }
   }
-
   return c.json({ results: [...results.values()] }, 200);
 });

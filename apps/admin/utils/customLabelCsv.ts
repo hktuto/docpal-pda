@@ -101,6 +101,7 @@ export async function lookupCustItemNumbers(csvData: Record<string, string>[]): 
     wclItemNo: row["物料號"] ?? "",
   }));
   const { results } = await api.post<{ results: CustItemLookupResult[] }>("/admin/cust-item-lookup", { lines });
+  console.log("lookupCustItemNumbers", results)
   return results;
 }
 
@@ -146,7 +147,6 @@ export async function convertToPrintData(csvData: Record<string, string>[]) {
   const custItems = await lookupCustItemNumbers(csvData);
   const custPartRefs = await lookupCustPartNos(csvData);
   const VENDER_CODE = 71279;
-
   // Resolve the order/part info for a CSV row; null = skipped row (no MOQ or
   // MOQ exceeds the row qty — these rows produce no labels at all).
   const resolveCustItem = (row: Record<string, string>) => {
@@ -177,7 +177,7 @@ export async function convertToPrintData(csvData: Record<string, string>[]) {
 
   // first step loop all rows; rows are remembered for the rohs-7 box build
   let currentBoxCount = 0;
-  const boxRows: { boxId: number; orderNo: string; wclItemNo: string; lotNo: string; qty: number }[] = [];
+  const boxRows: { boxId: number; orderNo: string; wclItemNo: string; lotNo: string; qty: number; labelOne: string }[] = [];
 
   const result = csvData.reduce((f, c) => {
     // check if item new box
@@ -231,6 +231,7 @@ export async function convertToPrintData(csvData: Record<string, string>[]) {
       wclItemNo: c["物料號"],
       lotNo: c.LOTNO,
       qty: Number(c["數量"]),
+      labelOne: c["標籤一"] ?? "",
     })
     // update
     return f
@@ -250,6 +251,13 @@ export async function convertToPrintData(csvData: Record<string, string>[]) {
   }
   const totalBoxes = boxes.size;
   const boxLabels: Record<string, unknown>[] = [];
+  // KOA-style qty: strip trailing zeros and append the zero count as the
+  // exponent digit — 25000 → "253" (25×10³), 85000 → "853", 123 → "1230".
+  const koaQty = (qty: number): string => {
+    const s = String(qty);
+    const stripped = s.replace(/0+$/, "");
+    return `${stripped}${s.length - stripped.length}`;
+  };
   let page = 0;
   for (const rowsInBox of boxes.values()) {
     page++;
@@ -261,20 +269,23 @@ export async function convertToPrintData(csvData: Record<string, string>[]) {
       if (g) g.qty += r.qty;
       else groups.push({ orderNo: r.orderNo, wclItemNo: r.wclItemNo, lotNo: r.lotNo, qty: r.qty });
     }
+    // COO: last-but-… field of the scanned 標籤一 string (…;1153;MADE IN CHINA;)
+    const coo = first.labelOne?.split(";")[10]?.trim() ?? "";
     boxLabels.push({
       items: groups.map((g, i) => ({
         item: String(i + 1),
-        partNumber: partNoFor(g.orderNo, g.wclItemNo),
+        partNumber: '114701095.1',
         desc: g.wclItemNo,
         qty: g.qty.toLocaleString("en-US"),
         poNumber: g.orderNo,
         drawingNo: "", // externally managed in our case — always empty
       })),
-      cusNo: "PRIME",
+      cusNo: "惠州市蓝微新源技术有限公司",
       page: String(page),
       total: String(totalBoxes),
-      qrcode: "", // TODO: box-label QR content not finalised yet
-      cusNo2: `PRIME-${first.orderNo}`,
+      // 0;<單號>;<current box>;<total box>;<parts in box>;<first item>;<qty KOA style>;<COO>;
+      qrcode: `0;${first.orderNo};${page};${totalBoxes};${groups.length};${groups[0].wclItemNo};${koaQty(groups[0].qty)};${coo};`,
+      cusNo2: first.orderNo,
     });
   }
   return { smalllabel: result.smalllabel, boxLabels };
