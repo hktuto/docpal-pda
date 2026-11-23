@@ -700,7 +700,7 @@ export async function allocateAll(db: AppDb): Promise<AllocateSummary> {
     // Rebuild per demand.
     // In-run availability trackers (sources are shared across demands).
     const lotUsed = new Map<string, number>(); // lotId → qty allocated this run
-    const recvUsed = new Map<string, number>(); // receiving source key → qty allocated this run
+    const recvRowUsed = new Map<string, number>(); // receiving_invoice_item id → qty allocated this run
     const transferUsed = new Map<string, number>(); // internal transfer item id → qty allocated this run
 
     for (const raw of demands) {
@@ -736,12 +736,15 @@ export async function allocateAll(db: AppDb): Promise<AllocateSummary> {
             continue;
           }
           // box-level sources track per item; order-level sources pool per order+part
-          const key = r.ctnNo ? `item:${r.receivingInvoiceItemId}` : `order:${r.receivingOrderId}:${d.partNo}`;
-          const usable = r.available - (recvUsed.get(key) ?? 0);
+          // Row-level in-run accounting (2026-11-23 fix): subtracting the POOLED
+          // usage from each row made the 2nd..nth pooled line unusable
+          // (usable = line.available − poolUsed < 0), so an order-level
+          // allocation could never exceed the single largest line's qty.
+          const usable = r.available - (recvRowUsed.get(r.receivingInvoiceItemId) ?? 0);
           if (usable <= 0) continue;
           const take = Math.min(usable, remaining);
           allocatedForItem.push({ qty: take, recv: r });
-          recvUsed.set(key, (recvUsed.get(key) ?? 0) + take);
+          recvRowUsed.set(r.receivingInvoiceItemId, (recvRowUsed.get(r.receivingInvoiceItemId) ?? 0) + take);
           remaining -= take;
         }
       }
@@ -2234,7 +2237,7 @@ async function runScopedAllocation(
     }
 
     const lotUsed = new Map<string, number>();
-    const recvUsed = new Map<string, number>();
+    const recvRowUsed = new Map<string, number>(); // receiving_invoice_item id → qty allocated this run
     const transferUsed = new Map<string, number>();
 
     for (const raw of demands) {
@@ -2262,12 +2265,14 @@ async function runScopedAllocation(
             summary.skippedReceivingSources += 1;
             continue;
           }
-          const key = r.ctnNo ? `item:${r.receivingInvoiceItemId}` : `order:${r.receivingOrderId}:${d.partNo}`;
-          const usable = r.available - (recvUsed.get(key) ?? 0);
+          // Row-level in-run accounting (2026-11-23 fix): see the twin fix in
+          // the fleet engine — pooled usage subtracted per row made the
+          // 2nd..nth pooled line unusable.
+          const usable = r.available - (recvRowUsed.get(r.receivingInvoiceItemId) ?? 0);
           if (usable <= 0) continue;
           const take = Math.min(usable, remaining);
           allocatedForItem.push({ qty: take, recv: r });
-          recvUsed.set(key, (recvUsed.get(key) ?? 0) + take);
+          recvRowUsed.set(r.receivingInvoiceItemId, (recvRowUsed.get(r.receivingInvoiceItemId) ?? 0) + take);
           remaining -= take;
         }
       }

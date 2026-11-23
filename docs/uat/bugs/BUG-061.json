@@ -1,0 +1,14 @@
+{
+ "id": "BUG-061",
+ "dateFound": "2026-11-23",
+ "functionId": "PDA-014",
+ "description": "Removing a scanned picking package did not restore receiving_invoice_items.picked_qty exactly. Order-level (pooled) allocations consume the receiving order's carton lines FIFO ascending, one package per portion, but the package never recorded which carton each portion came from — the removal guessed the give-back lines by picked_qty DESC. Under interleaved scan/remove churn (HK2611-0417 scanning carton KJ00010 etc.) the guess returned qty to the wrong carton, leaving phantom picked_qty (observed residues of 1000/2000/3000 per carton with no live packages). Because allocation availability = received_qty − picked_qty, the phantom qty permanently shrank that carton's allocatable qty — cartons of 8000 could only be allocated 5000/6000/7000 ('box 10 shows 6k'), and the daily 09:10 allocation-snapshot restore baked the drifted state in. A second related bug: in both allocation engines, pooled order-level sources subtracted the POOLED usage from each line (usable = line.available − poolUsed), so a pooled allocation could never exceed the single largest carton's qty — multi-carton order-level allocations came out raggedy (8000/1000/1000 splits)",
+ "reproSteps": "1. Allocate a picking order from an order-level (no ctn_no) receiving allocation spanning two carton lines, e.g. 600 + 400. 2. Scan 1000 → packages 600 (line A) + 400 (line B). 3. Remove the 600 package, re-scan 600, remove both packages. 4. Check receiving_invoice_items.picked_qty per line — the old code left 400 phantom on line B (availability lost); allocations of that carton shrink accordingly",
+ "severity": "Major",
+ "status": "Fixed",
+ "retestResult": "",
+ "owner": "dev",
+ "closedDate": "",
+ "tester": "",
+ "remarks": "Fix: picking_packages gains receiving_invoice_item_id (migration 0082) — the reversal restores picked_qty on the recorded line exactly, the picked_qty-DESC guess kept only as legacy fallback; allocate.ts pooled-source usable switched to row-level in-run accounting so multi-line pooled allocations sum all lines. Regression test: order-level scan/remove keeps per-carton picked_qty exact across interleaved churn. Existing HK data needed a one-off picked_qty cleanup on receiving order 01M7PTD8CPNPHYRR5ZKB8BA48E (invoice 67353A-03, part HPC1C 102K)"
+}

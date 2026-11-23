@@ -1920,11 +1920,12 @@ export async function scanPickingItem(
       await queryRun(
         tx,
         sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
-                                         date_code, lot_code, coo, cow, label_barcode,
+                                         receiving_invoice_item_id, date_code, lot_code, coo, cow, label_barcode,
                                          scanned_part_no, scanned_wcl_item_no, scanned_drawing_no,
                                          scanned_date_code, scanned_lot_code, scanned_coo, scanned_cow,
                                          created_date, last_update_date)
             VALUES (${pid}, ${item.id}, ${item.partNo}, ${item.pickingOrderId}, ${p.sourceType}, ${p.sourceId}, ${p.qty},
+                    ${p.receivingInvoiceItemId},
                     ${dateCode}, ${lotCode}, ${coo}, ${cow}, ${input.barcode ?? null},
                     ${input.scannedPartNo ?? null}, ${input.scannedWclItemNo ?? null}, ${scannedDrawingNo},
                     ${scannedDateCode}, ${scannedLotCode},
@@ -2225,11 +2226,12 @@ export async function scanPickingOrderReel(
     await queryRun(
       tx,
       sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
-                                       date_code, lot_code, coo, cow, label_barcode,
+                                       receiving_invoice_item_id, date_code, lot_code, coo, cow, label_barcode,
                                        scanned_part_no, scanned_wcl_item_no, scanned_drawing_no,
                                        scanned_date_code, scanned_lot_code, scanned_coo, scanned_cow,
                                        created_date, last_update_date)
           VALUES (${pid}, NULL, ${partNo}, ${orderId}, ${mainPortion.sourceType}, ${mainPortion.sourceId}, ${mainPortion.qty},
+                  ${mainPortion.receivingInvoiceItemId},
                   ${dateCode}, ${mainPortion?.lotCode ?? input.lotCode ?? null}, ${mainPortion?.coo ?? input.coo ?? null}, ${mainPortion?.cow ?? input.cow ?? null}, ${input.barcode ?? null},
                   ${input.scannedPartNo ?? null}, ${input.scannedWclItemNo ?? null}, ${fields.scannedDrawingNo},
                   ${fields.scannedDateCode}, ${fields.scannedLotCode}, ${fields.scannedCoo}, ${fields.scannedCow}, ${at}, ${at})`
@@ -2243,11 +2245,12 @@ export async function scanPickingOrderReel(
       await queryRun(
         tx,
         sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
-                                         date_code, lot_code, coo, cow, label_barcode,
+                                         receiving_invoice_item_id, date_code, lot_code, coo, cow, label_barcode,
                                          scanned_part_no, scanned_wcl_item_no, scanned_drawing_no,
                                          scanned_date_code, scanned_lot_code, scanned_coo, scanned_cow,
                                          created_date, last_update_date)
             VALUES (${did}, NULL, ${partNo}, ${orderId}, ${dp.sourceType}, ${dp.sourceId}, ${dp.qty},
+                    ${dp.receivingInvoiceItemId},
                     ${dp.dateCode ?? scannedLabelDateCode}, ${dp.lotCode ?? input.lotCode ?? null}, ${dp.coo ?? input.coo ?? null}, ${dp.cow ?? input.cow ?? null}, ${input.barcode ?? null},
                     ${input.scannedPartNo ?? null}, ${input.scannedWclItemNo ?? null}, ${fields.scannedDrawingNo},
                     ${fields.scannedDateCode}, ${fields.scannedLotCode}, ${fields.scannedCoo}, ${fields.scannedCow}, ${at}, ${at})`
@@ -2342,6 +2345,7 @@ async function reverseScannedPackageTx(
     partNo: string;
     sourceType: string;
     sourceId: string;
+    receivingInvoiceItemId: string | null;
     qty: number;
     dateCode: string | null;
     lotCode: string | null;
@@ -2449,6 +2453,23 @@ async function reverseScannedPackageTx(
       { ...base, id: newId(), inventoryLotId: null, shelfCode: null, boxId: rii.boxId, receivingInvoiceItemId: rii.id, qtyType: "reserved", qtyDelta: pkg.qty },
       { ...base, id: newId(), inventoryLotId: null, shelfCode: null, boxId: rii.boxId, receivingInvoiceItemId: rii.id, qtyType: "on_hand", qtyDelta: pkg.qty }
     );
+  } else if (pkg.sourceType === "receiving_order" && pkg.receivingInvoiceItemId) {
+    // Exact restore (2026-11-23): the package records the receiving_invoice_item
+    // its portion was FIFO-consumed from, so picked_qty goes back to that line
+    // exactly. The legacy guess below (picked_qty DESC) redistributed returns
+    // to the wrong cartons under scan/remove churn, leaking phantom picked_qty
+    // that shrank future allocations.
+    const rii = await queryGet<{ id: string; boxId: string | null }>(
+      tx,
+      sql`SELECT id, ctn_no AS "boxId" FROM receiving_invoice_items WHERE id = ${pkg.receivingInvoiceItemId}`
+    );
+    if (!rii) throw new HTTPException(404, { message: "receiving_invoice_item_not_found" });
+    await queryRun(tx, sql`UPDATE receiving_invoice_items SET picked_qty = picked_qty - ${pkg.qty} WHERE id = ${rii.id}`);
+    if (effectiveItemId) await bumpAllocation(tx, { pickingItemId: effectiveItemId, qty: pkg.qty, receivingOrderId: pkg.sourceId });
+    txnRows.push(
+      { ...base, id: newId(), inventoryLotId: null, shelfCode: null, boxId: rii.boxId, receivingInvoiceItemId: rii.id, qtyType: "reserved", qtyDelta: pkg.qty },
+      { ...base, id: newId(), inventoryLotId: null, shelfCode: null, boxId: rii.boxId, receivingInvoiceItemId: rii.id, qtyType: "on_hand", qtyDelta: pkg.qty }
+    );
   } else if (pkg.sourceType === "receiving_order") {
     const lines = await queryAll<{ id: string; pickedQty: number; boxId: string | null }>(
       tx,
@@ -2492,6 +2513,7 @@ export async function removeScannedPackage(db: AppDb, input: { packageId: string
       partNo: string;
       sourceType: string;
       sourceId: string;
+      receivingInvoiceItemId: string | null;
       qty: number;
       shippingBoxId: string | null;
       verified: boolean;
@@ -2504,6 +2526,7 @@ export async function removeScannedPackage(db: AppDb, input: { packageId: string
       sql`SELECT pp.id, pp.picking_item_id AS "pickingItemId", pp.picking_order_id AS "pickingOrderId",
                  pp.picking_part_no AS "partNo",
                  pp.source_type AS "sourceType", pp.source_id AS "sourceId", pp.qty,
+                 pp.receiving_invoice_item_id AS "receivingInvoiceItemId",
                  pp.shipping_box_id AS "shippingBoxId", pp.verified,
                  pp.date_code AS "dateCode", pp.lot_code AS "lotCode", pp.coo, pp.cow
           FROM picking_packages pp
@@ -3121,6 +3144,7 @@ export async function resetPickingOrderProgress(
       partNo: string;
       sourceType: string;
       sourceId: string;
+      receivingInvoiceItemId: string | null;
       qty: number;
       dateCode: string | null;
       lotCode: string | null;
@@ -3131,6 +3155,7 @@ export async function resetPickingOrderProgress(
       sql`SELECT pp.id, pp.picking_item_id AS "pickingItemId", pp.picking_order_id AS "pickingOrderId",
                  pp.picking_part_no AS "partNo",
                  pp.source_type AS "sourceType", pp.source_id AS "sourceId", pp.qty,
+                 pp.receiving_invoice_item_id AS "receivingInvoiceItemId",
                  pp.date_code AS "dateCode", pp.lot_code AS "lotCode", pp.coo, pp.cow
           FROM picking_packages pp
           WHERE pp.picking_order_id = ${order.id}

@@ -1,0 +1,2 @@
+ALTER TABLE "picking_packages" ADD COLUMN "receiving_invoice_item_id" text;--> statement-breakpoint
+ALTER TABLE "picking_packages" ADD CONSTRAINT "picking_packages_receiving_invoice_item_id_receiving_invoice_items_id_fk" FOREIGN KEY ("receiving_invoice_item_id") REFERENCES "public"."receiving_invoice_items"("id") ON DELETE no action ON UPDATE no action;

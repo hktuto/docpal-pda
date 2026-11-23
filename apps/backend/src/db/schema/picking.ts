@@ -3,6 +3,7 @@ import { pgTable, text, varchar, integer, bigint, boolean, real, timestamp, inde
 import { now } from "../now.js";
 import { users, subInventories } from "./master.js";
 import { shelfBoxes } from "./inventory.js";
+import { receivingInvoiceItems } from "./receiving.js";
 
 export const pickingOrders = pgTable(
   "picking_orders",
@@ -172,6 +173,12 @@ export const pickingPackages = pgTable(
     pickingOrderId: text("picking_order_id").notNull().references(() => pickingOrders.id, { onDelete: "cascade" }),
     sourceType: text("source_type").notNull(), // receiving_invoice_item | inventory_lot
     sourceId: text("source_id").notNull(),
+    // For sourceType 'receiving_order' portions: the exact receiving_invoice_item
+    // (carton line) this portion was FIFO-consumed from. NULL for legacy rows
+    // and other source types — the package reversal restores picked_qty on
+    // this line exactly instead of guessing FIFO by picked_qty DESC (the
+    // guessed distribution drifted carton picked_qty under scan/remove churn).
+    receivingInvoiceItemId: text("receiving_invoice_item_id").references(() => receivingInvoiceItems.id),
     qty: integer("qty").notNull(),
     shippingBoxId: text("shipping_box_id").references(() => shippingBoxes.id),
     dateCode: text("date_code"),
