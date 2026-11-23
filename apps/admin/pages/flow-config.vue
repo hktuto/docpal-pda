@@ -42,6 +42,10 @@ const skipScan = ref(false);
 const pickingShelfScan = ref<"off" | "require-match" | "require-any">("off");
 const dateCodeFormat = ref<"wwyy" | "yyww">("wwyy");
 const goodsVerifyMode = ref<"confirm" | "count">("confirm");
+// Per-box packaging entries gate (spec 2026-11-23-packaging-per-box-entries):
+// carried inside steps.packaging like goods-verify's mode — the rebuilt steps
+// object would wipe it on every save without this.
+const packagingBoxEntries = ref(false);
 
 const pickingShelfScanOptions = computed<SearchableSelectOption[]>(() => [
   { value: "off", label: t("admin.pages.flowConfig.pickingShelfScanModes.off") },
@@ -93,6 +97,7 @@ async function load() {
     pickingShelfScan.value = state.value.config.pickingShelfScan ?? "off";
     dateCodeFormat.value = state.value.config.dateCodeFormat ?? "wwyy";
     goodsVerifyMode.value = state.value.config.goodsVerify?.mode ?? "confirm";
+    packagingBoxEntries.value = !!state.value.config.steps.packaging?.boxEntries;
     allowedOrgIdsText.value = state.value.config.allowedOrgIds.join(", ");
     outdatedStockYearsText.value = String(state.value.config.outdatedStockYears);
     groups.value = state.value.config.receivingSubInventoryRules.map((g) => ({
@@ -194,6 +199,7 @@ async function save() {
     // goodsVerify.mode by the boot merge) — without this the rebuilt steps
     // object would wipe the mode back to the default on every save.
     steps["goods-verify"] = { ...steps["goods-verify"], mode: goodsVerifyMode.value };
+    steps["packaging"] = { ...steps["packaging"], boxEntries: packagingBoxEntries.value };
     // The backend PUT stores the raw body as the whole "flow" row, so merge
     // over the stored JSON — otherwise keys owned by the other config editors
     // (dateCodeDisplayTemplate / receivingOrderNameTemplate on display-config,
@@ -302,6 +308,17 @@ onMounted(load);
           />
         </div>
         <p class="hint-text">{{ $t("admin.pages.flowConfig.goodsVerifyModeHint") }}</p>
+      </div>
+
+      <div class="card form-card">
+        <h2>{{ $t("admin.pages.flowConfig.packagingSection") }}</h2>
+        <div class="form-row form-row--checkbox">
+          <label for="fc-packaging-box-entries">
+            <input id="fc-packaging-box-entries" v-model="packagingBoxEntries" type="checkbox" />
+            {{ $t("admin.pages.flowConfig.packagingBoxEntries") }}
+          </label>
+        </div>
+        <p class="hint-text">{{ $t("admin.pages.flowConfig.packagingBoxEntriesHint") }}</p>
       </div>
 
       <div class="card form-card">
@@ -455,6 +472,13 @@ onMounted(load);
   display: flex;
   align-items: center;
   gap: 0.75rem;
+}
+
+.form-row--checkbox label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
 }
 
 .years-input {

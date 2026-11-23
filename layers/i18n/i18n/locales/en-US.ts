@@ -2735,6 +2735,9 @@ export default {
         goodsVerifySection: "Daily stocktake (goods verify)",
         goodsVerifyMode: "Stocktake mode",
         goodsVerifyModeHint: "\"One-press confirm\" = the PDA operator reviews the shelf movement summary and confirms with one press (the HK way). \"Count entry\" = the PDA operator sees only the shelf and products, keys in the physical count per line, and an admin compares against the system's live totals to confirm or send back for a re-count (other warehouses).",
+        packagingSection: "Packaging (per-box entries)",
+        packagingBoxEntries: "Enable per-box mode (size / net weight / gross weight / COO per box)",
+        packagingBoxEntriesHint: "Adds the per-box mode to the packaging page: size per box (dropdown or custom), net weight pre-filled from the net-weight formula (editable), gross weight manual, COO pre-filled (editable). Only enable where boxes are weighed individually.",
         goodsVerifyModes: {
           confirm: "One-press confirm (HK)",
           count: "Count entry (blind count + admin check)"
