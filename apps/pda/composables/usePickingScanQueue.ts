@@ -144,11 +144,18 @@ export interface PickingScanQueueOptions {
    *  on the queued rows and are posted verbatim — the backend canonicalizes
    *  at its scan boundary. Defaults to "wwyy". */
   dateCodeFormat?: { value: DateCodeFormat };
+  /** Aggregate reel-scan mode (order-level scan record): carton auto-queue
+   *  rows merge per part (one queued row per part per carton) so each commits
+   *  as ONE reel scan — per-allocation rows would share the carton barcode
+   *  and the 2nd row would hit the backend's duplicate-reel guard. The
+   *  backend splits FIFO/ctn-targeted portions itself. */
+  aggregate?: { value: boolean };
 }
 
 export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingScanQueueOptions) {
   const rows = ref<ScanQueueRow[]>([]);
   const labelFormat = () => options?.dateCodeFormat?.value ?? "wwyy";
+  const isAggregate = () => options?.aggregate?.value ?? false;
 
   // Session-level guard against re-scanning an already-applied label: the
   // unified picking page auto-applies every queued scan, and applyAll drops
@@ -559,6 +566,61 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     return { ok: true, count, qty };
   }
 
+  /** Aggregate-mode carton queue: ONE row per part for the whole carton —
+   *  per-allocation rows would share the carton's barcode and the 2nd row
+   *  would be rejected by the backend's duplicate-reel guard (same
+   *  label_barcode). The backend consumes the part's allocations FIFO / by
+   *  ctnNo and splits the per-portion packages itself. */
+  function addCartonScanAggregate(
+    matches: { item: OrderItems[number]; allocation: PickingAllocation }[],
+    raw: string
+  ): { ok: boolean; message?: "duplicate" | "no_match"; count: number; qty: number } {
+    if (appliedRaws.has(raw) || rows.value.some((r) => r.status === "queued" && r.raw === raw)) {
+      return { ok: false, message: "duplicate", count: 0, qty: 0 };
+    }
+    const byPart = new Map<string, { item: OrderItems[number]; qty: number; ctnNo: string | null }>();
+    for (const { item, allocation } of matches) {
+      const take = allocationRemaining(allocation.id);
+      if (take <= 0) continue;
+      const partKey = item.partNo;
+      const g = byPart.get(partKey);
+      if (g) {
+        g.qty += take;
+      } else {
+        byPart.set(partKey, { item, qty: take, ctnNo: allocation.boxId?.trim() || null });
+      }
+    }
+    if (byPart.size === 0) return { ok: false, message: "no_match", count: 0, qty: 0 };
+    for (const { item, qty, ctnNo } of [...byPart.values()].reverse()) {
+      rows.value.unshift({
+        key: `row-${nextKey++}`,
+        itemId: item.id,
+        allocationId: "",
+        ctnNo,
+        partNo: item.partNo,
+        // A carton scan carries no parsed label part — record the item's own
+        // keys as the scanned identity.
+        scannedPartNo: item.partNo,
+        scannedWclItemNo: item.wclItemNo ?? null,
+        qty,
+        dateCode: toLabelDateCode(item.allocations?.[0]?.lot?.dateCode, labelFormat()),
+        lotCode: item.allocations?.[0]?.lot?.lotCode ?? null,
+        coo: item.allocations?.[0]?.lot?.coo ?? null,
+        cow: item.allocations?.[0]?.lot?.cow ?? null,
+        scannedDateCode: null,
+        scannedLotCode: null,
+        scannedCoo: null,
+        scannedCow: null,
+        scannedDrawingNo: null,
+        raw,
+        source: "qr",
+        status: "queued",
+        error: null,
+      });
+    }
+    return { ok: true, count: byPart.size, qty: [...byPart.values()].reduce((s, g) => s + g.qty, 0) };
+  }
+
   /** Queued qty per picking item id (for the progress summary). */
   const queuedQtyByItem = computed(() => {
     const map: Record<string, number> = {};
@@ -633,5 +695,5 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     return rows.value.filter((r) => r.status === "failed").length;
   }
 
-  return { rows, queuedRows, queuedQtyByItem, addScan, addScanAggregate, findTargets, matchBoxAllocations, matchCartonAllocations, addCartonScan, allocationRemaining, addAllocationScan, removeRow, forgetAppliedRaw, reresolveQueued, applyAll };
+  return { rows, queuedRows, queuedQtyByItem, addScan, addScanAggregate, findTargets, matchBoxAllocations, matchCartonAllocations, addCartonScan, addCartonScanAggregate, allocationRemaining, addAllocationScan, removeRow, forgetAppliedRaw, reresolveQueued, applyAll };
 }

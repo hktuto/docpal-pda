@@ -1598,6 +1598,41 @@ test("reel scan with ctnNo consumes that carton's allocation exactly", async () 
   assert.equal(err.status, 409);
 });
 
+// Duplicate reel guard is scoped per part (2026-11-23): one carton barcode
+// can legitimately commit one reel scan PER PART of the order (a carton
+// holding several allocated parts posts the same barcode once per part) —
+// only a re-scan of the same part on the same barcode is a double-count.
+test("reel duplicate guard: same barcode + different part passes, same part blocked", async () => {
+  await reseed(client);
+  const { orderId, actorId } = await seededOrderAllocated();
+  // two different parts, one carton barcode
+  const scan1 = await scanPickingOrderReel(client.db, orderId, {
+    actorId,
+    qty: 500,
+    partNo: "RK73H1JTTD2202F",
+    barcode: "CARTON-1",
+  });
+  assert.equal(scan1.packageIds.length, 1);
+  // same barcode, different part → allowed (carton holds multiple parts)
+  const scan2 = await scanPickingOrderReel(client.db, orderId, {
+    actorId,
+    qty: 300,
+    partNo: "RK73B1JTTD181G",
+    barcode: "CARTON-1",
+  });
+  assert.equal(scan2.packageIds.length, 1);
+  // same barcode, same part → duplicate
+  const err = await catchHttp(
+    scanPickingOrderReel(client.db, orderId, {
+      actorId,
+      qty: 300,
+      partNo: "RK73B1JTTD181G",
+      barcode: "CARTON-1",
+    })
+  );
+  assert.equal(err.status, 409);
+});
+
 // --- report issues --------------------------------------------------------------------------
 
 test("picking order logs: order + item/package rows with actor name, newest first; 404 unknown order", async () => {

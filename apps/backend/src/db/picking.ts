@@ -2232,16 +2232,25 @@ export async function scanPickingOrderReel(
     const matched = items.filter((it) => keys.includes(normalizePartNo(it.partNo)));
     if (matched.length === 0) throw new HTTPException(404, { message: "reel_part_not_on_order" });
 
+    const partNo = matched[0].partNo;
+    const partNorm = normalizePartNo(partNo);
+    const partItems = items.filter((it) => normalizePartNo(it.partNo) === partNorm);
+
     // Duplicate reel guard (2026-11-19): the same physical label must not
     // commit twice on one order — a QR re-scan double-counts the reel. The
     // client queue de-dupes per session, but a page reload resets it, so the
     // backend is the authority. Undo (remove-scan) deletes the row, so a
-    // legitimate re-scan after an undo passes.
+    // legitimate re-scan after an undo passes. Scoped PER PART (2026-11-23):
+    // one carton barcode can legitimately queue several parts of the order
+    // (a carton holding multiple allocated parts commits one reel scan per
+    // part with the same barcode) — only a re-scan of the SAME part on the
+    // same barcode is a double-count.
     if (input.barcode?.trim()) {
       const dup = await queryGet<{ id: string }>(
         tx,
         sql`SELECT id FROM picking_packages
-            WHERE picking_order_id = ${orderId} AND label_barcode = ${input.barcode.trim()} LIMIT 1`
+            WHERE picking_order_id = ${orderId} AND label_barcode = ${input.barcode.trim()}
+              AND picking_part_no = ${partNo} LIMIT 1`
       );
       if (dup) {
         throw new HTTPException(409, {
@@ -2252,9 +2261,6 @@ export async function scanPickingOrderReel(
         });
       }
     }
-    const partNo = matched[0].partNo;
-    const partNorm = normalizePartNo(partNo);
-    const partItems = items.filter((it) => normalizePartNo(it.partNo) === partNorm);
 
     // 2. Per-part room check: demand − (bound + unbound packages) ≥ qty.
     const unboundRow = await queryGet<{ qty: number }>(

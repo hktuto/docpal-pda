@@ -70,13 +70,14 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
     matchBoxAllocations,
     matchCartonAllocations,
     addCartonScan,
+    addCartonScanAggregate,
     allocationRemaining,
     addAllocationScan,
     removeRow,
     forgetAppliedRaw,
     reresolveQueued,
     applyAll,
-  } = usePickingScanQueue(orderItems, { dateCodeFormat: options.dateCodeFormat });
+  } = usePickingScanQueue(orderItems, { dateCodeFormat: options.dateCodeFormat, aggregate });
 
   const queuedCount = computed(() => rows.value.filter((r) => r.status === "queued").length);
   const applying = ref(false);
@@ -235,7 +236,12 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
   function queueCarton(rawValue: string): ScanSessionResult {
     const matches = matchCartonAllocations(rawValue);
     if (matches.length === 0) return { ok: false, message: "no_match" };
-    const result = addCartonScan(matches, rawValue.trim());
+    // Aggregate mode: one row per part for the whole carton — per-allocation
+    // rows share the carton barcode and the 2nd row would hit the backend's
+    // duplicate-reel guard (2026-11-23 ctn 00011's 5000+3000 allocation split).
+    const result = isAggregate()
+      ? addCartonScanAggregate(matches, rawValue.trim())
+      : addCartonScan(matches, rawValue.trim());
     if (!result.ok) return { ok: false, message: result.message, count: 0, qty: 0 };
     return { ok: true, kind: "carton", count: result.count, qty: result.qty };
   }
