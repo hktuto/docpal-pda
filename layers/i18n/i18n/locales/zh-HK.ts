@@ -2054,6 +2054,8 @@ export default {
           statVerified: "已查貨包裝",
           scanDataTitle: "實際揀貨掃描數據",
           rescanned: "複掃",
+          source: "來源",
+          sourceDc: "來源日期碼",
           dc: "日期碼",
           lot: "批號",
           coo: "產地",

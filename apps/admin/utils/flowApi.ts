@@ -137,6 +137,11 @@ export interface PickingItemRow {
     scannedDrawingNo?: string | null;
     scannedPartNo?: string | null;
     scannedWclItemNo?: string | null;
+    /** Live source identity: shelf code (lot-sourced) / receiving batch no
+     *  (receiving-sourced) + current source date code. */
+    sourceShelfCode?: string | null;
+    sourceBatchNo?: string | null;
+    sourceDateCode?: string | null;
   }[];
   /** Order-level scan record (2026-11-19 aggregate scan-record): unbound
    *  reel-scan packages — one row per scan, independent of line items. */

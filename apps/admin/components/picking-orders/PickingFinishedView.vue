@@ -100,6 +100,9 @@ interface ScanRow {
   dc: string;
   /** True when the pick-time scan overrode the source snapshot. */
   dcOverridden: boolean;
+  /** Source date code: the live shelf-lot / receiving-line value (falls back
+   *  to the package's pick-time snapshot when the live source is gone). */
+  sourceDc: string;
   lot: string;
   lotOverridden: boolean;
   coo: string;
@@ -111,11 +114,31 @@ interface ScanRow {
   verifyVerified: boolean;
   labelBarcode: string | null;
   sourceType: string;
+  /** Source identity: shelf code (lot-sourced) / receiving batch no. */
+  source: string;
 }
 
 function overrideMark(scanned: string | null, source: string | null): { value: string; overridden: boolean } {
   const value = scanned ?? source ?? "";
   return { value: value || "—", overridden: !!scanned && scanned !== (source ?? "") };
+}
+
+/** Source date code: live lot / receiving-line value first, pick-time
+ *  snapshot as fallback (displayed in label format). */
+function sourceDcLabel(p: {
+  dateCode: string | null;
+  sourceDateCode?: string | null;
+}): string {
+  const raw = p.sourceDateCode ?? p.dateCode;
+  return formatDcLabel({ dateCode: raw }) || "—";
+}
+
+/** Source column: shelf code for lot-sourced packages, receiving batch no
+ *  for receiving-sourced ones. */
+function sourceLabel(p: { sourceType: string; sourceShelfCode?: string | null; sourceBatchNo?: string | null }): string {
+  if (p.sourceType === "inventory_lot") return p.sourceShelfCode || "—";
+  if (p.sourceType === "receiving-item" || p.sourceType === "receiving-order") return p.sourceBatchNo || "—";
+  return "—";
 }
 
 const scanRows = computed<ScanRow[]>(() => [
@@ -134,6 +157,7 @@ const scanRows = computed<ScanRow[]>(() => [
         rescannedQty: p.rescannedQty ?? 0,
         dc: formatDcLabel({ dateCode: dc.value === "—" ? null : dc.value }) || "—",
         dcOverridden: dc.overridden,
+        sourceDc: sourceDcLabel(p),
         lot: lot.value,
         lotOverridden: lot.overridden,
         coo: coo.value,
@@ -145,6 +169,7 @@ const scanRows = computed<ScanRow[]>(() => [
         verifyVerified: p.verifyVerified,
         labelBarcode: p.labelBarcode,
         sourceType: p.sourceType,
+        source: sourceLabel(p),
       };
     })
   ),
@@ -164,6 +189,7 @@ const scanRows = computed<ScanRow[]>(() => [
       rescannedQty: p.rescannedQty ?? 0,
       dc: formatDcLabel({ dateCode: dc.value === "—" ? null : dc.value }) || "—",
       dcOverridden: dc.overridden,
+      sourceDc: sourceDcLabel(p),
       lot: lot.value,
       lotOverridden: lot.overridden,
       coo: coo.value,
@@ -175,6 +201,7 @@ const scanRows = computed<ScanRow[]>(() => [
       verifyVerified: p.verifyVerified,
       labelBarcode: p.labelBarcode,
       sourceType: p.sourceType,
+      source: sourceLabel(p),
     };
   }),
 ]);
@@ -184,6 +211,8 @@ const scanColumnDefs = computed<AdminColumnDef<ScanRow>[]>(() => [
   { key: "line", label: t("admin.pages.pickingOrders.line"), accessor: (r) => r.line, size: 100 },
   { key: "qty", label: t("admin.pages.pickingOrders.required"), size: 80 },
   { key: "rescannedQty", label: t("admin.pages.pickingOrders.pickingFinished.rescanned"), size: 90 },
+  { key: "source", label: t("admin.pages.pickingOrders.pickingFinished.source"), accessor: (r) => r.source, size: 110 },
+  { key: "sourceDc", label: t("admin.pages.pickingOrders.pickingFinished.sourceDc"), accessor: (r) => r.sourceDc, size: 100 },
   { key: "dc", label: t("admin.pages.pickingOrders.pickingFinished.dc"), accessor: (r) => r.dc, size: 100 },
   { key: "lot", label: t("admin.pages.pickingOrders.pickingFinished.lot"), accessor: (r) => r.lot, size: 120 },
   { key: "coo", label: t("admin.pages.pickingOrders.pickingFinished.coo"), accessor: (r) => r.coo, size: 80 },

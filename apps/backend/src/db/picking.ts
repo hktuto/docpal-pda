@@ -816,6 +816,13 @@ export interface PickingPackageDetail {
   /** Drawing number — joined from inventory_lots for lot-sourced packages;
    *  null for receiving-sourced packages (receiving items carry no drawing no). */
   drawingNo: string | null;
+  /** Live source identity: shelf code for lot-sourced packages, receiving
+   *  batch no for receiving-sourced packages (admin picking-finished table). */
+  sourceShelfCode: string | null;
+  sourceBatchNo: string | null;
+  /** Live source date code — the CURRENT lot / receiving-line value; the
+   *  package's own date_code is only the pick-time snapshot. */
+  sourceDateCode: string | null;
 }
 
 export interface PickingItemDetail {
@@ -1117,9 +1124,15 @@ export async function getPickingOrderDetail(
             pp.scanned_drawing_no AS "scannedDrawingNo",
             pp.shipping_box_id AS "shippingBoxId",
             pp.source_type AS "sourceType", pp.source_id AS "sourceId",
-            il.drawing_no AS "drawingNo"
+            il.drawing_no AS "drawingNo",
+            il.shelf_code AS "sourceShelfCode",
+            ro.batch_no AS "sourceBatchNo",
+            COALESCE(il.date_code, rii.date_code) AS "sourceDateCode"
           FROM picking_packages pp
           LEFT JOIN inventory_lots il ON pp.source_type = 'inventory_lot' AND il.id = pp.source_id
+          LEFT JOIN receiving_invoice_items rii ON pp.source_type = 'receiving-item' AND rii.id = pp.source_id
+          LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+          LEFT JOIN receiving_orders ro ON ro.id = ri.receiving_order_id
           WHERE ${inArray(sql`pp.picking_item_id`, itemIds)}
           ORDER BY pp.created_date, pp.id
         `
@@ -1143,9 +1156,15 @@ export async function getPickingOrderDetail(
         pp.scanned_drawing_no AS "scannedDrawingNo",
         pp.shipping_box_id AS "shippingBoxId",
         pp.source_type AS "sourceType", pp.source_id AS "sourceId",
-        il.drawing_no AS "drawingNo"
+        il.drawing_no AS "drawingNo",
+        il.shelf_code AS "sourceShelfCode",
+        ro.batch_no AS "sourceBatchNo",
+        COALESCE(il.date_code, rii.date_code) AS "sourceDateCode"
       FROM picking_packages pp
       LEFT JOIN inventory_lots il ON pp.source_type = 'inventory_lot' AND il.id = pp.source_id
+      LEFT JOIN receiving_invoice_items rii ON pp.source_type = 'receiving-item' AND rii.id = pp.source_id
+      LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+      LEFT JOIN receiving_orders ro ON ro.id = ri.receiving_order_id
       WHERE pp.picking_order_id = ${orderId} AND pp.picking_item_id IS NULL
       ORDER BY pp.created_date, pp.id
     `

@@ -2054,6 +2054,8 @@ export default {
           statVerified: "Verified packages",
           scanDataTitle: "Actual pick scan data",
           rescanned: "Re-scan",
+          source: "Source",
+          sourceDc: "Source date code",
           dc: "Date code",
           lot: "Lot",
           coo: "COO",
