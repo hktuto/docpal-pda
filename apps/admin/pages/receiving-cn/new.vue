@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { checkCnDraft, cnDraftToEntry, fillMergedCells, parseCnKoaPacklistAoa, parseCnManifestAoa, parseCnReceivingAoa, type AoaMergeRange, type CnDraftIssue, type CnReceivingDraft, type CnReceivingDraftMode, type CnReceivingParseResult } from "~/utils/cnReceivingExcel";
+import { checkCnDraft, cnDraftToEntry, fillMergedCells, mergeCnPacklistDrafts, parseCnKoaPacklistAoa, parseCnManifestAoa, parseCnReceivingAoa, type AoaMergeRange, type CnDraftIssue, type CnReceivingDraft, type CnReceivingDraftMode, type CnReceivingParseResult } from "~/utils/cnReceivingExcel";
 import { submitCnExcelUpload, submitCnPdfUpload } from "~/utils/flowApi";
 
 const { t } = useI18n();
@@ -92,6 +92,17 @@ async function acceptFiles(picked: File[]) {
   try {
     const added: CnReceivingDraft[] = [];
     for (const f of excels) added.push(...(await addExcelDraft(f)));
+    // Several KOA packlist Excels in one upload fold into ONE draft/order —
+    // every Packlist on it as an invoice (spec 2026-11-24). TE sheets stay
+    // per-file, one truck manifest per file.
+    const merged = mergeCnPacklistDrafts(added);
+    if (merged) {
+      const keep = new Set([merged.uid]);
+      for (const d of added) if (!keep.has(d.uid)) removeDraft(d.uid);
+      drafts.value = [...drafts.value.filter((d) => d.uid !== merged.uid), merged];
+      added.length = 0;
+      added.push(merged);
+    }
     await gateDrafts(added);
   } catch (e: any) {
     error.value = e?.message ?? String(e);

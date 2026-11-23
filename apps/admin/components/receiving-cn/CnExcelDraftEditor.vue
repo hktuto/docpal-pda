@@ -35,6 +35,11 @@ const columnDefs = computed<AdminColumnDef<CnReceivingDraftItem>[]>(() => [
   { key: "ctnNo", label: t("admin.pages.receivingCn.fields.ctnNo"), size: 90 },
   { key: "cartonNo", label: t("admin.pages.receivingCn.fields.cartonNo"), size: 80 },
   { key: "partNo", label: t("admin.pages.receivingCn.fields.partNo"), size: 220 },
+  // Optional parts-master WCL 料號 (admin-filled; the sheet formats carry no
+  // wcl column). Picking a suggestion syncs BOTH keys from the master row —
+  // part_no and wcl_item_no are both non-unique in parts, so the pair only
+  // resolves server-side when both point at the same master row.
+  { key: "wclItemNo", label: t("admin.pages.receivingCn.fields.wclItemNo"), size: 160 },
   { key: "dateCode", label: t("admin.pages.receivingCn.fields.dateCode"), size: 90 },
   { key: "qty", label: t("admin.pages.receivingCn.fields.qty"), size: 90 },
   { key: "weight", label: t("admin.pages.receivingCn.fields.weight"), size: 90 },
@@ -72,6 +77,7 @@ function addItem() {
     ctnNo: "",
     cartonNo: "",
     partNo: "",
+    wclItemNo: "",
     dateCode: "",
     qty: "",
     weight: "",
@@ -205,7 +211,10 @@ const invalidQtyCount = computed(() => props.draft.items.filter((i) => !isCnQtyV
         <input v-model="row.cartonNo" class="cell-input" type="text" />
       </template>
       <template #cell-partNo="{ row }">
-        <ReceivingCnPartNoSelect v-model="row.partNo" />
+        <ReceivingCnPartNoSelect v-model="row.partNo" @pick="(o) => (row.wclItemNo = o.wclItemNo)" />
+      </template>
+      <template #cell-wclItemNo="{ row }">
+        <ReceivingCnPartNoSelect v-model="row.wclItemNo" @pick="(o) => (row.partNo = o.partNo)" />
       </template>
       <template #cell-dateCode="{ row }">
         <input v-model="row.dateCode" class="cell-input" type="number" inputmode="numeric" />

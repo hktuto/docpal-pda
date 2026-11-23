@@ -45,6 +45,11 @@ export interface CnUploadItem {
   ctnNo?: string;
   cartonNo?: string;
   partNo: string;
+  /** Optional parts-master WCL 料號 the admin filled on the verify screen.
+   *  Resolution prefers a unique wcl_item_no match; part_no and wcl_item_no
+   *  are BOTH non-unique in the upstream-synced parts table, so an ambiguous
+   *  key keeps the raw values (same rule as resolvePartByKey). */
+  wclItemNo?: string;
   dateCode?: string;
   qty: number;
   weight?: string;
@@ -65,7 +70,7 @@ export interface CnUploadPayload {
 }
 
 const HEADER_STRING_FIELDS = ["receivedOffice", "supplier", "receiptNo", "invoiceNo", "receivedDate"] as const;
-const ITEM_STRING_FIELDS = ["orderNo", "ctnNo", "cartonNo", "partNo", "dateCode", "weight", "office", "poNo", "remark"] as const;
+const ITEM_STRING_FIELDS = ["orderNo", "ctnNo", "cartonNo", "partNo", "wclItemNo", "dateCode", "weight", "office", "poNo", "remark"] as const;
 
 function headerString(value: unknown, field: string): string | undefined {
   if (value === undefined || value === null) return undefined;
@@ -630,15 +635,32 @@ async function resolvePartByKey(tx: DbOrTx, key: string): Promise<{ partNo: stri
 /** The parts-master row for a wcl_item_no — only on a unique space/case-
  *  insensitive match, else NULL. A wcl_item_no edit applies the matched
  *  part_no alongside (the admin combobox picks wcl_item_no values). */
-async function resolvePartByWclItemNo(tx: DbOrTx, wclItemNo: string): Promise<{ partNo: string; wclItemNo: string } | null> {
+async function resolvePartByWclItemNo(tx: DbOrTx, wclItemNo: string): Promise<{ partNo: string; wclItemNo: string; brand: string } | null> {
   const key = normalizePartNo(wclItemNo);
-  const rows = await queryAll<{ partNo: string; wclItemNo: string }>(
+  const rows = await queryAll<{ partNo: string; wclItemNo: string; brand: string }>(
     tx,
-    sql`SELECT part_no AS "partNo", wcl_item_no AS "wclItemNo" FROM parts
+    sql`SELECT part_no AS "partNo", wcl_item_no AS "wclItemNo", MAX(brand) AS brand FROM parts
         WHERE ${unwrappedPartCol(sql`wcl_item_no`)} = ${key}
         GROUP BY part_no, wcl_item_no`
   );
   return rows.length === 1 ? rows[0] : null;
+}
+
+/** The parts-master row for one excel-upload item (all three wire modes): a
+ *  unique wcl_item_no match wins, else a unique part_no match. part_no AND
+ *  wcl_item_no are both non-unique in the upstream-synced parts table — the
+ *  GROUP BY (part_no, wcl_item_no) collapses identical duplicate rows and
+ *  treats every distinct variant as ambiguous, so an ambiguous or unknown
+ *  key returns null and the caller keeps the raw wire values (never fans a
+ *  join out, never guesses a master row). */
+async function resolveCnUploadItemMaster(
+  tx: DbOrTx,
+  item: CnUploadItem
+): Promise<{ partNo: string; wclItemNo: string; brand?: string } | null> {
+  return (
+    (item.wclItemNo ? await resolvePartByWclItemNo(tx, item.wclItemNo) : null) ??
+    (await resolvePartByKey(tx, item.partNo))
+  );
 }
 
 export interface CreateCnManualReceiptResult {
@@ -834,7 +856,7 @@ async function insertCnPacklistOrderTx(
   let brand = file.brand;
   if (!brand) {
     const first = payload.invoices[0]!.items[0]!;
-    const master = await resolvePartByKey(tx, first.partNo);
+    const master = await resolveCnUploadItemMaster(tx, first);
     brand = (master?.brand ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (!brand) {
       throw new HTTPException(400, {
@@ -872,7 +894,7 @@ async function insertCnPacklistOrderTx(
       lastUpdateDate: at,
     });
     for (const item of inv.items) {
-      const master = await resolvePartByKey(tx, item.partNo);
+      const master = await resolveCnUploadItemMaster(tx, item);
       const pair = deriveCnManualOrgSub(item.poNo!);
       await tx.insert(receivingInvoiceItemsCn).values({
         id: newId(),
@@ -928,7 +950,7 @@ async function insertCnExcelOrderTx(
   // the `[brand]-yyyymmdd-seq` regex in nextCnBrandedNo keeps matching.
   let brand = file.brand;
   if (!brand) {
-    const first = await resolvePartByKey(tx, payload.items[0].partNo);
+    const first = await resolveCnUploadItemMaster(tx, payload.items[0]);
     brand = (first?.brand ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (!brand) {
       throw new HTTPException(400, {
@@ -979,7 +1001,7 @@ async function insertCnExcelOrderTx(
   for (const [orderNo, items] of groups) {
     const pair = deriveCnManualOrgSub(orderNo);
     for (const item of items) {
-      const master = await resolvePartByKey(tx, item.partNo);
+      const master = await resolveCnUploadItemMaster(tx, item);
       await tx.insert(receivingInvoiceItemsCn).values({
         id: newId(),
         receivingInvoiceId: invoiceId,
@@ -1067,7 +1089,7 @@ async function insertCnManifestOrderTx(
     for (const item of inv.items) {
       // The parts master is authoritative once matched (same rule as the
       // excel path) so the item joins stock lots keyed by the canonical forms.
-      const master = await resolvePartByKey(tx, item.partNo);
+      const master = await resolveCnUploadItemMaster(tx, item);
       const pair = deriveCnManualOrgSub(item.poNo!);
       await tx.insert(receivingInvoiceItemsCn).values({
         id: newId(),

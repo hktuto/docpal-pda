@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { checkCnDraft, cnDraftToEntry, fillMergedCells, parseCnKoaPacklistAoa, parseCnManifestAoa, parseCnReceivingAoa, type CnReceivingDraft } from "~/utils/cnReceivingExcel";
+import { checkCnDraft, cnDraftToEntry, fillMergedCells, mergeCnPacklistDrafts, parseCnKoaPacklistAoa, parseCnManifestAoa, parseCnReceivingAoa, type CnReceivingDraft } from "~/utils/cnReceivingExcel";
 
 const require = createRequire(import.meta.url);
 
@@ -552,6 +552,70 @@ describe("cnDraftToEntry", () => {
     const missing = structuredClone(packDraft);
     missing.items[1]!.invoiceNo = " ";
     expect(checkCnDraft(missing, () => true)).toEqual([{ code: "noInvoiceNo", row: 2 }]);
+  });
+
+  it("packlist draft: the verify-screen wcl_item_no rides the wire untouched", () => {
+    const packDraft: CnReceivingDraft = {
+      uid: 1,
+      filename: "KOA-packlist.xlsx",
+      mode: "packlist",
+      brand: "KOA",
+      header: { receivedOffice: "", supplier: "", receiptNo: "", invoiceNo: "", receivedDate: "" },
+      items: [
+        { uid: 2, index: 1, orderNo: "PO-1", ctnNo: "C1", cartonNo: "1", partNo: "RK73B1ETTP103J", wclItemNo: "KOA+RK73B1ETTP 103J", dateCode: "", qty: "100", weight: "", office: "", poNo: "", remark: "", invoiceNo: "2026032515" },
+      ],
+      totals: { carton: 1, qty: 100 },
+      sheetTotals: null,
+    };
+    const entry = cnDraftToEntry(packDraft);
+    const wire = (entry.payload.invoices as { items: Record<string, unknown>[] }[])[0]!.items[0]!;
+    expect(wire.wclItemNo).toBe("KOA+RK73B1ETTP 103J");
+  });
+
+  it("mergeCnPacklistDrafts: several packlist files fold into ONE draft; mixed batches stay per-file", () => {
+    const row = (uid: number, index: number, invoiceNo: string, qty: string) => ({
+      uid,
+      index,
+      orderNo: `PO-${index}`,
+      ctnNo: `C${index}`,
+      cartonNo: "1",
+      partNo: "P-1",
+      dateCode: "",
+      qty,
+      weight: "",
+      office: "",
+      poNo: "",
+      remark: "",
+      invoiceNo,
+    });
+    const pack = (uid: number, filename: string, receivedDate: string, items: ReturnType<typeof row>[], carton: number, qty: number): CnReceivingDraft => ({
+      uid,
+      filename,
+      mode: "packlist",
+      brand: "KOA",
+      header: { receivedOffice: "", supplier: "", receiptNo: "", invoiceNo: "", receivedDate },
+      items,
+      totals: { carton, qty },
+      sheetTotals: null,
+    });
+    const a = pack(1, "a.xlsx", "2026-11-04", [row(2, 1, "2026032515", "100")], 1, 100);
+    const b = pack(3, "b.xlsx", "", [row(4, 1, "2026032545", "200"), row(5, 2, "2026032515", "50")], 2, 250);
+    const merged = mergeCnPacklistDrafts([a, b]);
+    expect(merged).not.toBeNull();
+    expect(merged!.filename).toBe("a.xlsx + b.xlsx");
+    expect(merged!.header.receivedDate).toBe("2026-11-04"); // first non-empty wins
+    expect(merged!.items.map((i) => [i.uid, i.index, i.invoiceNo, i.qty])).toEqual([
+      [2, 1, "2026032515", "100"],
+      [4, 2, "2026032545", "200"],
+      [5, 3, "2026032515", "50"], // same Packlist across files folds into one group
+    ]);
+    expect(merged!.totals).toEqual({ carton: 3, qty: 350 });
+
+    // A TE sheet in the batch → nothing merges (per-file stays).
+    const te: CnReceivingDraft = { ...structuredClone(a), mode: undefined };
+    expect(mergeCnPacklistDrafts([te, b])).toBeNull();
+    // A single packlist file → nothing to merge.
+    expect(mergeCnPacklistDrafts([a])).toBeNull();
   });
 
   it("manifest draft: invalid-qty rows are dropped from their invoice group", () => {

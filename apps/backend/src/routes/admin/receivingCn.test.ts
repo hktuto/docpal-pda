@@ -659,6 +659,50 @@ test("packlist upload: blank brand derives from the first item's parts-master br
   assert.match(orders[0].batchNo, /^WH1-[A-Z0-9]+-\d{8}-01$/);
 });
 
+test("packlist upload: wcl_item_no resolves the canonical keys; ambiguous part_no keeps the raw key", async () => {
+  await reseed(client);
+  // Both part_no AND wcl_item_no are non-unique in the upstream-synced parts
+  // table — make part RK73B1ETTP103J ambiguous by adding a second row under a
+  // different wcl_item_no (same shape as the UAT remote's duplicates).
+  await client.db.execute(sql`INSERT INTO parts (id, part_no, wcl_item_no, brand, creation_date, last_update_date)
+      VALUES ('00000000-0000-4000-8000-00000000c001', 'RK73B1ETTP103J', 'DUP-WCL-VARIANT', 'OTHER', now(), now())`);
+  const token = await login("admin", "DocPalAdmin2026!");
+  const payload = {
+    ...VALID_PACKLIST_PAYLOAD,
+    invoices: [
+      {
+        invoiceNo: "2026032515",
+        items: [
+          // wcl_item_no filled on the verify screen → unique wcl match wins
+          // even though part_no alone is now ambiguous; canonical keys stored.
+          { orderNo: "339A08365K2", ctnNo: "8500", cartonNo: "1", partNo: "RK73B1ETTP103J", wclItemNo: "KOA+RK73B1ETTP 103J", qty: "300000", poNo: "339A08365K2" },
+          // part_no-only on the ambiguous part → master null, raw key kept
+          { orderNo: "339084533K2", ctnNo: "8502", cartonNo: "1", partNo: "RK73B1ETTP103J", qty: "30000", poNo: "339084533K2", index: 2 },
+          // unknown part → raw key kept, wcl null
+          { orderNo: "339083898K2-1", ctnNo: "W6336", cartonNo: "1", partNo: "NOPE-1", qty: "70000", poNo: "339083898K2-1", index: 3 },
+        ],
+      },
+    ],
+  };
+  const res = await postExcel(token, [packlistFile({ brand: undefined, payload })]); // blank brand — derives from the first item's wcl match
+  assert.equal(res.status, 201);
+  const { orders } = (await res.json()) as { orders: { id: string; batchNo: string }[] };
+  // Brand derived from the first item's unique wcl match (KOA+TCG → KOATCG).
+  assert.match(orders[0].batchNo, /KOATCG-\d{8}-01$/);
+  const items = await queryAll<{ poNo: string; partNo: string; wclItemNo: string | null }>(
+    client.db,
+    sql`SELECT i.po_no AS "poNo", i.part_no AS "partNo", i.wcl_item_no AS "wclItemNo"
+        FROM receiving_invoice_items_cn i
+        JOIN receiving_invoices_cn ri ON ri.id = i.receiving_invoice_id
+        WHERE ri.receiving_order_id = ${orders[0].id} ORDER BY i.po_no`
+  );
+  assert.deepEqual(items, [
+    { poNo: "339083898K2-1", partNo: "NOPE-1", wclItemNo: null }, // unknown → raw kept
+    { poNo: "339084533K2", partNo: "RK73B1ETTP103J", wclItemNo: null }, // ambiguous part_no → raw kept
+    { poNo: "339A08365K2", partNo: "RK73B1ETTP103J", wclItemNo: "KOA+RK73B1ETTP 103J" }, // unique wcl wins
+  ]);
+});
+
 test("packlist upload: bad brand → 400; mixed submit stays all-or-nothing", async () => {
   await reseed(client);
   const token = await login("admin", "DocPalAdmin2026!");

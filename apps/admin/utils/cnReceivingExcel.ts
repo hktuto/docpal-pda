@@ -41,6 +41,11 @@ export interface CnReceivingItem {
    *  sheet carton total). Client-side marker — stripped before submit. */
   cartonMerged?: boolean;
   partNo: string;
+  /** Optional parts-master WCL 料號 the admin filled on the verify screen
+   *  (the sheet formats carry no wcl column). Wire-passed so the backend can
+   *  resolve the canonical part keys from it when part_no alone is
+   *  ambiguous. */
+  wclItemNo?: string;
   dateCode: string;
   qty: string;
   weight: string;
@@ -588,7 +593,38 @@ export function parseCnKoaPacklistAoa(aoa: unknown[][]): CnReceivingParseResult[
   });
 }
 
-// --- upload wizard drafts -----------------------------------------------------
+// --- upload wizard drafts ---------------------------------------------------
+
+/** Merge multiple KOA-packlist drafts (one per file) into ONE draft — the
+ *  admin uploads several packlist Excels that become a single pending order,
+ *  every Packlist on it as an invoice. Items keep their uids, indexes are
+ *  renumbered 1..n across the merge; Packlist values repeated across files
+ *  fold into the same invoice group on the wire. Caveat: a Packlist split
+ *  across two files double-counts the cartons it shares between them (each
+ *  file counted its own distinct cartons at parse time). Returns null when
+ *  there is nothing to merge (fewer than two packlist drafts, or a mixed
+ *  batch — TE sheets stay per-file, one truck manifest per file). */
+export function mergeCnPacklistDrafts(drafts: CnReceivingDraft[]): CnReceivingDraft | null {
+  const pack = drafts.filter((d) => d.mode === "packlist");
+  if (pack.length < 2 || pack.length !== drafts.length) return null;
+  const items = pack.flatMap((d) => d.items);
+  const renumbered = items.map((item, i) => ({ ...item, index: i + 1 }));
+  return {
+    ...pack[0]!,
+    uid: pack[0]!.uid,
+    filename: pack.map((d) => d.filename).join(" + "),
+    header: {
+      ...pack[0]!.header,
+      receivedDate: pack.map((d) => d.header.receivedDate).find((v) => v !== "") ?? "",
+    },
+    items: renumbered,
+    totals: {
+      carton: pack.reduce((s, d) => s + d.totals.carton, 0),
+      qty: pack.reduce((s, d) => s + d.totals.qty, 0),
+    },
+    sheetTotals: null,
+  };
+}
 
 /** One decoded sheet + the admin's edits (uid = stable row key for the table). */
 export interface CnReceivingDraftItem extends CnReceivingItem {
