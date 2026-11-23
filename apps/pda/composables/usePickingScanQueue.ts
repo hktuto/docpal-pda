@@ -88,6 +88,10 @@ export interface ScanQueueRow {
   key: string;
   itemId: string;
   allocationId: string;
+  /** Scanned carton barcode's ctn_no (carton auto-queue rows): sent to the
+   *  backend reel scan so consumption targets THIS carton's allocation
+   *  instead of FIFO (2026-11-23 carton-targeted scan). */
+  ctnNo: string | null;
   partNo: string;
   /** The label's part keys as scanned (before normalization to the item's
    *  part) — sent to the backend so pack shows + matches the scanned
@@ -280,6 +284,7 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
         key: `row-${nextKey++}`,
         itemId: portion.item.id,
         allocationId: portion.allocation.id,
+        ctnNo: null,
         partNo: portion.item.partNo,
         scannedPartNo: String(parsed.partNo ?? ""),
         scannedWclItemNo: parsed.wclItemNo ?? null,
@@ -329,6 +334,7 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
       key: `row-${nextKey++}`,
       itemId: item.id,
       allocationId: "",
+      ctnNo: null,
       partNo: item.partNo,
       scannedPartNo: String(parsed.partNo ?? ""),
       scannedWclItemNo: parsed.wclItemNo ?? null,
@@ -477,6 +483,7 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
       key: `row-${nextKey++}`,
       itemId: item.id,
       allocationId: allocation.id,
+      ctnNo: null,
       partNo: item.partNo,
       scannedPartNo: String(parsed.partNo ?? ""),
       scannedWclItemNo: parsed.wclItemNo ?? null,
@@ -520,6 +527,7 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
         key: `row-${nextKey++}`,
         itemId: item.id,
         allocationId: allocation.id,
+        ctnNo: allocation.boxId?.trim() || null,
         partNo: item.partNo,
         // A carton scan carries no parsed label part — record the item's own
         // keys as the scanned identity.

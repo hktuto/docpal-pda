@@ -352,6 +352,7 @@ export function createBackendWarehouseService(
         scannedDrawingNo: input.scannedDrawingNo ?? undefined,
         shelfCode: input.shelfCode ?? undefined,
         boxId: input.boxId ?? undefined,
+        ctnNo: input.ctnNo ?? undefined,
       });
       if (result.outdatedWarning) emitOutdatedWarning(result.outdatedWarning as never);
       return result;

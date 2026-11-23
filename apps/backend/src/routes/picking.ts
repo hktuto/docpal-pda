@@ -279,6 +279,7 @@ pickingRoute.post("/picking-orders/:id/scan-reel", async (c) => {
     shippingBoxId?: string;
     shelfCode?: string;
     boxId?: string;
+    ctnNo?: string;
   }>(c);
   const result = await scanPickingOrderReel(db, c.req.param("id"), {
     actorId: actorFrom(c).id,
@@ -300,6 +301,7 @@ pickingRoute.post("/picking-orders/:id/scan-reel", async (c) => {
     scannedDrawingNo: body.scannedDrawingNo ?? null,
     shelfCode: body.shelfCode ?? null,
     boxId: body.boxId ?? null,
+    ctnNo: body.ctnNo ?? null,
   });
   return c.json(result, 201);
 });

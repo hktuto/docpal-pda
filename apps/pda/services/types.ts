@@ -774,6 +774,9 @@ export interface ScanPickingOrderReelInput {
   scannedDrawingNo?: string | null;
   shelfCode?: string | null;
   boxId?: string | null;
+  /** Scanned carton barcode (2026-11-23): consume THIS carton's allocations
+   *  exactly instead of FIFO — carton identity drives consumption. */
+  ctnNo?: string | null;
 }
 
 export interface ScanPickingOrderReelResult {

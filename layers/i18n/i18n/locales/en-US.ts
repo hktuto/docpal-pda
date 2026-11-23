@@ -1115,6 +1115,8 @@ export default {
     shelf_scan_required: "Scan the shelf or box first",
     no_stock_at_location: "No stock of this part at the scanned location",
     receiving_source_qty_not_available: "Quantity no longer available on the receiving order",
+    carton_not_allocated: "Carton {ctnNo} has no remaining allocation on this order — re-allocate first",
+    carton_allocation_insufficient: "Carton {ctnNo} allocation remaining {remaining} is less than the scan qty — re-allocate first",
     allocation_has_no_source: "Allocation has no source",
     transfer_source_pending: "Stock is still on internal transfer {transferOrderNo} — finish that transfer first",
     transfer_source_pending_shelves: "Stock is still on internal transfer {transferOrderNo} (on shelves {shelves}) — finish that transfer first",

@@ -1,0 +1,14 @@
+{
+ "id": "BUG-062",
+ "dateFound": "2026-11-23",
+ "functionId": "PDA-014",
+ "description": "Carton-barcode scans on the picking scan page were decoupled from the physical carton: the aggregate reel scan consumed the part's allocations FIFO and only recorded the carton barcode as a display label, so scanning carton KJ00014 deducted CTN 00009/00010's planned qty (proven in DB: the KJ00014 package drew its 1000 pcs from ctn 00010's receiving item). Once a carton's own allocation had been eaten by FIFO consumption of other cartons' scans, re-scanning that carton failed with no_match even though the physical carton was untouched. Two aggravating backend bugs: (1) a reel scan spanning several FIFO portions inserted only the FIRST portion's package (qty = first portion), so undoing it gave back less than the scan consumed — the primary source of the phantom picked_qty leak (BUG-061); (2) both allocation engines subtracted the POOLED order-level usage from each line, capping a pooled allocation at the largest single line's qty",
+ "reproSteps": "1. Allocate a picking order across several receiving cartons of one part. 2. Scan a carton barcode (e.g. KJ00014) → the planned-allocations chips deduct a DIFFERENT ctn's qty (FIFO), not the scanned carton. 3. Scan a reel qty spanning two allocations (e.g. 8000 over a 5000+3000 split) then remove the scan → only 5000 is restored; 3000 phantom picked_qty stays and shrinks that carton's future allocations. 4. Re-scan a carton whose allocation was FIFO-consumed → no_match despite full physical stock",
+ "severity": "Major",
+ "status": "Fixed",
+ "retestResult": "",
+ "owner": "dev",
+ "closedDate": "",
+ "tester": "",
+ "remarks": "Fix: scanPickingOrderReel accepts ctnNo (routes + PDA queue pass the matched ctn_no) and consumes THAT carton's allocations strictly — 409 carton_not_allocated / carton_allocation_insufficient when the scanned carton cannot cover the scan; FIFO remains the fallback for part-label scans. Reel scans now insert ONE PACKAGE PER PORTION so the undo restores exactly what was consumed (rides on BUG-061's receiving_invoice_item_id column). PDA carton auto-queue rows carry ctnNo; i18n errors carton_not_allocated / carton_allocation_insufficient (zh-HK/zh-CN/en-US). Regression tests: interleaved churn keeps per-carton picked_qty exact; reel scan with ctnNo consumes that carton's allocation exactly"
+}

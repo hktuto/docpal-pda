@@ -545,6 +545,7 @@ async function confirm() {
         // part's allocations FIFO (allocationId is intentionally empty).
         await warehouse.scanPickingOrderReel(orderId, {
           qty: row.qty,
+          ctnNo: row.ctnNo ?? undefined,
           partNo: row.partNo,
           wclItemNo: row.scannedWclItemNo ?? undefined,
           drawingNo: row.scannedDrawingNo ?? undefined,

@@ -1458,9 +1458,15 @@ test("order-level scan/remove keeps per-carton picked_qty exact across interleav
   await confirmReceivingArrival(client.db, roId, actorId);
   await allocateAll(client.db);
 
-  const alloc = await allocationOf(itemId);
-  assert.equal(alloc.qty, 1000);
-  assert.equal(alloc.receivingOrderId, roId);
+  // A pooled order-level allocation is one row per FIFO source line — the
+  // two ctn-less lines (600 + 400) must both be allocated (the old pooled
+  // usable math capped the allocation at the largest single line, 600).
+  const allocs = await queryAll<{ qty: number; receivingOrderId: string | null }>(
+    client.db,
+    sql`SELECT qty, receiving_order_id AS "receivingOrderId" FROM allocations WHERE picking_item_id = ${itemId}`
+  );
+  assert.equal(allocs.reduce((sum, a) => sum + a.qty, 0), 1000);
+  assert.ok(allocs.every((a) => a.receivingOrderId === roId));
 
   const pickedOf = async (riiId: string) =>
     (await queryGet<{ pickedQty: number }>(
@@ -1469,7 +1475,11 @@ test("order-level scan/remove keeps per-carton picked_qty exact across interleav
     ))!.pickedQty;
 
   // scan 1000 → FIFO portions 600 (lineA) + 400 (lineB), each recording its line
-  const scan1 = await scanPickingItem(client.db, itemId, { actorId, allocationId: alloc.id, qty: 1000 });
+  const scan1 = await scanPickingOrderReel(client.db, orderId, {
+    actorId,
+    qty: 1000,
+    partNo: "RK73B1JTTD181G",
+  });
   assert.equal(scan1.packageIds.length, 2);
   const pkgs1 = await queryAll<{ id: string; qty: number; riiId: string | null }>(
     client.db,
@@ -1488,18 +1498,104 @@ test("order-level scan/remove keeps per-carton picked_qty exact across interleav
   assert.equal(await pickedOf(lineA), 0);
   assert.equal(await pickedOf(lineB), 400);
 
-  // re-scan 600 → portions 200 (lineA) + 400 (lineB), then remove both
-  const alloc2 = await allocationOf(itemId);
-  const scan2 = await scanPickingItem(client.db, itemId, { actorId, allocationId: alloc2.id, qty: 600 });
-  assert.equal(scan2.packageIds.length, 2);
-  for (const pid of scan2.packageIds) {
-    await removeScannedPackage(client.db, { packageId: pid, actorId });
-  }
+  // re-scan 400 (aggregate reel path) → FIFO consumes lineA (remaining 600);
+  // remove it → the exact reversal restores lineA only.
+  const scan2 = await scanPickingOrderReel(client.db, orderId, {
+    actorId,
+    qty: 400,
+    partNo: "RK73B1JTTD181G",
+  });
+  assert.equal(scan2.packageIds.length, 1);
+  await removeScannedPackage(client.db, { packageId: scan2.packageIds[0]!, actorId });
 
-  // the old picked_qty-DESC guess ended with lineB stuck at 400 (phantom)
+  // the old picked_qty-DESC guess distributed the step-3 give-back to the
+  // WRONG line (lineB first), ending with lineA stuck at 400 (phantom picked
+  // qty that shrank lineA's future allocations)
   assert.equal(await pickedOf(lineA), 0);
-  assert.equal(await pickedOf(lineB), 0);
-  assert.equal((await allocationOf(itemId)).qty, 1000);
+  assert.equal(await pickedOf(lineB), 400);
+  // allocation bookkeeping: 1000 allocated − 1000 consumed (scan1) + 600
+  // restored (undo) − 400 re-consumed (scan2) + 400 restored (undo) = 600
+  const allocsFinal = await queryAll<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM allocations WHERE picking_item_id = ${itemId} AND qty > 0`
+  );
+  assert.equal(allocsFinal.reduce((sum, a) => sum + a.qty, 0), 600);
+});
+
+// Carton-targeted reel scan (2026-11-23): a carton barcode scan consumes ITS
+// carton's allocations, not the part's FIFO — so the planned chips stay in
+// sync with the physical carton scanned, and scanning a carton whose
+// allocation was consumed elsewhere fails loudly instead of silently
+// consuming another carton's allocation.
+test("reel scan with ctnNo consumes that carton's allocation exactly", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const roId = await receivingOrderIdOf("100002");
+
+  await client.db.execute(sql`DELETE FROM picking_orders WHERE order_no IN ('SO-DEMO-0001', 'SO-DEMO-0002')`);
+  await client.db.execute(sql`DELETE FROM inventory_lots WHERE box_id = 'BOX-H-20260701-0002'`);
+
+  // two box-level lines of the same part: ctn 00021 (600) + 00022 (400)
+  const lineA = await receivingItemIdOf(roId, "RK73B1JTTD181G");
+  await client.db.execute(
+    sql`UPDATE receiving_invoice_items SET ctn_no = '00021', line_qty = 600 WHERE id = ${lineA}`
+  );
+  const riId = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM receiving_invoices WHERE receiving_order_id = ${roId} LIMIT 1`
+  );
+  const lineB = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO receiving_invoice_items (id, receiving_invoice_id, part_no, wcl_item_no, line_qty, received_qty,
+                                             put_away_qty, ctn_no, date_code, org_id, sub_inventory_code,
+                                             created_date, last_update_date)
+        VALUES (${lineB}, ${riId!.id}, 'RK73B1JTTD181G', 'WCL/RK73B1JTTD181G', 400, 400,
+                0, '00022', '2607', 2, 'STORE1', now(), now())`
+  );
+
+  const orderId = await insertPickingOrder("SO-2026-0002", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73B1JTTD181G", 1000);
+
+  await confirmReceivingArrival(client.db, roId, actorId);
+  await allocateAll(client.db);
+
+  const pickedOf = async (riiId: string) =>
+    (await queryGet<{ pickedQty: number }>(
+      client.db,
+      sql`SELECT picked_qty AS "pickedQty" FROM receiving_invoice_items WHERE id = ${riiId}`
+    ))!.pickedQty;
+
+  // scanning carton 00022 consumes lineB only — lineA untouched
+  const scan = await scanPickingOrderReel(client.db, orderId, {
+    actorId,
+    qty: 400,
+    partNo: "RK73B1JTTD181G",
+    ctnNo: "00022",
+  });
+  assert.equal(scan.packageIds.length, 1);
+  assert.equal(await pickedOf(lineA), 0);
+  assert.equal(await pickedOf(lineB), 400);
+
+  // a carton without remaining allocation fails loudly (the PDA no_match
+  // gate mirrors this client-side)
+  await catchHttp(
+    scanPickingOrderReel(client.db, orderId, {
+      actorId,
+      qty: 600,
+      partNo: "RK73B1JTTD181G",
+      ctnNo: "00099",
+    })
+  );
+  // insufficient carton allocation: carton 00022 has nothing left
+  const err = await catchHttp(
+    scanPickingOrderReel(client.db, orderId, {
+      actorId,
+      qty: 600,
+      partNo: "RK73B1JTTD181G",
+      ctnNo: "00022",
+    })
+  );
+  assert.equal(err.status, 409);
 });
 
 // --- report issues --------------------------------------------------------------------------

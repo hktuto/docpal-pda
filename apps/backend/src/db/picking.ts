@@ -2176,6 +2176,12 @@ export interface ScanPickingOrderReelInput extends ScanPickingItemInput {
   partNo?: string | null;
   wclItemNo?: string | null;
   drawingNo?: string | null;
+  /** Scanned carton barcode (2026-11-23): when present, consume THIS carton's
+   *  allocations (receiving_invoice_items.ctn_no) exactly instead of FIFO —
+   *  the physical carton identity drives consumption, so planned allocations
+   *  stay in sync with what the operator actually scanned. FIFO remains the
+   *  fallback for part-label scans and legacy clients. */
+  ctnNo?: string | null;
 }
 
 export async function scanPickingOrderReel(
@@ -2270,19 +2276,47 @@ export async function scanPickingOrderReel(
     }
 
     // 3. Consume the part's allocations FIFO (priority = creation order).
-    const allocs = await queryAll<AllocationRow>(
+    // A carton scan (input.ctnNo) consumes THAT carton's allocations first —
+    // strictly, with a dedicated 409 when they cannot cover the scan, so a
+    // full physical carton never bleeds into another carton's allocation
+    // (the FIFO drift that desynced planned chips from physical cartons).
+    const allocs = await queryAll<AllocationRow & { ctnNo: string | null }>(
       tx,
       sql`SELECT a.id, a.picking_item_id AS "pickingItemId", a.qty,
                 a.inventory_lot_id AS "inventoryLotId", a.receiving_invoice_item_id AS "receivingInvoiceItemId",
                 a.receiving_order_id AS "receivingOrderId",
-                a.internal_transfer_item_id AS "internalTransferItemId"
+                a.internal_transfer_item_id AS "internalTransferItemId",
+                rii.ctn_no AS "ctnNo"
           FROM allocations a
           JOIN picking_items pi ON pi.id = a.picking_item_id
+          LEFT JOIN receiving_invoice_items rii ON rii.id = a.receiving_invoice_item_id
           WHERE pi.picking_order_id = ${orderId}
             AND (pi.part_no = ${partNo} OR ${unwrappedPartCol(sql`pi.part_no`)} = ${partNorm})
             AND a.qty > 0
           ORDER BY a.created_date, a.id`
     );
+    const ctnWanted = input.ctnNo?.trim() || null;
+    if (ctnWanted) {
+      const ctnAllocs = allocs.filter((a) => a.ctnNo === ctnWanted);
+      const ctnTotal = ctnAllocs.reduce((s, a) => s + a.qty, 0);
+      if (ctnAllocs.length === 0) {
+        throw new HTTPException(409, {
+          res: new Response(JSON.stringify({ error: "carton_not_allocated", ctnNo: ctnWanted }), {
+            status: 409,
+            headers: { "content-type": "application/json" },
+          }),
+        });
+      }
+      if (ctnTotal < input.qty) {
+        throw new HTTPException(409, {
+          res: new Response(JSON.stringify({ error: "carton_allocation_insufficient", ctnNo: ctnWanted, remaining: ctnTotal }), {
+            status: 409,
+            headers: { "content-type": "application/json" },
+          }),
+        });
+      }
+      allocs.sort((a, b) => (a.ctnNo === ctnWanted ? 0 : 1) - (b.ctnNo === ctnWanted ? 0 : 1));
+    }
     const shelfScanMode = pickingShelfScan();
     const portions: PackagePortion[] = [];
     const consumedItemIds: string[] = [];
@@ -2361,38 +2395,24 @@ export async function scanPickingOrderReel(
       });
     }
 
-    // 5. ONE package row — the physical scan, unbound to any line item.
-    // Diverted transfer portions (spec 2026-11-23) break out into their own
-    // unbound package rows so each keeps an exact internal_transfer_packages
-    // link (the reversal + finish-exclusion marker).
+    // 5. ONE package row PER PORTION — the physical scan, unbound to any line
+    // item. A reel scan spanning several FIFO allocations (e.g. an 8000-pcs
+    // carton over a 5000 + 3000 allocation split) used to insert only the
+    // first portion's package: undoing it gave back less than the scan
+    // consumed, leaking phantom picked_qty on the receiving lines (the
+    // 2026-11-23 HK2611-0417 carton shortage). Per-portion rows keep the
+    // reversal exact (each row records its receiving_invoice_item_id).
+    // Diverted transfer portions (spec 2026-11-23) keep their own rows with
+    // the exact internal_transfer_packages link.
     const at = now();
     const fmt = dateCodeFormat();
     const scannedLabelDateCode = toCanonicalDateCode(input.dateCode, fmt);
     const fields = scannedPackageFields(input, fmt);
-    const divertPortions = portions.filter((p) => p.divertItpId);
-    const normalPortions = portions.filter((p) => !p.divertItpId);
-    const mainPortion = normalPortions[0] ?? portions[0];
-    const pid = newId();
-    const dateCode = mainPortion?.dateCode ?? scannedLabelDateCode;
-    await queryRun(
-      tx,
-      sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
-                                       receiving_invoice_item_id, date_code, lot_code, coo, cow, label_barcode,
-                                       scanned_part_no, scanned_wcl_item_no, scanned_drawing_no,
-                                       scanned_date_code, scanned_lot_code, scanned_coo, scanned_cow,
-                                       created_date, last_update_date)
-          VALUES (${pid}, NULL, ${partNo}, ${orderId}, ${mainPortion.sourceType}, ${mainPortion.sourceId}, ${mainPortion.qty},
-                  ${mainPortion.receivingInvoiceItemId},
-                  ${dateCode}, ${mainPortion?.lotCode ?? input.lotCode ?? null}, ${mainPortion?.coo ?? input.coo ?? null}, ${mainPortion?.cow ?? input.cow ?? null}, ${input.barcode ?? null},
-                  ${input.scannedPartNo ?? null}, ${input.scannedWclItemNo ?? null}, ${fields.scannedDrawingNo},
-                  ${fields.scannedDateCode}, ${fields.scannedLotCode}, ${fields.scannedCoo}, ${fields.scannedCow}, ${at}, ${at})`
-    );
-    if (mainPortion.divertItpId) {
-      await queryRun(tx, sql`UPDATE internal_transfer_packages SET picking_package_id = ${pid}, last_update_date = ${at} WHERE id = ${mainPortion.divertItpId}`);
-    }
-    for (const dp of divertPortions) {
-      if (dp === mainPortion) continue;
-      const did = newId();
+    const packageIds: string[] = [];
+    for (const p of portions) {
+      const pid = newId();
+      packageIds.push(pid);
+      const dateCode = p.dateCode ?? scannedLabelDateCode;
       await queryRun(
         tx,
         sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
@@ -2400,13 +2420,15 @@ export async function scanPickingOrderReel(
                                          scanned_part_no, scanned_wcl_item_no, scanned_drawing_no,
                                          scanned_date_code, scanned_lot_code, scanned_coo, scanned_cow,
                                          created_date, last_update_date)
-            VALUES (${did}, NULL, ${partNo}, ${orderId}, ${dp.sourceType}, ${dp.sourceId}, ${dp.qty},
-                    ${dp.receivingInvoiceItemId},
-                    ${dp.dateCode ?? scannedLabelDateCode}, ${dp.lotCode ?? input.lotCode ?? null}, ${dp.coo ?? input.coo ?? null}, ${dp.cow ?? input.cow ?? null}, ${input.barcode ?? null},
+            VALUES (${pid}, NULL, ${partNo}, ${orderId}, ${p.sourceType}, ${p.sourceId}, ${p.qty},
+                    ${p.receivingInvoiceItemId},
+                    ${dateCode}, ${p.lotCode ?? input.lotCode ?? null}, ${p.coo ?? input.coo ?? null}, ${p.cow ?? input.cow ?? null}, ${input.barcode ?? null},
                     ${input.scannedPartNo ?? null}, ${input.scannedWclItemNo ?? null}, ${fields.scannedDrawingNo},
                     ${fields.scannedDateCode}, ${fields.scannedLotCode}, ${fields.scannedCoo}, ${fields.scannedCow}, ${at}, ${at})`
       );
-      await queryRun(tx, sql`UPDATE internal_transfer_packages SET picking_package_id = ${did}, last_update_date = ${at} WHERE id = ${dp.divertItpId}`);
+      if (p.divertItpId) {
+        await queryRun(tx, sql`UPDATE internal_transfer_packages SET picking_package_id = ${pid}, last_update_date = ${at} WHERE id = ${p.divertItpId}`);
+      }
     }
 
     // 6. Ledger per portion, referenced to the consumed allocation's item so
@@ -2445,7 +2467,7 @@ export async function scanPickingOrderReel(
         orderKind: "picking",
         orderId,
         orderItemId: matched[0].id,
-        packageId: pid,
+        packageId: packageIds[0] ?? null,
         supplierCode: outdatedHit.supplierCode,
         wclItemNo: outdatedHit.wclItemNo,
         partNo: outdatedHit.partNo,
@@ -2474,14 +2496,14 @@ export async function scanPickingOrderReel(
       fromState: "picking",
       toState: "scanned_reel",
       actorId: input.actorId,
-      metadata: { qty: input.qty, partNo, package: pid },
+      metadata: { qty: input.qty, partNo, package: packageIds[0] ?? null },
     });
     // Recompute each consumed item (picked_qty/allocated_qty bookkeeping only
     // counts item-bound packages — unbound rows are the aggregate record).
     for (const itemId of new Set(consumedItemIds)) {
       await recomputePickingItem(tx, itemId);
     }
-    return { packageIds: [pid], partNo, outdatedWarning };
+    return { packageIds, partNo, outdatedWarning };
   });
 }
 
