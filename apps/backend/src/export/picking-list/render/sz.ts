@@ -20,17 +20,11 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
   const aoa: (string | number)[][] = [];
   aoa.push([`Picking List — ${head.orderNo}`]);
   aoa.push(["Order No", head.orderNo]);
-  aoa.push(["PO No", head.poNo ?? ""]);
   aoa.push(["Customer", head.customerCode ?? ""]);
   aoa.push(["Ship To", head.shipTo ?? ""]);
-  aoa.push(["Org / Sub-Inventory", [head.orgId ?? "", head.subInventoryCode ?? ""].join(" / ")]);
-  aoa.push(["Status", head.status]);
-  aoa.push(["Allocation Status", head.allocationStatus]);
   aoa.push(["Remark", head.remark ?? ""]);
-  aoa.push(["Generated At", doc.generatedAt]);
   aoa.push([]);
   aoa.push([
-    "Part No",
     "WCL Item No",
     "Order No",
     "Line No",
@@ -41,12 +35,9 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     "Picked Qty",
     "Source",
     "Location (Shelf)",
-    "Box",
     "Date Code",
     "Lot Code",
     "COO / COW",
-    "Source Org / Sub-Inv",
-    "Alloc Qty",
   ]);
 
   const pushAllocRows = (base: (string | number)[], blank: (string | number)[], line: PickingListLine) => {
@@ -61,12 +52,9 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
           ...b,
           "Shelf",
           a.shelfCode ?? "",
-          a.boxId ?? "",
           a.dateCode ?? "",
           a.lotCode ?? "",
           [a.coo ?? "", a.cow ?? ""].join(" / "),
-          [a.orgId ?? "", a.subInventoryCode ?? ""].join(" / "),
-          a.qty,
         ]);
       } else {
         aoa.push([
@@ -76,21 +64,17 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
           "",
           "",
           "",
-          "",
-          "",
-          a.qty,
         ]);
       }
     }
     if (line.qty > allocSum) {
-      aoa.push([...blank, "UNALLOCATED", "", "", "", "", "", "", line.qty - allocSum]);
+      aoa.push([...blank, `UNALLOCATED (${line.qty - allocSum})`, "", "", "", ""]);
     }
   };
 
   for (const [groupIdx, group] of doc.groups.entries()) {
     for (const line of group.lines) {
       const lineBase: (string | number)[] = [
-        line.mfrPartNo ?? "",
         group.partNo,
         line.orderNo ?? "",
         line.lineNumber ?? "",
@@ -100,15 +84,18 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
         line.allocatedQty,
         line.pickedQty,
       ];
-      const blankBase: (string | number)[] = ["", "", "", "", "", "", "", "", ""];
+      const blankBase: (string | number)[] = ["", "", "", "", "", "", "", ""];
       if (line.allocs.length > 0) {
         pushAllocRows(lineBase, blankBase, line);
       } else {
-        aoa.push([...lineBase, "(no allocation)", "", "", "", "", "", "", ""]);
+        aoa.push([...lineBase, "(no allocation)", "", "", "", ""]);
       }
     }
     if (groupIdx < doc.groups.length - 1) aoa.push([]); // blank separator between part blocks
   }
+  // Generated At sits below the table, not in the header block.
+  aoa.push([]);
+  aoa.push(["Generated At", doc.generatedAt]);
 
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("Picking List");
@@ -118,7 +105,6 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     });
   }
   const colWidths = [
-    20, // Part No
     26, // WCL Item No
     18, // Order No
     8, // Line No
@@ -129,12 +115,9 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     10, // Picked Qty
     18, // Source
     16, // Location (Shelf)
-    12, // Box
     12, // Date Code
     12, // Lot Code
     12, // COO / COW
-    18, // Source Org / Sub-Inv
-    10, // Alloc Qty
   ];
   colWidths.forEach((w, i) => {
     ws.getColumn(i + 1).width = w;
@@ -146,8 +129,8 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     base64: (await orderLinkQrPng(orderLink("picking", head.orderId))).toString("base64"),
     extension: "png",
   });
-  ws.addImage(qrId, { tl: { col: 13, row: 0 }, ext: { width: 80, height: 80 }, editAs: "oneCell" });
-  ws.getCell(11, 1).value = "Scan to open in PDA";
+  ws.addImage(qrId, { tl: { col: 11, row: 0 }, ext: { width: 80, height: 80 }, editAs: "oneCell" });
+  ws.getCell(6, 1).value = "Scan to open in PDA";
 
   const buf = Buffer.from(await wb.xlsx.writeBuffer());
 

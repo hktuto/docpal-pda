@@ -18,8 +18,6 @@ export const PICKING_SCAN_EXCEL_HEADERS = [
   "coo",
   "cow",
   "drawing_no",
-  "box_no",
-  "box_index",
 ] as const;
 
 /** YYWW → the Thursday of that ISO week as yyyymmdd (e.g. "2601" → "20260101").
@@ -58,14 +56,12 @@ export function buildPickingScanAoa(
   input: PickingScanExcelInput
 ): (string | number)[][] {
   const { order, dateCodeFormat } = input;
-  const boxIds = (order.boxes ?? []).map((b) => b.id);
   const rows: (string | number)[][] = [[...PICKING_SCAN_EXCEL_HEADERS]];
   let seq = 1;
   const emit = (wcl: string, p: PickingPackage) => {
     const canonical = p.scannedDateCode ?? p.dateCode;
     const yyyymmdd = canonicalDateCodeToYyyymmdd(canonical) ?? "";
     const original = canonical ? (toLabelDateCode(canonical, dateCodeFormat) ?? canonical) : "";
-    const boxIdx = p.shippingBoxId ? boxIds.indexOf(p.shippingBoxId) : -1;
     rows.push([
       seq++,
       order.orderNo,
@@ -76,8 +72,6 @@ export function buildPickingScanAoa(
       p.scannedCoo ?? p.coo ?? "",
       p.scannedCow ?? p.cow ?? "",
       p.scannedDrawingNo ?? p.drawingNo ?? "",
-      boxIdx >= 0 ? boxIdx + 1 : "",
-      boxIdx >= 0 ? `${boxIdx + 1}/${boxIds.length}` : "",
     ]);
   };
   // Per-item packages first (item-bound rows, legacy + item scans), then the

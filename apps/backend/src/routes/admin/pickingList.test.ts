@@ -278,85 +278,64 @@ test("GET picking-list: order-info block and flat allocation rows", async () => 
   // Title + order-info block (label / value pairs; defval pads rows to full width).
   assert.equal(rows[0]![0], "Picking List — SO-PLIST-001");
   assert.deepEqual(rows[1]!.slice(0, 2), ["Order No", "SO-PLIST-001"]);
-  assert.deepEqual(rows[2]!.slice(0, 2), ["PO No", ""]);
-  assert.deepEqual(rows[3]!.slice(0, 2), ["Customer", "ACME"]);
-  assert.deepEqual(rows[4]!.slice(0, 2), ["Ship To", ""]);
-  assert.deepEqual(rows[5]!.slice(0, 2), ["Org / Sub-Inventory", "2 / STORE1"]);
-  assert.deepEqual(rows[6]!.slice(0, 2), ["Status", "pending"]);
-  assert.deepEqual(rows[7]!.slice(0, 2), ["Allocation Status", "partial"]);
-  assert.deepEqual(rows[8]!.slice(0, 2), ["Remark", "Handle with care"]);
-  assert.equal(rows[9]![0], "Generated At");
+  assert.deepEqual(rows[2]!.slice(0, 2), ["Customer", "ACME"]);
+  assert.deepEqual(rows[3]!.slice(0, 2), ["Ship To", ""]);
+  assert.deepEqual(rows[4]!.slice(0, 2), ["Remark", "Handle with care"]);
 
   // Header row after the blank separator.
-  assert.deepEqual(rows[11], [
-    "Part Number", "Item Qty", "Allocated Qty", "Picked Qty", "Source",
-    "Location (Shelf)", "Box", "Date Code", "Lot Code", "COO / COW",
-    "Source Org / Sub-Inv", "Alloc Qty",
+  assert.deepEqual(rows[6], [
+    "Item Qty", "Allocated Qty", "Picked Qty", "Source",
+    "Location (Shelf)", "Date Code", "Lot Code", "COO / COW",
   ]);
 
   // Data rows (item order is created_date/id-based, so locate each item's
   // block by its first row rather than assuming a fixed order). Item blocks
   // are separated by a fully blank row; continuation rows have blank item
-  // columns but non-empty allocation columns.
-  const data = rows.slice(12);
-  assert.equal(data.length, 7); // 5 data rows + 2 blank separators
+  // columns but non-empty allocation columns. The trailing "Generated At"
+  // row sits below the table.
+  const data = rows.slice(7);
+  assert.equal(data.length, 9); // 5 data rows + 3 blank rows (2 separators + 1 before Generated At)
   const isBlank = (r: (string | number)[]) => r.every((cell) => cell === "");
-  assert.equal(data.filter(isBlank).length, 2); // separators between the 3 items
-  const itemBlock = (partNo: string) => {
-    const i = data.findIndex((r) => r[0] === partNo);
-    assert.notEqual(i, -1, `item row for ${partNo}`);
-    const block = [data[i]!];
+  assert.equal(data.filter(isBlank).length, 3);
+  assert.equal(data[data.length - 1]![0], "Generated At");
+  const body = data.slice(0, -1);
+  const itemBlock = (qty: number) => {
+    const i = body.findIndex((r) => r[0] === qty);
+    assert.notEqual(i, -1, `item row for qty ${qty}`);
+    const block = [body[i]!];
     while (
-      i + block.length < data.length &&
-      data[i + block.length]![0] === "" &&
-      !isBlank(data[i + block.length]!)
+      i + block.length < body.length &&
+      body[i + block.length]![0] === "" &&
+      !isBlank(body[i + block.length]!)
     ) {
-      block.push(data[i + block.length]!);
+      block.push(body[i + block.length]!);
     }
     // Every non-last block — including a `(no allocation)` one — is followed
     // by a blank separator row.
-    const next = data[i + block.length];
-    if (next !== undefined) assert.ok(isBlank(next), `blank separator after ${partNo}`);
+    const next = body[i + block.length];
+    if (next !== undefined) assert.ok(isBlank(next), `blank separator after qty ${qty}`);
     return block;
   };
 
   // Item 1: two lot-sourced allocation rows; item columns only on the first.
-  assert.deepEqual(itemBlock("RK73H2ATTD1372F"), [
-    [
-      "RK73H2ATTD1372F", 300, 300, 0, "Shelf",
-      "A0405", "BOX-PL-1", "2601", "LOT-X", "HK / CN",
-      "2 / STORE1", 200,
-    ],
-    [
-      "", "", "", "", "Shelf",
-      "W-01-01", "BOX-PL-2", "2602", "LOT-Y", "HK / CN",
-      "2 / STORE1", 100,
-    ],
+  assert.deepEqual(itemBlock(300), [
+    [300, 300, 0, "Shelf", "A0405", "2601", "LOT-X", "HK / CN"],
+    ["", "", "", "Shelf", "W-01-01", "2602", "LOT-Y", "HK / CN"],
   ]);
 
   // Item 2: receiving-sourced dock row plus the UNALLOCATED shortfall
   // (blank item columns on the footer).
-  assert.deepEqual(itemBlock("RK73H1JTTD3302F"), [
-    [
-      "RK73H1JTTD3302F", 700, 500, 0, "Receiving PLIST-01",
-      "(dock)", "", "", "", "",
-      "", 500,
-    ],
-    [
-      "", "", "", "", "UNALLOCATED",
-      "", "", "", "", "",
-      "", 200,
-    ],
+  assert.deepEqual(itemBlock(700), [
+    [700, 500, 0, "Receiving PLIST-01", "(dock)", "", "", ""],
+    ["", "", "", "UNALLOCATED (200)", "", "", "", ""],
   ]);
 
   // Item 3: no allocations at all (single row keeps the item columns).
-  assert.deepEqual(itemBlock("RK73H2BTTD1004F"), [
-    [
-      "RK73H2BTTD1004F", 100, 0, 0, "(no allocation)",
-      "", "", "", "", "",
-      "", "",
-    ],
+  assert.deepEqual(itemBlock(100), [
+    [100, 0, 0, "(no allocation)", "", "", "", ""],
   ]);
+
+  // Generated At sits below the table (already asserted as data's last row).
 });
 
 test("GET picking-list-document: per-line rows carry upstream order_no and line_number", async () => {
@@ -432,24 +411,26 @@ test("GET picking-list: WAREHOUSE_CODE=sz renders the per-line SZ layout", async
     assert.equal(res.status, 200);
     const rows = sheetRows(await res.arrayBuffer());
 
-    // SZ header: both the manufacturer part no and the wcl_item_no, plus
-    // Order No / Line No / customer-ref columns (cust refs come from the
-    // fake DocPal order-item-refs endpoint — PO-… / CP-… derivations).
-    assert.deepEqual(rows[11]!.slice(0, 10), [
-      "Part No", "WCL Item No", "Order No", "Line No",
-      "Cust PO No", "Cust Part No", "Item Qty", "Allocated Qty", "Picked Qty", "Source",
+    // SZ header: the wcl_item_no plus Order No / Line No / customer-ref
+    // columns (cust refs come from the fake DocPal order-item-refs endpoint
+    // — PO-… / CP-… derivations).
+    assert.deepEqual(rows[6]!.slice(0, 8), [
+      "WCL Item No", "Order No", "Line No",
+      "Cust PO No", "Cust Part No", "Item Qty", "Allocated Qty", "Picked Qty",
     ]);
 
     // Lines are NOT merged: one row per line, each carrying its own
-    // part_no / wcl_item_no / order_no / line_number / cust refs. Row order
-    // is created_date/id-based (racy within one transaction) — sort by the
+    // wcl_item_no / order_no / line_number / cust refs. Row order is
+    // created_date/id-based (racy within one transaction) — sort by the
     // printed line number before comparing.
-    const data = rows.slice(12);
+    const data = rows
+      .slice(7)
+      .filter((r) => r[0] !== "Generated At" && !r.every((c) => c === "")); // drop trailing blank + Generated At
     assert.deepEqual(
-      data.map((r) => r.slice(0, 7)).sort((a, b) => Number(a[3]) - Number(b[3])),
+      data.map((r) => r.slice(0, 6)).sort((a, b) => Number(a[2]) - Number(b[2])),
       [
-        ["MFR-XXX-1372", "RK73H2ATTD1372F", "CUST-ORD-7", 1, "PO-CUST-ORD-7", "CP-RK73H2ATTD1372F", 100],
-        ["MFR-XXX-1372", "RK73H2ATTD1372F", "", 2, "", "", 150],
+        ["RK73H2ATTD1372F", "CUST-ORD-7", 1, "PO-CUST-ORD-7", "CP-RK73H2ATTD1372F", 100],
+        ["RK73H2ATTD1372F", "", 2, "", "", 150],
       ]
     );
   } finally {

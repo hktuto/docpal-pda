@@ -6,20 +6,21 @@
  * apps/backend/src/export/picking-list/model.ts, declared locally in the
  * same style as the other flowApi DTOs. The row semantics mirror the xlsx
  * renderer (apps/backend/src/export/picking-list/render/default.ts):
- *   - 12 columns: Part Number | Item Qty | Allocated Qty | Picked Qty |
- *     Source | Location (Shelf) | Box | Date Code | Lot Code | COO / COW |
- *     Source Org / Sub-Inv | Alloc Qty;
- *   - a group's first row carries the 4 item columns, continuations blank;
- *   - lot alloc → Source "Shelf", coo/cow and orgId/subInventory joined " / ";
+ *   - 8 columns: Item Qty | Allocated Qty | Picked Qty | Source |
+ *     Location (Shelf) | Date Code | Lot Code | COO / COW;
+ *   - a group's first row carries the 3 item columns, continuations blank;
+ *   - lot alloc → Source "Shelf", coo/cow joined " / ";
  *   - receiving alloc → Source "Receiving {batchNo}", Location "(dock)";
- *   - UNALLOCATED footer row when group.qty > Σ alloc.qty (shortfall in the
- *     last column); "(no allocation)" single row when a group has no allocs;
- *   - a thin blank separator row between groups.
+ *   - UNALLOCATED footer row when group.qty > Σ alloc.qty (shortfall shown
+ *     as "UNALLOCATED (n)" in Source); "(no allocation)" single row when a
+ *     group has no allocs;
+ *   - a thin blank separator row between groups; Generated At renders as a
+ *     foot line below the table.
  *
  * Warehouse variants: the document JSON carries the instance's warehouse
  * (WAREHOUSE_CODE; attached by the backend route). "sz" renders the SZ
  * layout instead — one product row per picking item line (lines NOT merged
- * by part_no), columns Part No | WCL Item No | Order No | Line No | …
+ * by part_no), columns WCL Item No | Order No | Line No | …
  * mirroring apps/backend/src/export/picking-list/render/sz.ts, and no
  * totals row. Anything else keeps the default merged layout above.
  */
@@ -90,31 +91,26 @@ export type PickingListAlloc =
 
 // ---- renderer column mirror (render/default.ts colWidths, normalized) ----
 
-const PICKING_COLUMN_WIDTHS = [26, 10, 12, 10, 18, 16, 12, 12, 12, 12, 18, 10];
+const PICKING_COLUMN_WIDTHS = [10, 12, 10, 18, 16, 12, 12, 12];
 const PICKING_COLUMN_HEADERS = [
-  "Part Number",
   "Item Qty",
   "Allocated Qty",
   "Picked Qty",
   "Source",
   "Location (Shelf)",
-  "Box",
   "Date Code",
   "Lot Code",
   "COO / COW",
-  "Source Org / Sub-Inv",
-  "Alloc Qty",
 ];
-const PICKING_RIGHT_ALIGNED = new Set(["Item Qty", "Allocated Qty", "Picked Qty", "Alloc Qty"]);
+const PICKING_RIGHT_ALIGNED = new Set(["Item Qty", "Allocated Qty", "Picked Qty"]);
 
 const BLANK_ROW: (string | number)[] = PICKING_COLUMN_HEADERS.map(() => "");
 
 // SZ layout (apps/backend/src/export/picking-list/render/sz.ts): one product
 // row per picking item — same-part lines are NOT merged — each carrying
 // Part No / WCL Item No / Order No / Line No.
-const SZ_COLUMN_WIDTHS = [20, 26, 18, 8, 16, 18, 10, 12, 10, 18, 16, 12, 12, 12, 12, 18, 10];
+const SZ_COLUMN_WIDTHS = [26, 18, 8, 16, 18, 10, 12, 10, 18, 16, 12, 12, 12];
 const SZ_COLUMN_HEADERS = [
-  "Part No",
   "WCL Item No",
   "Order No",
   "Line No",
@@ -125,19 +121,16 @@ const SZ_COLUMN_HEADERS = [
   "Picked Qty",
   "Source",
   "Location (Shelf)",
-  "Box",
   "Date Code",
   "Lot Code",
   "COO / COW",
-  "Source Org / Sub-Inv",
-  "Alloc Qty",
 ];
 
 function buildDefaultRows(groups: PickingListGroup[]): (string | number)[][] {
   const rows: (string | number)[][] = [];
   for (const [groupIdx, group] of groups.entries()) {
-    const groupBase: (string | number)[] = [group.partNo, group.qty, group.allocatedQty, group.pickedQty];
-    const blankBase: (string | number)[] = ["", "", "", ""];
+    const groupBase: (string | number)[] = [group.qty, group.allocatedQty, group.pickedQty];
+    const blankBase: (string | number)[] = ["", "", ""];
     if (group.allocs.length > 0) {
       let allocSum = 0;
       let first = true;
@@ -150,22 +143,19 @@ function buildDefaultRows(groups: PickingListGroup[]): (string | number)[][] {
             ...base,
             "Shelf",
             a.shelfCode ?? "",
-            a.boxId ?? "",
             a.dateCode ?? "",
             a.lotCode ?? "",
             [a.coo ?? "", a.cow ?? ""].join(" / "),
-            [a.orgId ?? "", a.subInventoryCode ?? ""].join(" / "),
-            a.qty,
           ]);
         } else {
-          rows.push([...base, `Receiving ${a.receivingBatchNo ?? ""}`.trim(), "(dock)", "", "", "", "", "", a.qty]);
+          rows.push([...base, `Receiving ${a.receivingBatchNo ?? ""}`.trim(), "(dock)", "", "", ""]);
         }
       }
       if (group.qty > allocSum) {
-        rows.push([...blankBase, "UNALLOCATED", "", "", "", "", "", "", group.qty - allocSum]);
+        rows.push([...blankBase, `UNALLOCATED (${group.qty - allocSum})`, "", "", "", ""]);
       }
     } else {
-      rows.push([...groupBase, "(no allocation)", "", "", "", "", "", "", ""]);
+      rows.push([...groupBase, "(no allocation)", "", "", "", ""]);
     }
     if (groupIdx < groups.length - 1) rows.push([...BLANK_ROW]); // blank separator between part blocks
   }
@@ -178,7 +168,6 @@ function buildSzRows(groups: PickingListGroup[]): (string | number)[][] {
   for (const [groupIdx, group] of groups.entries()) {
     for (const line of group.lines) {
       const lineBase: (string | number)[] = [
-        line.mfrPartNo ?? "",
         group.partNo,
         line.orderNo ?? "",
         line.lineNumber ?? "",
@@ -189,7 +178,7 @@ function buildSzRows(groups: PickingListGroup[]): (string | number)[][] {
         line.pickedQty,
       ];
       if (line.allocs.length === 0) {
-        rows.push([...lineBase, "(no allocation)", "", "", "", "", "", "", ""]);
+        rows.push([...lineBase, "(no allocation)", "", "", "", ""]);
         continue;
       }
       let allocSum = 0;
@@ -203,19 +192,16 @@ function buildSzRows(groups: PickingListGroup[]): (string | number)[][] {
             ...base,
             "Shelf",
             a.shelfCode ?? "",
-            a.boxId ?? "",
             a.dateCode ?? "",
             a.lotCode ?? "",
             [a.coo ?? "", a.cow ?? ""].join(" / "),
-            [a.orgId ?? "", a.subInventoryCode ?? ""].join(" / "),
-            a.qty,
           ]);
         } else {
-          rows.push([...base, `Receiving ${a.receivingBatchNo ?? ""}`.trim(), "(dock)", "", "", "", "", "", a.qty]);
+          rows.push([...base, `Receiving ${a.receivingBatchNo ?? ""}`.trim(), "(dock)", "", "", ""]);
         }
       }
       if (line.qty > allocSum) {
-        rows.push([...blankBase, "UNALLOCATED", "", "", "", "", "", "", line.qty - allocSum]);
+        rows.push([...blankBase, `UNALLOCATED (${line.qty - allocSum})`, "", "", "", ""]);
       }
     }
     if (groupIdx < groups.length - 1) {
@@ -232,20 +218,16 @@ export function pickingListDocToPrintDoc(doc: PickingListDocument): PrintDocumen
   const colWidths = isSz ? SZ_COLUMN_WIDTHS : PICKING_COLUMN_WIDTHS;
   const colWidthSum = colWidths.reduce((s, w) => s + w, 0);
   const rows = isSz ? buildSzRows(doc.groups) : buildDefaultRows(doc.groups);
+  const totalsPad: (string | number)[] = ["", "", "", ""];
 
   return {
     title: `Picking List — ${head.orderNo}`,
     ref: head.orderNo,
     head: [
       ["Order No", head.orderNo],
-      ["PO No", head.poNo ?? ""],
       ["Customer", head.customerCode ?? ""],
       ["Ship To", head.shipTo ?? ""],
-      ["Org / Sub-Inventory", [head.orgId ?? "", head.subInventoryCode ?? ""].join(" / ")],
-      ["Status", head.status],
-      ["Allocation Status", head.allocationStatus],
       ["Remark", head.remark ?? ""],
-      ["Generated At", doc.generatedAt],
     ],
     table: {
       columns: colHeaders.map((header, i) => ({
@@ -260,17 +242,10 @@ export function pickingListDocToPrintDoc(doc: PickingListDocument): PrintDocumen
         doc.groups.reduce((s, g) => s + g.qty, 0),
         doc.groups.reduce((s, g) => s + g.allocatedQty, 0),
         doc.groups.reduce((s, g) => s + g.pickedQty, 0),
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
+        ...totalsPad,
       ],
     },
-    foot: [],
+    foot: [`Generated At: ${doc.generatedAt}`],
     qr: { payload: `warehouse://picking/${head.orderId}` },
     orientation: "landscape",
   };
