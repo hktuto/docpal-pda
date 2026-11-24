@@ -6,17 +6,12 @@
 // country list once to resolve the [coo_short]/[cow_short] placeholders via
 // country_list.short_code (spec 2026-09-22-coo-cow-short-code-design.md).
 import { formatDateCodeDisplay, type DateCodeFields } from "~/utils/dateCodeDisplay";
-import { toBrandDateCode, type BrandDateCodeFormat } from "~/utils/dateCode";
+
 
 const DEFAULT_TEMPLATE = "[date_code][coo]";
 
 const template = ref(DEFAULT_TEMPLATE);
 const shortCodes = ref<Record<string, string>>({});
-/** Per-brand display date-code overrides (flow config dateCodeBrandFormats,
- *  spec 2026-11-24-brand-datecode-display-design.md): parts.brand → format;
- *  {} = every brand uses the warehouse-wide dateCodeFormat. */
-const brandFormats = ref<Record<string, BrandDateCodeFormat>>({});
-const warehouseFormat = ref<BrandDateCodeFormat>("wwyy");
 let loading: Promise<void> | null = null;
 
 function ensureLoaded(): Promise<void> {
@@ -28,12 +23,6 @@ function ensureLoaded(): Promise<void> {
         .then((state) => {
           if (typeof state.config.dateCodeDisplayTemplate === "string" && state.config.dateCodeDisplayTemplate.trim() !== "") {
             template.value = state.config.dateCodeDisplayTemplate;
-          }
-          if (state.config.dateCodeFormat === "wwyy" || state.config.dateCodeFormat === "yyww") {
-            warehouseFormat.value = state.config.dateCodeFormat;
-          }
-          if (state.config.dateCodeBrandFormats && typeof state.config.dateCodeBrandFormats === "object") {
-            brandFormats.value = state.config.dateCodeBrandFormats as Record<string, BrandDateCodeFormat>;
           }
         }),
       api
@@ -66,8 +55,7 @@ export function useDateCodeDisplay() {
    *  values are already label format: use `format` for those (spec
    *  docs/superpowers/specs/2026-10-22-datecode-format-config-design.md). */
   function formatLabel(fields: DateCodeFields, brand?: string | null): string {
-    const fmt = (brand && brandFormats.value[brand]) || warehouseFormat.value || dcFormat.format.value;
-    return format({ ...fields, dateCode: toBrandDateCode(fields.dateCode, fmt) });
+    return format({ ...fields, dateCode: dcFormat.toDisplay(brand, fields.dateCode) });
   }
   return { template: readonly(template), format, formatLabel };
 }

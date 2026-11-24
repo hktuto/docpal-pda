@@ -177,6 +177,9 @@ export async function getInternalTransferPickingDetail(
                ita.inventory_lot_id AS "inventoryLotId",
                il.shelf_code AS "shelfCode", il.box_id AS "boxId",
                il.date_code AS "dateCode", il.lot_code AS "lotCode",
+               (SELECT pt.brand FROM parts pt
+                WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(il.wcl_item_no, il.part_no), ' ', ''))
+                LIMIT 1) AS "brand",
                ita.receiving_invoice_item_id AS "receivingInvoiceItemId",
                rii.ctn_no AS "ctnNo", ro.batch_no AS "receivingBatchNo"
         FROM internal_transfer_allocations ita
@@ -201,7 +204,10 @@ export async function getInternalTransferPickingDetail(
     sql`SELECT itp.id, itp.transfer_item_id AS "transferItemId", iti.part_no AS "partNo",
                itp.qty, itp.date_code AS "dateCode", itp.lot_code AS "lotCode",
                itp.coo, itp.cow, itp.shelf_code AS "shelfCode",
-               itp.source_type AS "sourceType", itp.created_date AS "createdDate"
+               itp.source_type AS "sourceType", itp.created_date AS "createdDate",
+               (SELECT pt.brand FROM parts pt
+                WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(iti.wcl_item_no, iti.part_no), ' ', ''))
+                LIMIT 1) AS "brand"
         FROM internal_transfer_packages itp
         JOIN internal_transfer_items iti ON iti.id = itp.transfer_item_id
         WHERE itp.transfer_order_id = ${transferOrderId}

@@ -128,9 +128,10 @@ function overrideMark(scanned: string | null, source: string | null): { value: s
 function sourceDcLabel(p: {
   dateCode: string | null;
   sourceDateCode?: string | null;
+  partBrand?: string | null;
 }): string {
   const raw = p.sourceDateCode ?? p.dateCode;
-  return formatDcLabel({ dateCode: raw }) || "—";
+  return formatDcLabel({ dateCode: raw }, p.partBrand) || "—";
 }
 
 /** Source column: shelf code for lot-sourced packages, receiving batch no
@@ -155,7 +156,7 @@ const scanRows = computed<ScanRow[]>(() => [
         line: `${item.lineNumber ?? "—"} / ${item.shipmentNumber ?? "—"}`,
         qty: p.qty,
         rescannedQty: p.rescannedQty ?? 0,
-        dc: formatDcLabel({ dateCode: dc.value === "—" ? null : dc.value }) || "—",
+        dc: formatDcLabel({ dateCode: dc.value === "—" ? null : dc.value }, p.partBrand) || "—",
         dcOverridden: dc.overridden,
         sourceDc: sourceDcLabel(p),
         lot: lot.value,
@@ -187,7 +188,7 @@ const scanRows = computed<ScanRow[]>(() => [
       line: "—",
       qty: p.qty,
       rescannedQty: p.rescannedQty ?? 0,
-      dc: formatDcLabel({ dateCode: dc.value === "—" ? null : dc.value }) || "—",
+      dc: formatDcLabel({ dateCode: dc.value === "—" ? null : dc.value }, p.partBrand) || "—",
       dcOverridden: dc.overridden,
       sourceDc: sourceDcLabel(p),
       lot: lot.value,

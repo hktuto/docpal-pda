@@ -1,5 +1,5 @@
 import type { PickingOrderDetail } from "~/utils/flowApi";
-import { toLabelDateCode, type DateCodeFormat } from "~/utils/dateCode";
+import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat } from "~/utils/dateCode";
 
 /**
  * Picked-scan Excel (picking_finished view "download scan excel"): one row
@@ -47,6 +47,10 @@ export interface PickingScanExcelInput {
   /** Date-code format config (canonical YYWW vs label WWYY) — used to
    *  reconstruct the original label-format date code. */
   dateCodeFormat: DateCodeFormat;
+  /** Per-brand display overrides (spec 2026-11-24): parts.brand → format.
+   *  The "original" column renders the brand override when the package's
+   *  part is configured, else dateCodeFormat. Optional ({} = off). */
+  dateCodeBrandFormats?: Record<string, BrandDateCodeFormat>;
   /** Boxes in display order — box_index is "position/total" by this order. */
 }
 
@@ -55,13 +59,15 @@ export interface PickingScanExcelInput {
 export function buildPickingScanAoa(
   input: PickingScanExcelInput
 ): (string | number)[][] {
-  const { order, dateCodeFormat } = input;
+  const { order, dateCodeFormat, dateCodeBrandFormats } = input;
+  const resolveFormat = (brand: string | null | undefined): BrandDateCodeFormat =>
+    (brand && dateCodeBrandFormats?.[brand]) || dateCodeFormat;
   const rows: (string | number)[][] = [[...PICKING_SCAN_EXCEL_HEADERS]];
   let seq = 1;
   const emit = (wcl: string, p: PickingPackage) => {
     const canonical = p.scannedDateCode ?? p.dateCode;
     const yyyymmdd = canonicalDateCodeToYyyymmdd(canonical) ?? "";
-    const original = canonical ? (toLabelDateCode(canonical, dateCodeFormat) ?? canonical) : "";
+    const original = canonical ? (toBrandDateCode(canonical, resolveFormat(p.partBrand)) ?? canonical) : "";
     rows.push([
       seq++,
       order.orderNo,

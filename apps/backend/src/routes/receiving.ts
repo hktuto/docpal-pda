@@ -535,6 +535,7 @@ interface PickingAllocationRow {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  brand: string | null;
 }
 
 interface PickingPackageRow {
@@ -545,6 +546,7 @@ interface PickingPackageRow {
   lotCode: string | null;
   verified: boolean;
   shippingBoxId: string | null;
+  brand: string | null;
 }
 
 interface PickingBoxRow {
@@ -627,7 +629,10 @@ receivingRoute.get("/receiving-orders/:id/picking", async (c) => {
             il.shelf_code AS "shelfCode", il.box_id AS "lotBoxId",
             sh.warning AS "shelfWarning",
             il.date_code AS "dateCode", rii.date_code AS "recvDateCode",
-            il.lot_code AS "lotCode", il.coo, il.cow
+            il.lot_code AS "lotCode", il.coo, il.cow,
+            (SELECT pt.brand FROM parts pt
+             WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(il.wcl_item_no, il.part_no), ' ', ''))
+             LIMIT 1) AS "brand"
           FROM allocations a
           LEFT JOIN inventory_lots il ON il.id = a.inventory_lot_id
           LEFT JOIN shelves sh ON sh.code = il.shelf_code
@@ -645,8 +650,12 @@ receivingRoute.get("/receiving-orders/:id/picking", async (c) => {
           SELECT
             id, picking_item_id AS "pickingItemId", qty,
             date_code AS "dateCode", lot_code AS "lotCode",
-            verified, shipping_box_id AS "shippingBoxId"
-          FROM picking_packages
+            verified, shipping_box_id AS "shippingBoxId",
+            (SELECT pt.brand FROM parts pt
+             WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(picking_part_no, pi3.part_no), ' ', ''))
+             LIMIT 1) AS "brand"
+          FROM picking_packages pp2
+          LEFT JOIN picking_items pi3 ON pi3.id = pp2.picking_item_id
           WHERE ${inArray(sql`picking_item_id`, itemIds)}
           ORDER BY created_date, id
         `
@@ -731,6 +740,7 @@ receivingRoute.get("/receiving-orders/:id/picking", async (c) => {
                 lotCode: a.lotCode,
                 coo: a.coo,
                 cow: a.cow,
+                brand: a.brand,
               }
             : null,
           receivingInvoiceItemId: a.receivingInvoiceItemId,
@@ -747,6 +757,7 @@ receivingRoute.get("/receiving-orders/:id/picking", async (c) => {
           lotCode: p.lotCode,
           verified: p.verified,
           shippingBoxId: p.shippingBoxId,
+          brand: p.brand,
         })),
       transitionLogs: logs
         .filter((l) => l.entityId === r.itemId)

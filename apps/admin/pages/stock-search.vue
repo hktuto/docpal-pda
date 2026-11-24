@@ -86,7 +86,7 @@ const asLotEditTarget = (l: StockSearchLot): LotEditTarget => ({
   poLine: null,
   lineQty: null,
   receivedQty: l.totalQty,
-  dateCode: toLabelDateCode(l.dateCode, dcFormat.format.value),
+  dateCode: dcFormat.toDisplay(l.brand, l.dateCode),
   lotCode: l.lotCode,
   coo: l.coo,
   cow: l.cow,
@@ -447,7 +447,7 @@ async function exportExcel() {
         const v = c.accessor ? c.accessor(l) : (((l as Record<string, unknown>)[c.key] as string | number | null) ?? "");
         // The sheet is an operator deliverable — date codes render in the
         // label format, like the on-screen column.
-        return c.key === "dateCode" ? (toLabelDateCode(String(v) || null, dcFormat.format.value) ?? "") : v;
+        return c.key === "dateCode" ? (dcFormat.toDisplay(l.brand, String(v) || null) ?? "") : v;
       })
     ),
   ];
@@ -678,7 +678,7 @@ const {
             <span class="wrap">{{ row.description ?? "—" }}</span>
           </template>
           <template #cell-dateCode="{ row }">
-            {{ toLabelDateCode(row.dateCode, dcFormat.format.value) ?? "—" }}
+            {{ dcFormat.toDisplay(row.brand, row.dateCode) ?? "—" }}
           </template>
         </DataTable>
         <Pager v-model:page="lotsPage" v-model:page-size="lotsPageSize" :total="lotsTotal" />
@@ -708,7 +708,7 @@ const {
               <span class="wrap">{{ row.description ?? "—" }}</span>
             </template>
             <template #cell-dateCode="{ row }">
-              {{ toLabelDateCode(row.dateCode, dcFormat.format.value) ?? "—" }}
+              {{ dcFormat.toDisplay(row.brand, row.dateCode) ?? "—" }}
             </template>
           </DataTable>
         </template>

@@ -640,7 +640,7 @@ function allocationSource(a: PickingOrderDetail["items"][number]["allocations"][
     return t("admin.pages.pickingOrders.allocLot", {
       shelf: a.lot.shelfCode ?? "",
       box: a.lot.boxId ? ` / ${a.lot.boxId}` : "",
-      dc: formatDcLabel(a.lot) || "—",
+      dc: formatDcLabel(a.lot, a.lot.brand) || "—",
     });
   if (a.receivingInvoiceItemId) return t("admin.pages.pickingOrders.allocReceivingBox", { box: a.boxId ?? "" });
   if (a.receivingOrderId) return t("admin.pages.pickingOrders.allocReceivingOrder");
@@ -971,7 +971,7 @@ defineExpose({
       </template>
       <template #cell-packages="{ row }">
         <div v-for="p in row.packages" :key="p.id">
-          {{ p.qty }} (dc {{ formatDcLabel(p) || "—"
+          {{ p.qty }} (dc {{ formatDcLabel(p, p.brand) || "—"
           }}{{ p.shippingBoxId ? `, ${$t("admin.pages.pickingOrders.boxed")}` : `, ${$t("admin.pages.pickingOrders.unboxed")}`
           }}{{ p.verified ? `, ${$t("admin.pages.pickingOrders.verified")}` : "" }})
         </div>

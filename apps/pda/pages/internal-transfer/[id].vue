@@ -51,7 +51,7 @@
           </DetailRow>
           <DetailRow :label="$t('internalTransfer.colQty')" :value="String(p.qty)" />
           <DetailRow v-if="p.dateCode || p.lotCode" :label="$t('internalTransfer.pda.batch')"
-                     :value="[p.dateCode, p.lotCode, p.coo, p.cow].filter(Boolean).join(' · ')" />
+                     :value="[brandDateCode(p.dateCode, p.brand), p.lotCode, p.coo, p.cow].filter(Boolean).join(' · ')" />
           <button class="btn btn-small btn-danger" :disabled="busy" @click="removePackage(p)">
             {{ $t('internalTransfer.pda.removePackage') }}
           </button>
@@ -104,7 +104,7 @@
             <span>{{ g.partNo }}</span>
           </DetailRow>
           <DetailRow :label="$t('internalTransfer.colQty')" :value="String(g.qty)" />
-          <DetailRow v-if="g.dateCode" :label="$t('internalTransfer.pda.batch')" :value="g.dateCode" />
+          <DetailRow v-if="g.dateCode" :label="$t('internalTransfer.pda.batch')" :value="brandDateCode(g.dateCode, g.brand)" />
           <button
             class="btn btn-primary btn-small"
             :disabled="busy || shelving || !targetShelf"
@@ -133,7 +133,16 @@ import { useWarehouse } from "~/composables/useWarehouse";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import { captureLabel, captureRawLabelValue, ocrResultToInput, useLabelScan } from "~/composables/useLabelScan";
 import { badgeClass } from "~/composables/useStatusBadge";
+import { toBrandDateCode } from "~/utils/dateCode";
 import type { InternalTransferPackageRow, InternalTransferPickingAllocation, InternalTransferPickingDetail, InternalTransferPickingItem } from "~/services/types";
+
+const { dateCodeFormatFor } = useFlowSteps();
+
+// Transfer packages/goods store canonical YYWW — render the per-brand display
+// format (spec 2026-11-24).
+function brandDateCode(code: string | null, brand?: string | null): string | null {
+  return toBrandDateCode(code, dateCodeFormatFor(brand));
+}
 
 definePageMeta({ title: "meta.internalTransferDetail" });
 
@@ -168,11 +177,11 @@ const isPutAwayMode = computed(
 );
 const unshelvedPackages = computed(() => detail.value?.packages.filter((p) => p.shelfCode === null) ?? []);
 const unshelvedGroups = computed(() => {
-  const map = new Map<string, { key: string; partNo: string; dateCode: string | null; qty: number }>();
+  const map = new Map<string, { key: string; partNo: string; dateCode: string | null; brand: string | null; qty: number }>();
   for (const p of unshelvedPackages.value) {
     const dateCode = p.dateCode ?? "";
     const key = `${p.partNo}|${dateCode}`;
-    const g = map.get(key) ?? { key, partNo: p.partNo, dateCode: p.dateCode, qty: 0 };
+    const g = map.get(key) ?? { key, partNo: p.partNo, dateCode: p.dateCode, brand: p.brand ?? null, qty: 0 };
     g.qty += p.qty;
     map.set(key, g);
   }
@@ -201,7 +210,8 @@ function fmtLoc(orgId: number | null, code: string | null): string {
 }
 
 function allocSource(a: InternalTransferPickingAllocation): string {
-  if (a.sourceType === "lot") return [a.shelfCode, a.boxId, a.dateCode].filter(Boolean).join(" · ") || "—";
+  if (a.sourceType === "lot")
+    return [a.shelfCode, a.boxId, brandDateCode(a.dateCode, a.brand)].filter(Boolean).join(" · ") || "—";
   return [a.receivingBatchNo, a.ctnNo, a.dateCode].filter(Boolean).join(" · ") || "—";
 }
 

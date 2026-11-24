@@ -83,7 +83,11 @@ async function downloadScanExcel() {
   error.value = "";
   try {
     const XLSX = await import("xlsx");
-    const aoa = buildPickingScanAoa({ order: order.value, dateCodeFormat: dateCodeFormat.format.value });
+    const aoa = buildPickingScanAoa({
+      order: order.value,
+      dateCodeFormat: dateCodeFormat.format.value,
+      dateCodeBrandFormats: brandFormats.value,
+    });
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "scan");

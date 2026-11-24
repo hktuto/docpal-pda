@@ -56,6 +56,9 @@ interface StockRow {
   totalQty: number;
   allocatedQty: number;
   availableQty: number;
+  /** parts.brand of the lot's part — per-brand date-code display (spec
+   *  2026-11-24). Null when the part isn't in the local master. */
+  brand: string | null;
   /** Row satisfies the requested org / sub-inventory context (see header). */
   matched: boolean;
   /** False when shelf_code is missing from shelves (upstream sync wrote the
@@ -282,6 +285,9 @@ adminPartAvailabilityRoute.get("/part-availability", async (c) => {
         il.total_qty AS "totalQty",
         il.allocated_qty AS "allocatedQty",
         il.available_qty AS "availableQty",
+        (SELECT pt.brand FROM parts pt
+         WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(il.wcl_item_no, il.part_no), ' ', ''))
+         LIMIT 1) AS "brand",
         (il.shelf_code IS NULL OR s.code IS NOT NULL) AS "shelfKnown",
         ${locationMatches(ctx, sql`il.org_id`, sql`il.sub_inventory_code`)} AS "matched"
       FROM inventory_lots il

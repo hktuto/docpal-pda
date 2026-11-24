@@ -1,5 +1,5 @@
 import type { PartAvailabilityStockRow } from "~/utils/flowApi";
-import { toLabelDateCode, type DateCodeFormat } from "~/utils/dateCode";
+import { toBrandDateCode, type BrandDateCodeFormat } from "~/utils/dateCode";
 
 // Stock-lot table helpers shared by the picking/receiving part-availability
 // modals: client-side sorting and the combined location column (spec
@@ -39,11 +39,18 @@ export function sortStockRows(rows: PartAvailabilityStockRow[], key: StockSortKe
 }
 
 // Combined `shelf - date code - coo - cow` cell ("—" when all parts empty).
-// Lot date codes are canonical YYWW and render converted to the label/operator
-// format — sorting (sortStockRows above) stays on the canonical value.
-export function formatStockLocation(r: PartAvailabilityStockRow, format: DateCodeFormat): string {
-  const parts = [r.shelfDisplayName ?? r.shelfCode, toLabelDateCode(r.dateCode, format) ?? "", r.coo, r.cow].filter(
-    (p): p is string => !!p
-  );
+// Lot date codes are canonical YYWW and render in the row brand's display
+// format (per-brand override, spec 2026-11-24) — sorting (sortStockRows
+// above) stays on the canonical value.
+export function formatStockLocation(
+  r: PartAvailabilityStockRow,
+  resolveFormat: (brand?: string | null) => BrandDateCodeFormat
+): string {
+  const parts = [
+    r.shelfDisplayName ?? r.shelfCode,
+    toBrandDateCode(r.dateCode, resolveFormat(r.brand)) ?? "",
+    r.coo,
+    r.cow,
+  ].filter((p): p is string => !!p);
   return parts.length > 0 ? parts.join(" - ") : "—";
 }

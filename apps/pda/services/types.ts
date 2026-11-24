@@ -264,8 +264,7 @@ export interface ReceivingPickingItem {
   transitionLogs: ReceivingPickingLog[];
 }
 
-export interface ReceivingPickingAllocation {
-  id: string;
+export interface ReceivingPickingAllocation {  id: string;
   qty: number;
   lot: {
     shelfCode: string | null;
@@ -276,6 +275,9 @@ export interface ReceivingPickingAllocation {
     lotCode: string | null;
     coo: string | null;
     cow: string | null;
+    /** parts.brand of the lot's part — per-brand date-code display (spec
+     *  2026-11-24). Null when the part isn't in the local master. */
+    brand?: string | null;
   } | null;
   receivingInvoiceItemId: string | null;
   receivingOrderId: string | null;
@@ -292,6 +294,9 @@ export interface ReceivingPickingPackage {
   lotCode: string | null;
   verified: boolean;
   shippingBoxId: string | null;
+  /** parts.brand of the package's part — per-brand date-code display
+   *  (spec 2026-11-24). Null when the part isn't in the local master. */
+  brand?: string | null;
 }
 
 export interface ReceivingPickingLog {
@@ -549,6 +554,9 @@ export interface PickingAllocationLot {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  /** parts.brand of the lot's part — per-brand date-code display (spec
+   *  2026-11-24). Null when the part isn't in the local master. */
+  brand?: string | null;
   totalQty: number;
   allocatedQty: number;
   availableQty: number;
@@ -905,6 +913,9 @@ export interface PutBackTaskItem {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  /** parts.brand of the item's part — per-brand date-code display (spec
+   *  2026-11-24). Null when the part isn't in the local master. */
+  brand?: string | null;
   /** Source shelf (where the stock came from); null = dock-sourced — the
    *  operator's scanned shelf is used on completion. */
   shelfCode: string | null;
@@ -959,6 +970,9 @@ export interface InternalTransferPickingAllocation {
   boxId: string | null;
   dateCode: string | null;
   lotCode: string | null;
+  /** parts.brand of the lot's part — per-brand date-code display (spec
+   *  2026-11-24). Null when the part isn't in the local master. */
+  brand?: string | null;
   receivingInvoiceItemId: string | null;
   ctnNo: string | null;
   receivingBatchNo: string | null;
@@ -990,6 +1004,9 @@ export interface InternalTransferPackageRow {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  /** parts.brand of the package's part — per-brand date-code display
+   *  (spec 2026-11-24). Null when the part isn't in the local master. */
+  brand?: string | null;
   shelfCode: string | null;
   sourceType: string;
   createdDate: string;

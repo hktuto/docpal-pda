@@ -27,7 +27,7 @@
         </DetailRow>
         <DetailRow :label="$t('putBack.detail.qty')" :value="String(item.qty)" />
         <DetailRow v-if="item.dateCode || item.lotCode" :label="$t('putBack.detail.batch')"
-                   :value="[item.dateCode, item.lotCode, item.coo, item.cow].filter(Boolean).join(' · ')" />
+                   :value="[brandDateCode(item), item.lotCode, item.coo, item.cow].filter(Boolean).join(' · ')" />
         <DetailRow :label="$t('putBack.detail.shelf')">
           <span>{{ item.doneShelfCode ?? item.shelfCode ?? $t('putBack.detail.pendingShelf') }}</span>
         </DetailRow>
@@ -50,7 +50,16 @@ import { useToast } from "~/composables/useToast";
 import { useWarehouse } from "~/composables/useWarehouse";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import { badgeClass } from "~/composables/useStatusBadge";
+import { toBrandDateCode } from "~/utils/dateCode";
 import type { PutBackTaskDetail } from "~/services/types";
+
+const { dateCodeFormatFor } = useFlowSteps();
+
+// Put-back items store canonical YYWW — render the per-brand display format
+// (spec 2026-11-24).
+function brandDateCode(item: { dateCode: string | null; brand?: string | null }): string | null {
+  return toBrandDateCode(item.dateCode, dateCodeFormatFor(item.brand));
+}
 
 definePageMeta({ title: "meta.putBackDetail" });
 

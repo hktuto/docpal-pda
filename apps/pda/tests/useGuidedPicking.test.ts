@@ -63,7 +63,7 @@ describe('useGuidedPicking', () => {
     const g = useGuidedPicking({ order: ref(order), queuedQtyByItem: ref({}) });
     expect(g.steps.value.map((s) => s.shelfCode)).toEqual(['A01', 'B02']);
     expect(g.steps.value[0].entries).toEqual([
-      { partNo: 'PART-A', wclItemNo: 'PART-A', qty: 6, scannedQty: 0, dateCode: null },
+      { partNo: 'PART-A', wclItemNo: 'PART-A', qty: 6, scannedQty: 0, dateCode: null, brand: null },
     ]);
     expect(g.steps.value[1].totalQty).toBe(4);
   });

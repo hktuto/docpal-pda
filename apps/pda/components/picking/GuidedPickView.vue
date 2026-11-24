@@ -32,7 +32,7 @@
           <li v-for="(entry, i) in activeStep.entries" :key="i" class="guided__entry">
             <span class="guided__entry-main">
               <span class="guided__entry-part">{{ entry.wclItemNo ?? entry.partNo }}</span>
-              <span v-if="labelDateCode(entry.dateCode)" class="guided__entry-date">{{ labelDateCode(entry.dateCode) }}</span>
+              <span v-if="labelDateCode(entry.dateCode, entry.brand)" class="guided__entry-date">{{ labelDateCode(entry.dateCode, entry.brand) }}</span>
             </span>
             <span class="guided__entry-qty">×{{ fmtK(entry.qty) }} ({{ fmtK(entry.scannedQty) }}/{{ fmtK(entry.scannedQty + entry.qty) }})</span>
           </li>
@@ -63,7 +63,7 @@
           <li v-for="(entry, i) in current.entries" :key="i" class="guided__entry">
             <span class="guided__entry-main">
               <span class="guided__entry-part">{{ entry.wclItemNo ?? entry.partNo }}</span>
-              <span v-if="labelDateCode(entry.dateCode)" class="guided__entry-date">{{ labelDateCode(entry.dateCode) }}</span>
+              <span v-if="labelDateCode(entry.dateCode, entry.brand)" class="guided__entry-date">{{ labelDateCode(entry.dateCode, entry.brand) }}</span>
             </span>
             <span class="guided__entry-qty">×{{ fmtK(entry.qty) }} ({{ fmtK(entry.scannedQty) }}/{{ fmtK(entry.scannedQty + entry.qty) }})</span>
           </li>
@@ -86,7 +86,7 @@
 
 <script setup lang="ts">
 import type { GuidedStep } from "~/composables/useGuidedPicking";
-import { toLabelDateCode } from "~/utils/dateCode";
+import { toBrandDateCode } from "~/utils/dateCode";
 
 /**
  * Guided picking view (spec 2026-12-01-picking-guided-scan-mode): the
@@ -119,9 +119,9 @@ const activeStep = computed(() =>
 const current = computed(() => props.steps[0] ?? null);
 
 // Date code renders in the label format (canonical YYWW stored source-side).
-const { dateCodeFormat } = useFlowSteps();
-function labelDateCode(code: string | null | undefined): string {
-  return code ? toLabelDateCode(code, dateCodeFormat.value) || code : "";
+const { dateCodeFormat, dateCodeFormatFor } = useFlowSteps();
+function labelDateCode(code: string | null | undefined, brand?: string | null): string {
+  return code ? toBrandDateCode(code, dateCodeFormatFor(brand)) || code : "";
 }
 
 /** 7000 → "7K", 2600 → "2.6K", 800 → "800". */

@@ -131,6 +131,7 @@ export async function getInternalTransferOrder(
     lotLotCode: string | null;
     lotCoo: string | null;
     lotCow: string | null;
+    lotBrand: string | null;
     lotTotalQty: number;
     lotAllocatedQty: number;
     lotAvailableQty: number;
@@ -159,6 +160,9 @@ export async function getInternalTransferOrder(
                il.coo AS "lotCoo", il.cow AS "lotCow",
                il.total_qty AS "lotTotalQty", il.allocated_qty AS "lotAllocatedQty",
                il.available_qty AS "lotAvailableQty",
+               (SELECT pt.brand FROM parts pt
+                WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(il.wcl_item_no, il.part_no), ' ', ''))
+                LIMIT 1) AS "lotBrand",
                ro.id AS "recvOrderId", ro.batch_no AS "recvBatchNo", ri.invoice_no AS "recvInvoiceNo",
                rii.part_no AS "recvPartNo", rii.po_no AS "recvPoNo",
                rii.received_qty AS "recvReceivedQty", rii.date_code AS "recvDateCode",
@@ -199,6 +203,7 @@ export async function getInternalTransferOrder(
             lotCode: a.lotLotCode,
             coo: a.lotCoo,
             cow: a.lotCow,
+            brand: a.lotBrand ?? null,
             totalQty: a.lotTotalQty,
             allocatedQty: a.lotAllocatedQty,
             availableQty: a.lotAvailableQty,

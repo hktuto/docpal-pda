@@ -230,8 +230,8 @@ watch(
               <td>{{ s.subInventoryCode ?? "—" }}</td>
               <td>{{ s.shelfDisplayName ?? s.shelfCode ?? "—" }}</td>
               <td>{{ s.boxId ?? "—" }}</td>
-              <td>{{ formatStockLocation(s, dcFormat.format.value) }}</td>
-              <td>{{ toLabelDateCode(s.dateCode, dcFormat.format.value) ?? "—" }}</td>
+              <td>{{ formatStockLocation(s, dcFormat.formatFor) }}</td>
+              <td>{{ dcFormat.toDisplay(s.brand, s.dateCode) ?? "—" }}</td>
               <td>{{ s.lotCode ?? "—" }}</td>
               <td class="num">{{ s.totalQty }}</td>
               <td class="num">

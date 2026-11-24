@@ -54,7 +54,10 @@ export async function getPutBackTaskDetail(db: AppDb, taskId: string, username: 
     sql`SELECT id, picking_package_id AS "pickingPackageId", part_no AS "partNo", wcl_item_no AS "wclItemNo",
                 qty, date_code AS "dateCode", lot_code AS "lotCode", coo, cow,
                 shelf_code AS "shelfCode", org_id AS "orgId", sub_inventory_code AS "subInventoryCode",
-                status, done_shelf_code AS "doneShelfCode", done_at AS "doneAt"
+                status, done_shelf_code AS "doneShelfCode", done_at AS "doneAt",
+                (SELECT pt.brand FROM parts pt
+                 WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(wcl_item_no, part_no), ' ', ''))
+                 LIMIT 1) AS "brand"
          FROM put_back_task_items WHERE put_back_task_id = ${taskId} ORDER BY part_no, created_date`
   );
   return task;

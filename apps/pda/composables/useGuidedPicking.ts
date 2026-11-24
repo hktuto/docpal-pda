@@ -29,6 +29,8 @@ export interface GuidedStepEntry {
   scannedQty: number;
   /** Source batch date code (canonical YYWW; rendered in the label format). */
   dateCode: string | null;
+  /** Allocation lot's parts.brand — per-brand date-code display (spec 2026-11-24). */
+  brand?: string | null;
 }
 
 export interface GuidedStep {
@@ -167,6 +169,7 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
               qty: take,
               scannedQty: scanned,
               dateCode: allocation.transfer.dateCodes?.[0] ?? null,
+              brand: null,
             };
             const key = `shelf|${code}`;
             let step = shelfSteps.get(key);
@@ -188,6 +191,7 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
             // Lot date code first; dock sources carry the joined invoice
             // lines' date codes — show the first one.
             dateCode: allocation.lot?.dateCode ?? allocation.receiving?.dateCode ?? null,
+            brand: allocation.lot?.brand ?? null,
           };
           if (allocation.lot != null) {
             const shelf = allocation.lot.shelfCode;

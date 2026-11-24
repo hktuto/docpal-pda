@@ -102,6 +102,7 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
       wclItemNo: item.wclItemNo,
       lotCode: allocation.lot?.lotCode ?? null,
       dateCode: allocation.lot?.dateCode ?? null,
+      brand: allocation.lot?.brand ?? null,
       required: allocation.qty,
       queued: allocation.qty - allocationRemaining(allocation.id),
     }));

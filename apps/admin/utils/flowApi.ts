@@ -832,6 +832,9 @@ export interface InternalTransferAllocationRow {
     totalQty: number;
     allocatedQty: number;
     availableQty: number;
+    /** parts.brand of the lot's part — per-brand date-code display
+     *  (spec 2026-11-24). Null when the part isn't in the local master. */
+    brand?: string | null;
   } | null;
   receiving: {
     orderId: string;

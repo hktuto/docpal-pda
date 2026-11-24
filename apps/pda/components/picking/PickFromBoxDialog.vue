@@ -31,7 +31,7 @@
                 <span class="box-pick__line">L{{ entry.lineNumber ?? '—' }}/S{{ entry.shipmentNumber ?? '—' }}</span>
                 {{ entry.wclItemNo ?? entry.partNo }}
               </td>
-              <td>{{ entry.lotCode || $t('common.stateNone') }} / {{ labelDateCode(entry.dateCode) }}</td>
+              <td>{{ entry.lotCode || $t('common.stateNone') }} / {{ labelDateCode(entry.dateCode, entry.brand) }}</td>
               <td>{{ entry.queued }} / {{ entry.required }}</td>
               <td>
                 <span v-if="entry.queued >= entry.required" class="box-pick__done">✓</span>
@@ -53,7 +53,7 @@
 </template>
 
 <script setup lang="ts">
-import { toLabelDateCode } from "~/utils/dateCode";
+import { toBrandDateCode } from "~/utils/dateCode";
 
 export interface PickFromBoxEntry {
   itemId: string;
@@ -64,6 +64,8 @@ export interface PickFromBoxEntry {
   wclItemNo: string | null;
   lotCode: string | null;
   dateCode: string | null;
+  /** Allocation lot's parts.brand — per-brand date-code display (spec 2026-11-24). */
+  brand?: string | null;
   required: number;
   queued: number;
 }
@@ -74,12 +76,12 @@ const props = defineProps<{
 }>();
 
 const { t } = useI18n();
-const { dateCodeFormat } = useFlowSteps();
+const { dateCodeFormat, dateCodeFormatFor } = useFlowSteps();
 
 // Allocation lots store canonical YYWW — render the date code in the label
 // format (spec 2026-10-22).
-function labelDateCode(code: string | null): string {
-  return toLabelDateCode(code, dateCodeFormat.value) || t('common.stateNone');
+function labelDateCode(code: string | null, brand?: string | null): string {
+  return toBrandDateCode(code, dateCodeFormatFor(brand)) || t('common.stateNone');
 }
 
 const emit = defineEmits<{

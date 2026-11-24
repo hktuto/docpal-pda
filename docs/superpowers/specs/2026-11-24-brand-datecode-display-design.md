@@ -52,20 +52,30 @@ and `apps/admin/utils/dateCode.ts` (mirrored, same convention as
 
 ### Brand availability at display sites
 
-Brand resolution needs `parts.brand` on the rendered row. Coverage:
+Brand resolution needs `parts.brand` on the rendered row. Coverage (full
+rollout, 2026-11-24 follow-up):
 
-- **PDA stock-search** — lot rows already carry `brand` → per-brand rendering
-  in the batch label.
-- **PDA shelf-exchange confirm dialog** — the backend
-  `POST /shelf-exchange/preview` response gains `brand` (resolved from the
-  parts master) so the confirm modal renders the brand format.
-- **PDA picking/receiving views** — lot payloads don't carry brand today;
-  they keep the warehouse-wide format (documented limitation). Call sites
-  already centralize through `toLabelDateCode`, so threading brand later is a
-  payload change + one argument.
-- **Admin** — `useDateCodeDisplay.formatLabel(fields, brand?)` gains the
-  optional brand argument and resolves the override; existing call sites pass
-  no brand and keep today's behavior until payloads carry it.
+- **PDA stock-search** — lot rows carry `brand` → per-brand batch label.
+- **PDA shelf-exchange confirm dialog** — preview response `brand`.
+- **Picking order detail payload** (`GET /picking-orders/:id` — used by both
+  the PDA picking views and the admin picking/transfer detail):
+  `PickingLotDetail.brand` (allocation lots) + `PickingPackageDetail.partBrand`
+  (packages + order-level scan record). Applied on the PDA unified picking
+  chips/batch cells, guided view, pick-from-box dialog, receiving picking
+  tab, and the admin allocation/package/dc cells + PickingFinishedView.
+- **Part availability** (`GET /admin/part-availability`): stock rows carry
+  `brand` — the availability dialogs + receiving part search render it.
+- **Put-back task items** (`GET /put-back-tasks/:id`): item `brand`.
+- **Internal transfer**: allocation lots + detail packages carry `brand`.
+- **Receiving enclave sites** (order header, CN scan chips, manual receiving)
+  and the editable scan-review inputs stay as-scanned: those values are the
+  physical label's own code (or operator-entered), not a canonical lot value
+  — converting them away from the label would mislead operators.
+- **Picking scan-queue rows** (`usePickingScanQueue`) keep the label-format
+  conversion: their `dateCode` is POSTED verbatim and re-canonicalized
+  server-side — a brand-format value would corrupt the posted code.
+- **Admin picking scan Excel** (`pickingScanExcel.ts`): the "original"
+  column resolves the package's `partBrand` through the override map.
 
 ## Backend changes
 

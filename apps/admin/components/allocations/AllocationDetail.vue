@@ -31,7 +31,7 @@ const { format: formatDc, formatLabel: formatDcLabel } = useDateCodeDisplay();
     </div>
     <div class="alloc-tip-row">
       <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.dateCode") }}</span>
-      <span>{{ formatDcLabel(a.lot) || "—" }}</span>
+      <span>{{ formatDcLabel(a.lot, a.lot.brand) || "—" }}</span>
       <span v-if="a.outdated" style="cursor: help;" :title="$t('stockAgeWarning.tooltip')">⚠️</span>
     </div>
     <div class="alloc-tip-row">

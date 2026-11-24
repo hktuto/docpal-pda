@@ -128,7 +128,7 @@ function allocationSource(a: InternalTransferAllocationRow): string {
     return t("admin.pages.pickingOrders.allocLot", {
       shelf: a.lot.shelfCode ?? "",
       box: a.lot.boxId ? ` / ${a.lot.boxId}` : "",
-      dc: formatDcLabel(a.lot) || "—",
+      dc: formatDcLabel(a.lot, a.lot.brand) || "—",
     });
   if (a.receivingInvoiceItemId) return t("admin.pages.pickingOrders.allocReceivingBox", { box: a.boxId ?? "" });
   if (a.receivingOrderId)

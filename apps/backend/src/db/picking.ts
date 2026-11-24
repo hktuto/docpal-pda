@@ -746,6 +746,9 @@ export interface PickingLotDetail {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  /** parts.brand of the lot's part — per-brand date-code display (spec
+   *  2026-11-24). Null when the part isn't in the local master. */
+  brand: string | null;
   totalQty: number;
   allocatedQty: number;
   availableQty: number;
@@ -800,6 +803,9 @@ export interface PickingPackageDetail {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  /** parts.brand of the package's part — per-brand date-code display (spec
+   *  2026-11-24). Null when the part isn't in the local master. */
+  partBrand: string | null;
   verified: boolean;
   verifyVerified: boolean;
   rescannedQty: number;
@@ -901,6 +907,7 @@ interface AllocationQueryRow {
   lotLotCode: string | null;
   lotCoo: string | null;
   lotCow: string | null;
+  lotBrand: string | null;
   lotTotalQty: number | null;
   lotAllocatedQty: number | null;
   lotAvailableQty: number | null;
@@ -1010,6 +1017,9 @@ export async function getPickingOrderDetail(
             il.coo AS "lotCoo", il.cow AS "lotCow",
             il.total_qty AS "lotTotalQty", il.allocated_qty AS "lotAllocatedQty",
             il.available_qty AS "lotAvailableQty",
+            (SELECT pt.brand FROM parts pt
+             WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(il.wcl_item_no, il.part_no), ' ', ''))
+             LIMIT 1) AS "lotBrand",
             ro.batch_no AS "recvBatchNo", ri.invoice_no AS "recvInvoiceNo",
             ri.receiving_order_id AS "recvOrderId",
             rii.part_no AS "recvPartNo", rii.po_no AS "recvPoNo",
@@ -1127,8 +1137,12 @@ export async function getPickingOrderDetail(
             il.drawing_no AS "drawingNo",
             il.shelf_code AS "sourceShelfCode",
             ro.batch_no AS "sourceBatchNo",
-            COALESCE(il.date_code, rii.date_code) AS "sourceDateCode"
+            COALESCE(il.date_code, rii.date_code) AS "sourceDateCode",
+            (SELECT pt.brand FROM parts pt
+             WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(pp.picking_part_no, pi2.part_no), ' ', ''))
+             LIMIT 1) AS "partBrand"
           FROM picking_packages pp
+          LEFT JOIN picking_items pi2 ON pi2.id = pp.picking_item_id
           LEFT JOIN inventory_lots il ON pp.source_type = 'inventory_lot' AND il.id = pp.source_id
           LEFT JOIN receiving_invoice_items rii ON pp.source_type = 'receiving-item' AND rii.id = pp.source_id
           LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
@@ -1159,7 +1173,10 @@ export async function getPickingOrderDetail(
         il.drawing_no AS "drawingNo",
         il.shelf_code AS "sourceShelfCode",
         ro.batch_no AS "sourceBatchNo",
-        COALESCE(il.date_code, rii.date_code) AS "sourceDateCode"
+        COALESCE(il.date_code, rii.date_code) AS "sourceDateCode",
+        (SELECT pt.brand FROM parts pt
+         WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(pp.picking_part_no, ' ', ''))
+         LIMIT 1) AS "partBrand"
       FROM picking_packages pp
       LEFT JOIN inventory_lots il ON pp.source_type = 'inventory_lot' AND il.id = pp.source_id
       LEFT JOIN receiving_invoice_items rii ON pp.source_type = 'receiving-item' AND rii.id = pp.source_id
@@ -1216,6 +1233,7 @@ export async function getPickingOrderDetail(
                 lotCode: a.lotLotCode,
                 coo: a.lotCoo,
                 cow: a.lotCow,
+                brand: a.lotBrand ?? null,
                 totalQty: a.lotTotalQty!,
                 allocatedQty: a.lotAllocatedQty!,
                 availableQty: a.lotAvailableQty!,
