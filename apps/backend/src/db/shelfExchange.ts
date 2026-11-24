@@ -162,8 +162,10 @@ export async function previewShelfExchange(
           -- cannot contradict the label.
           AND (${scannedDateCode ?? null}::text IS NULL OR il.date_code IS NULL OR il.date_code >= ${scannedDateCode ?? null})
           -- Lot code hard-matches only when the record carries one — an
-          -- empty/NULL record lot code is a wildcard.
-          AND (${input.lotCode ?? null}::text IS NULL OR il.lot_code IS NULL OR il.lot_code = '' OR il.lot_code = ${input.lotCode ?? null})
+          -- empty/NULL record lot code is a wildcard. btrim: some synced
+          -- rows carry whitespace-only lot codes (e.g. ' ') — those are
+          -- wildcards too.
+          AND (${input.lotCode ?? null}::text IS NULL OR il.lot_code IS NULL OR btrim(il.lot_code) = '' OR il.lot_code = ${input.lotCode ?? null})
           AND (${input.coo ?? null}::text IS NULL OR il.coo IS NULL OR il.coo = '' OR upper(il.coo) = upper(${input.coo ?? null}))
           AND (${input.cow ?? null}::text IS NULL OR il.cow IS NULL OR il.cow = '' OR upper(il.cow) = upper(${input.cow ?? null}))
           -- Same guard as allocate.ts: lots whose shelf is missing from

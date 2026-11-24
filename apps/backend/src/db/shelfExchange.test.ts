@@ -234,6 +234,18 @@ test("shelf exchange — preview", async () => {
     );
   });
 
+  await test("whitespace-only record lot code is a wildcard (BUG: synced rows with ' ')", async () => {
+    // Synced rows can carry a single-space lot code — treated like empty.
+    await insertLot({ id: "lot-sx-lc-blank", shelfCode: SOURCE_SHELF, qty: 100, partNo: "PART-SX-LC3", lotCode: " " });
+    const ok = await previewShelfExchange(db, {
+      sourceShelfCode: SOURCE_SHELF,
+      partNo: "PART-SX-LC3",
+      qty: 10,
+      lotCode: "9409",
+    });
+    assert.equal(ok.lotId, "lot-sx-lc-blank");
+  });
+
   await test("404 unknown source shelf", async () => {
     await assertHttpError(
       previewShelfExchange(db, {
