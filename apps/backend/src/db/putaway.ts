@@ -12,6 +12,7 @@ import { toCanonicalDateCode } from "./dateCode.js";
 import { formatReceivingOrderName } from "../receivingOrderName.js";
 import { allowedOrgFilter } from "./org-filter.js";
 import { assigneeFilter } from "./user-scope.js";
+import { releaseUnconfirmedDockAllocations } from "./putawayRelease.js";
 import {
   checkOutdatedDateCode,
   recordOutdatedWarning,
@@ -895,6 +896,12 @@ export async function recordPutAwayScan(
       );
       if (dup) throw new HTTPException(409, { message: "label_already_scanned" });
     }
+    // Auto-release unconfirmed picking allocations on this order's dock stock
+    // (spec 2026-11-24-putaway-auto-release-dock-allocations-design.md) BEFORE
+    // the remaining-qty guard: a stale unconfirmed picking order's reservations
+    // otherwise cap the scan below the physically present qty. Live-locked
+    // orders keep their rows (their reservation may still cap this scan).
+    await releaseUnconfirmedDockAllocations(tx, item.receivingOrderId, input.actorId);
     const remaining = await remainingAfterStaged(tx, item);
     if (input.qty > remaining) throw new HTTPException(409, { message: "scanned_qty_exceeds_remaining" });
 
@@ -1234,6 +1241,12 @@ export async function commitPendingScansToShelf(
     if (!order) throw new HTTPException(404, { message: "receiving_order_not_found" });
     await assertActor(tx, input.actorId);
     const boxId = await ensureOrderShelfBoxTx(tx, orderId, input.shelfCode);
+    // Auto-release unconfirmed picking allocations on this order's dock stock
+    // (spec 2026-11-24-putaway-auto-release-dock-allocations-design.md) — the
+    // shelf-direct commit must not be blocked by a stale unconfirmed picking
+    // order. Live-locked rows are kept; the backstop guards below still throw
+    // for those.
+    await releaseUnconfirmedDockAllocations(tx, orderId, input.actorId);
     let scans = await queryAll<{ id: string; qty: number }>(
       tx,
       sql`SELECT sbi.id, sbi.qty
@@ -1316,6 +1329,11 @@ export async function removeScanFromBox(
       tx,
       sql`UPDATE shelf_box_items SET shelf_box_id = ${stagingBoxId}, verified = false WHERE id = ${scan.id}`
     );
+    // Auto-release unconfirmed picking allocations on this order's dock stock
+    // (spec 2026-11-24-putaway-auto-release-dock-allocations-design.md) before
+    // the lot guard below; the guard stays as the backstop for rows of orders
+    // holding a live PDA work lock.
+    await releaseUnconfirmedDockAllocations(tx, item.receivingOrderId, input.actorId);
 
     // Reverse the lot materialization (same key as assign: RII + box + batch,
     // with the same enclave → canonical date-code conversion the

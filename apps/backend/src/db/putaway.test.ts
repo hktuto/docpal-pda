@@ -706,7 +706,7 @@ test("remove-from-box: deletes the emptied lot (ledger rows not referencing it)"
   assert.ok(allTxns.every((t) => t.lotId === null));
 });
 
-test("remove-from-box: 409 when the lot has pick allocations", async () => {
+test("remove-from-box: 409 when the lot has LIVE-LOCKED pick allocations (auto-release keeps them)", async () => {
   await reseed(client);
   const { orderId, actorId } = await daitoInHand();
   const itemId = await itemIdOf(orderId, "RK73B1JTTD181G");
@@ -715,22 +715,29 @@ test("remove-from-box: 409 when the lot has pick allocations", async () => {
   await assignScanToBox(client.db, { scanId: scan.id, shelfBoxId: box.id, actorId });
   const lot = (await queryGet<{ id: string }>(client.db, sql`SELECT id FROM inventory_lots WHERE box_id = ${box.id}`))!;
 
+  const pickingOrder = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT po.id FROM picking_orders po LIMIT 1`
+  );
   const pickingItem = await queryGet<{ id: string }>(
     client.db,
-    sql`SELECT pi.id FROM picking_items pi
-        JOIN picking_orders po ON po.id = pi.picking_order_id
-        WHERE po.order_no = 'SO-DEMO-0001' LIMIT 1`
+    sql`SELECT pi.id FROM picking_items pi WHERE pi.picking_order_id = ${pickingOrder!.id} LIMIT 1`
   );
   await client.db.execute(
     sql`INSERT INTO allocations (id, picking_item_id, inventory_lot_id, qty, created_date, last_update_date)
         VALUES (${randomUUID()}, ${pickingItem!.id}, ${lot.id}, 100, now(), now())`
+  );
+  // A live PDA work lock keeps the rows — the auto-release must not pull
+  // allocations out from under an operator's open scan session.
+  await client.db.execute(
+    sql`UPDATE picking_orders SET working_by = ${actorId}, working_at = now() WHERE id = ${pickingOrder!.id}`
   );
 
   const err = await catchHttp(removeScanFromBox(client.db, { shelfBoxId: box.id, scanId: scan.id, actorId }));
   assert.equal(err.status, 409);
   assert.equal(err.message, "lot_has_pick_allocations");
 
-  // rolled back: scan still in the box, lot untouched
+  // rolled back: scan still in the box, lot untouched, allocation kept
   const placed = await queryGet<{ boxId: string }>(
     client.db,
     sql`SELECT shelf_box_id AS "boxId" FROM shelf_box_items WHERE id = ${scan.id}`
@@ -741,6 +748,51 @@ test("remove-from-box: 409 when the lot has pick allocations", async () => {
     sql`SELECT total_qty AS "totalQty" FROM inventory_lots WHERE id = ${lot.id}`
   );
   assert.equal(untouched!.totalQty, 2000);
+  const kept = await queryGet<{ n: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS n FROM allocations WHERE inventory_lot_id = ${lot.id}`
+  );
+  assert.equal(kept!.n, 1);
+});
+
+test("remove-from-box: auto-releases unconfirmed (non-locked) pick allocations instead of 409", async () => {
+  await reseed(client);
+  const { orderId, actorId } = await daitoInHand();
+  const itemId = await itemIdOf(orderId, "RK73B1JTTD181G");
+  const scan = await recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: itemId, qty: 2000 });
+  const box = await createShelfBox(client.db, { receivingOrderId: orderId, shelfCode: "A0103", actorId });
+  await assignScanToBox(client.db, { scanId: scan.id, shelfBoxId: box.id, actorId });
+  const lot = (await queryGet<{ id: string }>(client.db, sql`SELECT id FROM inventory_lots WHERE box_id = ${box.id}`))!;
+
+  const pickingItem = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT pi.id FROM picking_items pi JOIN picking_orders po ON po.id = pi.picking_order_id LIMIT 1`
+  );
+  const allocId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, inventory_lot_id, qty, created_date, last_update_date)
+        VALUES (${allocId}, ${pickingItem!.id}, ${lot.id}, 100, now(), now())`
+  );
+
+  // No work lock → the release runs before the guard and the unbox succeeds.
+  await removeScanFromBox(client.db, { shelfBoxId: box.id, scanId: scan.id, actorId });
+  const gone = await queryGet<{ n: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS n FROM allocations WHERE id = ${allocId}`
+  );
+  assert.equal(gone!.n, 0);
+  const released = await queryGet<{ n: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS n FROM inventory_transactions
+        WHERE reference_id = ${allocId} AND txn_type = 'RESERVE' AND qty_delta = -100`
+  );
+  assert.equal(released!.n, 1);
+  const staged = await queryGet<{ shelfCode: string | null }>(
+    client.db,
+    sql`SELECT sb.shelf_code AS "shelfCode" FROM shelf_box_items sbi
+        JOIN shelf_boxes sb ON sb.id = sbi.shelf_box_id WHERE sbi.id = ${scan.id}`
+  );
+  assert.equal(staged!.shelfCode, null);
 });
 
 // --- add-all-unboxed --------------------------------------------------------------
