@@ -1014,28 +1014,34 @@ test("mismatch: report → edit → confirm → cancel (+ logs, no qty effect)",
 
   const reported = await reportReceivingItemMismatch(client.db, itemId, {
     actorId,
-    reason: "qty_mismatch",
+    reason: "short_ship",
     mismatchQty: 100,
     note: " short ",
   });
-  assert.deepEqual(reported, { reason: "qty_mismatch", mismatchQty: 100, wrongPartNo: null, note: "short" });
+  assert.deepEqual(reported, { reason: "short_ship", mismatchQty: 100, wrongPartNo: null, mismatchText: null, note: "short" });
 
   const dup = await catchHttp(
-    reportReceivingItemMismatch(client.db, itemId, { actorId, reason: "damaged", mismatchQty: 1 })
+    reportReceivingItemMismatch(client.db, itemId, { actorId, reason: "expired", mismatchQty: 1 })
   );
   assert.equal(dup.status, 409);
   assert.equal(dup.message, "mismatch_already_reported");
 
   assert.deepEqual(await getReceivingItemMismatch(client.db, itemId), {
-    reason: "qty_mismatch",
+    reason: "short_ship",
     mismatchQty: 100,
     wrongPartNo: null,
+    mismatchText: null,
     note: "short",
   });
 
   // edit: absent fields unchanged, present fields replaced
-  const edited = await editReceivingItemMismatch(client.db, itemId, { actorId, mismatchQty: 200, wrongPartNo: "X-1" });
-  assert.deepEqual(edited, { reason: "qty_mismatch", mismatchQty: 200, wrongPartNo: "X-1", note: "short" });
+  const edited = await editReceivingItemMismatch(client.db, itemId, {
+    actorId,
+    mismatchQty: 200,
+    wrongPartNo: "X-1",
+    mismatchText: "YYWW",
+  });
+  assert.deepEqual(edited, { reason: "short_ship", mismatchQty: 200, wrongPartNo: "X-1", mismatchText: "YYWW", note: "short" });
 
   // confirm: stays flagged, writes the transition log
   const confirmed = await confirmReceivingItemMismatch(client.db, itemId, actorId);
@@ -1047,10 +1053,18 @@ test("mismatch: report → edit → confirm → cancel (+ logs, no qty effect)",
   assert.equal(await getReceivingItemMismatch(client.db, itemId), null);
   const stored = await queryGet<{ reportedMismatch: boolean; mismatchReason: string | null; mismatchQty: number | null }>(
     client.db,
-    sql`SELECT reported_mismatch AS "reportedMismatch", mismatch_reason AS "mismatchReason", mismatch_qty AS "mismatchQty"
+    sql`SELECT reported_mismatch AS "reportedMismatch", mismatch_reason AS "mismatchReason", mismatch_qty AS "mismatchQty",
+               wrong_part_no AS "wrongPartNo", mismatch_text AS "mismatchText", mismatch_note AS "mismatchNote"
         FROM receiving_invoice_items WHERE id = ${itemId}`
   );
-  assert.deepEqual(stored, { reportedMismatch: false, mismatchReason: null, mismatchQty: null });
+  assert.deepEqual(stored, {
+    reportedMismatch: false,
+    mismatchReason: null,
+    mismatchQty: null,
+    wrongPartNo: null,
+    mismatchText: null,
+    mismatchNote: null,
+  });
 
   // logs: reported → updated → confirmed → cancelled on the item
   const states = await queryAll<{ fromState: string | null; toState: string; actorId: string }>(
@@ -1108,7 +1122,7 @@ test("mismatch list: items across two orders returned with order/invoice joins",
 
   await reportReceivingItemMismatch(client.db, secondItemId, {
     actorId,
-    reason: "qty_mismatch",
+    reason: "short_ship",
     mismatchQty: 100,
     note: "short",
   });
@@ -1130,9 +1144,10 @@ test("mismatch list: items across two orders returned with order/invoice joins",
     partNo: "RK73B1JTTD181G",
     wclItemNo: "RK73B1JTTD181G",
     supplierCode: "KOA",
-    reason: "qty_mismatch",
+    reason: "short_ship",
     mismatchQty: 100,
     wrongPartNo: null,
+    mismatchText: null,
     note: "short",
     source: "hk",
   });
@@ -1148,6 +1163,7 @@ test("mismatch list: items across two orders returned with order/invoice joins",
     reason: "wrong_part",
     mismatchQty: null,
     wrongPartNo: "RK73H1JTTD9999F",
+    mismatchText: null,
     note: null,
     source: "hk",
   });

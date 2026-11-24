@@ -341,6 +341,7 @@ async function onConfirmIssue(payload: {
   reason: MismatchReason;
   mismatchQty: number | null;
   wrongPartNo: string | null;
+  mismatchText: string | null;
   note: string;
   isEdit: boolean;
 }) {
@@ -354,6 +355,7 @@ async function onConfirmIssue(payload: {
         reason: payload.reason,
         mismatchQty: payload.mismatchQty,
         wrongPartNo: payload.wrongPartNo,
+        mismatchText: payload.mismatchText,
         note: payload.note,
       });
     } else {
@@ -361,6 +363,7 @@ async function onConfirmIssue(payload: {
         reason: payload.reason,
         mismatchQty: payload.mismatchQty,
         wrongPartNo: payload.wrongPartNo,
+        mismatchText: payload.mismatchText,
         note: payload.note,
       });
     }

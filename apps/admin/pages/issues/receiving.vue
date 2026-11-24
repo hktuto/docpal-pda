@@ -26,6 +26,7 @@ const columnDefs = computed<AdminColumnDef<MismatchListRow>[]>(() => [
   { key: "reason", label: t("admin.pages.issues.reason"), accessor: (r) => r.reason ?? "", size: 120 },
   { key: "qty", label: t("admin.pages.issues.qty"), accessor: (r) => r.mismatchQty ?? "", size: 80 },
   { key: "wrongPartNo", label: t("admin.pages.issues.wrongPartNo"), accessor: (r) => r.wrongPartNo ?? "", size: 130 },
+  { key: "text", label: t("admin.pages.issues.text"), accessor: (r) => (r as any).mismatchText ?? "", size: 130 },
   { key: "note", label: t("admin.pages.issues.note"), accessor: (r) => r.note ?? "", size: 200 },
 ]);
 
@@ -126,6 +127,7 @@ const {
       <template #cell-reason="{ row }">{{ row.reason ?? "—" }}</template>
       <template #cell-qty="{ row }">{{ row.mismatchQty ?? "—" }}</template>
       <template #cell-wrongPartNo="{ row }">{{ row.wrongPartNo ?? "—" }}</template>
+      <template #cell-text="{ row }">{{ (row as any).mismatchText ?? "—" }}</template>
       <template #cell-note="{ row }">{{ row.note ?? "—" }}</template>
       <template #actions="{ row }">
         <button

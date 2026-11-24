@@ -1,8 +1,9 @@
 import type { MismatchReason } from "~/services/types";
 import { I18nError } from "~/composables/i18nError";
 
-// Client-side mismatch form validation (used by ReportIssueModal). Relocated
-// from the deleted db/mismatch.ts; the server re-validates on submit.
+// Client-side mismatch form validation (used by ReportIssueModal). The server
+// re-validates the generic shape (reason present, qty non-negative int) on
+// submit; reason-specific required inputs are enforced here.
 
 export function computeReceivedQty(
   expectedQty: number,
@@ -10,20 +11,15 @@ export function computeReceivedQty(
   mismatchQty: number | null
 ): number {
   switch (reason) {
-    case "not_found":
-      return 0;
-    case "damaged":
-    case "quality_rejection": {
-      const bad = mismatchQty ?? 0;
-      return Math.max(0, expectedQty - bad);
-    }
-    case "qty_mismatch": {
+    case "short_ship":
+    case "over_ship":
+      // the operator inputs the correct (actual received) qty
       return mismatchQty ?? 0;
-    }
-    case "over_shipment": {
-      return expectedQty;
-    }
     case "wrong_part":
+    case "expired":
+    case "no_product_date":
+    case "no_product_place":
+    case "other":
       return 0;
     default:
       throw new I18nError("unhandled_mismatch_reason", { reason });
@@ -34,14 +30,11 @@ export function validateMismatchInputs(
   expectedQty: number | null,
   reason: MismatchReason | null,
   mismatchQty: number | null,
-  wrongPartNo: string | null
+  wrongPartNo: string | null,
+  mismatchText: string | null
 ): void {
   if (!reason) {
     throw new I18nError("mismatch_reason_required");
-  }
-
-  if (reason === "not_found" && mismatchQty !== null) {
-    throw new I18nError("not_found_mismatch_cannot_include_qty");
   }
 
   const qty = mismatchQty ?? 0;
@@ -52,15 +45,21 @@ export function validateMismatchInputs(
 
   // expectedQty null = line qty unknown upstream — the expected-bound check
   // can't apply (the server re-validates on submit anyway).
-  if (expectedQty !== null && (reason === "damaged" || reason === "quality_rejection")) {
-    if (qty > expectedQty) {
-      throw new I18nError("damaged_rejected_quantity_exceeds_expected");
+  if (reason === "short_ship") {
+    if (mismatchQty === null) {
+      throw new I18nError("short_ship_qty_required");
+    }
+    if (expectedQty !== null && qty >= expectedQty) {
+      throw new I18nError("short_ship_qty_below_expected");
     }
   }
 
-  if (reason === "over_shipment" || reason === "wrong_part") {
-    if (qty <= 0) {
+  if (reason === "over_ship") {
+    if (mismatchQty === null || qty <= 0) {
       throw new I18nError("quantity_must_be_greater_than_zero");
+    }
+    if (expectedQty !== null && qty <= expectedQty) {
+      throw new I18nError("over_ship_qty_above_expected");
     }
   }
 
@@ -68,14 +67,11 @@ export function validateMismatchInputs(
     throw new I18nError("wrong_part_number_required");
   }
 
-  if (reason === "qty_mismatch" && (mismatchQty === null || mismatchQty < 0)) {
-    throw new I18nError("quantity_mismatch_requires_valid_received_qty");
+  if (reason === "expired" && (!mismatchText || mismatchText.trim() === "")) {
+    throw new I18nError("expired_date_code_required");
   }
 
-  if (expectedQty !== null) {
-    const receivedQty = computeReceivedQty(expectedQty, reason, mismatchQty);
-    if (receivedQty < 0) {
-      throw new I18nError("computed_received_quantity_cannot_be_negative");
-    }
+  if (reason === "other" && (!mismatchText || mismatchText.trim() === "")) {
+    throw new I18nError("other_reason_required");
   }
 }

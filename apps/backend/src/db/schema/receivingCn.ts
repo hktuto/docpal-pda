@@ -90,6 +90,7 @@ export const receivingInvoiceItemsCn = pgTable(
     mismatchReason: text("mismatch_reason"),
     mismatchQty: integer("mismatch_qty"),
     wrongPartNo: text("wrong_part_no"),
+    mismatchText: text("mismatch_text"), // expired date code / other-reason text
     mismatchNote: text("mismatch_note"),
     additionalData: jsonb("additional_data"),
     orderData: jsonb("order_data"),

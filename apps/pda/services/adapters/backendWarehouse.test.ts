@@ -144,7 +144,7 @@ describe('backendWarehouse receiving flow', () => {
       note: 'dented',
     });
 
-    await service().editMismatch('rii1', { reason: 'qty_mismatch', mismatchQty: 5 });
+    await service().editMismatch('rii1', { reason: 'over_ship', mismatchQty: 5 });
     expect(lastCall().url).toBe(`${BASE_URL}/receiving-invoice-items/rii1/mismatch`);
     expect(lastCall().init.method).toBe('PATCH');
 

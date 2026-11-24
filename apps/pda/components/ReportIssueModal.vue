@@ -23,15 +23,15 @@
             </select>
           </label>
 
-          <label v-if="showMismatchQty(reason)" class="field">
-            <span>{{ qtyLabel(reason) }}</span>
+          <label v-if="showQty(reason)" class="field">
+            <span>{{ $t('reportIssueModal.qtyLabel') }}</span>
             <input
               v-model.number="mismatchQty"
               type="number"
               min="0"
               step="1"
               inputmode="numeric"
-              :placeholder="qtyPlaceholder(reason)"
+              :placeholder="$t('reportIssueModal.qtyPlaceholder')"
               :disabled="isBusy"
             />
           </label>
@@ -39,6 +39,16 @@
           <label v-if="reason === 'wrong_part'" class="field">
             <span>{{ $t('reportIssueModal.wrongPartNumber') }}</span>
             <input v-model="wrongPartNo" type="text" :placeholder="$t('reportIssueModal.placeholderScanOrType')" :disabled="isBusy" />
+          </label>
+
+          <label v-if="reason === 'expired'" class="field">
+            <span>{{ $t('reportIssueModal.dateCode') }}</span>
+            <input v-model="mismatchText" type="text" :placeholder="$t('reportIssueModal.dateCodePlaceholder')" :disabled="isBusy" />
+          </label>
+
+          <label v-if="reason === 'other'" class="field">
+            <span>{{ $t('reportIssueModal.otherReason') }}</span>
+            <input v-model="mismatchText" type="text" :placeholder="$t('reportIssueModal.otherReasonPlaceholder')" :disabled="isBusy" />
           </label>
 
           <label class="field">
@@ -80,6 +90,7 @@ const emit = defineEmits<{
     reason: MismatchReason;
     mismatchQty: number | null;
     wrongPartNo: string | null;
+    mismatchText: string | null;
     note: string;
     isEdit: boolean;
   }): void;
@@ -89,6 +100,7 @@ const emit = defineEmits<{
 const reason = ref<MismatchReason | "">("");
 const mismatchQty = ref<number | "" | null>(null);
 const wrongPartNo = ref("");
+const mismatchText = ref("");
 const note = ref("");
 const validationError = ref<string | null>(null);
 const openedForEdit = ref(false);
@@ -103,11 +115,13 @@ function resetForm() {
     reason.value = props.item.mismatch.reason ?? "";
     mismatchQty.value = props.item.mismatch.mismatchQty ?? null;
     wrongPartNo.value = props.item.mismatch.wrongPartNo || "";
+    mismatchText.value = props.item.mismatch.mismatchText || "";
     note.value = props.item.mismatch.note || "";
   } else {
     reason.value = "";
     mismatchQty.value = null;
     wrongPartNo.value = "";
+    mismatchText.value = "";
     note.value = "";
   }
 }
@@ -120,26 +134,8 @@ function formatReason(reason: MismatchReason): string {
   return t(`reportIssueModal.reasons.${reason}`);
 }
 
-function showMismatchQty(reason: MismatchReason | ""): boolean {
-  if (!reason) return false;
-  return reason !== "not_found";
-}
-
-function qtyPlaceholder(reason: MismatchReason | ""): string {
-  if (!reason) return "";
-  if (reason === "damaged" || reason === "quality_rejection") {
-    return t('reportIssueModal.qtyPlaceholders.damaged');
-  }
-  return t('reportIssueModal.qtyPlaceholders.actual_received');
-}
-
-function qtyLabel(reason: MismatchReason | ""): string {
-  if (!reason) return "";
-  if (reason === "not_found") return "";
-  const key = `reportIssueModal.qtyLabels.${reason}`;
-  const label = t(key);
-  if (label !== key) return label;
-  return qtyPlaceholder(reason);
+function showQty(reason: MismatchReason | ""): boolean {
+  return reason === "short_ship" || reason === "over_ship";
 }
 
 function toNumberOrNull(v: unknown): number | null {
@@ -160,17 +156,21 @@ function onConfirm() {
     if (!selectedReason) {
       throw new I18nError("mismatch_reason_required");
     }
-    const qty = selectedReason !== "not_found"
+    const qty = showQty(selectedReason)
       ? toNumberOrNull(mismatchQty.value)
       : null;
     const partNo = selectedReason === "wrong_part" ? wrongPartNo.value.trim() || null : null;
+    const text = selectedReason === "expired" || selectedReason === "other"
+      ? mismatchText.value.trim() || null
+      : null;
 
-    validateMismatchInputs(props.item.lineQty, selectedReason, qty, partNo);
+    validateMismatchInputs(props.item.lineQty, selectedReason, qty, partNo, text);
 
     emit("confirm", {
       reason: selectedReason,
       mismatchQty: qty,
       wrongPartNo: partNo,
+      mismatchText: text,
       note: note.value.trim(),
       isEdit: openedForEdit.value,
     });

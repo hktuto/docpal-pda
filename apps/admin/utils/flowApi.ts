@@ -436,7 +436,7 @@ export interface ReceivingItemRow {
   orderData?: Record<string, unknown> | null;
   /** Item-level upstream extras jsonb (e.g. drawing_no). */
   additionalData?: Record<string, unknown> | null;
-  mismatch: { reason: string | null; mismatchQty: number | null; wrongPartNo: string | null; note: string | null } | null;
+  mismatch: { reason: string | null; mismatchQty: number | null; wrongPartNo: string | null; mismatchText: string | null; note: string | null } | null;
 }
 
 export interface ReceivingOrderDetail {
@@ -684,6 +684,7 @@ export interface MismatchListRow {
   reason: string | null;
   mismatchQty: number | null;
   wrongPartNo: string | null;
+  mismatchText: string | null;
   note: string | null;
   source: "hk" | "cn";
 }
@@ -1806,7 +1807,7 @@ export function useFlowApi() {
     ) => api.post(`/picking-orders/report-issues`, { entries: [{ pickingOrderId: orderId, ...entry }] }),
     reportReceivingMismatch: (
       itemId: string,
-      body: { reason: string; mismatchQty?: number; wrongPartNo?: string; note?: string }
+      body: { reason: string; mismatchQty?: number; wrongPartNo?: string; mismatchText?: string; note?: string }
     ) => api.post(`/receiving-invoice-items/${itemId}/mismatch`, body),
     removeReceivingItem: (itemId: string) => api.del(`/admin/receiving-invoice-items/${itemId}`),
 

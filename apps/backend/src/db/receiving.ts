@@ -539,6 +539,7 @@ export interface MismatchInfo {
   reason: string | null;
   mismatchQty: number | null;
   wrongPartNo: string | null;
+  mismatchText: string | null;
   note: string | null;
 }
 
@@ -567,6 +568,7 @@ export interface MismatchInput {
   reason?: string;
   mismatchQty?: number | null;
   wrongPartNo?: string | null;
+  mismatchText?: string | null;
   note?: string | null;
 }
 
@@ -580,6 +582,7 @@ interface MismatchItemRow {
   mismatchReason: string | null;
   mismatchQty: number | null;
   wrongPartNo: string | null;
+  mismatchText: string | null;
   mismatchNote: string | null;
 }
 
@@ -588,7 +591,7 @@ async function loadMismatchItem(tx: DbOrTx, itemId: string, source: MismatchSour
     tx,
     sql`SELECT id, part_no AS "partNo", wcl_item_no AS "wclItemNo", po_no AS "poNo", po_line AS "poLine",
                reported_mismatch AS "reportedMismatch", mismatch_reason AS "mismatchReason",
-               mismatch_qty AS "mismatchQty", wrong_part_no AS "wrongPartNo", mismatch_note AS "mismatchNote"
+               mismatch_qty AS "mismatchQty", wrong_part_no AS "wrongPartNo", mismatch_text AS "mismatchText", mismatch_note AS "mismatchNote"
         FROM ${sql.raw(MISMATCH_TABLE[source])} WHERE id = ${itemId}`
   );
   if (!item) throw new HTTPException(404, { message: "receiving_invoice_item_not_found" });
@@ -605,6 +608,7 @@ function toMismatchInfo(item: MismatchItemRow): MismatchInfo {
     reason: item.mismatchReason,
     mismatchQty: item.mismatchQty,
     wrongPartNo: item.wrongPartNo,
+    mismatchText: item.mismatchText,
     note: item.mismatchNote,
   };
 }
@@ -661,6 +665,7 @@ export async function reportReceivingItemMismatch(
     if (item.reportedMismatch) throw new HTTPException(409, { message: "mismatch_already_reported" });
 
     const wrongPartNo = input.wrongPartNo?.trim() || null;
+    const mismatchText = input.mismatchText?.trim() || null;
     const note = input.note?.trim() || null;
     const mismatchQty = input.mismatchQty ?? null;
     await queryRun(
@@ -670,6 +675,7 @@ export async function reportReceivingItemMismatch(
             mismatch_reason = ${input.reason},
             mismatch_qty = ${mismatchQty},
             wrong_part_no = ${wrongPartNo},
+            mismatch_text = ${mismatchText},
             mismatch_note = ${note}
           WHERE id = ${item.id}`
     );
@@ -677,6 +683,7 @@ export async function reportReceivingItemMismatch(
       reason: input.reason,
       mismatchQty,
       wrongPartNo,
+      mismatchText,
       note,
     }, source);
     await emitEvent(tx, {
@@ -703,6 +710,7 @@ export async function editReceivingItemMismatch(
     const reason = input.reason !== undefined ? input.reason : item.mismatchReason;
     const mismatchQty = input.mismatchQty !== undefined ? input.mismatchQty : item.mismatchQty;
     const wrongPartNo = input.wrongPartNo !== undefined ? input.wrongPartNo?.trim() || null : item.wrongPartNo;
+    const mismatchText = input.mismatchText !== undefined ? input.mismatchText?.trim() || null : item.mismatchText;
     const note = input.note !== undefined ? input.note?.trim() || null : item.mismatchNote;
     await queryRun(
       tx,
@@ -710,10 +718,11 @@ export async function editReceivingItemMismatch(
             mismatch_reason = ${reason},
             mismatch_qty = ${mismatchQty},
             wrong_part_no = ${wrongPartNo},
+            mismatch_text = ${mismatchText},
             mismatch_note = ${note}
           WHERE id = ${item.id}`
     );
-    await logMismatch(tx, item, "mismatch_updated", input.actorId, { reason, mismatchQty, wrongPartNo, note }, source);
+    await logMismatch(tx, item, "mismatch_updated", input.actorId, { reason, mismatchQty, wrongPartNo, mismatchText, note }, source);
     await emitEvent(tx, {
       type: "receiving.mismatch_updated",
       topics: MISMATCH_TOPICS[source],
@@ -743,6 +752,7 @@ export async function confirmReceivingItemMismatch(
       reason: item.mismatchReason,
       mismatchQty: item.mismatchQty,
       wrongPartNo: item.wrongPartNo,
+      mismatchText: item.mismatchText,
       note: item.mismatchNote,
     }, source);
     await emitEvent(tx, {
@@ -773,6 +783,7 @@ export async function cancelReceivingItemMismatch(
             mismatch_reason = NULL,
             mismatch_qty = NULL,
             wrong_part_no = NULL,
+            mismatch_text = NULL,
             mismatch_note = NULL
           WHERE id = ${item.id}`
     );
@@ -798,6 +809,7 @@ export interface ReceivingMismatchRow {
   reason: string | null;
   mismatchQty: number | null;
   wrongPartNo: string | null;
+  mismatchText: string | null;
   note: string | null;
   source: MismatchSource;
 }
@@ -822,6 +834,7 @@ export async function listReceivingMismatches(db: AppDb): Promise<ReceivingMisma
                  rii.mismatch_reason AS "reason",
                  rii.mismatch_qty AS "mismatchQty",
                  rii.wrong_part_no AS "wrongPartNo",
+                 rii.mismatch_text AS "mismatchText",
                  rii.mismatch_note AS "note",
                  'hk' AS "source"
           FROM receiving_invoice_items rii
@@ -840,6 +853,7 @@ export async function listReceivingMismatches(db: AppDb): Promise<ReceivingMisma
                  rii.mismatch_reason AS "reason",
                  rii.mismatch_qty AS "mismatchQty",
                  rii.wrong_part_no AS "wrongPartNo",
+                 rii.mismatch_text AS "mismatchText",
                  rii.mismatch_note AS "note",
                  'cn' AS "source"
           FROM receiving_invoice_items_cn rii

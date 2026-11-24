@@ -247,6 +247,7 @@ interface ItemRow {
   mismatchReason: string | null;
   mismatchQty: number | null;
   wrongPartNo: string | null;
+  mismatchText: string | null;
   mismatchNote: string | null;
   additionalData: unknown;
   allocatedQty: number;
@@ -322,7 +323,7 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
         rii.ctn_no AS "ctnNo", rii.date_code AS "dateCode", rii.lot_code AS "lotCode",
         rii.coo, rii.cow,
         rii.reported_mismatch AS "reportedMismatch", rii.mismatch_reason AS "mismatchReason",
-        rii.mismatch_qty AS "mismatchQty", rii.wrong_part_no AS "wrongPartNo",
+        rii.mismatch_qty AS "mismatchQty", rii.wrong_part_no AS "wrongPartNo", rii.mismatch_text AS "mismatchText",
         rii.mismatch_note AS "mismatchNote",
         rii.additional_data AS "additionalData",
         rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode",
@@ -461,6 +462,7 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
                   reason: i.mismatchReason,
                   mismatchQty: i.mismatchQty,
                   wrongPartNo: i.wrongPartNo,
+                  mismatchText: i.mismatchText,
                   note: i.mismatchNote,
                 }
               : null,
@@ -815,6 +817,7 @@ interface MismatchBody {
   reason?: string;
   mismatchQty?: number | null;
   wrongPartNo?: string | null;
+  mismatchText?: string | null;
   note?: string | null;
 }
 

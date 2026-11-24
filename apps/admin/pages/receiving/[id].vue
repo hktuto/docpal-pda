@@ -517,12 +517,13 @@ async function actMismatch(item: ReceivingItemRow, action: "confirm" | "cancel")
 // "Mark issue" modal: admin-side mismatch report (mirrors the PDA's
 // validation rules in apps/pda/utils/mismatch.ts).
 const MISMATCH_REASONS = [
-  "not_found",
-  "damaged",
-  "qty_mismatch",
+  "short_ship",
+  "over_ship",
   "wrong_part",
-  "over_shipment",
-  "quality_rejection",
+  "expired",
+  "no_product_date",
+  "no_product_place",
+  "other",
 ] as const;
 
 const issueItem = ref<ReceivingItemRow | null>(null);
@@ -533,6 +534,7 @@ const issueReasonOptions = computed<SearchableSelectOption[]>(() =>
 );
 const issueQtyInput = ref("");
 const issueWrongPartNo = ref("");
+const issueText = ref("");
 const issueNote = ref("");
 const issueError = ref("");
 const issueSubmitting = ref(false);
@@ -543,6 +545,7 @@ function openIssueModal(item: ReceivingItemRow) {
   issueReason.value = "";
   issueQtyInput.value = "";
   issueWrongPartNo.value = "";
+  issueText.value = "";
   issueNote.value = "";
   issueError.value = "";
 }
@@ -552,20 +555,28 @@ function parseIssueQty(): number | null {
   return raw === "" ? null : Number(raw);
 }
 
+function showIssueQty(reason: string): boolean {
+  return reason === "short_ship" || reason === "over_ship";
+}
+
 // Returns an admin.pages.receiving.issueErr* key, or null when valid.
 // expectedQty null = line qty unknown upstream — the expected-bound check
 // can't apply (the server re-validates on submit anyway).
 function validateIssue(expectedQty: number | null, qty: number | null): string | null {
   const reason = issueReason.value;
   if (!reason) return "issueErrReasonRequired";
-  if (reason === "not_found" && qty !== null) return "issueErrNotFoundNoQty";
   if (qty !== null && (!Number.isInteger(qty) || qty < 0)) return "issueErrQtyNonNegativeInt";
-  if (expectedQty !== null && (reason === "damaged" || reason === "quality_rejection") && qty !== null && qty > expectedQty)
-    return "issueErrQtyExceedsExpected";
-  if ((reason === "over_shipment" || reason === "wrong_part") && (qty === null || qty <= 0))
-    return "issueErrQtyGreaterThanZero";
+  if (showIssueQty(reason)) {
+    if (qty === null) return "issueErrQtyRequired";
+    if (reason === "over_ship" && qty <= 0) return "issueErrQtyGreaterThanZero";
+    if (reason === "short_ship" && expectedQty !== null && qty >= expectedQty)
+      return "issueErrQtyBelowExpected";
+    if (reason === "over_ship" && expectedQty !== null && qty <= expectedQty)
+      return "issueErrQtyAboveExpected";
+  }
   if (reason === "wrong_part" && issueWrongPartNo.value.trim() === "") return "issueErrWrongPartRequired";
-  if (reason === "qty_mismatch" && qty === null) return "issueErrQtyMismatchQtyRequired";
+  if ((reason === "expired" || reason === "other") && issueText.value.trim() === "")
+    return "issueErrTextRequired";
   return null;
 }
 
@@ -581,12 +592,14 @@ async function submitIssue() {
   issueSubmitting.value = true;
   issueError.value = "";
   try {
-    const body: { reason: string; mismatchQty?: number; wrongPartNo?: string; note?: string } = {
+    const body: { reason: string; mismatchQty?: number; wrongPartNo?: string; mismatchText?: string; note?: string } = {
       reason: issueReason.value,
     };
     if (qty !== null) body.mismatchQty = qty;
     const wrongPartNo = issueWrongPartNo.value.trim();
     if (wrongPartNo) body.wrongPartNo = wrongPartNo;
+    const text = issueText.value.trim();
+    if (text) body.mismatchText = text;
     const note = issueNote.value.trim();
     if (note) body.note = note;
     await flow.reportReceivingMismatch(item.id, body);
@@ -869,6 +882,7 @@ const {
               {{ $t("admin.pages.receiving.mismatch") }}: {{ row.mismatch.reason ?? "—"
               }}<template v-if="row.mismatch.mismatchQty != null"> × {{ row.mismatch.mismatchQty }}</template
               ><template v-if="row.mismatch.wrongPartNo"> — {{ row.mismatch.wrongPartNo }}</template
+              ><template v-if="row.mismatch.mismatchText"> — {{ row.mismatch.mismatchText }}</template
               ><template v-if="row.mismatch.note"> — {{ row.mismatch.note }}</template>
             </div>
           </template>
@@ -1045,14 +1059,22 @@ const {
               :show-all="false"
             />
           </div>
-          <div class="form-row">
+          <div v-if="showIssueQty(issueReason)" class="form-row">
             <label for="mi-qty">{{ $t("admin.pages.receiving.issueQty") }}</label>
             <input id="mi-qty" v-model="issueQtyInput" type="number" min="0" step="1" />
             <div class="hint">{{ $t("admin.pages.receiving.issueQtyHint", { qty: issueItem.lineQty ?? "—" }) }}</div>
           </div>
-          <div class="form-row">
+          <div v-if="issueReason === 'wrong_part'" class="form-row">
             <label for="mi-wrong">{{ $t("admin.pages.receiving.issueWrongPartNo") }}</label>
             <input id="mi-wrong" v-model="issueWrongPartNo" type="text" />
+          </div>
+          <div v-if="issueReason === 'expired'" class="form-row">
+            <label for="mi-text">{{ $t("admin.pages.receiving.issueDateCode") }}</label>
+            <input id="mi-text" v-model="issueText" type="text" />
+          </div>
+          <div v-if="issueReason === 'other'" class="form-row">
+            <label for="mi-text">{{ $t("admin.pages.receiving.issueOtherReason") }}</label>
+            <input id="mi-text" v-model="issueText" type="text" />
           </div>
           <div class="form-row">
             <label for="mi-note">{{ $t("admin.pages.receiving.issueNote") }}</label>

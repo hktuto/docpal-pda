@@ -67,6 +67,7 @@ export const receivingInvoiceItems = pgTable(
     mismatchReason: text("mismatch_reason"),
     mismatchQty: integer("mismatch_qty"),
     wrongPartNo: text("wrong_part_no"),
+    mismatchText: text("mismatch_text"), // expired date code / other-reason text
     mismatchNote: text("mismatch_note"),
     additionalData: jsonb("additional_data"), // 上游额外字段透传（无固定结构）
     orderData: jsonb("order_data"), // 上游 order_data 透传（无固定结构，同 additional_data）

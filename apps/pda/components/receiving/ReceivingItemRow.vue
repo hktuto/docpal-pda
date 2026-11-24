@@ -127,18 +127,20 @@ const mismatchSummary = computed(() => {
   const mismatch = props.item.mismatch;
   if (!mismatch?.reason) return "";
   switch (mismatch.reason) {
-    case "not_found":
-      return t("receiving.itemsTab.mismatch.not_found");
-    case "damaged":
-      return t("receiving.itemsTab.mismatch.damaged", { qty: mismatch.mismatchQty ?? 0 });
-    case "quality_rejection":
-      return t("receiving.itemsTab.mismatch.quality_rejection", { qty: mismatch.mismatchQty ?? 0 });
-    case "qty_mismatch":
-      return t("receiving.itemsTab.mismatch.qty_mismatch", { qty: mismatch.mismatchQty ?? 0 });
-    case "over_shipment":
-      return t("receiving.itemsTab.mismatch.over_shipment", { qty: mismatch.mismatchQty ?? 0 });
+    case "short_ship":
+      return t("receiving.itemsTab.mismatch.short_ship", { qty: mismatch.mismatchQty ?? 0 });
+    case "over_ship":
+      return t("receiving.itemsTab.mismatch.over_ship", { qty: mismatch.mismatchQty ?? 0 });
     case "wrong_part":
       return t("receiving.itemsTab.mismatch.wrong_part", { part: mismatch.wrongPartNo ?? "" });
+    case "expired":
+      return t("receiving.itemsTab.mismatch.expired", { code: mismatch.mismatchText ?? "" });
+    case "no_product_date":
+      return t("receiving.itemsTab.mismatch.no_product_date");
+    case "no_product_place":
+      return t("receiving.itemsTab.mismatch.no_product_place");
+    case "other":
+      return t("receiving.itemsTab.mismatch.other", { text: mismatch.mismatchText ?? "" });
     default:
       return t("receiving.itemsTab.mismatch.reported");
   }

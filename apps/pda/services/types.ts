@@ -200,12 +200,13 @@ export interface ReceivingItem {
 // ------------------------------------------------------------------
 
 export const mismatchReasons = [
-  "not_found",
-  "damaged",
-  "qty_mismatch",
+  "short_ship",
+  "over_ship",
   "wrong_part",
-  "over_shipment",
-  "quality_rejection",
+  "expired",
+  "no_product_date",
+  "no_product_place",
+  "other",
 ] as const;
 
 export type MismatchReason = (typeof mismatchReasons)[number];
@@ -214,6 +215,7 @@ export interface ReceivingItemMismatch {
   reason: MismatchReason | null;
   mismatchQty: number | null;
   wrongPartNo: string | null;
+  mismatchText: string | null;
   note: string | null;
 }
 
@@ -221,6 +223,7 @@ export interface ReportMismatchInput {
   reason: MismatchReason;
   mismatchQty?: number | null;
   wrongPartNo?: string | null;
+  mismatchText?: string | null;
   note?: string;
 }
 
