@@ -21,6 +21,7 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
   aoa.push([`Picking List — ${head.orderNo}`]);
   aoa.push(["Order No", head.orderNo]);
   aoa.push(["Customer", head.customerCode ?? ""]);
+  aoa.push(["Delivery Date", head.deliveryDate ?? ""]);
   aoa.push(["Ship To", head.shipTo ?? ""]);
   aoa.push(["Remark", head.remark ?? ""]);
   aoa.push([]);
@@ -130,7 +131,7 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     extension: "png",
   });
   ws.addImage(qrId, { tl: { col: 11, row: 0 }, ext: { width: 80, height: 80 }, editAs: "oneCell" });
-  ws.getCell(6, 1).value = "Scan to open in PDA";
+  ws.getCell(7, 1).value = "Scan to open in PDA";
 
   const buf = Buffer.from(await wb.xlsx.writeBuffer());
 

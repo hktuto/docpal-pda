@@ -19,6 +19,7 @@ interface OrderHeadRow {
   orderNo: string;
   poNo: string | null;
   customerCode: string | null;
+  deliveryDate: string | null;
   shipTo: string | null;
   orgId: number | null;
   subInventoryCode: string | null;
@@ -62,6 +63,7 @@ export async function loadPickingListDocument(db: AppDb, id: string): Promise<Pi
         po.order_no AS "orderNo",
         po.po_no AS "poNo",
         po.customer_code AS "customerCode",
+        po.delivery_date::date::text AS "deliveryDate",
         po.ship_to AS "shipTo",
         po.org_id AS "orgId",
         po.sub_inventory_code AS "subInventoryCode",

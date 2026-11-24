@@ -10,6 +10,7 @@ export interface PickingListDocument {
     orderNo: string;
     poNo: string | null;
     customerCode: string | null;
+    deliveryDate: string | null; // picking_orders.delivery_date (YYYY-MM-DD)
     shipTo: string | null;
     orgId: number | null;
     subInventoryCode: string | null;

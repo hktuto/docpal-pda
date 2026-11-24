@@ -34,6 +34,7 @@ export interface PickingListDocument {
     orderNo: string;
     poNo: string | null;
     customerCode: string | null;
+    deliveryDate: string | null;
     shipTo: string | null;
     orgId: number | null;
     subInventoryCode: string | null;
@@ -226,6 +227,7 @@ export function pickingListDocToPrintDoc(doc: PickingListDocument): PrintDocumen
     head: [
       ["Order No", head.orderNo],
       ["Customer", head.customerCode ?? ""],
+      ["Delivery Date", head.deliveryDate ?? ""],
       ["Ship To", head.shipTo ?? ""],
       ["Remark", head.remark ?? ""],
     ],

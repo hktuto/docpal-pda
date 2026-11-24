@@ -6,6 +6,7 @@ const HEAD: PickingListDocument["head"] = {
   orderNo: "PO-1001",
   poNo: "PO-XYZ",
   customerCode: "CUST1",
+  deliveryDate: "2026-11-12",
   shipTo: "HK",
   orgId: 2,
   subInventoryCode: "HK01",
@@ -110,6 +111,7 @@ describe("pickingListDocToPrintDoc", () => {
     expect(d.head).toEqual([
       ["Order No", "PO-1001"],
       ["Customer", "CUST1"],
+      ["Delivery Date", "2026-11-12"],
       ["Ship To", "HK"],
       ["Remark", ""],
     ]);
