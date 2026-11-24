@@ -1109,6 +1109,7 @@ export default {
     label_already_scanned: "此標籤已掃描過",
     multiple_matches: "料號匹配到訂單上多個項目",
     no_match: "訂單上沒有匹配的項目",
+    drawno_not_found: "圖紙編號 {drawingNo} 不在物料主檔中 — 請管理員補充資料",
     box_id_exists: "此箱號已存在",
     box_id_empty: "箱號為空",
     scanned_qty_exceeds_remaining: "掃描數量超過此項目的剩餘數量",

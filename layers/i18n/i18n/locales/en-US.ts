@@ -1110,6 +1110,7 @@ export default {
     label_already_scanned: "This label was already scanned",
     multiple_matches: "The part number matches several items on this order",
     no_match: "No matching item on this order",
+    drawno_not_found: "Drawing no {drawingNo} not found in the parts master — ask an admin to add it",
     box_id_exists: "This box id already exists",
     box_id_empty: "Box id is empty",
     scanned_qty_exceeds_remaining: "Scanned quantity exceeds the remaining quantity for this item",

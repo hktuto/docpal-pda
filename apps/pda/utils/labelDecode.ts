@@ -1,4 +1,5 @@
 import { parseAndIdentify, type OcrParseResult } from '~/utils/parseOcrScan';
+import { I18nError } from '~/composables/i18nError';
 import type { WarehouseService } from '~/services/warehouse';
 
 export interface LabelDecodeOptions {
@@ -14,8 +15,10 @@ export interface LabelDecodeOptions {
  * docs/superpowers/specs/2026-11-03-backend-scan-decode-design.md).
  *
  * On matched:false the client-side, no-DB OCR heuristics take over — exactly
- * the fallback parseQrCapture ran before the 2026-11-03 cutover. Network
- * errors propagate (the scan is reported like any failed request).
+ * the fallback parseQrCapture ran before the 2026-11-03 cutover. Exception:
+ * actionable server-side rejections (`reason`, e.g. NCC `drawno_not_found`)
+ * throw an I18nError instead — the heuristics cannot resolve them either.
+ * Network errors propagate (the scan is reported like any failed request).
  */
 export async function decodeLabel(
   warehouse: WarehouseService,
@@ -32,10 +35,16 @@ export async function decodeLabel(
     ...(options.brands && { brands: options.brands }),
   });
   console.log(
-    `[DECODE-TIME] POST /scan/decode ${decoded.matched ? "matched" : "no-match"} ${(performance.now() - t0).toFixed(1)}ms`
+    `[DECODE-TIME] POST /scan/decode ${decoded.matched ? "matched" : "no-match"}${decoded.reason ? ` (${decoded.reason})` : ""} ${(performance.now() - t0).toFixed(1)}ms`
   );
   if (decoded.matched) {
     return { ...decoded, raw: { text: rawValue, barcodes: [] } };
+  }
+  // Actionable server-side rejections are hard errors, not OCR-fallback
+  // material — the local no-DB heuristics cannot resolve them either
+  // (2026-11-24: NCC drawing code not in the parts master).
+  if (decoded.reason === 'drawno_not_found') {
+    throw new I18nError('drawno_not_found', { drawingNo: decoded.parsed.drawingNo ?? '' });
   }
   return parseAndIdentify(
     { text: rawValue, barcodes: [{ value: rawValue, format: '4' }] },

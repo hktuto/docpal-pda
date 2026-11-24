@@ -70,4 +70,18 @@ describe('decodeLabel', () => {
 
     expect(calls[0]).toEqual({ raw: 'CODE', targets: ['A', 'B'], supplierCode: 'KOA', brands: ['TE'] });
   });
+
+  it('hard-fails with drawno_not_found instead of the OCR fallback', async () => {
+    const result: ScanDecodeResult = {
+      matched: false,
+      reason: 'drawno_not_found',
+      parsed: { itemId: null, drawingNo: '999999' },
+      options: { itemIds: [], qtys: [], coos: [], dateCodes: [], lotCodes: [], cows: [] },
+    };
+
+    await expect(decodeLabel(stubWarehouse(result), '999999', {})).rejects.toMatchObject({
+      code: 'drawno_not_found',
+      params: { drawingNo: '999999' },
+    });
+  });
 });

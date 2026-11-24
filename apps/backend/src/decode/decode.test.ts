@@ -443,3 +443,22 @@ test("decodeScan with targets naming a different part stays unmatched", async ()
   const result = await decodeScan(client.db, { raw: NCC_RAW, targets: ["NCC-SOME-OTHER-PART"] });
   assert.equal(result.matched, false);
 });
+
+// Hard error on an unknown drawing code (2026-11-24 drawno_not_found): the
+// template still identifies the label as NCC, but wcl_part_drawno has no
+// such row — matched:false + reason instead of a silent OCR fallback.
+const NCC_UNKNOWN_RAW = "999999" + "6030912801026" + "00200" + "0460"; // drawno 999999 not seeded
+
+test("decodeScan hard-fails an unknown NCC drawing code (no targets)", async () => {
+  const result = await decodeScan(client.db, { raw: NCC_UNKNOWN_RAW });
+  assert.equal(result.matched, false);
+  assert.equal(result.reason, "drawno_not_found");
+  assert.equal(result.parsed.drawingNo, "999999");
+});
+
+test("decodeScan hard-fails an unknown NCC drawing code past the targets gate", async () => {
+  const result = await decodeScan(client.db, { raw: NCC_UNKNOWN_RAW, targets: [NCC_WCL_ITEM_NO] });
+  assert.equal(result.matched, false);
+  assert.equal(result.reason, "drawno_not_found");
+  assert.equal(result.parsed.drawingNo, "999999");
+});

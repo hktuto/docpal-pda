@@ -1,0 +1,14 @@
+{
+ "id": "CR-071",
+ "dateRaised": "2026-11-24",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-006",
+ "feature": "NCC drawing-code hard error: when a scanned NCC label's drawing no is not found in the wcl_part_drawno parts master, /scan/decode now returns matched:false with reason drawno_not_found and the PDA scan shows the hard error prompt (i18n drawno_not_found with the drawing no, 'ask an admin to add it') instead of silently falling back to the local OCR heuristics. Applies to every decode consumer: receiving, put-away, pack, ad-hoc put-away, shelf-exchange, print-product-label. Exception: when the externally-managed wcl_part_drawno table is missing entirely (dev provisioning), the old soft fallback stays",
+ "owner": "dev",
+ "priority": "Should have",
+ "reason": "An unknown drawing code previously produced a vague no-match (or nothing) because the not-found case was indistinguishable from a plain template miss and the client OCR fallback cannot resolve a numeric drawing code",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-11-24-drawno-not-found-hard-error-design.md — backend DecodedScan.reason + resolver hard-fail contract (decode/brands), PDA decodeLabel throws I18nError('drawno_not_found'), locales en-US/zh-CN/zh-HK; API doc docs/backend/scan-decode-api.md updated."
+}

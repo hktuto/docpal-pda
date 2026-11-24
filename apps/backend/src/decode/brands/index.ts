@@ -8,7 +8,7 @@
 // it in `registry` below. The first registered resolver sharing any brand
 // with the decoded profile wins.
 //
-// Contract — resolve() mutates `parsed` (itemId/wclItemNo) in place and
+// Contract — resolve() mutates `scan.parsed` (itemId/wclItemNo) in place and
 // returns whether the scan is ACCEPTED:
 // - normal pass (gated=false): the template matched; translate the identity
 //   or leave the label values alone when nothing can be honestly resolved
@@ -17,6 +17,11 @@
 //   (drawing/truncated codes are never among the targets) and was re-run
 //   ungated; return true only when the translated identity belongs on this
 //   order — false drops the rerun. `targets` is non-empty in this pass.
+// A resolver can also HARD-FAIL the whole scan with an actionable reason by
+// setting `scan.reason` (e.g. NCC `drawno_not_found`) — in the gated pass it
+// returns false; in the normal pass it also sets `scan.matched = false`.
+// A missing-DB-table situation must stay soft instead (no reason) so dev
+// environments without the externally-managed tables keep the old fallback.
 //
 // Value conversions a template can express (KOA qty/date-code codecs) live
 // in codecs.ts + template config, NOT here — this registry is only for
@@ -28,8 +33,12 @@ import type { DecodedScan } from "../template.js";
 import { resolve as resolveNcc } from "./ncc.js";
 import { resolve as resolveTe } from "./te.js";
 
-/** DecodedScan["parsed"] — what resolvers mutate in place. */
+/** DecodedScan["parsed"] — the label fields resolvers translate. */
 export type ParsedFields = DecodedScan["parsed"];
+
+/** The full decoded scan — what resolvers receive (parsed fields plus, for
+ *  hard failures, `reason` / `matched`). */
+export type ResolvedScan = DecodedScan;
 
 export interface BrandResolver {
   /** stage label for the [DECODE-TIME] log */
@@ -38,7 +47,7 @@ export interface BrandResolver {
   brands: string[];
   resolve(
     db: AppDb,
-    parsed: ParsedFields,
+    scan: DecodedScan,
     targets: string[] | undefined,
     gated: boolean
   ): Promise<boolean>;

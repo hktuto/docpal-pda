@@ -33,6 +33,10 @@ export interface ScanDecodeInput {
  *  `raw` is the client's own capture and never echoed back. */
 export interface DecodedScan {
   matched: boolean;
+  /** Why the scan did not match, when the cause is known and actionable —
+   *  set by brand resolvers (e.g. NCC `drawno_not_found`). A plain template
+   *  miss leaves it undefined (the client falls back to local OCR). */
+  reason?: string;
   parsed: {
     itemId: string | null;
     qty?: number;

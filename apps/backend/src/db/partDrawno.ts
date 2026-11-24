@@ -21,17 +21,23 @@ export interface DrawnoPartMatch {
   partNo: string | null;
 }
 
-let warnedMissingTable = false;
-
 /** Tolerate dev databases without the externally-managed table (42P01
- *  undefined_table): warn once and resolve to no matches. */
+ *  undefined_table): warn once and resolve to no matches. The flag lets the
+ *  NCC resolver keep that case soft (old fallback behavior) while a
+ *  genuinely unknown drawing code is a hard error — a missing TABLE is a
+ *  provisioning problem, not a scan problem. */
+let drawnoTableMissing = false;
+export function isDrawnoTableMissing(): boolean {
+  return drawnoTableMissing;
+}
+
 async function queryDrawno(db: DbOrTx, q: ReturnType<typeof sql>): Promise<DrawnoPartMatch[]> {
   try {
     return await queryAll<DrawnoPartMatch>(db, q);
   } catch (err) {
     if ((err as { code?: string }).code === "42P01") {
-      if (!warnedMissingTable) {
-        warnedMissingTable = true;
+      if (!drawnoTableMissing) {
+        drawnoTableMissing = true;
         console.warn("wcl_part_drawno table is missing — NCC drawing-number lookup disabled");
       }
       return [];

@@ -6,14 +6,15 @@
 
 import type { AppDb } from "../../db.js";
 import { resolveTeIdentity } from "../../db/partIdentity.js";
-import type { ParsedFields } from "./index.js";
+import type { ResolvedScan } from "./index.js";
 
 export async function resolve(
   db: AppDb,
-  parsed: ParsedFields,
+  scan: ResolvedScan,
   targets: string[] | undefined,
   gated: boolean
 ): Promise<boolean> {
+  const parsed = scan.parsed;
   if (!parsed.itemId) return true;
   const identity = await resolveTeIdentity(db, parsed.itemId, targets);
   if (!identity) return !gated;

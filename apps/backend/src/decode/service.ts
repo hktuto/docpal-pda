@@ -51,7 +51,7 @@ export async function decodeScan(db: AppDb, input: ScanDecodeInput): Promise<Dec
   const applyBrand = async (scan: DecodedScan, gated: boolean): Promise<boolean> => {
     const resolver = resolverFor(scan.supplier?.brands);
     if (!scan.parsed.itemId || !resolver) return !gated;
-    const accepted = await resolver.resolve(db, scan.parsed, input.targets, gated);
+    const accepted = await resolver.resolve(db, scan, input.targets, gated);
     tick(resolver.name + (gated ? "-rerun" : ""));
     return accepted;
   };
@@ -64,10 +64,17 @@ export async function decodeScan(db: AppDb, input: ScanDecodeInput): Promise<Dec
 
   // Targets-gate rejection: the drawing/truncated code is never among the
   // order targets, so re-run ungated and accept the identity translation
-  // only when the brand resolver vouches for it on this order.
+  // only when the brand resolver vouches for it on this order. A hard
+  // resolver failure (scan.reason, e.g. NCC drawno_not_found) is surfaced on
+  // the final gated result — the reason belongs to the label, not to the
+  // discarded rerun.
   if (input.targets?.length) {
     const ungated = decodeWithTemplates({ ...input, targets: undefined }, templates, periods, dateCodeFormat());
     if (ungated.matched && (await applyBrand(ungated, true))) result = ungated;
+    else if (ungated.reason) {
+      result.reason = ungated.reason;
+      if (ungated.parsed.drawingNo) result.parsed.drawingNo = ungated.parsed.drawingNo;
+    }
   }
 
   log();

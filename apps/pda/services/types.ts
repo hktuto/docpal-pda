@@ -47,6 +47,9 @@ export interface ScanDecodeInput {
  *  over (utils/labelDecode.ts). */
 export interface ScanDecodeResult {
   matched: boolean;
+  /** Why the scan did not match, when known and actionable — e.g. the NCC
+   *  `drawno_not_found` hard error (drawing code not in the parts master). */
+  reason?: string;
   parsed: {
     itemId: string | null;
     qty?: number;
@@ -56,6 +59,8 @@ export interface ScanDecodeResult {
     cow?: string;
     wclItemNo?: string;
     serialNo?: string;
+    /** The label's own drawing code (NCC-style labels). */
+    drawingNo?: string;
   };
   options: {
     itemIds: string[];

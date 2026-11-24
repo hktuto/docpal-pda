@@ -47,6 +47,7 @@ curl -X POST "http://127.0.0.1:3002/scan/decode" \
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `matched` | boolean | 是否有模板命中。`false` 表示服务端无法解析该标签（可自行做兜底解析） |
+| `reason` | string | 仅在失败原因已知且可操作时出现，例如 NCC 标签的 `"drawno_not_found"`（图纸号不在 `wcl_part_drawno` 物料主档中 — PDA 视为硬错误，不再兜底）。普通模板未命中不带此字段 |
 | `parsed.itemId` | string \| null | 解析出的料号（已按系统规则规范化） |
 | `parsed.qty` | number | 数量（标签上有才返回） |
 | `parsed.coo` | string | 产地（Country of Origin，标签上有才返回） |
@@ -89,6 +90,10 @@ curl -X POST "http://127.0.0.1:3002/scan/decode" \
   "options": { "itemIds": [], "qtys": [], "coos": [], "dateCodes": [], "lotCodes": [], "cows": [] }
 }
 ```
+NCC 标签的图纸号在 `wcl_part_drawno` 中查不到时，回 `matched:false` 并附
+`reason: "drawno_not_found"` 与 `parsed.drawingNo`（标签上的图纸号原样回传）—
+调用方应直接报错，而不是做本地兜底解析
+（spec `docs/superpowers/specs/2026-11-24-drawno-not-found-hard-error-design.md`）。
 
 ## 错误码
 
