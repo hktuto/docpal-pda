@@ -27,7 +27,7 @@
       >
         <p class="guided__shelf-label">{{ $t('picking.guided.shelfLabel') }} {{ activeStep.shelfCode }}</p>
         <!-- <p class="guided__shelf-name">{{ activeStep.shelfCode }}</p> -->
-        <p class="guided__prompt">{{ $t('picking.guided.scanItemsPrompt', { count: activeStep.totalQty }) }}</p>
+        <p class="guided__prompt">{{ $t('picking.guided.scanItemsPrompt', { count: fmtK(activeStep.totalQty) }) }}</p>
         <ul class="guided__entries">
           <li v-for="(entry, i) in activeStep.entries" :key="i" class="guided__entry">
             <span class="guided__entry-main">
@@ -46,7 +46,7 @@
         <template v-if="current.kind === 'shelf'">
           <p class="guided__shelf-name">{{ current.shelfCode ?? $t('picking.guided.noShelf') }}</p>
           <p class="guided__prompt">
-            {{ current.shelfCode ? $t('picking.guided.scanShelfPrompt', { shelf: current.shelfCode }) : $t('picking.guided.scanItemsPrompt', { count: current.totalQty }) }}
+            {{ current.shelfCode ? $t('picking.guided.scanShelfPrompt', { shelf: current.shelfCode }) : $t('picking.guided.scanItemsPrompt', { count: fmtK(current.totalQty) }) }}
           </p>
         </template>
         <template v-else>
@@ -56,7 +56,7 @@
           </p>
           <p v-if="current.cartonNo" class="guided__carton-name">{{ $t('picking.guided.cartonLabel') }} {{ current.cartonNo }}</p>
           <p class="guided__prompt">
-            {{ current.cartonNo ? $t('picking.guided.scanCartonPrompt', { carton: current.cartonNo }) : $t('picking.guided.scanItemsPrompt', { count: current.totalQty }) }}
+            {{ current.cartonNo ? $t('picking.guided.scanCartonPrompt', { carton: current.cartonNo }) : $t('picking.guided.scanItemsPrompt', { count: fmtK(current.totalQty) }) }}
           </p>
         </template>
         <!-- <ul class="guided__entries">
@@ -189,9 +189,9 @@ function fmtK(n: number): string {
 
 .guided__entry {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.75rem;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
   padding: 0.5rem 0.25rem;
   border-top: 1px solid var(--muted-light, #e5e7eb);
   font-size: 1.05rem;
@@ -218,7 +218,6 @@ function fmtK(n: number): string {
 .guided__entry-qty {
   font-weight: 700;
   color: var(--primary, #2563eb);
-  white-space: nowrap;
 }
 
 .guided__upcoming {
