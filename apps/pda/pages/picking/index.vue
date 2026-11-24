@@ -3,6 +3,7 @@
     <AppListPage
       v-model:search="search"
       search-placeholder="common.searchByRefPoOrCustomer"
+      search-inputmode="numeric"
       :loading="loading"
       :error="loadError"
       :notice="reportMessage"

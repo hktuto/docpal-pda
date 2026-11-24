@@ -16,14 +16,14 @@ describe('resolvePickingFinishRoute', () => {
     expect(resolvePickingFinishRoute({ ...base, labelingPending: true })).toBe('/labeling/po1');
   });
 
-  it('jumps to /pack when not labeling-pending and verify is on', () => {
-    expect(resolvePickingFinishRoute({ ...base, labelingPending: false })).toBe('/pack');
+  it('routes to the picking order list when not labeling-pending (pack jump removed)', () => {
+    expect(resolvePickingFinishRoute({ ...base, labelingPending: false })).toBe('/picking');
   });
 
-  it('stays put when verify (pack) is off', () => {
+  it('still routes to the picking order list when verify (pack) is off', () => {
     expect(
       resolvePickingFinishRoute({ ...base, labelingPending: false, verifyEnabled: false })
-    ).toBeNull();
+    ).toBe('/picking');
   });
 });
 

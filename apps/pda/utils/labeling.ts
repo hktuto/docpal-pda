@@ -9,8 +9,9 @@ import type { FinishLabelPrintingResult } from "~/services/types";
 /** Where the operator goes after picking finish (once the label-print prompt
  *  closes, when it opens): the label-printing detail when the order entered
  *  the printing stage (spec 2026-11-02 — printing wins over labeling), then
- *  the labeling detail, then the /pack jump (the pack queue replaced the
- *  verify list — spec 2026-11-20), else stay. */
+ *  the labeling detail, else back to the picking order list (the /pack jump
+ *  was removed — the operator heads back to the list instead, pack happens
+ *  at the pack bench). */
 export function resolvePickingFinishRoute(input: {
   /** Optional — callers/tests predating the printing stage omit it. */
   labelPrintingPending?: boolean;
@@ -20,8 +21,7 @@ export function resolvePickingFinishRoute(input: {
 }): string | null {
   if (input.labelPrintingPending) return `/label-printing/${input.orderId}`;
   if (input.labelingPending) return `/labeling/${input.orderId}`;
-  if (input.verifyEnabled) return "/pack";
-  return null;
+  return "/picking";
 }
 
 /** True when the error is the backend's 409 labeling_not_pending (the stage

@@ -21,6 +21,7 @@
           class="search"
           type="text"
           enterkeyhint="search"
+          :inputmode="searchInputmode"
           :placeholder="$t(searchPlaceholder)"
           @input="onSearchInput"
           @keydown.enter="onSearchCommit"
@@ -82,6 +83,9 @@ const props = defineProps<{
   search?: string;
   /** When set the search input renders; omit for lists without search. */
   searchPlaceholder?: string;
+  /** Optional `inputmode` for the search input (e.g. "numeric" to open the
+   *  numeric keyboard on mobile). */
+  searchInputmode?: string;
   filters?: AppListFilterOption[];
   filter?: string;
   loading: boolean;
