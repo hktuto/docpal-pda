@@ -547,7 +547,10 @@ async function selectShelf(code: string) {
   if (!confirmed) return;
   // Pass the pending ids explicitly so pieces scanned between the prompt and
   // the confirm (or shelved leftovers) are not swept onto the new shelf.
-  await commitPendingToShelf(code, pendingScans.map((s) => s.id));
+  const ok = await commitPendingToShelf(code, pendingScans.map((s) => s.id));
+  // The confirm ended this shelf's job: de-select so the next label scan
+  // stages as pending again instead of silently committing to the sticky shelf.
+  if (ok) selectedShelf.value = null;
 }
 
 // Skip-scan shelf commit (spec 2026-11-04): shelve every checked group's
@@ -1045,8 +1048,8 @@ async function commitCn() {
 
 // Commit pending scans onto a shelf (all of them, or the given scanIds for
 // the pending list's per-row "Add to shelf") — one tx backend-side.
-async function commitPendingToShelf(code: string, scanIds?: string[]) {
-  if (committingAll.value) return;
+async function commitPendingToShelf(code: string, scanIds?: string[]): Promise<boolean> {
+  if (committingAll.value) return false;
   committingAll.value = true;
   error.value = null;
   try {
@@ -1057,8 +1060,10 @@ async function commitPendingToShelf(code: string, scanIds?: string[]) {
       showToast(t("putAway.pendingPanel.commitDone", { count: result.qty, shelf: code }));
     }
     await load();
+    return true;
   } catch (e) {
     showToast(errorMessage(e));
+    return false;
   } finally {
     committingAll.value = false;
   }
