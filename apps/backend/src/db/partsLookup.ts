@@ -27,6 +27,12 @@ export interface PartsKeyMatch {
   ambiguous: boolean;
   /** The matched row's brand; null when not found. */
   brand: string | null;
+  /** The FIRST matching master row's keys (stable ORDER BY) — the unique
+   *  match's keys when found, else the first ambiguous row's. Null when no
+   *  master row matches. Callers prefill the verify screen's counterpart
+   *  column from these. */
+  partNo: string | null;
+  wclItemNo: string | null;
 }
 
 /** Resolve many part keys in one query (either parts column, canonical
@@ -58,6 +64,13 @@ export async function lookupPartKeys(db: AppDb, rawKeys: string[]): Promise<Part
     // can default to it instead of blocking the upload.
     const first = groups.size > 0 ? [...groups.values()][0] : null;
     const one = groups.size === 1 ? first : null;
-    return { key, found: one !== null, ambiguous: groups.size > 1, brand: one?.brand ?? first?.brand ?? null };
+    return {
+      key,
+      found: one !== null,
+      ambiguous: groups.size > 1,
+      brand: one?.brand ?? first?.brand ?? null,
+      partNo: first?.partNo ?? null,
+      wclItemNo: first?.wclItemNo ?? null,
+    };
   });
 }

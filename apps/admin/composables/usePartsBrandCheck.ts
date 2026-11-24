@@ -14,6 +14,11 @@ export interface PartsCheckResult {
   /** Multiple distinct master rows match — the key exists but is ambiguous. */
   ambiguous: boolean;
   brand: string | null;
+  /** The FIRST matching master row's keys (unique match when found, else
+   *  the first ambiguous row's; null when nothing matches) — the verify
+   *  gate prefills the blank wcl_item_no column from these. */
+  partNo: string | null;
+  wclItemNo: string | null;
 }
 
 const cache = reactive(new Map<string, PartsCheckResult>());
@@ -42,7 +47,7 @@ export function usePartsBrandCheck() {
     try {
       for (let i = 0; i < todo.length; i += CHUNK) {
         const { matches } = await flow.checkParts(todo.slice(i, i + CHUNK));
-        for (const m of matches) cache.set(cacheKey(m.key), { found: m.found, ambiguous: m.ambiguous === true, brand: m.brand });
+        for (const m of matches) cache.set(cacheKey(m.key), { found: m.found, ambiguous: m.ambiguous === true, brand: m.brand, partNo: m.partNo ?? null, wclItemNo: m.wclItemNo ?? null });
       }
     } catch {
       // Network/server failure — keys stay uncached, callers decide (never

@@ -271,6 +271,16 @@ async function gateDrafts(added: CnReceivingDraft[]) {
       const b = parts.brandOf(d.items[0]?.partNo ?? "");
       if (typeof b === "string") d.brand = b;
     }
+    // Prefill the verify screen's WCL 料號 from the batch check's master
+    // row: a unique match wins; an ambiguous match takes the FIRST master
+    // row (the banner already warns, and a wrong prefill is one combobox
+    // pick away from fixing). Only blank cells are filled — an admin edit
+    // or earlier pick stays.
+    for (const item of d.items) {
+      if (item.wclItemNo?.trim()) continue;
+      const c = parts.check(item.partNo);
+      if (c && c.wclItemNo) item.wclItemNo = c.wclItemNo;
+    }
   }
   warning.value = warnings.join("\n");
   error.value = msgs.join("\n");

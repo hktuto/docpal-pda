@@ -55,16 +55,17 @@ test("parts-lookup: hits either column via normalize/unwrap; misses + ambiguous 
   ]);
   assert.equal(res.status, 200);
   const { matches } = (await res.json()) as {
-    matches: { key: string; found: boolean; ambiguous: boolean; brand: string | null }[];
+    matches: { key: string; found: boolean; ambiguous: boolean; brand: string | null; partNo: string | null; wclItemNo: string | null }[];
   };
   assert.deepEqual(
-    matches.map((m) => [m.key, m.found, m.ambiguous, m.brand]),
+    matches.map((m) => [m.key, m.found, m.ambiguous, m.brand, m.partNo, m.wclItemNo]),
     [
-      ["koa+rk73h2brttd 4303f", true, false, "KOA"],
-      ["5205208-1", true, false, "TE"],
-      ["WCL-KOA-1", true, false, "KOA"],
-      ["NOT-A-PART", false, false, null],
-      ["DUP-PART", false, true, "AA"], // ambiguous — first master row's brand (A before B) as the default
+      ["koa+rk73h2brttd 4303f", true, false, "KOA", "KOA+RK73H2BRTTD 4303F", "WCL-KOA-1"],
+      ["5205208-1", true, false, "TE", "TE-AMP(5205208-1)", "WCL-TE-2"],
+      ["WCL-KOA-1", true, false, "KOA", "KOA+RK73H2BRTTD 4303F", "WCL-KOA-1"],
+      ["NOT-A-PART", false, false, null, null, null],
+      // ambiguous — first master row's brand/keys (A before B) as the default
+      ["DUP-PART", false, true, "AA", "DUP-PART", "WCL-DUP-A"],
     ]
   );
 });
