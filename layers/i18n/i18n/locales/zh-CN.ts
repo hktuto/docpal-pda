@@ -2813,6 +2813,14 @@ export default {
           delivery_date: "送货日期",
           date_code: "日期代码"
         },
+        brandFormatsSection: "按品牌日期代码格式",
+        brandFormatsHint: "按品牌（parts.brand）覆盖日期代码的显示格式，例如 NCC = YYMM，使界面与实物标签上的 YYMM 日期一致。仅用于显示——存储与扫描校验仍为规范格式。未列出的品牌使用仓库默认格式。",
+        brandFormatsBrand: "品牌",
+        brandFormatsFormat: "显示格式",
+        brandFormatsAdd: "添加品牌",
+        brandFormatsRemove: "移除",
+        brandFormatsPreview: "规范代码 2646 显示为",
+        brandFormatsBrandPlaceholder: "品牌（如 NCC）",
         saved: "已保存。"
       },
       pdaViewConfig: {

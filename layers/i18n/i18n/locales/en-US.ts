@@ -2815,6 +2815,14 @@ export default {
           delivery_date: "Delivery date",
           date_code: "Date code"
         },
+        brandFormatsSection: "Per-brand date-code format",
+        brandFormatsHint: "Overrides the date-code display format per brand (parts.brand), e.g. NCC = YYMM so the screen matches the YYMM printed on the physical label. Display-only — storage and scan validation stay canonical. Brands not listed use the warehouse-wide format.",
+        brandFormatsBrand: "Brand",
+        brandFormatsFormat: "Display format",
+        brandFormatsAdd: "Add brand",
+        brandFormatsRemove: "Remove",
+        brandFormatsPreview: "Canonical 2646 renders as",
+        brandFormatsBrandPlaceholder: "Brand (e.g. NCC)",
         saved: "Saved."
       },
       pdaViewConfig: {

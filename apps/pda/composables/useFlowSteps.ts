@@ -1,5 +1,5 @@
 import type { FlowStep } from "~/services/types";
-import type { DateCodeFormat } from "~/utils/dateCode";
+import type { BrandDateCodeFormat, DateCodeFormat } from "~/utils/dateCode";
 import { applyListTemplates } from "~/composables/useListTemplates";
 import { applyLegacyListTemplates, applyViewConfig } from "~/composables/useViewConfig";
 
@@ -59,6 +59,13 @@ const pickingShelfScan = ref<"off" | "require-match" | "require-any">("off");
 // until the first fetch resolves, and backends predating the key omit it.
 const dateCodeFormat = ref<DateCodeFormat>("wwyy");
 
+// Resolved per-brand display date-code formats (GET /config
+// dateCodeBrandFormats, spec 2026-11-24-brand-datecode-display-design.md):
+// parts.brand → display format for brands whose physical labels carry a
+// different shape (NCC = YYMM). {} default — every brand uses dateCodeFormat
+// until the first fetch resolves; older backends omit the key entirely.
+const dateCodeBrandFormats = ref<Record<string, BrandDateCodeFormat>>({});
+
 // Resolved pickingScanRecord mode (GET /config pickingScanRecord): "item"
 // = legacy per-line item-bound scans; "aggregate" = order-level reel scans
 // (POST /picking-orders/:id/scan-reel, one package row per scan).
@@ -107,6 +114,9 @@ async function loadFlowSteps(): Promise<void> {
       if (config.dateCodeFormat) {
         dateCodeFormat.value = config.dateCodeFormat;
       }
+      if (config.dateCodeBrandFormats) {
+        dateCodeBrandFormats.value = config.dateCodeBrandFormats;
+      }
       if (config.cnReceiving) {
         cnReceiving.value = config.cnReceiving;
       }
@@ -140,6 +150,13 @@ export function useFlowSteps() {
     pickingAllocation: readonly(pickingAllocation),
     pickingShelfScan: readonly(pickingShelfScan),
     dateCodeFormat: readonly(dateCodeFormat),
+    dateCodeBrandFormats: readonly(dateCodeBrandFormats),
+    /** Display date-code format for a brand: the per-brand override when
+     *  configured, else the warehouse-wide format (spec 2026-11-24). */
+    dateCodeFormatFor(brand?: string | null): BrandDateCodeFormat {
+      if (brand && dateCodeBrandFormats.value[brand]) return dateCodeBrandFormats.value[brand];
+      return dateCodeFormat.value;
+    },
     pickingScanRecord: readonly(pickingScanRecord),
     cnReceiving: readonly(cnReceiving),
     goodsVerifyMode: readonly(goodsVerifyMode),

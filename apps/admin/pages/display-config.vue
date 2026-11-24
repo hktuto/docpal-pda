@@ -2,6 +2,7 @@
 import type { FlowConfigState } from "~/utils/flowApi";
 import { formatDateCodeDisplay } from "~/utils/dateCodeDisplay";
 import { formatReceivingOrderName } from "~/utils/receivingOrderName";
+import { toBrandDateCode, BRAND_DATE_CODE_FORMATS, type BrandDateCodeFormat } from "~/utils/dateCode";
 
 // Display template editors (specs
 // docs/superpowers/specs/2026-09-17-date-code-display-template-design.md and
@@ -60,6 +61,13 @@ const templateText = ref("");
 const templateInput = ref<HTMLInputElement | null>(null);
 const roTemplateText = ref("");
 const roTemplateInput = ref<HTMLInputElement | null>(null);
+// Per-brand date-code display overrides (spec 2026-11-24): editable rows of
+// brand → format, rendered live against a sample canonical week code.
+const brandRows = ref<{ brand: string; format: BrandDateCodeFormat }[]>([]);
+const newBrand = ref("");
+const newBrandFormat = ref<BrandDateCodeFormat>("yymm");
+const BRAND_FORMAT_OPTIONS = BRAND_DATE_CODE_FORMATS;
+const BRAND_PREVIEW_CODE = "2646";
 const loading = ref(true);
 const saving = ref(false);
 const error = ref("");
@@ -70,6 +78,11 @@ const previewPartial = computed(() => formatDateCodeDisplay(SAMPLE_PARTIAL, temp
 const roPreviewFull = computed(() => formatReceivingOrderName(RO_SAMPLE_FULL, roTemplateText.value) || "—");
 const roPreviewFallback = computed(() => formatReceivingOrderName(RO_SAMPLE_NO_INVOICE, roTemplateText.value) || "—");
 
+// Live per-brand preview: the sample canonical week code in each row's format.
+function brandPreview(format: BrandDateCodeFormat): string {
+  return toBrandDateCode(BRAND_PREVIEW_CODE, format) ?? "—";
+}
+
 async function load() {
   loading.value = true;
   error.value = "";
@@ -77,6 +90,10 @@ async function load() {
     state.value = await flow.getFlowConfig();
     templateText.value = state.value.config.dateCodeDisplayTemplate ?? "[date_code][coo]";
     roTemplateText.value = state.value.config.receivingOrderNameTemplate ?? "[batch_no]";
+    brandRows.value = Object.entries(state.value.config.dateCodeBrandFormats ?? {}).map(([brand, format]) => ({
+      brand,
+      format,
+    }));
   } catch (e: any) {
     error.value = e.message;
   } finally {
@@ -101,6 +118,19 @@ function insertPlaceholder(name: (typeof PLACEHOLDERS)[number] | (typeof RO_PLAC
   });
 }
 
+function addBrandRow() {
+  const brand = newBrand.value.trim();
+  if (!brand) return;
+  const existing = brandRows.value.find((r) => r.brand.toUpperCase() === brand.toUpperCase());
+  if (existing) {
+    existing.format = newBrandFormat.value;
+  } else {
+    brandRows.value.push({ brand, format: newBrandFormat.value });
+  }
+  brandRows.value.sort((a, b) => a.brand.localeCompare(b.brand));
+  newBrand.value = "";
+}
+
 async function save() {
   if (templateText.value.trim() === "" || roTemplateText.value.trim() === "") {
     error.value = t("admin.pages.displayConfig.templateInvalid");
@@ -110,10 +140,18 @@ async function save() {
   error.value = "";
   saved.value = false;
   try {
+    // Re-merge the rows (last wins per brand, case-insensitive) into the
+    // config object the backend validates against.
+    const brandFormats: Record<string, BrandDateCodeFormat> = {};
+    for (const row of brandRows.value) {
+      if (row.brand.trim() === "") continue;
+      brandFormats[row.brand.trim()] = row.format;
+    }
     state.value = await flow.saveFlowConfig({
       ...(state.value?.stored ?? {}),
       dateCodeDisplayTemplate: templateText.value,
       receivingOrderNameTemplate: roTemplateText.value,
+      dateCodeBrandFormats: brandFormats,
     });
     saved.value = true;
   } catch (e: any) {
@@ -197,6 +235,37 @@ onMounted(load);
         <div class="preview-row">
           <span class="preview-label">{{ $t("admin.pages.displayConfig.roPreviewFallback") }}</span>
           <code class="preview-value">{{ roPreviewFallback }}</code>
+        </div>
+      </div>
+
+      <div class="card form-card">
+        <h2>{{ $t("admin.pages.displayConfig.brandFormatsSection") }}</h2>
+        <p class="hint-text">{{ $t("admin.pages.displayConfig.brandFormatsHint") }}</p>
+        <div v-for="row in brandRows" :key="row.brand" class="brand-row">
+          <code class="brand-name">{{ row.brand }}</code>
+          <select v-model="row.format" class="format-select">
+            <option v-for="f in BRAND_FORMAT_OPTIONS" :key="f" :value="f">{{ f }}</option>
+          </select>
+          <span class="preview-label--inline">{{ $t("admin.pages.displayConfig.brandFormatsPreview") }}</span>
+          <code class="preview-value">{{ brandPreview(row.format) }}</code>
+          <button type="button" class="btn" @click="brandRows = brandRows.filter((r) => r !== row)">
+            {{ $t("admin.pages.displayConfig.brandFormatsRemove") }}
+          </button>
+        </div>
+        <div class="brand-row brand-row--add">
+          <input
+            v-model="newBrand"
+            type="text"
+            class="brand-input"
+            :placeholder="$t('admin.pages.displayConfig.brandFormatsBrandPlaceholder')"
+            @keyup.enter="addBrandRow"
+          />
+          <select v-model="newBrandFormat" class="format-select">
+            <option v-for="f in BRAND_FORMAT_OPTIONS" :key="f" :value="f">{{ f }}</option>
+          </select>
+          <button type="button" class="btn" :disabled="newBrand.trim() === ''" @click="addBrandRow">
+            {{ $t("admin.pages.displayConfig.brandFormatsAdd") }}
+          </button>
         </div>
       </div>
 
@@ -289,6 +358,33 @@ onMounted(load);
   border-radius: 0.375rem;
   padding: 0.75rem 1rem;
   margin-bottom: 1rem;
+}
+
+.brand-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.25rem 0;
+}
+
+.brand-name {
+  min-width: 8rem;
+  padding: 0.125rem 0.5rem;
+  background: #f2f5f8;
+  border-radius: 0.25rem;
+}
+
+.brand-input {
+  min-width: 8rem;
+}
+
+.format-select {
+  width: 7rem;
+}
+
+.preview-label--inline {
+  font-size: 0.85rem;
+  color: var(--muted, #666);
 }
 
 .actions-row {

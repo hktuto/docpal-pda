@@ -53,6 +53,52 @@ export function toLabelDateCode(code: string | null | undefined, format: DateCod
   return format === "wwyy" ? swapDateCode(code) : (code ?? null);
 }
 
+// ---------------------------------------------------------------------------
+// Per-brand display formats (spec 2026-11-24-brand-datecode-display-design.md):
+// some suppliers print production dates in YYMM on the physical label (NCC,
+// e.g.) — the per-brand override renders the canonical code in that shape so
+// the screen matches the reel. Display-only and lossy (a month spans 4–5
+// weeks; the exact day is not recoverable) — compares and storage stay
+// canonical YYWW. Mirrored by apps/admin/utils/dateCode.ts.
+// ---------------------------------------------------------------------------
+
+/** Display date-code formats: the warehouse-wide values plus the
+ *  display-only month/day forms resolved per brand. */
+export type BrandDateCodeFormat = DateCodeFormat | "yymm" | "yymmdd";
+export const BRAND_DATE_CODE_FORMATS: readonly BrandDateCodeFormat[] = ["wwyy", "yyww", "yymm", "yymmdd"];
+
+/** The Thursday of a canonical YYWW code's ISO week (UTC) — the inverse of
+ *  dateToDateCode and the fixed point for the lossy month/day renders.
+ *  Null when the code is not a valid YYWW (same windowing as dateCodeRank). */
+function yywwToDate(code: string | null | undefined, ref: Date = new Date()): Date | null {
+  if (!code || !/^\d{4}$/.test(code)) return null;
+  const week = Number(code.slice(2, 4));
+  if (week < 1 || week > 53) return null;
+  let fullYear = 2000 + Number(code.slice(0, 2));
+  if (fullYear > ref.getUTCFullYear() + 1) fullYear -= 100;
+  const jan4 = new Date(Date.UTC(fullYear, 0, 4));
+  const jan4Day = (jan4.getUTCDay() + 6) % 7; // Monday = 0
+  const thursday = new Date(jan4);
+  thursday.setUTCDate(jan4.getUTCDate() - jan4Day + 3 + (week - 1) * 7);
+  // A week-53 that does not exist in this year rolls past Jan 4 of next year —
+  // reject so the render never shows a January misread.
+  if (thursday.getUTCFullYear() !== fullYear) return null;
+  return thursday;
+}
+
+/** Canonical YYWW → a display format. "wwyy"/"yyww" behave like
+ *  toLabelDateCode; "yymm"/"yymmdd" render the week's Thursday month/date
+ *  (lossy — see above). Null-safe; invalid codes pass through unchanged. */
+export function toBrandDateCode(code: string | null | undefined, format: BrandDateCodeFormat): string | null {
+  if (format === "yymm" || format === "yymmdd") {
+    const d = yywwToDate(code);
+    if (!d) return code ?? null;
+    const yymmdd = `${String(d.getUTCFullYear() % 100).padStart(2, "0")}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
+    return format === "yymm" ? yymmdd.slice(0, 4) : yymmdd;
+  }
+  return toLabelDateCode(code, format);
+}
+
 export type DateCodeComparison = "equal" | "earlier" | "later" | null;
 
 /** Parse a strict 4-digit canonical YYWW code (year = first pair, week =

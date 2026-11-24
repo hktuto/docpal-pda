@@ -5,6 +5,11 @@ import type { AppDb } from "./db.js";
 import { warehouseConfig } from "./db/schema/config.js";
 import type { DateCodeFormat } from "./db/dateCode.js";
 
+/** Per-brand display date-code formats (spec 2026-11-24): the warehouse-wide
+ *  DateCodeFormat values plus the display-only month/day forms. */
+export type BrandDateCodeFormat = DateCodeFormat | "yymm" | "yymmdd";
+export const BRAND_DATE_CODE_FORMATS: readonly BrandDateCodeFormat[] = ["wwyy", "yyww", "yymm", "yymmdd"];
+
 // Secret used to sign/verify HS256 JWTs. Set AUTH_SECRET in any real
 // deployment; the built-in default keeps local dev zero-config.
 const DEV_AUTH_SECRET = "warehouse-dev-only-insecure-auth-secret";
@@ -162,6 +167,14 @@ export const docpalGroupMapping: Record<string, string[]> = {
 // Canonical storage downstream of receiving is ALWAYS YYWW; conversion happens
 // at the boundaries (src/db/dateCode.ts toCanonicalDateCode / toLabelDateCode).
 // Default "wwyy".
+//
+// dateCodeBrandFormats (spec 2026-11-24-brand-datecode-display-design.md):
+// per-brand DISPLAY date-code formats — parts.brand → "wwyy" | "yyww" |
+// "yymm" | "yymmdd" (e.g. {"NCC":"yymm"} so NCC reels render 2611, matching
+// the YYMM printed on the physical label). Display-only: canonical storage,
+// compares and scan validation stay YYWW; clients resolve the override via
+// GET /config and fall back to dateCodeFormat for brands not listed.
+// Default {}.
 //
 // pdaViewConfig (spec 2026-10-04-pda-app-rewrite-design.md): the PDA view
 // layout config — per-list {title, meta (1–2 lines), chip} templates (the six
@@ -364,6 +377,10 @@ export interface FlowConfig {
   /** Display template for lot date code + COO etc. in admin screens; placeholders
    *  [date_code] [lot_code] [coo] [cow], empty field renders empty. */
   dateCodeDisplayTemplate: string;
+  /** Per-brand display date-code formats (spec 2026-11-24): brand →
+   *  "wwyy" | "yyww" | "yymm" | "yymmdd". Display-only — canonical storage
+   *  stays YYWW; {} = every brand uses dateCodeFormat. */
+  dateCodeBrandFormats: Record<string, BrandDateCodeFormat>;
   /** Display template for the receiving order name on PDA + admin screens;
    *  placeholders [batch_no] [invoice_no] [supplier_code] [supplier_name]
    *  [delivery_date] [date_code]. Backend-computed `displayName`. */
@@ -550,6 +567,7 @@ function defaultFlowConfig(): FlowConfig {
     receivingSubInventoryRules: [],
     pickingFromSubinventoryOrgs: [],
     dateCodeDisplayTemplate: "[date_code][coo]",
+    dateCodeBrandFormats: {},
     receivingOrderNameTemplate: "[batch_no]",
     pdaListTemplates: defaultPdaListTemplates(),
     pdaViewConfig: {},
@@ -857,6 +875,24 @@ export function mergeFlowConfigJson(parsed: unknown): FlowConfig {
       cfg.dateCodeDisplayTemplate = value;
       continue;
     }
+    if (key === "dateCodeBrandFormats") {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error("[config] flow config.dateCodeBrandFormats must be an object keyed by parts.brand");
+      }
+      const formats: Record<string, BrandDateCodeFormat> = {};
+      for (const [brand, fmt] of Object.entries(value as Record<string, unknown>)) {
+        const at = `flow config.dateCodeBrandFormats.${brand}`;
+        if (typeof brand !== "string" || brand.trim() === "") {
+          throw new Error(`[config] ${at}: brand key must be a non-empty string`);
+        }
+        if (typeof fmt !== "string" || !(BRAND_DATE_CODE_FORMATS as readonly string[]).includes(fmt)) {
+          throw new Error(`[config] ${at}: must be one of ${BRAND_DATE_CODE_FORMATS.join(" | ")}`);
+        }
+        formats[brand.trim()] = fmt as BrandDateCodeFormat;
+      }
+      cfg.dateCodeBrandFormats = formats;
+      continue;
+    }
     if (key === "receivingOrderNameTemplate") {
       if (typeof value !== "string" || value.trim() === "") {
         throw new Error("[config] flow config.receivingOrderNameTemplate must be a non-empty string");
@@ -1123,6 +1159,11 @@ export function pickingScanRecord(): "item" | "aggregate" {
  *  always YYWW (spec docs/superpowers/specs/2026-10-22-datecode-format-config-design.md). */
 export function dateCodeFormat(): DateCodeFormat {
   return flowConfig.dateCodeFormat;
+}
+
+/** Per-brand display date-code formats (spec 2026-11-24) — {} = no overrides. */
+export function dateCodeBrandFormats(): Record<string, BrandDateCodeFormat> {
+  return flowConfig.dateCodeBrandFormats;
 }
 
 /** CN receiving flow flag (spec 2026-10-16-customer-receiving-upload-design.md):

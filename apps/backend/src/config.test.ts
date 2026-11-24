@@ -271,6 +271,26 @@ test("parseFlowConfig: dateCodeDisplayTemplate validation", () => {
   assert.throws(() => parseFlowConfig('{"dateCodeDisplayTemplate":"   "}'), /dateCodeDisplayTemplate must be a non-empty string/);
 });
 
+test("parseFlowConfig: dateCodeBrandFormats merges over the default", () => {
+  assert.deepEqual(parseFlowConfig(undefined).dateCodeBrandFormats, {});
+  assert.deepEqual(parseFlowConfig("{}").dateCodeBrandFormats, {});
+  assert.deepEqual(
+    parseFlowConfig('{"dateCodeBrandFormats":{"NCC":"yymm","KOA":"wwyy"}}').dateCodeBrandFormats,
+    { NCC: "yymm", KOA: "wwyy" }
+  );
+  // Brand keys are trimmed.
+  assert.deepEqual(parseFlowConfig('{"dateCodeBrandFormats":{" NCC ":"yymm"}}').dateCodeBrandFormats, {
+    NCC: "yymm",
+  });
+});
+
+test("parseFlowConfig: dateCodeBrandFormats validation", () => {
+  assert.throws(() => parseFlowConfig('{"dateCodeBrandFormats":[]}'), /dateCodeBrandFormats must be an object/);
+  assert.throws(() => parseFlowConfig('{"dateCodeBrandFormats":{"NCC":"nope"}}'), /must be one of/);
+  assert.throws(() => parseFlowConfig('{"dateCodeBrandFormats":{"":"yymm"}}'), /brand key must be a non-empty string/);
+  assert.throws(() => parseFlowConfig('{"dateCodeBrandFormats":{"NCC":1}}'), /must be one of/);
+});
+
 test("parseFlowConfig: receivingOrderNameTemplate merges over the default", () => {
   assert.equal(parseFlowConfig(undefined).receivingOrderNameTemplate, "[batch_no]");
   assert.equal(parseFlowConfig("{}").receivingOrderNameTemplate, "[batch_no]");

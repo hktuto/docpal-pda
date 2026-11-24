@@ -38,6 +38,9 @@ export interface ShelfExchangePreviewResult {
   lotId: string;
   partNo: string;
   wclItemNo: string | null;
+  /** parts.brand of the lot's part — clients resolve per-brand date-code
+   *  display formats against it (spec 2026-11-24). */
+  brand: string | null;
   dateCode: string | null;
   lotCode: string | null;
   coo: string | null;
@@ -184,10 +187,17 @@ export async function previewShelfExchange(
     throw new HTTPException(409, { message: "insufficient_available_qty" });
   }
 
+  // Brand for per-brand date-code display (spec 2026-11-24) — the master
+  // lookup is already in hand from the matchKeys pass; null when the part
+  // isn't in the local master (unmatched rows keep the warehouse format).
+  const scannedForBrand = input.partNo ?? input.wclItemNo;
+  const brand = scannedForBrand ? (await lookupAdHocPutAwayPart(db, scannedForBrand))?.brand ?? null : null;
+
   return {
     lotId: lot.id,
     partNo: lot.partNo,
     wclItemNo: lot.wclItemNo,
+    brand,
     dateCode: lot.dateCode,
     lotCode: lot.lotCode,
     coo: lot.coo,

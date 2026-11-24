@@ -1148,6 +1148,10 @@ export interface FlowConfigState {
     /** Label/upstream (receiving enclave) date-code format; canonical storage
      *  downstream of receiving is always YYWW (spec 2026-10-22). */
     dateCodeFormat: "wwyy" | "yyww";
+    /** Per-brand display date-code formats (spec 2026-11-24): parts.brand →
+     *  "wwyy" | "yyww" | "yymm" | "yymmdd"; display-only, canonical storage
+     *  stays YYWW. Optional — backends predating the key omit it (= {}). */
+    dateCodeBrandFormats?: Record<string, "wwyy" | "yyww" | "yymm" | "yymmdd">;
   };
   /** Raw warehouse_config row value (partial JSON as stored). */
   stored: Record<string, unknown>;

@@ -4,6 +4,7 @@ import {
   dateToDateCode,
   parseDateCode,
   swapDateCode,
+  toBrandDateCode,
   toCanonicalDateCode,
   toLabelDateCode,
 } from '../utils/dateCode';
@@ -58,6 +59,28 @@ describe('toCanonicalDateCode', () => {
     expect(toCanonicalDateCode(null, 'wwyy')).toBe(null);
     expect(toCanonicalDateCode(null, 'yyww')).toBe(null);
     expect(toCanonicalDateCode(undefined, 'yyww')).toBe(null);
+  });
+});
+
+describe('toBrandDateCode', () => {
+  it('wwyy/yyww behave like toLabelDateCode', () => {
+    expect(toBrandDateCode('2646', 'wwyy')).toBe('4626');
+    expect(toBrandDateCode('2646', 'yyww')).toBe('2646');
+  });
+  it('yymm renders the week\'s Thursday month (NCC reel: 2646 → 2611)', () => {
+    // Week 46 of 2026: Thursday 2026-11-12 → YYMM 2611.
+    expect(toBrandDateCode('2646', 'yymm')).toBe('2611');
+    expect(toBrandDateCode('2601', 'yymm')).toBe('2601'); // week 1 2026 → Jan
+    expect(toBrandDateCode('2333', 'yymm')).toBe('2308'); // week 33 2023 → Aug
+  });
+  it('yymmdd renders the week\'s Thursday date', () => {
+    expect(toBrandDateCode('2646', 'yymmdd')).toBe('261112');
+  });
+  it('non-4-digit / invalid codes pass through unchanged', () => {
+    expect(toBrandDateCode(null, 'yymm')).toBeNull();
+    expect(toBrandDateCode('', 'yymm')).toBe('');
+    expect(toBrandDateCode('9999', 'yymm')).toBe('9999'); // week 99 invalid
+    expect(toBrandDateCode('AB12', 'yymm')).toBe('AB12');
   });
 });
 

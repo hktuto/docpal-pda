@@ -1630,6 +1630,11 @@ export interface FlowConfig {
    *  canonicalizes scanned label codes before comparing them against lots.
    *  Optional — backends predating the key omit it (= "wwyy"). */
   dateCodeFormat?: "wwyy" | "yyww";
+  /** Per-brand display date-code formats (spec 2026-11-24):
+   *  parts.brand → "wwyy" | "yyww" | "yymm" | "yymmdd"; display-only,
+   *  canonical storage stays YYWW. Optional — backends predating the key
+   *  omit it (= {}). */
+  dateCodeBrandFormats?: Record<string, "wwyy" | "yyww" | "yymm" | "yymmdd">;
   /** Resolved pdaViewConfig (spec 2026-10-04-pda-app-rewrite-design.md):
    *  per-list {title, meta[1-2], chip} + detail field lists. Optional —
    *  backends predating the key omit it and the legacy listTemplates render
@@ -1909,6 +1914,9 @@ export interface ShelfExchangePreview {
   lotId: string;
   partNo: string;
   wclItemNo: string | null;
+  /** parts.brand of the lot's part — per-brand date-code display (spec
+   *  2026-11-24). Null when the part isn't in the local master. */
+  brand?: string | null;
   dateCode: string | null;
   lotCode: string | null;
   coo: string | null;
