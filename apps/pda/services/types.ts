@@ -1306,19 +1306,28 @@ export type CnScanAggregateResult = CnScanTaskDetail & {
   lastScan?: { overQty?: number };
 };
 
-/** POST /receiving-cn/scan-tasks/:id/items/:itemId/flag body. `qty` (CR-047)
- *  flags only that many units short on a partially-scanned line (must be a
- *  positive int ≤ line_qty − scan_qty); omit for a whole-line flag. */
+/** POST /receiving-cn/scan-tasks/:id/items/:itemId/flag body. Same reason
+ *  vocabulary as the HK mismatch flow; `qty` (CR-047) flags that many units
+ *  short on a partially-scanned short_ship line (positive int ≤ line_qty −
+ *  scan_qty); omit for a whole-line flag. over_ship qty = surplus units. */
 export interface CnFlagItemInput {
-  reason: "missing" | "damaged" | "wrong_part" | "other";
+  reason:
+    | "short_ship"
+    | "over_ship"
+    | "wrong_part"
+    | "expired"
+    | "no_product_date"
+    | "no_product_place"
+    | "other";
   note?: string;
   wrongPartNo?: string;
+  mismatchText?: string;
   qty?: number;
 }
 
 /** POST /receiving-cn/scan-tasks/:id/finalize body. */
 export interface CnScanFinalizeInput {
-  unresolvedAs?: "missing";
+  unresolvedAs?: "short_ship";
 }
 
 export interface CnScanFinalizeResult {

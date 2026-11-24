@@ -24,7 +24,19 @@ export function cnOrderStatusLabel(status: string, t: (key: string) => string, l
 export const CN_SCAN_STATUSES = ["ok", "warning", "error"] as const;
 export type CnScanStatus = (typeof CN_SCAN_STATUSES)[number];
 
-export const CN_SCAN_REASONS = ["qty_mismatch", "missing", "damaged", "wrong_part", "other"] as const;
+export const CN_SCAN_REASONS = [
+  "qty_mismatch",
+  "short_ship",
+  "over_ship",
+  "wrong_part",
+  "expired",
+  "no_product_date",
+  "no_product_place",
+  "other",
+  // legacy reasons kept for historical rows
+  "missing",
+  "damaged",
+] as const;
 export type CnScanReason = (typeof CN_SCAN_REASONS)[number];
 
 const SCAN_STATUS_LABELS: Record<CnScanStatus, Record<Locale3, string>> = {
@@ -35,10 +47,16 @@ const SCAN_STATUS_LABELS: Record<CnScanStatus, Record<Locale3, string>> = {
 
 const SCAN_REASON_LABELS: Record<CnScanReason, Record<Locale3, string>> = {
   qty_mismatch: { "en-US": "Qty mismatch", "zh-CN": "数量不符", "zh-HK": "數量不符" },
+  short_ship: { "en-US": "ShortShip 缺貨", "zh-CN": "缺货 (ShortShip)", "zh-HK": "缺貨 (ShortShip)" },
+  over_ship: { "en-US": "OverShip 多貨", "zh-CN": "多货 (OverShip)", "zh-HK": "多貨 (OverShip)" },
+  wrong_part: { "en-US": "Wrong part 錯貨", "zh-CN": "错货 (Wrong part)", "zh-HK": "錯貨 (Wrong part)" },
+  expired: { "en-US": "Expired 過期", "zh-CN": "过期 (Expired)", "zh-HK": "過期 (Expired)" },
+  no_product_date: { "en-US": "No product date 無生產日期", "zh-CN": "无生产日期 (No product date)", "zh-HK": "無生產日期 (No product date)" },
+  no_product_place: { "en-US": "No product place 無生產地", "zh-CN": "无生产地 (No product place)", "zh-HK": "無生產地 (No product place)" },
+  other: { "en-US": "Other 其他", "zh-CN": "其他 (Other)", "zh-HK": "其他 (Other)" },
+  // legacy
   missing: { "en-US": "Missing", "zh-CN": "缺货", "zh-HK": "缺貨" },
   damaged: { "en-US": "Damaged", "zh-CN": "损坏", "zh-HK": "損壞" },
-  wrong_part: { "en-US": "Wrong part", "zh-CN": "料号错误", "zh-HK": "料號錯誤" },
-  other: { "en-US": "Other", "zh-CN": "其他", "zh-HK": "其他" },
 };
 
 export function cnScanStatusLabel(status: string | null, locale: string): string {

@@ -19,8 +19,10 @@ import type {
 // scans physical labels and each scan is matched + credited server-side
 // (scanCnTaskAggregate → POST .../scan-aggregate, FIFO across the part's open
 // lines; scanned batch fields overwrite the line) — the response replaces the
-// whole detail. Problem groups are flagged (missing/damaged/wrong_part/other);
-// 完成 receives the credited items and creates the CN put-away task.
+// whole detail. Problem groups are flagged with the shared 7-reason issue
+// vocabulary (short_ship/over_ship/wrong_part/expired/no_product_date/
+// no_product_place/other); 完成 receives the credited items and creates the
+// CN put-away task.
 
 definePageMeta({ title: "meta.receivingScan" });
 
@@ -55,7 +57,7 @@ useVisibleReload(load, ["/receiving-cn-scan-tasks"]);
 const items = computed(() => detail.value?.items ?? []);
 const groups = computed(() => buildCnScanGroups(items.value));
 // Finish-prompt counts (CR-047): never-scanned vs partially-scanned lines —
-// both have scan_status NULL and both are auto-flagged 'missing' by the
+// both have scan_status NULL and both are auto-flagged 'short_ship' by the
 // backend, which now preserves the scanned qty on partial lines.
 const unscannedCount = computed(
   () => items.value.filter((i) => i.scanStatus === null && (i.scanQty ?? 0) === 0).length
@@ -164,9 +166,10 @@ async function onCameraScan() {
 
 const flagOpen = ref(false);
 const flagGroup = ref<CnScanGroup | null>(null);
-const flagReason = ref<CnFlagItemInput["reason"]>("missing");
+const flagReason = ref<CnFlagItemInput["reason"]>("short_ship");
 const flagNote = ref("");
 const flagWrongPartNo = ref("");
+const flagText = ref("");
 const flagQty = ref("");
 const submitting = ref(false);
 
@@ -177,13 +180,20 @@ function flagShortfall(group: CnScanGroup): number | null {
 
 function openFlag(group: CnScanGroup) {
   flagGroup.value = group;
-  flagReason.value = "missing";
+  flagReason.value = "short_ship";
   flagNote.value = "";
   flagWrongPartNo.value = "";
+  flagText.value = "";
   // CR-047: default to the group shortfall; unknown lineQty → whole-line.
   const shortfall = flagShortfall(group);
   flagQty.value = shortfall && shortfall > 0 ? String(shortfall) : "";
   flagOpen.value = true;
+}
+
+// The qty input has per-reason semantics: short_ship = units short (CR-047
+// shortfall, distributed FIFO); over_ship = surplus units (no cap).
+function flagUsesQty(reason: CnFlagItemInput["reason"]): boolean {
+  return reason === "short_ship" || reason === "over_ship";
 }
 
 async function submitFlag() {
@@ -193,11 +203,22 @@ async function submitFlag() {
     showToast(t("receivingScan.wrongPartNoRequired"));
     return;
   }
+  if ((flagReason.value === "expired" || flagReason.value === "other") && !flagText.value.trim()) {
+    showToast(t("receivingScan.flagTextRequired"));
+    return;
+  }
+  if (flagUsesQty(flagReason.value) && String(flagQty.value ?? "").trim() === "") {
+    showToast(t("receivingScan.flagQtyRequired"));
+    return;
+  }
   const openLines = group.items.filter((i) => i.scanStatus === null);
   const base: CnFlagItemInput = {
     reason: flagReason.value,
     ...(flagNote.value.trim() ? { note: flagNote.value.trim() } : {}),
     ...(flagReason.value === "wrong_part" ? { wrongPartNo: flagWrongPartNo.value.trim() } : {}),
+    ...(flagReason.value === "expired" || flagReason.value === "other"
+      ? { mismatchText: flagText.value.trim() }
+      : {}),
   };
   // Optional partial flag (CR-047): distribute the declared shortfall over
   // the group's open lines FIFO; empty = flag every open line whole.
@@ -205,9 +226,9 @@ async function submitFlag() {
   // normalize back to string before validating (BUG-054).
   const qtyText = String(flagQty.value ?? "").trim();
   let left: number | null = null;
-  if (qtyText !== "") {
+  if (flagUsesQty(flagReason.value) && qtyText !== "") {
     const qty = Number(qtyText);
-    const max = flagShortfall(group) ?? 0;
+    const max = flagReason.value === "over_ship" ? Number.MAX_SAFE_INTEGER : (flagShortfall(group) ?? 0);
     if (!Number.isInteger(qty) || qty <= 0 || qty > max) {
       showToast(t("receivingScan.flagQtyInvalid", { max }));
       return;
@@ -217,14 +238,18 @@ async function submitFlag() {
   submitting.value = true;
   try {
     for (const item of openLines) {
-      if (left != null && left <= 0) break; // shortfall fully applied
       const input: CnFlagItemInput = { ...base };
-      if (left != null) {
+      if (left != null && flagReason.value === "short_ship") {
+        // CR-047: distribute the declared shortfall FIFO over the open lines.
+        if (left <= 0) break; // shortfall fully applied
         const cap = (item.lineQty ?? 0) - (item.scanQty ?? 0);
         if (cap <= 0) continue;
         const share = Math.min(cap, left);
         input.qty = share;
         left -= share;
+      } else if (left != null) {
+        // over_ship: the surplus applies to every open line as-is.
+        input.qty = left;
       }
       replaceItem(await warehouse.flagCnItem(taskId, item.id, input));
     }
@@ -306,7 +331,7 @@ async function confirmRemove() {
 
 const finalizeOpen = ref(false);
 
-async function finalize(unresolvedAs?: "missing") {
+async function finalize(unresolvedAs?: "short_ship") {
   if (submitting.value) return;
   submitting.value = true;
   try {
@@ -384,7 +409,15 @@ function groupHasTouchedLines(group: CnScanGroup): boolean {
   return group.items.some((i) => i.scanStatus !== null || (i.scanQty ?? 0) > 0);
 }
 
-const flagReasons: CnFlagItemInput["reason"][] = ["missing", "damaged", "wrong_part", "other"];
+const flagReasons: CnFlagItemInput["reason"][] = [
+  "short_ship",
+  "over_ship",
+  "wrong_part",
+  "expired",
+  "no_product_date",
+  "no_product_place",
+  "other",
+];
 </script>
 
 <template>
@@ -511,11 +544,24 @@ const flagReasons: CnFlagItemInput["reason"][] = ["missing", "damaged", "wrong_p
           <span>{{ $t("receivingScan.wrongPartNo") }}</span>
           <input v-model="flagWrongPartNo" class="modal__input" type="text" />
         </label>
-        <!-- CR-047: optional partial flag — empty = flag whole lines. Only
-             meaningful when the group's expected qty is known. -->
-        <label v-if="flagGroup.lineQty != null" class="modal__field">
-          <span>{{ $t("receivingScan.flagQty", { max: flagShortfall(flagGroup) ?? 0 }) }}</span>
-          <input v-model="flagQty" class="modal__input" type="number" min="1" :max="flagShortfall(flagGroup) ?? undefined" />
+        <label v-if="flagReason === 'expired'" class="modal__field">
+          <span>{{ $t("receivingScan.flagDateCode") }}</span>
+          <input v-model="flagText" class="modal__input" type="text" />
+        </label>
+        <label v-if="flagReason === 'other'" class="modal__field">
+          <span>{{ $t("receivingScan.flagOtherReason") }}</span>
+          <input v-model="flagText" class="modal__input" type="text" />
+        </label>
+        <!-- CR-047: shortfall qty (short_ship, distributed FIFO) / surplus qty
+             (over_ship, per line). Only meaningful when expected qty is known
+             for short_ship. -->
+        <label v-if="flagUsesQty(flagReason)" class="modal__field">
+          <span>{{
+            flagReason === "over_ship"
+              ? $t("receivingScan.flagOverQty")
+              : $t("receivingScan.flagQty", { max: flagShortfall(flagGroup) ?? 0 })
+          }}</span>
+          <input v-model="flagQty" class="modal__input" type="number" min="1" :max="flagReason === 'short_ship' ? (flagShortfall(flagGroup) ?? undefined) : undefined" />
         </label>
         <label class="modal__field">
           <span>{{ $t("receivingScan.flagNote") }}</span>
@@ -531,7 +577,7 @@ const flagReasons: CnFlagItemInput["reason"][] = ["missing", "damaged", "wrong_p
     </div>
 
     <!-- Finalize confirm (CR-047: unscanned + partially-scanned lines both
-         auto-flag 'missing'; the scanned qty on partials is preserved) -->
+         auto-flag 'short_ship'; the scanned qty on partials is preserved) -->
     <div v-if="finalizeOpen" class="modal-backdrop" @click.self="finalizeOpen = false">
       <div class="modal">
         <p v-if="unscannedCount > 0 && shortfallCount > 0">
@@ -550,7 +596,7 @@ const flagReasons: CnFlagItemInput["reason"][] = ["missing", "damaged", "wrong_p
             v-if="unscannedCount + shortfallCount > 0"
             class="btn btn--danger"
             :disabled="submitting"
-            @click="finalize('missing')"
+            @click="finalize('short_ship')"
           >
             {{ submitting ? $t("actions.confirming") : $t("receivingScan.markRemainingMissing") }}
           </button>

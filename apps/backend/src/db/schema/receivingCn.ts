@@ -78,7 +78,7 @@ export const receivingInvoiceItemsCn = pgTable(
     // unresolved; ok | warning | error once resolved by the PDA scan step.
     scanStatus: text("scan_status"),
     scanQty: integer("scan_qty"),
-    scanReason: text("scan_reason"), // qty_mismatch (auto warning) | missing | damaged | wrong_part | other (flag)
+    scanReason: text("scan_reason"), // qty_mismatch (auto warning) | short_ship | over_ship | wrong_part | expired | no_product_date | no_product_place | other (flag)
     scanNote: text("scan_note"),
     // CR-047: units of this line declared short by a partial flag (NULL +
     // error = whole line flagged). Finalize keeps min(scan_qty, line_qty) as

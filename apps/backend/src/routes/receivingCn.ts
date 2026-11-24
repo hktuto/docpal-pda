@@ -98,7 +98,8 @@ receivingCnRoute.post("/receiving-cn/scan-tasks/:id/scan-aggregate", async (c) =
   return c.json(await scanCnTaskAggregate(db, c.req.param("id"), input, actor), 200);
 });
 
-// {reason: missing|damaged|wrong_part|other, note?, wrongPartNo?, qty?} →
+// {reason: short_ship|over_ship|wrong_part|expired|no_product_date|no_product_place|other,
+//  note?, wrongPartNo?, mismatchText?, qty?} →
 // updated item (scanStatus 'error' + mirrored mismatch columns). `qty` (CR-047)
 // flags only that many units short on a partially-scanned line → 400
 // invalid_flag_qty when not a positive int ≤ line_qty − scan_qty.
@@ -115,6 +116,7 @@ receivingCnRoute.post("/receiving-cn/scan-tasks/:id/items/:itemId/flag", async (
         reason: body.reason as never,
         note: optString(body, "note"),
         wrongPartNo: optString(body, "wrongPartNo"),
+        mismatchText: optString(body, "mismatchText"),
         qty: body.qty as number | undefined,
       },
       actor
@@ -140,7 +142,7 @@ receivingCnRoute.post("/receiving-cn/scan-tasks/:id/scan-events/:eventId/remove"
   return c.json(await removeCnScanEvent(db, c.req.param("id"), c.req.param("eventId"), actor), 200);
 });
 
-// {unresolvedAs?: 'missing'} → {id, batchNo, putAwayTaskId}; 409
+// {unresolvedAs?: 'short_ship'} → {id, batchNo, putAwayTaskId}; 409
 // unresolved_items while unresolved items remain (unless unresolvedAs), 409
 // order_not_scanning when the order is not scanning.
 receivingCnRoute.post("/receiving-cn/scan-tasks/:id/finalize", async (c) => {

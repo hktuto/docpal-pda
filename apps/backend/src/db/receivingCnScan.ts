@@ -406,7 +406,15 @@ export async function scanCnTaskAggregate(
   return { ...(await getCnScanTaskDetail(db, orderId)), lastScan: { overQty } };
 }
 
-const FLAG_REASONS = ["missing", "damaged", "wrong_part", "other"] as const;
+const FLAG_REASONS = [
+  "short_ship",
+  "over_ship",
+  "wrong_part",
+  "expired",
+  "no_product_date",
+  "no_product_place",
+  "other",
+] as const;
 export type CnFlagReason = (typeof FLAG_REASONS)[number];
 
 /** Flag an item as a problem: scan_status `error` + the reason, mirrored into
@@ -418,7 +426,7 @@ export async function flagCnItem(
   db: AppDb,
   orderId: string,
   itemId: string,
-  input: { reason: CnFlagReason; note?: string; wrongPartNo?: string; qty?: number },
+  input: { reason: CnFlagReason; note?: string; wrongPartNo?: string; mismatchText?: string; qty?: number },
   actor: { id: string }
 ): Promise<CnScanItemRow> {
   if (!FLAG_REASONS.includes(input.reason)) {
@@ -429,19 +437,23 @@ export async function flagCnItem(
     const { item } = await loadScanningItem(tx, orderId, itemId);
     const qty = input.qty;
     if (qty !== undefined) {
-      // Partial flag: ≤ the line's unscanned remainder; NULL line_qty has no
-      // defined shortfall → rejected.
+      // short_ship (CR-047): partial flag ≤ the line's unscanned remainder;
+      // NULL line_qty has no defined shortfall → rejected. over_ship only
+      // needs a positive integer (the surplus can exceed the line qty).
+      if (!Number.isInteger(qty) || qty <= 0) {
+        throw new HTTPException(400, { message: "invalid_flag_qty" });
+      }
       if (
-        !Number.isInteger(qty) ||
-        qty <= 0 ||
-        item.lineQty === null ||
-        qty > item.lineQty - (item.scanQty ?? 0)
+        input.reason === "short_ship" &&
+        (item.lineQty === null || qty > item.lineQty - (item.scanQty ?? 0))
       ) {
         throw new HTTPException(400, { message: "invalid_flag_qty" });
       }
     }
     const note = input.note ?? null;
     const wrongPartNo = input.reason === "wrong_part" ? (input.wrongPartNo ?? null) : null;
+    const mismatchText =
+      input.reason === "expired" || input.reason === "other" ? (input.mismatchText ?? null) : null;
     await queryRun(
       tx,
       sql`UPDATE receiving_invoice_items_cn SET
@@ -454,11 +466,12 @@ export async function flagCnItem(
             reported_mismatch = true,
             mismatch_reason = ${input.reason},
             wrong_part_no = ${wrongPartNo},
+            mismatch_text = ${mismatchText},
             mismatch_note = ${note},
             last_update_date = ${at}
           WHERE id = ${item.id}`
     );
-    await itemAudit(tx, item, "scan_error", actor.id, { reason: input.reason, note, wrongPartNo, qty: qty ?? null }, at);
+    await itemAudit(tx, item, "scan_error", actor.id, { reason: input.reason, note, wrongPartNo, mismatchText, qty: qty ?? null }, at);
     await emitItemUpdated(tx, orderId, item.id);
     // Mirrors into the mismatch columns → also notify the admin issues page
     // (it change-notices on receiving.mismatch_* types).
@@ -583,7 +596,7 @@ export async function removeCnScanEvent(
 }
 
 /** Finalize the scan task: unresolved items block with 409 unresolved_items
- *  unless unresolvedAs 'missing' flags them in the same tx (partial lines
+ *  unless unresolvedAs 'short_ship' flags them in the same tx (partial lines
  *  keep their scanned credit — only the shortfall is flagged, CR-047).
  *  Under-accounted partial flags are topped up to the full shortfall
  *  (BUG-044: scanned + flagged = line_qty, audit 'flag_topped_up') — an
@@ -598,14 +611,14 @@ export async function removeCnScanEvent(
 export async function finalizeCnScanTask(
   db: AppDb,
   orderId: string,
-  input: { unresolvedAs?: "missing" },
+  input: { unresolvedAs?: "short_ship" },
   actor: { id: string }
 ): Promise<{ id: string; batchNo: string; putAwayTaskId: string | null }> {
   const order = await loadCnOrder(db, orderId);
   if (!order) throw new HTTPException(404, { message: "receiving_cn_scan_task_not_found" });
   if (order.status !== "scanning") throw new HTTPException(409, { message: "order_not_scanning" });
-  if (input.unresolvedAs !== undefined && input.unresolvedAs !== "missing") {
-    throw new HTTPException(400, { message: "invalid_payload: unresolvedAs must be 'missing'" });
+  if (input.unresolvedAs !== undefined && input.unresolvedAs !== "short_ship") {
+    throw new HTTPException(400, { message: "invalid_payload: unresolvedAs must be 'short_ship'" });
   }
   let taskId: string | null = null;
   await db.transaction(async (tx) => {
@@ -617,7 +630,7 @@ export async function finalizeCnScanTask(
           JOIN receiving_invoices_cn ri ON ri.id = rii.receiving_invoice_id
           WHERE ri.receiving_order_id = ${orderId} AND rii.scan_status IS NULL`
     );
-    if (unresolved.length > 0 && input.unresolvedAs !== "missing") {
+    if (unresolved.length > 0 && input.unresolvedAs !== "short_ship") {
       throw new HTTPException(409, { message: `unresolved_items: ${unresolved.length}` });
     }
     for (const item of unresolved) {
@@ -629,16 +642,16 @@ export async function finalizeCnScanTask(
         tx,
         sql`UPDATE receiving_invoice_items_cn SET
               scan_status = 'error',
-              scan_reason = 'missing',
+              scan_reason = 'short_ship',
               flag_qty = ${flagQty},
               scanned_by = ${actor.id},
               scanned_at = ${at},
               reported_mismatch = true,
-              mismatch_reason = 'missing',
+              mismatch_reason = 'short_ship',
               last_update_date = ${at}
             WHERE id = ${item.id}`
       );
-      await itemAudit(tx, item, "scan_error", actor.id, { reason: "missing", auto: true, qty: flagQty }, at);
+      await itemAudit(tx, item, "scan_error", actor.id, { reason: "short_ship", auto: true, qty: flagQty }, at);
     }
     // BUG-044: a partial flag must account for the WHOLE line — scanned
     // (received) + flagged short = line_qty. Top up any error line whose

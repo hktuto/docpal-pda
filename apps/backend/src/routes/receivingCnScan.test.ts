@@ -345,11 +345,11 @@ test("aggregate scan: no matching part → 404 no_matching_item; flagged/resolve
   assert.match(await noPart.text(), /no_matching_item/);
 
   // Flag the first line — scans then skip it and credit only the open one.
-  await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "damaged" });
+  await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "expired", mismatchText: "2432" });
   const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 30 });
   assert.equal(res.status, 200);
   const body = (await res.json()) as AggregateResponse;
-  assert.deepEqual([body.items[0].scanQty, body.items[0].scanStatus, body.items[0].scanReason], [null, "error", "damaged"]);
+  assert.deepEqual([body.items[0].scanQty, body.items[0].scanStatus, body.items[0].scanReason], [null, "error", "expired"]);
   assert.deepEqual([body.items[1].scanQty, body.items[1].scanStatus], [30, null]);
 
   // Once every matching line is resolved, further scans find nothing.
@@ -439,22 +439,24 @@ test("flag: reason → error + mirrored mismatch columns; wrong_part carries wro
   ]);
 
   const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, {
-    reason: "damaged",
+    reason: "expired",
+    mismatchText: "2432",
     note: "纸箱破损",
   });
   assert.equal(res.status, 200);
   const item = (await res.json()) as { scanStatus: string; scanReason: string; scanNote: string };
   assert.equal(item.scanStatus, "error");
-  assert.equal(item.scanReason, "damaged");
+  assert.equal(item.scanReason, "expired");
   assert.equal(item.scanNote, "纸箱破损");
   // Mirrored into the dormant mismatch columns for the admin detail.
-  const mirror = await queryGet<{ reportedMismatch: boolean; mismatchReason: string; mismatchNote: string }>(
+  const mirror = await queryGet<{ reportedMismatch: boolean; mismatchReason: string; mismatchText: string | null; mismatchNote: string }>(
     client.db,
-    sql`SELECT reported_mismatch AS "reportedMismatch", mismatch_reason AS "mismatchReason", mismatch_note AS "mismatchNote"
+    sql`SELECT reported_mismatch AS "reportedMismatch", mismatch_reason AS "mismatchReason", mismatch_text AS "mismatchText", mismatch_note AS "mismatchNote"
         FROM receiving_invoice_items_cn WHERE id = ${itemIds[0]}`
   );
   assert.equal(mirror!.reportedMismatch, true);
-  assert.equal(mirror!.mismatchReason, "damaged");
+  assert.equal(mirror!.mismatchReason, "expired");
+  assert.equal(mirror!.mismatchText, "2432");
   assert.equal(mirror!.mismatchNote, "纸箱破损");
 
   const wrong = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[1]}/flag`, {
@@ -483,10 +485,10 @@ test("flag qty: a partial flag keeps the scanned credit through finalize; bad qt
   await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 60 });
 
   for (const bad of [
-    { itemId: itemIds[0], body: { reason: "missing", qty: 41 } }, // > line_qty − scan_qty
-    { itemId: itemIds[0], body: { reason: "missing", qty: 0 } },
-    { itemId: itemIds[0], body: { reason: "missing", qty: 1.5 } },
-    { itemId: itemIds[1], body: { reason: "missing", qty: 5 } }, // NULL line_qty
+    { itemId: itemIds[0], body: { reason: "short_ship", qty: 41 } }, // > line_qty − scan_qty
+    { itemId: itemIds[0], body: { reason: "short_ship", qty: 0 } },
+    { itemId: itemIds[0], body: { reason: "short_ship", qty: 1.5 } },
+    { itemId: itemIds[1], body: { reason: "short_ship", qty: 5 } }, // NULL line_qty
   ]) {
     const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${bad.itemId}/flag`, bad.body);
     assert.equal(res.status, 400, JSON.stringify(bad));
@@ -494,7 +496,7 @@ test("flag qty: a partial flag keeps the scanned credit through finalize; bad qt
   }
 
   const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, {
-    reason: "damaged",
+    reason: "short_ship",
     qty: 40,
   });
   assert.equal(res.status, 200);
@@ -506,7 +508,7 @@ test("flag qty: a partial flag keeps the scanned credit through finalize; bad qt
   assert.deepEqual(flagged, { scanStatus: "error", flagQty: 40, scanQty: 60 });
 
   // PART-B (untouched, NULL line_qty) auto-flags whole (flag_qty stays NULL).
-  const fin = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, { unresolvedAs: "missing" });
+  const fin = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, { unresolvedAs: "short_ship" });
   assert.equal(fin.status, 200);
   const rows = await queryAll<{ id: string; receivedQty: number; flagQty: number | null }>(
     client.db,
@@ -535,7 +537,7 @@ test("finalize tops up an under-accounted partial flag to the full shortfall (BU
     [itemIds[2], 40],
   ] as const) {
     const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemId}/flag`, {
-      reason: "missing",
+      reason: "short_ship",
       qty,
     });
     assert.equal(res.status, 200);
@@ -591,7 +593,7 @@ test("reset: clears the scan state — including a partial scan_qty — and the 
   assert.equal(item.scannedBy, null);
   const mirror = await queryGet<{ reportedMismatch: boolean; mismatchReason: string | null; mismatchNote: string | null }>(
     client.db,
-    sql`SELECT reported_mismatch AS "reportedMismatch", mismatch_reason AS "mismatchReason", mismatch_note AS "mismatchNote"
+    sql`SELECT reported_mismatch AS "reportedMismatch", mismatch_reason AS "mismatchReason", mismatch_text AS "mismatchText", mismatch_note AS "mismatchNote"
         FROM receiving_invoice_items_cn WHERE id = ${itemIds[0]}`
   );
   assert.equal(mirror!.reportedMismatch, false);
@@ -655,27 +657,27 @@ test("remove scan event after finalize → 409 order_not_scanning", async () => 
   assert.match(await res.text(), /order_not_scanning/);
 });
 
-test("finalize: unresolved items → 409 unresolved_items; unresolvedAs 'missing' receives min(scan_qty, line_qty) on non-error lines", async () => {
+test("finalize: unresolved items → 409 unresolved_items; unresolvedAs 'short_ship' receives min(scan_qty, line_qty) on non-error lines", async () => {
   await reseed(client);
   const token = await login("operator", "DocPal2026!");
   const { orderId, itemIds } = await seedScanningOrder("CN-SCAN-Z1", [
     { partNo: "PART-A", lineQty: 100, poNo: "PO-1", poLine: "1" }, // exact scan → ok
     { partNo: "PART-B", lineQty: 50, poNo: "PO-1", poLine: "2" }, // over-scan → warning, receives 50
     { partNo: "PART-C", lineQty: null, poNo: "PO-1", poLine: "3" }, // NULL lineQty → warning, receives scan_qty
-    { partNo: "PART-D", lineQty: 25, poNo: "PO-1", poLine: "4" }, // flagged damaged (error) → 0
-    { partNo: "PART-E", lineQty: 10, poNo: "PO-1", poLine: "5" }, // left unresolved → missing → 0
+    { partNo: "PART-D", lineQty: 25, poNo: "PO-1", poLine: "4" }, // flagged expired (error) → 0
+    { partNo: "PART-E", lineQty: 10, poNo: "PO-1", poLine: "5" }, // left unresolved → short_ship → 0
   ]);
   await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 100, dateCode: "2645" });
   await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-B", qty: 60 });
   await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-C", qty: 25 });
-  await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[3]}/flag`, { reason: "damaged" });
+  await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[3]}/flag`, { reason: "expired", mismatchText: "2432" });
 
   // The unresolved item blocks the finalize, with the count in the message.
   const blocked = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, {});
   assert.equal(blocked.status, 409);
   assert.match(await blocked.text(), /unresolved_items: 1/);
 
-  const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, { unresolvedAs: "missing" });
+  const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, { unresolvedAs: "short_ship" });
   assert.equal(res.status, 200);
   const body = (await res.json()) as { id: string; batchNo: string; putAwayTaskId: string | null };
   assert.equal(body.batchNo, "CN-SCAN-Z1");
@@ -700,8 +702,8 @@ test("finalize: unresolved items → 409 unresolved_items; unresolvedAs 'missing
       [itemIds[0], 100, "ok", null], // scanned qty received
       [itemIds[1], 50, "warning", "qty_mismatch"], // min(60, 50)
       [itemIds[2], 25, "warning", "qty_mismatch"], // NULL line_qty → scan_qty
-      [itemIds[3], 0, "error", "damaged"], // held back
-      [itemIds[4], 0, "error", "missing"], // auto-flagged by the finalize
+      [itemIds[3], 0, "error", "expired"], // held back
+      [itemIds[4], 0, "error", "short_ship"], // auto-flagged by the finalize
     ]
   );
 
@@ -725,7 +727,7 @@ test("finalize: unresolved items → 409 unresolved_items; unresolvedAs 'missing
   const scanAgain = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 100 });
   assert.equal(scanAgain.status, 409);
   assert.match(await scanAgain.text(), /order_not_scanning/);
-  const flagAgain = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "missing" });
+  const flagAgain = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "short_ship" });
   assert.equal(flagAgain.status, 409);
   const resetAgain = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/reset`);
   assert.equal(resetAgain.status, 409);
@@ -749,7 +751,7 @@ test("finalize: all-flagged order completes without a put-away task", async () =
   await reseed(client);
   const token = await login("operator", "DocPal2026!");
   const { orderId, itemIds } = await seedScanningOrder("CN-SCAN-Z3", [{ partNo: "PART-A", lineQty: 100 }]);
-  await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "missing" });
+  await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "short_ship" });
 
   const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, {});
   assert.equal(res.status, 200);
@@ -782,7 +784,7 @@ test("flag/reset on a non-scanning order → 409 order_not_scanning", async () =
   const token = await login("operator", "DocPal2026!");
   const { orderId, itemIds } = await seedScanningOrder("CN-SCAN-G1", [{ partNo: "PART-A", lineQty: 100 }]);
   await client.db.execute(sql`UPDATE receiving_orders_cn SET status = 'in_hand' WHERE id = ${orderId}`);
-  const flag = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "missing" });
+  const flag = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "short_ship" });
   assert.equal(flag.status, 409);
   assert.match(await flag.text(), /order_not_scanning/);
 });
@@ -797,7 +799,7 @@ test("admin issues: CN flagged item appears in the mismatch list (source=cn) and
     { partNo: "PART-MM", lineQty: 100, wclItemNo: "WCL-MM" },
   ]);
   const flag = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, {
-    reason: "damaged",
+    reason: "no_product_date",
     note: "crushed carton",
   });
   assert.equal(flag.status, 200);
@@ -819,7 +821,7 @@ test("admin issues: CN flagged item appears in the mismatch list (source=cn) and
   assert.equal(row.batchNo, "CN-SCAN-MM1");
   assert.equal(row.invoiceNo, "INV-CN-SCAN-MM1");
   assert.equal(row.supplierCode, null);
-  assert.equal(row.reason, "damaged");
+  assert.equal(row.reason, "no_product_date");
   assert.equal(row.note, "crushed carton");
 
   // default (hk) source cannot see the CN item

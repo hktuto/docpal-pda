@@ -4,11 +4,11 @@
   "raisedBy": "Sean",
   "app": "PDA",
   "functionId": "PDA-006",
-  "feature": "Receiving issue reasons replaced with the new list: ShortShip 缺貨 (correct qty required), OverShip 多貨 (correct qty required), Wrong part 錯貨 (correct part required), Expired 過期 (date code required), No product date 無生產日期, No product place 無生產地, Other 其他 (reason text required). Applies to both the PDA report-issue modal and the admin receiving-detail Mark-issue modal; date code / other reason stored in the new receiving_invoice_items(_cn).mismatch_text column and shown on the admin issues list",
+  "feature": "Receiving issue reasons replaced with the new list: ShortShip 缺貨 (correct qty required), OverShip 多貨 (correct qty required), Wrong part 錯貨 (correct part required), Expired 過期 (date code required), No product date 無生產日期, No product place 無生產地, Other 其他 (reason text required). Applies to the PDA report-issue modal, the admin receiving-detail Mark-issue modal, AND the PDA CN receiving-scan flag dialog (finalize auto-flag renamed missing → short_ship); date code / other reason stored in the new receiving_invoice_items(_cn).mismatch_text column and shown on the admin issues list",
   "owner": "dev",
   "priority": "Must have",
   "reason": "The old reason list (not found / damaged / qty mismatch / over shipment / quality rejection) no longer matches warehouse practice",
   "status": "In progress",
   "targetDate": "",
-  "remarks": "Migration 0083 adds mismatch_text. Backend mismatch report/edit/get/list + routes pass mismatchText through; PDA ReportIssueModal + utils/mismatch.ts validation rewritten; admin Mark-issue modal + /issues/receiving gain a Date code / reason column. Old reasons remain displayable for historical rows via logStates."
+  "remarks": "Migration 0083 adds mismatch_text. Backend mismatch report/edit/get/list + routes pass mismatchText through; PDA ReportIssueModal + utils/mismatch.ts validation rewritten; admin Mark-issue modal + /issues/receiving gain a Date code / reason column. CN scan flagCnItem/finalize use the same 7 reasons (over_ship qty = surplus, uncapped; short_ship keeps the CR-047 shortfall distribution); admin cnScanReasonLabel covers old missing/damaged rows."
 }
