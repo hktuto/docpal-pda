@@ -155,7 +155,7 @@ export interface CnManifestInvoice {
 export interface CnManifestPayload {
   receivedOffice?: string;
   supplier?: string;
-  /** Truck `Ref :` — the order-number prefix (`[REF]-YYYYMMDD`). */
+  /** Truck `Ref :` — the order-number prefix (`[WH]-[REF](-seq)`). */
   receiptNo?: string;
   receivedDate?: string;
   invoices: CnManifestInvoice[];
@@ -289,25 +289,18 @@ export async function nextCnBrandedNo(db: DbOrTx, brandRaw: string, at: Date = n
   return `${prefix}${String((row?.max ?? 0) + 1).padStart(2, "0")}`;
 }
 
-/** Next `[WH]-[truckRef]-YYYYMMDD(-seq)` order number for a manifest upload
- *  (spec 2026-11-17; `WH` = cnNumberPrefix, same fleet-uniqueness rule as the
- *  branded numbering). The ref (sheet `Ref :`) is sanitized to `[A-Z0-9-]`
- *  (blank → `CN`), the first candidate is suffix-free, collisions the same
- *  day take `-2`, `-3`, … — checked against `receiving_orders_cn.batch_no`,
- *  the table the admin detail resolves by. Serialized per
- *  warehouse+ref+day with the same transaction-scoped advisory lock as the
- *  branded numbering. */
-export async function nextCnTruckNo(db: DbOrTx, ref: string, at: Date = new Date()): Promise<string> {
+/** Next `[WH]-[truckRef](-seq)` order number for a manifest upload
+ *  (spec 2026-11-17; `WH` = cnNumberPrefix). The ref (sheet `Ref :`) is
+ *  sanitized to `[A-Z0-9-]` (blank → `CN`), the first candidate is
+ *  suffix-free, repeats take `-2`, `-3`, … — checked against
+ *  `receiving_orders_cn.batch_no`, the table the admin detail resolves by.
+ *  Serialized per warehouse+ref with a transaction-scoped advisory lock. */
+export async function nextCnTruckNo(db: DbOrTx, ref: string): Promise<string> {
   const wh = cnNumberPrefix();
-  const ymd = [
-    at.getFullYear(),
-    String(at.getMonth() + 1).padStart(2, "0"),
-    String(at.getDate()).padStart(2, "0"),
-  ].join("");
   const clean = (ref || "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 24) || "CN";
-  await queryRun(db, sql`SELECT pg_advisory_xact_lock(hashtext(${`cn-truckno:${wh}-${clean}-${ymd}`}))`);
+  await queryRun(db, sql`SELECT pg_advisory_xact_lock(hashtext(${`cn-truckno:${wh}-${clean}`}))`);
   for (let n = 0; ; n++) {
-    const candidate = n === 0 ? `${wh}-${clean}-${ymd}` : `${wh}-${clean}-${ymd}-${n + 1}`;
+    const candidate = n === 0 ? `${wh}-${clean}` : `${wh}-${clean}-${n + 1}`;
     const clash = await queryGet<{ id: string }>(
       db,
       sql`SELECT id FROM receiving_orders_cn WHERE batch_no = ${candidate} LIMIT 1`
@@ -1045,7 +1038,7 @@ async function insertCnExcelOrderTx(
  *  truck manifest is the verification, so every line is received as-declared
  *  (received_qty = line_qty, scan columns untouched) and the order lands
  *  arrived with its put-away task already pending. Order number =
- *  `[truckRef]-YYYYMMDD(-seq)`; each invoice row keeps its real INVOICE NO. */
+ *  `[WH]-[truckRef](-seq)`; each invoice row keeps its real INVOICE NO. */
 async function insertCnManifestOrderTx(
   tx: DbOrTx,
   file: { filename: string; payload: CnManifestPayload },
@@ -1059,7 +1052,7 @@ async function insertCnManifestOrderTx(
   const deliveryDate = dm
     ? new Date(Date.UTC(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3])))
     : new Date(Date.UTC(at.getFullYear(), at.getMonth(), at.getDate()));
-  const batchNo = await nextCnTruckNo(tx, payload.receiptNo ?? "", at);
+  const batchNo = await nextCnTruckNo(tx, payload.receiptNo ?? "");
   const orderId = newId();
   const orderOrgId = deriveCnManualOrgSub(payload.invoices[0]!.items[0]!.poNo!).orgId;
   await tx.insert(receivingOrdersCn).values({

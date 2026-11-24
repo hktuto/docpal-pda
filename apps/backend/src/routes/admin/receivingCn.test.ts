@@ -428,7 +428,7 @@ test("manifest upload: one file → ONE in_hand order + N invoices + put-away ta
   const { orders } = (await res.json()) as { orders: { id: string; batchNo: string }[] };
   assert.equal(orders.length, 1);
   const orderId = orders[0].id;
-  assert.equal(orders[0].batchNo, `CSZ00-${ymdToday()}`); // truck Ref : + sheet date day
+  assert.equal(orders[0].batchNo, `HK-CSZ00`); // truck Ref : + warehouse prefix
 
   const order = await queryGet<{ status: string; orgId: number; arrivedAt: Date | null; arrivedBy: string | null; deliveryDate: Date }>(
     client.db,
@@ -498,7 +498,7 @@ test("manifest upload: one file → ONE in_hand order + N invoices + put-away ta
   ]);
 });
 
-test("manifest upload: same truck ref the same day → -2 suffix", async () => {
+test("manifest upload: same truck ref again → -2 suffix", async () => {
   await reseed(client);
   const token = await login("admin", "DocPalAdmin2026!");
   const first = await postExcel(token, [manifestFile()]);
@@ -506,7 +506,7 @@ test("manifest upload: same truck ref the same day → -2 suffix", async () => {
   const second = await postExcel(token, [manifestFile({ filename: "CSZ00-manifest-2.xls" })]);
   assert.equal(second.status, 201);
   const { orders } = (await second.json()) as { orders: { id: string; batchNo: string }[] };
-  assert.equal(orders[0].batchNo, `CSZ00-${ymdToday()}-2`);
+  assert.equal(orders[0].batchNo, `HK-CSZ00-2`);
 });
 
 test("manifest upload: mixed item org/sub pairs → put-away task keeps order org with NULL sub", async () => {

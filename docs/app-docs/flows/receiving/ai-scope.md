@@ -106,7 +106,7 @@
   **pending** order + one invoice + items (`received_qty` 0) — the confirm →
   scan chain below runs unchanged; a truck-manifest 車單 sheet becomes **ONE order for
   the whole truck** — every INVOICE NO on its own `receiving_invoices_cn`
-  row, numbered `[truckRef]-YYYYMMDD(-seq)` from the sheet `Ref :` — created
+  row, numbered `[WH]-[truckRef](-seq)` from the sheet `Ref :` — created
   **arrived** (`in_hand` + arrival stamps, `received_qty = line_qty`, the
   sheet is the verification) with the `put_away_tasks_cn` task in the same
   tx: no confirm, no PDA receiving scan, straight to CN put-away; a KOA
