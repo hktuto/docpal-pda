@@ -378,7 +378,7 @@ test("PUT /admin/flow-config: pickingShelfScan round-trips and reaches GET /conf
   await reseed(client);
   try {
     const get0 = await (await req("/admin/flow-config")).json();
-    assert.equal(get0.config.pickingShelfScan, "off"); // default
+    assert.equal(get0.config.pickingShelfScan, "require-match"); // default
     const payload = { pickingShelfScan: "require-any" };
     const res = await req("/admin/flow-config", { method: "PUT", body: JSON.stringify(payload) });
     assert.equal(res.status, 200);

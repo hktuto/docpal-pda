@@ -31,6 +31,12 @@ import {
   recordPutAwayScan,
   retryReceivingOrderClear,
 } from "./putaway.js";
+import { _setPickingShelfScanForTests } from "../config.js";
+
+// Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
+// require-match default (2026-12-01) and scan without a shelf.
+before(() => _setPickingShelfScanForTests("off"));
+
 
 // Supplier outdated date-code scan warnings (spec
 // docs/superpowers/specs/2026-10-07-supplier-outdated-datecode-warning-design.md).

@@ -7,6 +7,12 @@ import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
 import { queryGet } from "./query.js";
 import { buildDefaultLabelPrintParams, printOrderLabel } from "./labelPrintParams.js";
 import type { PickingItemDetail, PickingOrderDetail, PickingPackageDetail } from "./picking.js";
+import { _setPickingShelfScanForTests } from "../config.js";
+
+// Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
+// require-match default (2026-12-01) and scan without a shelf.
+before(() => _setPickingShelfScanForTests("off"));
+
 
 let client: TestDb;
 

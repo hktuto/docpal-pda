@@ -14,6 +14,12 @@ import {
   reportAutoLabelingJob,
 } from "./autoLabeling.js";
 import type { RuleConditions } from "../routes/admin/crud.js";
+import { _setPickingShelfScanForTests } from "../config.js";
+
+// Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
+// require-match default (2026-12-01) and scan without a shelf.
+before(() => _setPickingShelfScanForTests("off"));
+
 
 let client: TestDb;
 

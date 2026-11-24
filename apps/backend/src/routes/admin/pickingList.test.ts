@@ -17,6 +17,12 @@ import { queryGet } from "../../db/query.js";
 import { confirmReceivingArrival } from "../../db/receiving.js";
 import { insertReceivingOrder, insertPickingOrder } from "../../db/test-fixtures.js";
 import { allocateAll } from "../../db/allocate.js";
+import { _setPickingShelfScanForTests } from "../../config.js";
+
+// Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
+// require-match default (2026-12-01) and scan without a shelf.
+before(() => _setPickingShelfScanForTests("off"));
+
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
 // Deterministic warehouse for the HK-layout assertions: a developer's

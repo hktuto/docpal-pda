@@ -26,6 +26,12 @@ import {
 } from "./pack.js";
 import { resolveLabelPrintRulesForOrder } from "./labelPrint.js";
 import { printOrderLabel } from "./labelPrintParams.js";
+import { _setPickingShelfScanForTests } from "../config.js";
+
+// Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
+// require-match default (2026-12-01) and scan without a shelf.
+before(() => _setPickingShelfScanForTests("off"));
+
 
 let client: TestDb;
 
@@ -91,7 +97,7 @@ async function packReadyOrder(): Promise<PackedFixture> {
   const packageIds: string[] = [];
   for (const [partNo, qty] of [["RK73H1JTTD1002F", 1000], ["RK73H1JTTD2202F", 500], ["RK73B1JTTD181G", 300]] as const) {
     const itemId = await pickingItemIdOf(orderId, partNo);
-    const { packageIds: ids } = await scanPickingItem(client.db, itemId, {
+      const { packageIds: ids } = await scanPickingItem(client.db, itemId, {
       actorId,
       allocationId: await allocationIdOf(itemId),
       qty,

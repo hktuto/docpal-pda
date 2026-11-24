@@ -28,6 +28,11 @@ import {
 import { createPackBox, scanPack } from "./pack.js";
 import { finishInternalTransferOrder } from "./internalTransferPicking.js";
 
+// Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
+// require-match default (2026-12-01) and scan without a shelf.
+before(() => _setPickingShelfScanForTests("off"));
+
+
 let client: TestDb;
 
 before(async () => {

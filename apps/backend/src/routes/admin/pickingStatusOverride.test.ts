@@ -17,6 +17,12 @@ import { queryAll, queryGet } from "../../db/query.js";
 import { insertPickingOrder } from "../../db/test-fixtures.js";
 import { allocateAll, allocateForPickingOrder } from "../../db/allocate.js";
 import { scanPickingItem } from "../../db/picking.js";
+import { _setPickingShelfScanForTests } from "../../config.js";
+
+// Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
+// require-match default (2026-12-01) and scan without a shelf.
+before(() => _setPickingShelfScanForTests("off"));
+
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
 
@@ -42,6 +48,9 @@ before(async () => {
 
 beforeEach(async () => {
   await reseed(client);
+  // The app boot's loadFlowConfig replaces the config from the DB row —
+  // re-pin the legacy shelf-scan mode these tests were written for.
+  _setPickingShelfScanForTests("off");
 });
 
 function req(path: string, init?: RequestInit, useOperator = false) {

@@ -24,6 +24,12 @@ import {
   shelveInternalTransferPackages,
   overrideInternalTransferStatus,
 } from "./internalTransferPicking.js";
+import { _setPickingShelfScanForTests } from "../config.js";
+
+// Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
+// require-match default (2026-12-01) and scan without a shelf.
+before(() => _setPickingShelfScanForTests("off"));
+
 
 let client: TestDb;
 let ACTOR: string;

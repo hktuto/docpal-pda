@@ -571,7 +571,9 @@ function defaultFlowConfig(): FlowConfig {
     receivingOrderNameTemplate: "[batch_no]",
     pdaListTemplates: defaultPdaListTemplates(),
     pdaViewConfig: {},
-    pickingShelfScan: "off",
+    pickingShelfScan: "require-match",
+    // Default "require-match" (2026-12-01): shelf scan required — the item must
+    // have stock on the scanned shelf (checked at scan time).
     // Default "aggregate" (2026-11-19): one scan = one package row, per-part
     // room checks — the scan record is the truth of what ships. Warehouses
     // on the legacy per-line flow opt out with pickingScanRecord: "item".
@@ -1196,9 +1198,13 @@ export function applyFlowConfig(cfg: FlowConfig): void {
   flowConfig = cfg;
 }
 
-/** Test-only override (env is read once at import time). Pass [] to reset. */
+/** Test-only override (env is read once at import time). Pass [] to reset.
+ *  Preserves the pickingShelfScan knob — these tests predate the
+ *  require-match default (2026-12-01) and pin their own mode where needed. */
 export function _setFlowStepsDisabledForTests(disabled: FlowStep[]): void {
+  const shelfScanMode = flowConfig.pickingShelfScan;
   flowConfig = defaultFlowConfig();
+  flowConfig.pickingShelfScan = shelfScanMode;
   for (const step of disabled) flowConfig.steps[step].enabled = false;
 }
 
@@ -1268,7 +1274,11 @@ export function _setReceivingOrderNameTemplateForTests(template: string): void {
   flowConfig.receivingOrderNameTemplate = template;
 }
 
-/** Test-only full reset to the built-in defaults (e.g. after loadFlowConfig tests). */
+/** Test-only full reset to the built-in defaults (e.g. after loadFlowConfig tests).
+ *  Preserves the pickingShelfScan knob — these tests predate the require-match
+ *  default (2026-12-01) and pin their own mode where needed. */
 export function _resetFlowConfigForTests(): void {
+  const shelfScanMode = flowConfig.pickingShelfScan;
   flowConfig = defaultFlowConfig();
+  flowConfig.pickingShelfScan = shelfScanMode;
 }

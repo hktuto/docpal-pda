@@ -16,6 +16,12 @@ import { confirmPackaging, getPackagingOrderDetail, listPackagingOrders } from "
 import { getShippingOrderDetail, listShippingOrders, shipShippingBox } from "./shipping.js";
 import { listTaskAssignments, setTaskAssignee } from "./taskAssignments.js";
 import { _setFlowStepsDisabledForTests, _setPackagingBoxEntriesForTests, _setStepEnabledForTests, type FlowStep } from "../config.js";
+import { _setPickingShelfScanForTests } from "../config.js";
+
+// Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
+// require-match default (2026-12-01) and scan without a shelf.
+before(() => _setPickingShelfScanForTests("off"));
+
 
 let client: TestDb;
 
