@@ -602,6 +602,18 @@ export function validateCnManualReceipt(raw: unknown): CnManualReceiptOrderInput
 const unwrappedPartCol = (col: SQL) =>
   sql`regexp_replace(upper(regexp_replace(${col}, '\\s', '', 'g')), '^(TE-)?AMP\\((.+)\\)$', '\\2')`;
 
+/** OCR-confusable fold over the normalized key: O/0 → 0, I/L/1 → 1,
+ *  S/5 → 5, B/8 → 8. Two-way: letters fold to digits, digits already sit in
+ *  the canonical alphabet. Used ONLY as a second-chance match (after the
+ *  exact normalized match fails) and only when the folded match is UNIQUE —
+ *  a folded key hitting several master rows counts as no match, so an
+ *  ambiguous l/1 or O/0 never silently rewrites a part number. */
+const CONFUSABLE_FOLD: Record<string, string> = { O: "0", I: "1", L: "1", S: "5", B: "8" };
+export function foldPartConfusables(key: string): string {
+  return key.replace(/[OILSB]/g, (c) => CONFUSABLE_FOLD[c]!);
+}
+const foldedPartCol = (col: SQL) => sql`translate(${unwrappedPartCol(col)}, 'OILSB', '01158')`;
+
 /** parts.wcl_item_no for a scanned part no — only on a unique space/case-
  *  insensitive match (either parts column), else NULL (parts.part_no is not
  *  unique; a bare unknown part stays text-only). */
@@ -672,6 +684,33 @@ export async function resolveCnPulledItemKeys(
     if (byKey) {
       p = byKey.partNo;
       w = byKey.wclItemNo;
+    }
+  }
+  // Second chance (OCR-confusable fold, unique-match only — see
+  // foldPartConfusables): try the wcl key first, else the part key on
+  // either column.
+  if (w) {
+    const rows = await queryAll<{ partNo: string; wclItemNo: string }>(
+      tx,
+      sql`SELECT part_no AS "partNo", wcl_item_no AS "wclItemNo" FROM parts
+          WHERE ${foldedPartCol(sql`wcl_item_no`)} = ${foldPartConfusables(normalizePartNo(w))}
+          GROUP BY part_no, wcl_item_no`
+    );
+    if (rows.length === 1) {
+      w = rows[0].wclItemNo;
+      if (!p || normalizePartNo(p) === normalizePartNo(rows[0].partNo)) p = rows[0].partNo;
+    }
+  } else if (p) {
+    const rows = await queryAll<{ partNo: string; wclItemNo: string }>(
+      tx,
+      sql`SELECT part_no AS "partNo", wcl_item_no AS "wclItemNo" FROM parts
+          WHERE ${foldedPartCol(sql`part_no`)} = ${foldPartConfusables(normalizePartNo(p))}
+             OR ${foldedPartCol(sql`wcl_item_no`)} = ${foldPartConfusables(normalizePartNo(p))}
+          GROUP BY part_no, wcl_item_no`
+    );
+    if (rows.length === 1) {
+      p = rows[0].partNo;
+      w = rows[0].wclItemNo;
     }
   }
   return { partNo: p, wclItemNo: w };
