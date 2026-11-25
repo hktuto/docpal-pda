@@ -753,7 +753,8 @@ describe("parseCnManifestAoa — CSZ00-manifest-20261102.xls", () => {
       orderNo: "349022359", // customer PO — ships as wire poNo via the swap
       ctnNo: "1",
       cartonNo: "1",
-      partNo: "ABLIC/S-1170B25UC-OTKTFU",
+      partNo: "", // OURP/NO. is a wcl_item_no — ships on wclItemNo now
+      wclItemNo: "ABLIC/S-1170B25UC-OTKTFU",
       dateCode: "",
       qty: "34000",
       weight: "6.5",
@@ -859,6 +860,7 @@ describe("parseCnKoaPacklistAoa — KOA-packlist-20261105.xlsx", () => {
       ctnNo: "8500",
       cartonNo: "1",
       partNo: "SR732ATTDR300F", // MPN column
+      wclItemNo: "KOA/SR732ATTD R300F", // Cus Item column
       dateCode: "",
       qty: "300000",
       weight: "1.3620", // Net Weight (KG)

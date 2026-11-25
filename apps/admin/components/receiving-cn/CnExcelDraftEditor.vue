@@ -35,9 +35,9 @@ const columnDefs = computed<AdminColumnDef<CnReceivingDraftItem>[]>(() => [
   { key: "ctnNo", label: t("admin.pages.receivingCn.fields.ctnNo"), size: 90 },
   { key: "cartonNo", label: t("admin.pages.receivingCn.fields.cartonNo"), size: 80 },
   { key: "partNo", label: t("admin.pages.receivingCn.fields.partNo"), size: 220 },
-  // Optional parts-master WCL 料號 (admin-filled; the sheet formats carry no
-  // wcl column). Picking a suggestion syncs BOTH keys from the master row —
-  // part_no and wcl_item_no are both non-unique in parts, so the pair only
+  // Parts-master WCL 料號. The truck manifest's OURP/NO. and the KOA packlist's
+  // Cus Item arrive here; picking a suggestion syncs BOTH keys from the master
+  // row — part_no and wcl_item_no are both non-unique in parts, so the pair only
   // resolves server-side when both point at the same master row.
   { key: "wclItemNo", label: t("admin.pages.receivingCn.fields.wclItemNo"), size: 160 },
   { key: "dateCode", label: t("admin.pages.receivingCn.fields.dateCode"), size: 90 },

@@ -237,7 +237,9 @@ async function gateDrafts(added: CnReceivingDraft[]) {
   // ambiguous warning isn't shown next to a stale error.
   error.value = "";
   warning.value = "";
-  const keys = added.flatMap((d) => d.items.map((i) => i.partNo.trim())).filter((k) => k !== "");
+  const keys = added
+    .flatMap((d) => d.items.flatMap((i) => [i.partNo.trim(), (i.wclItemNo ?? "").trim()]))
+    .filter((k) => k !== "");
   if (keys.length > 0) {
     const failed = await parts.ensure(keys);
     if (failed) {

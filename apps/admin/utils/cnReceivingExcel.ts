@@ -41,10 +41,11 @@ export interface CnReceivingItem {
    *  sheet carton total). Client-side marker — stripped before submit. */
   cartonMerged?: boolean;
   partNo: string;
-  /** Optional parts-master WCL 料號 the admin filled on the verify screen
-   *  (the sheet formats carry no wcl column). Wire-passed so the backend can
-   *  resolve the canonical part keys from it when part_no alone is
-   *  ambiguous. */
+  /** Optional parts-master WCL 料號. The truck manifest's OURP/NO. and the
+   *  KOA packlist's Cus Item ship here (the sheet formats' wcl columns); the
+   *  admin can also fill it on the verify screen. Wire-passed so the backend
+   *  can resolve the canonical part keys from it when part_no alone is
+   *  ambiguous or blank. */
   wclItemNo?: string;
   dateCode: string;
   qty: string;
@@ -343,12 +344,15 @@ export function parseCnReceivingAoa(aoa: unknown[][], filledCells?: Set<string>)
  *  `INVOICE NO` is the grouping key, handled separately. Size / 產品 /
  *  Description / 產地 (coo) have no home on the CN upload wire → dropped,
  *  same call as the 2026-07-27 210726 seed spec. */
-const MANIFEST_COLUMNS: Record<string, keyof Pick<CnReceivingItem, "ctnNo" | "weight" | "office" | "orderNo" | "partNo" | "qty" | "remark">> = {
+const MANIFEST_COLUMNS: Record<string, keyof Pick<CnReceivingItem, "ctnNo" | "weight" | "office" | "orderNo" | "partNo" | "wclItemNo" | "qty" | "remark">> = {
   "C/NO.": "ctnNo",
   "G.W": "weight",
   OFFICENAME: "office",
   PONO: "orderNo", // customer PO — ships as wire poNo via the standard swap
-  "OURP/NO.": "partNo",
+  // OURP/NO. is a wcl_item_no (the master's business key), not a bare
+  // part_no — ship it on the wclItemNo wire field so the backend's
+  // wcl-first resolution hits it precisely.
+  "OURP/NO.": "wclItemNo",
   QUANTITY: "qty",
   REMARK: "remark",
   "備註": "remark",
@@ -434,7 +438,7 @@ export function parseCnManifestAoa(aoa: unknown[][]): CnReceivingParseResult[] {
     if (ctnCell !== "") carriedCtn = ctnCell;
 
     const item: CnReceivingItem = {
-      index: 0, orderNo: "", ctnNo: carriedCtn, cartonNo: "", partNo: "",
+      index: 0, orderNo: "", ctnNo: carriedCtn, cartonNo: "", partNo: "", wclItemNo: "",
       dateCode: "", qty: "", weight: "", office: "", poNo: "",
       remark: remarkIdx >= 0 ? text(row[remarkIdx]) : "",
     };
@@ -493,10 +497,13 @@ export function parseCnManifestAoa(aoa: unknown[][]): CnReceivingParseResult[] {
  *  swap turns it into poNo, like the manifest's PONO. Ship Date feeds the
  *  header receivedDate; COO / U8 Invoice Date / Drop Ship … have no wire
  *  home → dropped (same call as the manifest's Size / 產品 / Description). */
-const KOA_PACKLIST_COLUMNS: Record<string, keyof Pick<CnReceivingItem, "ctnNo" | "weight" | "orderNo" | "partNo" | "qty">> = {
+const KOA_PACKLIST_COLUMNS: Record<string, keyof Pick<CnReceivingItem, "ctnNo" | "weight" | "orderNo" | "partNo" | "wclItemNo" | "qty">> = {
   CARTON: "ctnNo",
   CUSPO: "orderNo",
   MPN: "partNo",
+  // Cus Item is the master's wcl_item_no — ship it so the backend can
+  // resolve the canonical keys wcl-first (same as the manifest's OURP/NO.).
+  CUSITEM: "wclItemNo",
   "SHIPQUANTITY": "qty",
   "NETWEIGHT(KG)": "weight",
 };
@@ -541,7 +548,7 @@ export function parseCnKoaPacklistAoa(aoa: unknown[][]): CnReceivingParseResult[
     if (packlist === "" || isBlankRow(row)) continue;
 
     const item: CnReceivingItem = {
-      index: 0, orderNo: "", ctnNo: "", cartonNo: "", partNo: "",
+      index: 0, orderNo: "", ctnNo: "", cartonNo: "", partNo: "", wclItemNo: "",
       dateCode: "", qty: "", weight: "", office: "", poNo: "", remark: "",
     };
     for (let c = 0; c < colMap.length; c++) {
@@ -802,14 +809,17 @@ export function checkCnDraft(
       issues.push({ code: "noInvoiceNo", row: item.index });
     }
     if (item.orderNo.trim() === "") issues.push({ code: "noOrderNo", row: item.index });
-    const partNo = item.partNo.trim();
-    if (partNo === "") issues.push({ code: "noPartNo", row: item.index });
+    // Either parts key satisfies the gate — the manifest's OURP/NO. ships as
+    // wclItemNo with a blank partNo. The wcl value checks through the same
+    // parts-lookup (it hits either column).
+    const key = item.partNo.trim() || (item.wclItemNo ?? "").trim();
+    if (key === "") issues.push({ code: "noPartNo", row: item.index });
     else {
-      const status = partKnown(partNo);
+      const status = partKnown(key);
       const code = status === true ? null : status === "ambiguous" ? "ambiguousPart" : "unknownPart";
-      if (code && !seenUnknown.has(cacheKeyOf(partNo))) {
-        seenUnknown.add(cacheKeyOf(partNo));
-        issues.push({ code, row: item.index, partNo });
+      if (code && !seenUnknown.has(cacheKeyOf(key))) {
+        seenUnknown.add(cacheKeyOf(key));
+        issues.push({ code, row: item.index, partNo: key });
       }
     }
     const q = item.qty.trim();

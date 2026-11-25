@@ -93,10 +93,14 @@ function validateCnUploadItem(entry: unknown, i: number): CnUploadItem {
     }
   }
   const partNo = typeof rawItem.partNo === "string" ? rawItem.partNo.trim() : "";
+  const wclItemNo = typeof rawItem.wclItemNo === "string" ? rawItem.wclItemNo.trim() : "";
   const orderNo = typeof rawItem.orderNo === "string" ? rawItem.orderNo.trim() : "";
   const poNo = typeof rawItem.poNo === "string" ? rawItem.poNo.trim() : "";
-  if (!partNo || !poNo) {
-    throw new HTTPException(400, { message: `invalid_payload: items[${i}] needs non-empty partNo and poNo` });
+  // Either key works — the truck manifest ships the sheet's OURP/NO. (a
+  // wcl_item_no) as wclItemNo with a blank partNo (spec 2026-11-17); the
+  // parts-master resolver prefers the wcl key anyway.
+  if ((!partNo && !wclItemNo) || !poNo) {
+    throw new HTTPException(400, { message: `invalid_payload: items[${i}] needs a non-empty partNo or wclItemNo, and poNo` });
   }
   const qty = typeof rawItem.qty === "number" ? rawItem.qty : Number(rawItem.qty);
   if (!Number.isInteger(qty) || qty <= 0) {
@@ -431,8 +435,10 @@ export async function createCnUpload(db: AppDb, input: CreateCnUploadInput): Pro
         },
       });
     }
+    console.log("variables", variables)
     process = await startProcess(definitionId, variables);
   } catch (e) {
+    console.log('upload fail', e)
     // Upload/kick failure: the attachments are orphaned — best-effort cleanup,
     // and a pdf reservation row (written before the kick) is deleted.
     if (input.phase === "pdf") {
@@ -892,8 +898,8 @@ async function insertCnPacklistOrderTx(
       await tx.insert(receivingInvoiceItemsCn).values({
         id: newId(),
         receivingInvoiceId: invoiceId,
-        partNo: master?.partNo ?? item.partNo,
-        wclItemNo: master?.wclItemNo ?? null,
+        partNo: master?.partNo ?? (item.partNo || item.wclItemNo || ""),
+        wclItemNo: master?.wclItemNo ?? item.wclItemNo ?? null,
         poNo: item.poNo,
         poLine: String(item.index ?? 0),
         lineQty: item.qty,
@@ -998,8 +1004,8 @@ async function insertCnExcelOrderTx(
       await tx.insert(receivingInvoiceItemsCn).values({
         id: newId(),
         receivingInvoiceId: invoiceId,
-        partNo: master?.partNo ?? item.partNo,
-        wclItemNo: master?.wclItemNo ?? null,
+        partNo: master?.partNo ?? (item.partNo || item.wclItemNo || ""),
+        wclItemNo: master?.wclItemNo ?? item.wclItemNo ?? null,
         poNo: orderNo,
         poLine: String(item.index ?? 0),
         lineQty: item.qty,
@@ -1087,8 +1093,8 @@ async function insertCnManifestOrderTx(
       await tx.insert(receivingInvoiceItemsCn).values({
         id: newId(),
         receivingInvoiceId: invoiceId,
-        partNo: master?.partNo ?? item.partNo,
-        wclItemNo: master?.wclItemNo ?? null,
+        partNo: master?.partNo ?? (item.partNo || item.wclItemNo || ""),
+        wclItemNo: master?.wclItemNo ?? item.wclItemNo ?? null,
         poNo: item.poNo,
         poLine: String(item.index ?? 0),
         lineQty: item.qty,
