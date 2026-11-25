@@ -1,0 +1,1 @@
+ALTER TABLE "receiving_invoice_items_cn" ALTER COLUMN "part_no" DROP NOT NULL;

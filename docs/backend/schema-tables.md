@@ -364,7 +364,7 @@ CN invoice line items.
 | --- | --- | --- |
 | id | text PK | Line id |
 | receiving_invoice_id | text NOT NULL FK → receiving_invoices_cn(id) ON DELETE CASCADE | Parent invoice |
-| part_no | text NOT NULL | Part (plain text — no FK, parts.part_no is not unique) |
+| part_no | text | Part (plain text — no FK, parts.part_no is not unique); NULL when the upstream OCR could not resolve it (rows carry wcl_item_no/po_no for the scan step; migration 0084) |
 | wcl_item_no | text | WCL Part No |
 | po_no | text | Purchase order number |
 | po_line | text | Purchase order line |

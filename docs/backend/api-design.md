@@ -186,16 +186,23 @@ deletes the attachment). One tracking row per upload in
 `receiving_cn_workflows`; a status cron (`src/jobs/receivingCnSync.ts`,
 kill-switch `RECEIVING_CN_SYNC=off`, interval `RECEIVING_CN_SYNC_INTERVAL_SEC`
 default 120; no-ops while the `receiving-cn` step is off) polls
-`workflow_running` rows and, on workflow completion,
-`finalizeCnOrder` reads the `receiving_orders_cn` trio (written by the
-external upstream-sync service, matched by the workflow's generated
-`batch_no` — `CN-<YYYYMMDD>-<6 alnum>`, injected into the DocPal
-`excel_result_data` payload; legacy rows without one fall back to the CN 編號
-`invoice_no`), flips
-the order `in_hand` + stamps `arrived_at`, and creates the dedicated CN
-put-away task (idempotent via the unique index on
-`put_away_tasks_cn.receiving_order_cn_id`) + `receiving_cn.completed` SSE on
-`/admin/receiving-cn`. Phase 2 (PDF upload + workflow kick) is implemented —
+`workflow_running` rows and, on workflow completion, pulls the CN trio
+straight from the upstream DB (`REMOTE_CN_DB_URL`, `src/db/receivingCnRemotePull.ts`
+— same columns, `wms_`-prefixed tables in schema `REMOTE_CN_DB_SCHEMA`,
+default `demo`; ids reused so a later upstream-sync write is a no-op). Once
+the CN order exists locally the workflow is parked in `verify`
+(`markCnWorkflowVerify`, `receiving_cn.verify` SSE): an admin reviews/edits
+the pulled OCR items on the order detail page (`PATCH
+/admin/receiving-cn/items/:id` — part_no / wcl_item_no / …) and presses the
+existing 確認收貨 button (`confirmCnOrder`), which flips the parked workflow
+to `completed` and starts the PDA scan. When the order is not there yet
+(remote pull off/not-found/error), the workflow stays `workflow_running` and
+retries every poll until `RECEIVING_CN_FINALIZE_MAX_AGE_SEC` (default 3600 =
+1 h) past `workflow_completed_date` (stamped on the first
+completed-but-not-ready observation, migration 0085), then it is marked
+failed. Legacy behavior note: the cron no longer auto-finalizes
+(`finalizeCnOrder` remains for reference/tests only). Phase 2 (PDF upload +
+workflow kick) is implemented —
 `POST /admin/receiving-cn/pdf` (row below); the DocPal OCR-result read
 (`getOcrResult` in `src/docpalWorkflow.ts`) still throws
 `ocr_result_not_implemented` and is unused (the data arrives through the
@@ -204,7 +211,7 @@ external upstream sync, not polled back from DocPal).
 | Endpoint | Body → Response | Note |
 |---|---|---|
 | `GET /admin/receiving-cn?status=&page=&pageSize=` | — → `{rows, total}` | tracking list, newest first; `status` filter is repeatable (any-of), `page` default 1 / `pageSize` default 20 |
-| `GET /admin/receiving-cn/orders?page=&pageSize=&search=` | — → `{rows, total, pending}` | order-centric list: paged `receiving_orders_cn` rows newest first (kind `order`; put-away task status + the matched workflow's `docpalBusinessKey`/`invoiceNo`/`supplier` joined on the generated `batch_no`, legacy fallback `invoice_no`; `arrivedByName` = users join on `arrived_by`), plus `pending` placeholders — workflows (any status) whose correlation key matches no order yet, newest first, not paged, `status: "processing"`. `search` ILIKE-filters BOTH sections (order `batch_no` / matched-workflow `invoice_no` / `supplier`; pending `batch_no`/`invoice_no`/`supplier`); `total` reflects the filter |
+| `GET /admin/receiving-cn/orders?page=&pageSize=&search=` | — → `{rows, total, pending}` | order-centric list: paged `receiving_orders_cn` rows newest first (kind `order`; put-away task status + the matched workflow's `docpalBusinessKey`/`invoiceNo`/`supplier` joined on the generated `batch_no`, legacy fallback `invoice_no`; `verifyPending` = the matched workflow is parked in `verify` awaiting the admin confirm; `arrivedByName` = users join on `arrived_by`), plus `pending` placeholders — workflows (any status) whose correlation key matches no order yet, newest first, not paged, `status: "processing"`. `search` ILIKE-filters BOTH sections (order `batch_no` / matched-workflow `invoice_no` / `supplier`; pending `batch_no`/`invoice_no`/`supplier`); `total` reflects the filter |
 | `GET /admin/receiving-cn/orders/:batchNo` | — → `{order, invoices, items, putAway}` / 404 | one CN order by `batch_no` (`order` carries `arrivedByName` — the users display name of `arrivedBy`): items carry their invoice's `invoiceNo`, `additionalData`/`orderData` jsonb passthrough, `putAwayLocations` (per shelf/box summed qty from the order's CN PUT_AWAY ledger rows; empty until put-away), and `suggestedShelf` — the `additional_data.suggestedShelf` override when set, else the computed advisory suggestion (same helper as the CN task detail); the GET first runs the pending-order prepare (`prepareCnOrderDetail`) — item `org_id`/`sub_inventory_code` re-derived from `po_no` via the prefix rules (pairs missing from `org_info` are skipped) + NULL `arrived_at`/`arrived_by` stamped (no-op for non-pending orders); 404 `receiving_cn_order_not_found` (a pending-only workflow has no order) |
 | `POST /admin/receiving-cn/orders/:batchNo/confirm` | — → `{id, batchNo, putAwayTaskId}` / 404 / 409 | admin confirm of a PENDING CN order (`confirmCnOrder` — the pdf path's receipt moment, since the DocPal OCR workflow never finalizes): re-runs the po_no cleanup, fills `received_qty` from `line_qty`, stamps the order `in_hand` + arrived, inserts the `put_away_tasks_cn` task (uniform item pair, org fallback = order org), audit rows + `receiving_cn.completed` SSE on `/admin/receiving-cn` + `/put-away-tasks`; 409 `order_not_pending` otherwise; shares `receiveCnOrderTx` with the cron `finalizeCnOrder` |
 | `POST /admin/receiving-cn/orders/:batchNo/reset` | — → `{id, batchNo, previousStatus}` / 404 / 409 | admin "Reset order" (`resetCnOrder`) for re-testing the flow: every invoice item's scan columns go back to unresolved (same shape as the per-item `scan_reset`) with `received_qty`/`picked_qty`/`put_away_qty` zeroed; the order's `receiving_cn_scan_events` and its CN put-away task are deleted; the order returns to `pending` with `arrived_at`/`arrived_by` cleared. 404 `receiving_cn_order_not_found`, 409 `order_already_clear` when `clear` (stock already in `inventory_lots` — out of scope). Audit transition log (`metadata {reset: true}`) + `receiving_cn.updated` SSE on `/admin/receiving-cn` + `/receiving-cn-scan-tasks` + `/put-away-tasks`. Spec `docs/superpowers/specs/2026-11-07-admin-order-reset-design.md` |

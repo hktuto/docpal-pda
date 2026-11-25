@@ -197,6 +197,7 @@ business-level, and is the contract for the sync service.
 | `receiving_cn.updated` | `/admin/receiving-cn`, `/receiving-cn-scan-tasks`, `/put-away-tasks` | `db/receivingCn.ts` |
 | `receiving_cn.completed` | `/admin/receiving-cn`, `/receiving-cn-scan-tasks`, `/put-away-tasks` | `db/receivingCn.ts`, `db/receivingCnScan.ts` |
 | `receiving_cn.failed` / `receiving_cn.cancelled` | `/admin/receiving-cn` | `db/receivingCn.ts` (`markCnWorkflowTerminal`, dynamic `` `receiving_cn.${status}` ``) |
+| `receiving_cn.verify` | `/admin/receiving-cn` | `db/receivingCn.ts` (`markCnWorkflowVerify` — completed workflow with its CN order pulled/created, parked for admin review; 確認收貨 flips it to `completed`) |
 | `receiving_cn_scan.item_updated` | `/receiving-cn-scan-tasks`, `/admin/receiving-cn` | `db/receivingCnScan.ts` |
 | `put_away_task.created` / `put_away_task.completed` | `/put-away-tasks` | `db/putawaytasks.ts` |
 | `put_away_task_cn.completed` | `/put-away-cn-tasks`, `/put-away-tasks` | `db/putawayCn.ts` |

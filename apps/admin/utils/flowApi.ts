@@ -1310,6 +1310,10 @@ export interface CnOrderRow {
   /** put_away_tasks_cn.status, null when no task exists yet. */
   putAwayStatus: "pending" | "completed" | null;
   docpalBusinessKey: string | null;
+  /** true = the latest workflow for this batch is parked in `verify` —
+   *  the order was pulled/created but the admin has not confirmed it yet
+   *  (確認收貨 on the detail page flips the workflow to completed). */
+  verifyPending: boolean;
   createdDate: string;
 }
 

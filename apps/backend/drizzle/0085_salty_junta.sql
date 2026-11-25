@@ -1,0 +1,1 @@
+ALTER TABLE "receiving_cn_workflows" ADD COLUMN "workflow_completed_date" timestamp;

@@ -55,7 +55,10 @@ export const receivingInvoiceItemsCn = pgTable(
   {
     id: text("id").primaryKey(),
     receivingInvoiceId: text("receiving_invoice_id").notNull().references(() => receivingInvoicesCn.id, { onDelete: "cascade" }),
-    partNo: text("part_no").notNull(), // plain text (no FK — parts.part_no is not unique)
+    // nullable in practice: the upstream sync writes unresolved part_no (OCR
+    // could not resolve it) as NULL — the local column was relaxed externally;
+    // matching rows carry wcl_item_no / po_no for the PDA scan step.
+    partNo: text("part_no"),
     wclItemNo: text("wcl_item_no"),
     poNo: text("po_no"),
     poLine: text("po_line"),
@@ -166,6 +169,12 @@ export const receivingCnWorkflows = pgTable(
      *  batch_no so the admin list can join order ↔ workflow. NULL on rows
      *  predating the column (those match by invoice_no). */
     batchNo: text("batch_no"),
+    /** Set by the status cron on the first pass that sees the DocPal process
+     *  terminal-completed but cannot finalize yet (CN order not pulled/synced
+     *  at that moment). A workflow older than
+     *  RECEIVING_CN_FINALIZE_MAX_AGE_SEC past this stamp is marked failed —
+     *  no unbounded stuck rows on the admin tracking list. */
+    workflowCompletedDate: timestamp("workflow_completed_date", { mode: "date" }),
     status: text("status").notNull().default("workflow_running"), // workflow_running | completed | failed | cancelled
     payload: jsonb("payload").notNull(), // the verified payload object (sent to DocPal as excel_result_data: [payload])
     error: text("error"),

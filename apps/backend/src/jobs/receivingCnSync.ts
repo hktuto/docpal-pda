@@ -7,7 +7,10 @@ import {
   type CnWorkflowRow,
 } from "../db/receivingCn.js";
 import { getProcess } from "../docpalWorkflow.js";
-import { cnReceiving, receivingCnSyncDisabled, receivingCnSyncIntervalSec } from "../config.js";
+import { cnReceiving, receivingCnFinalizeMaxAgeSec, receivingCnRemoteDbUrl, receivingCnSyncDisabled, receivingCnSyncIntervalSec } from "../config.js";
+import { now } from "../db/now.js";
+import { markCnWorkflowVerify } from "../db/receivingCn.js";
+import { pullCnOrderFromRemote } from "../db/receivingCnRemotePull.js";
 
 // ---------------------------------------------------------------------------
 // CN receiving workflow-status cron (spec
@@ -54,6 +57,7 @@ export async function runReceivingCnSyncOnce(db: AppDb): Promise<void> {
     sql`SELECT id, phase, invoice_no AS "invoiceNo", supplier, filename,
                docpal_document_id AS "docpalDocumentId", docpal_process_id AS "docpalProcessId",
                docpal_business_key AS "docpalBusinessKey", batch_no AS "batchNo", status, payload, error,
+               workflow_completed_date AS "workflowCompletedDate",
                created_by AS "createdBy", created_date AS "createdDate", last_update_date AS "lastUpdateDate"
         FROM receiving_cn_workflows
         WHERE status = 'workflow_running' AND docpal_process_id IS NOT NULL
@@ -75,13 +79,38 @@ export async function runReceivingCnSyncOnce(db: AppDb): Promise<void> {
         continue;
       }
       if (terminal === "completed") {
-        const actorId = (await queryAll<{ id: string }>(
-          db,
-          sql`SELECT id FROM users WHERE username = ${row.createdBy} LIMIT 1`
-        ))[0]?.id ?? null;
-        // false = the upstream sync hasn't written the CN order yet — the
-        // workflow stays workflow_running and we retry on the next poll.
-        await finalizeCnOrder(db, row, actorId ?? null);
+        // Opt-in direct remote pull (REMOTE_CN_DB_URL): copy the CN trio for
+        // this batch from the upstream DB. With the admin-verify gate, a
+        // pulled/created order parks the workflow in `verify` — an admin
+        // reviews/edits it on the detail page and presses 確認收貨
+        // (confirmCnOrder) to start the PDA scan. When the pull cannot find
+        // the order yet (feature off / rows not there / error), the workflow
+        // stays workflow_running and retries on the next poll, until
+        // RECEIVING_CN_FINALIZE_MAX_AGE_SEC (default 1 h) past the first
+        // completed-observation, then it is marked failed.
+        const matchKey = row.batchNo ?? row.invoiceNo;
+        if (matchKey) await pullCnOrderFromRemote(db, matchKey);
+        // Ready = the CN order row now exists locally (pulled, pre-created by
+        // the excel upload, or synced by upstream).
+        const ready = matchKey
+          ? (await queryAll<{ ok: number }>(
+              db,
+              sql`SELECT 1 AS ok FROM receiving_orders_cn WHERE batch_no = ${matchKey} LIMIT 1`
+            )).length > 0
+          : false;
+        if (ready) {
+          await markCnWorkflowVerify(db, row.id);
+        } else {
+          if (!row.workflowCompletedDate) {
+            await db.execute(
+              sql`UPDATE receiving_cn_workflows SET workflow_completed_date = ${now()} WHERE id = ${row.id} AND workflow_completed_date IS NULL`
+            );
+          } else if (Date.now() - row.workflowCompletedDate.getTime() > receivingCnFinalizeMaxAgeSec() * 1000) {
+            const error = `cn order (batch_no ${matchKey ?? "?"}) not available after ${Math.round(receivingCnFinalizeMaxAgeSec() / 60)} min — remote pull + upstream sync both did not deliver it`;
+            console.warn(`receiving-cn sync: workflow ${row.id} ${error}`);
+            await markCnWorkflowTerminal(db, { id: row.id, status: "failed", error, actorId: null });
+          }
+        }
       } else {
         await markCnWorkflowTerminal(db, {
           id: row.id,

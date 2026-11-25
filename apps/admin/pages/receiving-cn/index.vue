@@ -15,6 +15,8 @@ const loading = ref(false);
 const error = ref("");
 const search = ref("");
 
+const anyVerifyPending = computed(() => rows.value.some((r) => r.kind === "order" && r.verifyPending));
+
 const columnDefs = computed<AdminColumnDef<CnMergedRow>[]>(() => [
   { key: "batchNo", label: t("admin.pages.receivingCn.batchNo"), size: 160 },
   { key: "invoiceNo", label: t("admin.pages.receivingCn.invoiceNo"), size: 160 },
@@ -151,7 +153,7 @@ const {
   refreshNow,
   dismiss,
 } = useChangeNotice(
-  ["receiving_cn.completed", "receiving_cn.failed", "receiving_cn.cancelled", "receiving_cn.scan_started"],
+  ["receiving_cn.completed", "receiving_cn.failed", "receiving_cn.cancelled", "receiving_cn.verify", "receiving_cn.scan_started"],
   load
 );
 
@@ -191,6 +193,9 @@ function putAwayStatusClass(s: string): string {
     <p v-if="rows.some((r) => r.kind === 'pending')" class="hint-text">
       {{ $t("admin.pages.receivingCn.pendingHint") }}
     </p>
+    <p v-if="anyVerifyPending" class="hint-text verify-hint">
+      {{ $t("admin.pages.receivingCn.verifyHint") }}
+    </p>
 
     <div v-if="error" class="error-banner">{{ error }}</div>
     <ChangeNotice :pending="changePending" :just-updated="changeUpdated" @refresh="refreshNow" @dismiss="dismiss" />
@@ -225,7 +230,12 @@ function putAwayStatusClass(s: string): string {
         <span v-if="row.kind === 'pending'" class="chip chip-processing">
           {{ $t("admin.pages.receivingCn.statuses.processing") }}
         </span>
-        <span v-else :class="orderStatusClass(row.status)">{{ cnOrderStatusLabel(row.status, t, locale) }}</span>
+        <template v-else>
+          <span :class="orderStatusClass(row.status)">{{ cnOrderStatusLabel(row.status, t, locale) }}</span>
+          <span v-if="row.verifyPending" class="chip chip-verify">
+            {{ $t("admin.pages.receivingCn.statuses.verifyPending") }}
+          </span>
+        </template>
       </template>
       <template #cell-putAwayStatus="{ row }">
         <span v-if="row.kind === 'pending'" class="pending-text">—</span>
@@ -291,5 +301,13 @@ function putAwayStatusClass(s: string): string {
 .chip-processing {
   background: #fef3c7;
   color: #b45309;
+}
+.chip-verify {
+  background: #ede9fe;
+  color: #6d28d9;
+  margin-left: 0.25rem;
+}
+.verify-hint {
+  color: #6d28d9;
 }
 </style>

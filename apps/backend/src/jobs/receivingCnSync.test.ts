@@ -76,7 +76,7 @@ async function withFake(fn: () => Promise<void>): Promise<void> {
   }
 }
 
-test("cron: completed process starts the CN receiving scan (scanning, NO put-away task) and is idempotent", async () => {
+test("cron: completed process parks the workflow in verify for admin review (order stays pending, NO put-away task)", async () => {
   await reseed(client);
   const orderId = await seedCnOrder("TE20261010-2");
   await seedWorkflow("wf-1", "TE20261010-2");
@@ -88,12 +88,14 @@ test("cron: completed process starts the CN receiving scan (scanning, NO put-awa
     // Status is polled via the confirmed instance route.
     assert.ok(requests.some((r) => r.method === "GET" && r.url === "/oniflow/api/v1/processes/instance/proc-1"));
 
+    // The order exists but the admin-verify gate keeps it pending — the
+    // admin edits the pulled OCR items and presses 確認收貨 to start scanning.
     const order = await queryGet<{ status: string; arrivedAt: Date | null }>(
       client.db,
       sql`SELECT status, arrived_at AS "arrivedAt" FROM receiving_orders_cn WHERE id = ${orderId}`
     );
-    assert.equal(order!.status, "scanning");
-    assert.ok(order!.arrivedAt);
+    assert.equal(order!.status, "pending");
+    assert.ok(!order!.arrivedAt);
 
     // No put-away task yet — the PDA receiving-scan finalize creates it.
     const task = await queryGet<{ id: string }>(
@@ -103,11 +105,11 @@ test("cron: completed process starts the CN receiving scan (scanning, NO put-awa
     assert.equal(task, undefined);
 
     const wf = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_cn_workflows WHERE id = 'wf-1'`);
-    assert.equal(wf!.status, "completed");
+    assert.equal(wf!.status, "verify");
 
     // Second tick: the workflow is no longer running — nothing re-runs.
     await runReceivingCnSyncOnce(client.db);
-    assert.equal((await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders_cn WHERE id = ${orderId}`))!.status, "scanning");
+    assert.equal((await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders_cn WHERE id = ${orderId}`))!.status, "pending");
   });
 });
 
@@ -155,7 +157,7 @@ test("cron: running process → no change", async () => {
   });
 });
 
-test("cron: completed process finalizes the order matched by the generated batch_no (invoice_no differs)", async () => {
+test("cron: completed process parks the workflow in verify when matched by the generated batch_no (invoice_no differs)", async () => {
   await reseed(client);
   const orderId = await seedCnOrder("CN-20261010-ABC123");
   await seedWorkflow("wf-6", "TE20261010-2", "proc-6", "CN-20261010-ABC123"); // batch_no wins over invoice_no
@@ -164,13 +166,13 @@ test("cron: completed process finalizes the order matched by the generated batch
   await withFake(async () => {
     await runReceivingCnSyncOnce(client.db);
     const order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders_cn WHERE id = ${orderId}`);
-    assert.equal(order!.status, "scanning");
+    assert.equal(order!.status, "pending"); // admin-verify gate
     const wf = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_cn_workflows WHERE id = 'wf-6'`);
-    assert.equal(wf!.status, "completed");
+    assert.equal(wf!.status, "verify");
   });
 });
 
-test("cron: mixed-item order also goes to scanning (the put-away pair derivation now lives in the scan finalize)", async () => {
+test("cron: mixed-item order parks in verify for admin review (the put-away pair derivation lives in the scan finalize)", async () => {
   await reseed(client);
   await client.db.execute(sql`INSERT INTO receiving_orders_cn (id, batch_no, status, org_id) VALUES ('cn-order-mixed', 'CN-MIXED-1', 'pending', 2)`);
   await client.db.execute(sql`INSERT INTO receiving_invoices_cn (id, receiving_order_id, invoice_no, org_id) VALUES ('cn-inv-mixed', 'cn-order-mixed', 'INV-MIXED', 2)`);
@@ -184,7 +186,7 @@ test("cron: mixed-item order also goes to scanning (the put-away pair derivation
   await withFake(async () => {
     await runReceivingCnSyncOnce(client.db);
     const order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders_cn WHERE id = 'cn-order-mixed'`);
-    assert.equal(order!.status, "scanning");
+    assert.equal(order!.status, "pending"); // admin-verify gate
     const tasks = await queryAll<{ id: string }>(
       client.db,
       sql`SELECT id FROM put_away_tasks_cn WHERE receiving_order_cn_id = 'cn-order-mixed'`
@@ -193,7 +195,7 @@ test("cron: mixed-item order also goes to scanning (the put-away pair derivation
   });
 });
 
-test("cron: finalize is the scan start — received_qty and date_code stay untouched (the scan fills them)", async () => {
+test("cron: verify parking leaves received_qty and date_code untouched (the scan fills them)", async () => {
   await reseed(client);
   await client.db.execute(sql`INSERT INTO receiving_orders_cn (id, batch_no, status, org_id, date_code) VALUES ('cn-order-rcv', 'CN-RCV-1', 'pending', 2, '2640')`);
   await client.db.execute(sql`INSERT INTO receiving_invoices_cn (id, receiving_order_id, invoice_no, org_id) VALUES ('cn-inv-rcv', 'cn-order-rcv', 'INV-RCV', 2)`);
@@ -207,7 +209,7 @@ test("cron: finalize is the scan start — received_qty and date_code stay untou
   await withFake(async () => {
     await runReceivingCnSyncOnce(client.db);
     const order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders_cn WHERE id = 'cn-order-rcv'`);
-    assert.equal(order!.status, "scanning");
+    assert.equal(order!.status, "pending"); // admin-verify gate
     const rows = await queryAll<{ id: string; receivedQty: number; dateCode: string | null }>(
       client.db,
       sql`SELECT id, received_qty AS "receivedQty", date_code AS "dateCode"
@@ -239,7 +241,7 @@ test("cron: receiving-cn step disabled → no DocPal poll, workflow stays workfl
   }
 });
 
-test("cron: legacy workflow without batch_no still finalizes via invoice_no fallback", async () => {
+test("cron: legacy workflow without batch_no parks in verify via invoice_no fallback", async () => {
   await reseed(client);
   const orderId = await seedCnOrder("TE-LEGACY-FALLBACK");
   await seedWorkflow("wf-7", "TE-LEGACY-FALLBACK", "proc-7"); // batch_no NULL
@@ -248,8 +250,8 @@ test("cron: legacy workflow without batch_no still finalizes via invoice_no fall
   await withFake(async () => {
     await runReceivingCnSyncOnce(client.db);
     const order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders_cn WHERE id = ${orderId}`);
-    assert.equal(order!.status, "scanning");
+    assert.equal(order!.status, "pending"); // admin-verify gate
     const wf = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_cn_workflows WHERE id = 'wf-7'`);
-    assert.equal(wf!.status, "completed");
+    assert.equal(wf!.status, "verify");
   });
 });

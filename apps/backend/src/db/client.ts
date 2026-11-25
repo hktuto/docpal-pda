@@ -9,7 +9,7 @@ import * as schema from "./schema/index.js";
 //    client's parsers/serializers for date/time oids with identity, so a raw
 //    `sql` param holding a JS Date would otherwise crash at runtime).
 // Must run AFTER drizzle() wraps the client, because drizzle() clobbers these.
-function patchTimestampHandling(sql: ReturnType<typeof postgres>): void {
+export function patchTimestampHandling(sql: ReturnType<typeof postgres>): void {
   const options = sql.options as unknown as { parsers: Record<string, (v: string) => unknown>; serializers: Record<string, (v: unknown) => unknown> };
   const parseUtc = (s: string) => new Date(s.includes("T") ? s : `${s.replace(" ", "T")}Z`);
   const serialize = (v: unknown) => (v instanceof Date ? v.toISOString() : v);

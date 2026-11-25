@@ -1278,6 +1278,10 @@ export interface CnOrderListRow {
   arrivedByName: string | null;
   putAwayStatus: string | null;
   docpalBusinessKey: string | null;
+  /** true = the latest workflow for this batch is parked in `verify` — the
+   *  order was pulled/created but the admin has not confirmed it yet
+   *  (確認收貨 on the detail page flips the workflow to completed). */
+  verifyPending: boolean;
   createdDate: Date;
 }
 
@@ -1328,7 +1332,7 @@ export async function listCnOrders(
         LEFT JOIN put_away_tasks_cn t ON t.receiving_order_cn_id = ro.id
         LEFT JOIN users ua ON ua.id = ro.arrived_by
         LEFT JOIN LATERAL (
-          SELECT invoice_no, supplier, docpal_business_key
+          SELECT invoice_no, supplier, docpal_business_key, status = 'verify' AS "verifyPending"
           FROM receiving_cn_workflows
           WHERE batch_no = ro.batch_no
              OR (batch_no IS NULL AND invoice_no = ro.batch_no)
@@ -1633,6 +1637,15 @@ export async function confirmCnOrder(
     const at = now();
     await rederiveCnItemOrgSubTx(tx, order.id, at);
     await startCnReceivingScanTx(tx, order, actor.id, at, { source: "admin_confirm" });
+    // Flip any parked `verify` workflow for this batch to completed (the
+    // post-pull admin-verify gate): the admin confirmed the pulled order on
+    // the detail page.
+    await tx
+      .update(receivingCnWorkflows)
+      .set({ status: "completed", error: null, lastUpdateDate: at })
+      .where(
+        sql`status = 'verify' AND COALESCE(batch_no, invoice_no) = ${batchNo}`
+      );
     await emitEvent(tx, {
       type: "receiving_cn.scan_started",
       topics: ["/admin/receiving-cn", "/receiving-cn-scan-tasks"],
@@ -2120,6 +2133,36 @@ export async function markCnWorkflowTerminal(
       type: `receiving_cn.${input.status}`,
       topics: ["/admin/receiving-cn"],
       data: { workflowId: input.id, error: input.error },
+    });
+  });
+}
+
+/** The CN order for a completed workflow has been pulled/created locally —
+ *  park the workflow in `verify` instead of finalizing: an admin reviews/edits
+ *  the order on the detail page (part_no / wcl_item_no / …) and presses the
+ *  existing 確認收貨 button (confirmCnOrder), which flips the workflow to
+ *  completed. Audit log + SSE so the tracking list reloads. */
+export async function markCnWorkflowVerify(db: AppDb, workflowId: string): Promise<void> {
+  const at = now();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(receivingCnWorkflows)
+      .set({ status: "verify", error: null, lastUpdateDate: at })
+      .where(sql`id = ${workflowId} AND status = 'workflow_running'`);
+    await tx.insert(transactionLogs).values({
+      id: newId(),
+      entityType: "receiving_cn_workflow",
+      entityId: workflowId,
+      fromState: "workflow_running",
+      toState: "verify",
+      actorId: null,
+      metadata: {},
+      createdDate: at,
+    });
+    await emitEvent(tx, {
+      type: "receiving_cn.verify",
+      topics: ["/admin/receiving-cn"],
+      data: { workflowId },
     });
   });
 }

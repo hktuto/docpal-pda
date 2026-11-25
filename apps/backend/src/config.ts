@@ -92,6 +92,36 @@ export function receivingCnSyncIntervalSec(): number {
 }
 
 // ---------------------------------------------------------------------------
+// CN receiving direct remote pull (opt-in, replaces the upstream-sync wait):
+// when a DocPal CN receiving workflow completes, the cron pulls the CN trio
+// (receiving_orders_cn / receiving_invoices_cn / receiving_invoice_items_cn)
+// straight from the upstream database and inserts it locally instead of
+// waiting for the external sync service. REMOTE_CN_DB_URL is a full
+// postgres connection string (like DATABASE_URL). Remote layout: same
+// column schema as local, but tables carry a "wms_" prefix and live in
+// schema "demo" (demo.wms_receiving_orders_cn, …) — REMOTE_CN_DB_SCHEMA
+// overrides the schema (default demo). Unset = feature off (upstream-sync
+// behavior).
+// ---------------------------------------------------------------------------
+
+/** Postgres URL of the upstream DB to pull the CN receiving trio from; unset = off. */
+export function receivingCnRemoteDbUrl(): string | undefined {
+  return process.env.REMOTE_CN_DB_URL?.trim() || undefined;
+}
+
+/** Remote schema holding the wms_-prefixed CN trio (default "demo"). */
+export function receivingCnRemoteSchema(): string {
+  return process.env.REMOTE_CN_DB_SCHEMA?.trim() || "demo";
+}
+
+/** Max seconds a completed CN workflow may wait for its CN order (remote pull
+ *  + upstream sync) before the cron marks it failed (default 3600 = 1 h). */
+export function receivingCnFinalizeMaxAgeSec(): number {
+  const n = Number(process.env.RECEIVING_CN_FINALIZE_MAX_AGE_SEC ?? 3600);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 3600;
+}
+
+// ---------------------------------------------------------------------------
 // Cancel-invoice ingest cron (spec
 // docs/superpowers/specs/2026-11-07-cancel-invoice-putback-design.md).
 // Watches the externally-managed cancel_invoice / cancel_invoice_tn tables.

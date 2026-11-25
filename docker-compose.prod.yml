@@ -85,6 +85,14 @@ services:
       # Auto labeling machine API token — the machine calls
       # /auto-labeling/* with this bearer (spec 2026-11-12).
       MACHINE_API_TOKEN: ${MACHINE_API_TOKEN:-}
+      # CN receiving direct remote pull (opt-in): on workflow completion the
+      # backend pulls the CN receiving trio from this upstream Postgres DB
+      # instead of waiting for the external sync service. Unset = off.
+      REMOTE_CN_DB_URL: ${REMOTE_CN_DB_URL:-}
+      REMOTE_CN_DB_SCHEMA: ${REMOTE_CN_DB_SCHEMA:-demo}
+      # Max seconds a completed CN workflow may wait for its CN order before
+      # the cron marks it failed (default 3600 = 1 h).
+      RECEIVING_CN_FINALIZE_MAX_AGE_SEC: ${RECEIVING_CN_FINALIZE_MAX_AGE_SEC:-3600}
     # Published release APK + version.json (built by `pnpm build:apk` on the
     # host), served via GET /admin/app-download/file.
     volumes:

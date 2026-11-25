@@ -2334,13 +2334,15 @@ export default {
         putAwayStatus: "Put-away Status",
         searchPlaceholder: "Search batch no / ref no / supplier",
         pendingHint: "The DocPal workflows for the ref nos. below are still running; they become receiving orders once completed and synced.",
+        verifyHint: "Receiving orders have been pulled/created and await admin verification: open the detail page to fix part_no / WCL item no etc., then press Confirm receipt to start scanning.",
         none: "No uploads yet.",
         statuses: {
           workflow_running: "Workflow Running",
           completed: "Completed",
           failed: "Failed",
           cancelled: "Cancelled",
-          processing: "Processing"
+          processing: "Processing",
+          verifyPending: "Verify pending"
         },
         phases: {
           excel: "Excel",

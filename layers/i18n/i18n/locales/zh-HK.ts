@@ -2333,13 +2333,15 @@ export default {
         putAwayStatus: "上架狀態",
         searchPlaceholder: "搜尋批次號 / 編號 / 供應商",
         pendingHint: "以下編號的 DocPal 流程仍在處理中，完成並同步後會自動轉為收貨單。",
+        verifyHint: "有收貨單已拉取/建立、等待管理員核對：請開啟詳情頁修改 part_no / WCL 料號等，再按「確認收貨」開始掃描。",
         none: "暫無上傳記錄。",
         statuses: {
           workflow_running: "流程進行中",
           completed: "已完成",
           failed: "失敗",
           cancelled: "已取消",
-          processing: "處理中"
+          processing: "處理中",
+          verifyPending: "待核對"
         },
         phases: {
           excel: "Excel",
