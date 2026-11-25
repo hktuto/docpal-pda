@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { checkCnDraft, cnDraftToEntry, fillMergedCells, mergeCnPacklistDrafts, parseCnKoaPacklistAoa, parseCnManifestAoa, parseCnReceivingAoa, type AoaMergeRange, type CnDraftIssue, type CnReceivingDraft, type CnReceivingDraftMode, type CnReceivingParseResult } from "~/utils/cnReceivingExcel";
+import { checkCnDraft, cnDraftToEntry, fillMergedCells, mergeCnPacklistDrafts, parseCnKoaPacklistAoa, parseCnManifestAoa, type AoaMergeRange, type CnDraftIssue, type CnReceivingDraft, type CnReceivingDraftMode, type CnReceivingParseResult } from "~/utils/cnReceivingExcel";
 import { submitCnExcelUpload, submitCnPdfUpload } from "~/utils/flowApi";
 
 const { t } = useI18n();
@@ -117,13 +117,11 @@ async function addExcelDraft(picked: File): Promise<CnReceivingDraft[]> {
   const wb = XLSX.read(buf);
   // Some workbooks lead with an empty cover sheet (e.g. 入数) and multi-tab
   // sheets mirror subsets of the master — scan every sheet and use the first
-  // one whose item table actually decodes. Truck manifests (車單) carry MANY
-  // supplier invoices per file: the confirmation parse finds nothing, so fall
-  // back to the manifest decoder → the rows are stamped per INVOICE NO and
-  // fan out below into ONE whole-truck draft whose order carries every
-  // invoice, created arrived with the put-away task (spec
-  // docs/superpowers/specs/2026-11-17-receiving-cn-manifest-single-order-
-  // design.md).
+  // one whose item table actually decodes. Supported formats: the truck
+  // manifest 車單 (many supplier invoices per file, ONE whole-truck order,
+  // spec 2026-11-17) and the KOA Packlist (one pending order, each Packlist
+  // an invoice, spec 2026-11-24). The TE confirmation-sheet format is
+  // dropped (unused, 2026-12-04).
   let results: CnReceivingParseResult[] | null = null;
   let sheetMode: CnReceivingDraftMode | undefined = undefined;
   for (const name of wb.SheetNames) {
@@ -132,27 +130,20 @@ async function addExcelDraft(picked: File): Promise<CnReceivingDraft[]> {
     const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
     if (aoa.length === 0) continue;
     const merged = fillMergedCells(aoa as unknown[][], (ws["!merges"] as AoaMergeRange[] | undefined) ?? []);
-    const single = parseCnReceivingAoa(merged.aoa, merged.filled);
-    // Fallback chain: truck manifest (車單), then KOA Packlist (spec
-    // 2026-11-24-receiving-cn-koa-packlist-upload-design.md — one pending
-    // order, each Packlist an invoice).
+    // Fallback chain: truck manifest (車單), then KOA Packlist.
     let mode: CnReceivingDraftMode | undefined = undefined;
-    let sheetResults: CnReceivingParseResult[] = [single];
-    if (single.items.length === 0) {
-      sheetResults = parseCnManifestAoa(merged.aoa);
-      if (sheetResults.length > 0) mode = "manifest";
-      else {
-        sheetResults = parseCnKoaPacklistAoa(merged.aoa);
-        if (sheetResults.length > 0) mode = "packlist";
-      }
+    let sheetResults: CnReceivingParseResult[] = parseCnManifestAoa(merged.aoa);
+    if (sheetResults.length > 0) {
+      mode = "manifest";
+    } else {
+      sheetResults = parseCnKoaPacklistAoa(merged.aoa);
+      if (sheetResults.length > 0) mode = "packlist";
     }
     if (sheetResults.length > 0) {
       results = sheetResults;
       sheetMode = mode;
       break;
     }
-    results ??= [single]; // keep the first decode for the error path below
-    sheetMode = undefined;
   }
   const decoded = (results ?? []).filter((r) => r.items.length > 0);
   if (decoded.length === 0) {

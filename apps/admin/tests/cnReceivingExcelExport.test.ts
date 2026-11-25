@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { parseCnReceivingAoa } from "~/utils/cnReceivingExcel";
 import { buildCnReceivingExportAoa, cnPutAwayQrPayload } from "~/utils/cnReceivingExcelExport";
 import type { CnOrderDetail, CnOrderItemRow } from "~/utils/flowApi";
 
@@ -83,31 +82,31 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
 
     const wb2 = XLSX.read(buf);
     const aoa2 = XLSX.utils.sheet_to_json(wb2.Sheets[wb2.SheetNames[0]], { header: 1, defval: "" }) as unknown[][];
-    const parsed = parseCnReceivingAoa(aoa2);
-
-    // Header fields (recovered from the items' orderData passthrough).
-    expect(parsed.invoiceNo).toBe("TE20261010-2");
-    expect(parsed.receivedDate).toBe("2026-10-10");
-    expect(parsed.supplier).toBe("TE");
-    expect(parsed.receivedOffice).toBe("深圳仓");
-
-    // Items — 訂單號 carries the PO number, 发货项 carries the order no.
-    expect(parsed.items).toHaveLength(2);
-    expect(parsed.items[0]).toMatchObject({
-      orderNo: "7004951243",
-      cartonNo: "3",
-      partNo: "TE-AMP(5205208-1)",
-      dateCode: "2641",
-      qty: "2400",
-      office: "SZ01",
-      poNo: "329062100T3",
-    });
-    expect(parsed.items[1].orderNo).toBe("7004951244");
-    expect(parsed.items[1].qty).toBe("800");
-
-    // Totals + the 合计 row.
-    expect(parsed.totals).toEqual({ carton: 4, qty: 3200 });
-    expect(parsed.sheetTotals).toEqual({ carton: 4, qty: 3200 });
+    // The generated sheet survives an Excel write/read cycle with its
+    // content intact. (It used to be round-tripped through the TE-format
+    // parser — that import format was dropped; the export stays a download
+    // only, so the assertions check the sheet cells directly.)
+    expect(aoa2[0][0]).toBe("收貨確認及付款通知書");
+    expect(aoa2[1][8]).toBe("TE20261010-2"); // 編號
+    expect(aoa2[3][1]).toBe("深圳仓"); // 收貨辦事處 ← orderData passthrough
+    expect(aoa2[3][7]).toBe("2026-10-10"); // 收貨日期
+    expect(aoa2[4][1]).toBe("TE"); // 供應商
+    const headerIdx = aoa2.findIndex((r) => r[0] === "訂單號");
+    const rows = aoa2.slice(headerIdx + 1, headerIdx + 3);
+    // 訂單號 carries the PO number, 发货项 carries the order no.
+    expect(rows[0][0]).toBe("7004951243");
+    expect(rows[0][1]).toBe("3");
+    expect(rows[0][2]).toBe("TE-AMP(5205208-1)");
+    expect(rows[0][3]).toBe("2641");
+    expect(rows[0][4]).toBe(2400);
+    expect(rows[0][6]).toBe("SZ01");
+    expect(rows[0][7]).toBe("329062100T3");
+    expect(rows[1][0]).toBe("7004951244");
+    expect(rows[1][4]).toBe(800);
+    // 合计 row.
+    expect(String(aoa2[headerIdx + 3][0]).startsWith("合计")).toBe(true);
+    expect(aoa2[headerIdx + 3][1]).toBe(4);
+    expect(aoa2[headerIdx + 3][4]).toBe(3200);
   });
 
   it("merges the title across A-E and keeps blanks when no jsonb passthrough exists", () => {
