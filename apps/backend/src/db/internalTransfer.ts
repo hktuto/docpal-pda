@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { AppDb } from "../db.js";
 import { queryAll, queryGet, type DbOrTx } from "./query.js";
-import { logTransition } from "./picking.js";
+import { logTransition, logsQueryParts, type OrderLogsParams, type TransactionLogRow, type OrderLogsPage } from "./picking.js";
 import { emitEvent } from "./events.js";
 import { now } from "./now.js";
 import { dateCodeFormat, outdatedStockYears } from "../config.js";
@@ -66,7 +66,7 @@ export async function listInternalTransferOrders(
 export async function getInternalTransferOrder(
   db: DbOrTx,
   id: string
-): Promise<{ order: Record<string, unknown>; items: unknown[] } | null> {
+): Promise<{ order: Record<string, unknown>; items: unknown[]; packages: unknown[] } | null> {
   const order = await queryGet<Record<string, unknown>>(
     db,
     sql`SELECT o.id, o.order_no AS "orderNo",
@@ -74,6 +74,10 @@ export async function getInternalTransferOrder(
                o.to_org_id AS "toOrgId", o.to_sub_inventory_code AS "toSubInventoryCode",
                o.priority_seq AS "prioritySeq",
                o.status, o.allocation_status AS "allocationStatus",
+               o.working_by AS "workingBy", wu.display_name AS "workingByName",
+               (SELECT json_build_object('id', pat.id, 'status', pat.status, 'createdDate', pat.created_date)
+                FROM put_away_tasks pat WHERE pat.internal_transfer_order_id = o.id LIMIT 1)
+                 AS "putAwayTask",
                (SELECT COUNT(*)::int FROM internal_transfer_items i
                 WHERE i.transfer_order_id = o.id
                   AND EXISTS (SELECT 1 FROM allocations a WHERE a.internal_transfer_item_id = i.id)) AS "promisedItems",
@@ -84,6 +88,7 @@ export async function getInternalTransferOrder(
                o.additional_data AS "additionalData",
                o.created_date AS "createdDate", o.last_update_date AS "lastUpdateDate"
         FROM internal_transfer_orders o
+        LEFT JOIN users wu ON wu.id = o.working_by
         WHERE o.id = ${id}`
   );
   if (!order) return null;
@@ -230,5 +235,90 @@ export async function getInternalTransferOrder(
     byItem.set(a.transferItemId, list);
   }
   for (const item of items) item.allocations = byItem.get(item.id as string) ?? [];
-  return { order, items };
+  // Promise rows with their picking-order join (spec
+  // 2026-11-24-internal-transfer-admin-staged-views-design.md): the finished
+  // view links each item to the picking orders it feeds; the link dialog's
+  // unlink action targets these rows. Shaped per item.
+  const promises = await queryAll<Record<string, unknown>>(
+    db,
+    sql`SELECT a.id AS "allocationId", a.internal_transfer_item_id AS "transferItemId",
+               a.qty, a.manual, a.picking_item_id AS "pickingItemId",
+               po.id AS "pickingOrderId", po.order_no AS "pickingOrderNo", po.status AS "pickingStatus"
+        FROM allocations a
+        JOIN picking_items pi ON pi.id = a.picking_item_id
+        JOIN picking_orders po ON po.id = pi.picking_order_id
+        WHERE a.internal_transfer_item_id IN (SELECT id FROM internal_transfer_items WHERE transfer_order_id = ${id})
+        ORDER BY a.created_date, a.id`
+  );
+  const promisesByItem = new Map<string, Record<string, unknown>[]>();
+  for (const p of promises) {
+    const list = promisesByItem.get(p.transferItemId as string) ?? [];
+    list.push(p);
+    promisesByItem.set(p.transferItemId as string, list);
+  }
+  for (const item of items) item.promises = promisesByItem.get(item.id as string) ?? [];
+  // Picked packages (same shape as the PDA picking detail) — the finished
+  // view's per-item outcome (date-code / lot / COO snapshot, destination
+  // shelf stamp or staging).
+  const packages = await queryAll<Record<string, unknown>>(
+    db,
+    sql`SELECT itp.id, itp.transfer_item_id AS "transferItemId", iti.part_no AS "partNo",
+               itp.qty, itp.date_code AS "dateCode", itp.lot_code AS "lotCode",
+               itp.coo, itp.cow, itp.shelf_code AS "shelfCode",
+               itp.source_type AS "sourceType", itp.created_date AS "createdDate",
+               (SELECT pt.brand FROM parts pt
+                WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(iti.wcl_item_no, iti.part_no), ' ', ''))
+                LIMIT 1) AS "brand"
+        FROM internal_transfer_packages itp
+        JOIN internal_transfer_items iti ON iti.id = itp.transfer_item_id
+        WHERE itp.transfer_order_id = ${id}
+        ORDER BY itp.created_date, itp.id`
+  );
+  return { order, items, packages };
+}
+
+/**
+ * Audit trail for one internal transfer order (spec
+ * 2026-11-24-internal-transfer-admin-staged-views-design.md): order rows +
+ * item rows, newest first. With `params.page` set returns `{ rows, total }`
+ * (same convention as listPickingOrderLogs). 404 when the order is unknown.
+ */
+export async function listInternalTransferOrderLogs(
+  db: AppDb,
+  orderId: string,
+  params?: OrderLogsParams
+): Promise<TransactionLogRow[] | OrderLogsPage> {
+  const order = await queryGet<{ id: string }>(db, sql`SELECT id FROM internal_transfer_orders WHERE id = ${orderId}`);
+  if (!order) throw new HTTPException(404, { message: "internal_transfer_order_not_found" });
+  const { where, orderBy } = logsQueryParts(
+    params,
+    sql`(tl.entity_type = 'internal_transfer_order' AND tl.entity_id = ${orderId})
+        OR (tl.entity_type = 'internal_transfer_item' AND tl.entity_id IN (
+              SELECT id FROM internal_transfer_items WHERE transfer_order_id = ${orderId}))`
+  );
+  const from = sql`FROM transaction_logs tl LEFT JOIN users u ON u.id = tl.actor_id WHERE ${where}`;
+  if (params?.page !== undefined) {
+    const page = Math.max(1, params.page);
+    const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 50));
+    const [rows, count] = await Promise.all([
+      queryAll<TransactionLogRow>(
+        db,
+        sql`SELECT tl.id, tl.entity_type AS "entityType", tl.entity_id AS "entityId",
+                   tl.from_state AS "fromState", tl.to_state AS "toState",
+                   tl.actor_id AS "actorId", u.display_name AS "actorName",
+                   tl.metadata, tl.created_date AS "createdDate"
+            ${from} ${orderBy} LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`
+      ),
+      queryGet<{ total: number }>(db, sql`SELECT COUNT(*)::int AS total ${from}`),
+    ]);
+    return { rows, total: count?.total ?? 0 };
+  }
+  return queryAll<TransactionLogRow>(
+    db,
+    sql`SELECT tl.id, tl.entity_type AS "entityType", tl.entity_id AS "entityId",
+               tl.from_state AS "fromState", tl.to_state AS "toState",
+               tl.actor_id AS "actorId", u.display_name AS "actorName",
+               tl.metadata, tl.created_date AS "createdDate"
+        ${from} ${orderBy}`
+  );
 }

@@ -18,7 +18,11 @@ import {
   removeInternalTransferAllocation,
   refreshTransferAllocationStatus,
   recomputeTransferItem,
+  listPickablePickingOrders,
+  addManualTransferPromise,
+  removeManualTransferPromise,
 } from "./internalTransferAllocate.js";
+import { listInternalTransferOrderLogs } from "./internalTransfer.js";
 import { listInternalTransferQueue } from "./internalTransferPicking.js";
 import { allocateForPickingOrder, removePickingAllocation, addManualPickingAllocation } from "./allocate.js";
 import { syncTransferPutAwayTask } from "./internalTransferPutAway.js";
@@ -654,4 +658,113 @@ test("auto-close: an all-negative allocated order never reaches the PDA queue", 
   const queue = await listInternalTransferQueue(client.db);
   assert.ok(!queue.some((q) => q.id === negId));
   assert.ok(queue.some((q) => q.id === okId));
+});
+
+// --- manual transfer promise (spec 2026-11-24-internal-transfer-admin-staged-views) ---
+
+const PART = "RK73H1JTTD1002F";
+
+test("promise link: pickable-orders search filters by pair, part, open status + live lock", async () => {
+  const transferId = await insertTransfer("ITO-P1", { toOrgId: 140, toSub: "ZTE" });
+  const item = await insertTransferItem(transferId, PART, 1000);
+
+  const ok = await insertPickingOrder("TN-OK", 140, PART, 400, "pending", "ZTE");
+  await insertPickingOrder("TN-LOCKED", 140, PART, 400, "picking", "ZTE");
+  await client.db.execute(sql`UPDATE picking_orders SET working_by = ${ACTOR}, working_at = now() WHERE order_no = 'TN-LOCKED'`);
+  await insertPickingOrder("TN-CLOSED", 140, PART, 400, "picking_finished", "ZTE");
+  await insertPickingOrder("TN-OTHER-ORG", 2, PART, 400, "pending", "ZTE");
+  await insertPickingOrder("TN-OTHER-PART", 140, "OTHER-PART-1", 400, "pending", "ZTE");
+
+  const rows = await listPickablePickingOrders(client.db, transferId, item);
+  assert.deepEqual(rows.map((r) => r.pickingOrderNo), ["TN-OK"]);
+  assert.equal(rows[0].availableQty, 400);
+
+  // ?q narrows by order no / po no; a non-matching q empties the list.
+  assert.deepEqual((await listPickablePickingOrders(client.db, transferId, item, "TN-OK")).map((r) => r.pickingOrderNo), ["TN-OK"]);
+  assert.deepEqual(await listPickablePickingOrders(client.db, transferId, item, "nothing"), []);
+
+  await rejects(() => listPickablePickingOrders(client.db, transferId, randomUUID()), "transfer_item_not_found");
+});
+
+test("promise link: partial promises to two picking orders, caps, unlink restores", async () => {
+  const transferId = await insertTransfer("ITO-P2", { toOrgId: 140, toSub: "ZTE" });
+  const item = await insertTransferItem(transferId, PART, 1000);
+  const a = await insertPickingOrder("TN-A", 140, PART, 400, "pending", "ZTE");
+  const b = await insertPickingOrder("TN-B", 140, PART, 700, "pending", "ZTE");
+
+  const r1 = await addManualTransferPromise(client.db, transferId, item, { pickingItemId: a.itemId, qty: 400 }, ACTOR);
+  const r2 = await addManualTransferPromise(client.db, transferId, item, { pickingItemId: b.itemId, qty: 600 }, ACTOR);
+  assert.equal(r1.qty, 400);
+  assert.equal(r2.qty, 600);
+
+  // Promise rows are manual allocations rows; picking side counters bumped.
+  const counters = await client.db.execute(sql`
+    SELECT allocated_qty FROM picking_items WHERE id IN (${a.itemId}, ${b.itemId}) ORDER BY allocated_qty`);
+  assert.deepEqual(counters.map((r: any) => r.allocated_qty), [400, 600]);
+  const itemRow = await client.db.execute(sql`
+    SELECT (SELECT SUM(qty)::int FROM allocations WHERE internal_transfer_item_id = ${item}) AS promised`);
+  assert.equal((itemRow[0] as any).promised, 1000);
+
+  // Caps: transfer item fully promised; picking item open qty already allocated.
+  await rejects(
+    () => addManualTransferPromise(client.db, transferId, item, { pickingItemId: b.itemId, qty: 1 }, ACTOR),
+    "over_promise"
+  );
+  const c = await insertPickingOrder("TN-C", 140, PART, 100, "pending", "ZTE");
+  await rejects(
+    () => addManualTransferPromise(client.db, transferId, item, { pickingItemId: c.itemId, qty: 101 }, ACTOR),
+    "over_promise"
+  );
+
+  // Part mismatch + unknown picking item (fresh item so the transfer cap isn't hit first).
+  const item2 = await insertTransferItem(transferId, PART, 100);
+  const d = await insertPickingOrder("TN-D", 140, "OTHER-PART-1", 100, "pending", "ZTE");
+  await rejects(
+    () => addManualTransferPromise(client.db, transferId, item2, { pickingItemId: d.itemId, qty: 10 }, ACTOR),
+    "part_mismatch"
+  );
+  await rejects(
+    () => addManualTransferPromise(client.db, transferId, item2, { pickingItemId: randomUUID(), qty: 10 }, ACTOR),
+    "order_not_open"
+  );
+
+  // Unlink restores the picking counter; audit trail logs both actions.
+  const removed = await removeManualTransferPromise(client.db, transferId, item, r1.allocationId, ACTOR);
+  assert.equal(removed.removedQty, 400);
+  const after = await client.db.execute(sql`SELECT allocated_qty FROM picking_items WHERE id = ${a.itemId}`);
+  assert.equal((after[0] as any).allocated_qty, 0);
+
+  const logs = (await listInternalTransferOrderLogs(client.db, transferId)) as any[];
+  const actions = logs.map((l) => l.metadata?.action);
+  assert.deepEqual(actions, ["manual_promise_removed", "manual_promise", "manual_promise"]);
+  const paged = (await listInternalTransferOrderLogs(client.db, transferId, { page: 1, pageSize: 2 })) as any;
+  assert.equal(paged.total, 3);
+  assert.equal(paged.rows.length, 2);
+
+  // Non-manual (engine) promise rows are not unlinkable here.
+  const engineRow = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO allocations (id, picking_item_id, internal_transfer_item_id, qty, manual)
+    VALUES (${engineRow}, ${b.itemId}, ${item}, 10, false)`);
+  await rejects(() => removeManualTransferPromise(client.db, transferId, item, engineRow, ACTOR), "engine_promise");
+});
+
+test("promise link: guards — closed transfer order and live work lock", async () => {
+  const transferId = await insertTransfer("ITO-P3", { toOrgId: 140, toSub: "ZTE", status: "finished" });
+  const item = await insertTransferItem(transferId, PART, 100);
+  const a = await insertPickingOrder("TN-P3", 140, PART, 100, "pending", "ZTE");
+  await rejects(
+    () => addManualTransferPromise(client.db, transferId, item, { pickingItemId: a.itemId, qty: 10 }, ACTOR),
+    "order_not_open"
+  );
+
+  const transfer2 = await insertTransfer("ITO-P4", { toOrgId: 140, toSub: "ZTE", status: "allocated" });
+  const item2 = await insertTransferItem(transfer2, PART, 100);
+  await client.db.execute(sql`
+    UPDATE internal_transfer_orders SET working_by = ${ACTOR}, working_at = now() WHERE id = ${transfer2}`);
+  await rejects(
+    () => addManualTransferPromise(client.db, transfer2, item2, { pickingItemId: a.itemId, qty: 10 }, ACTOR),
+    "lock_held"
+  );
+  await rejects(() => removeManualTransferPromise(client.db, transfer2, item2, randomUUID(), ACTOR), "lock_held");
 });

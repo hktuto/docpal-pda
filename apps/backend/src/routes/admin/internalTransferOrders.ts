@@ -7,8 +7,13 @@ import {
   addManualInternalTransferAllocation,
   addManualInternalTransferAllocations,
   removeInternalTransferAllocation,
+  listPickablePickingOrders,
+  addManualTransferPromise,
+  removeManualTransferPromise,
 } from "../../db/internalTransferAllocate.js";
 import { overrideInternalTransferStatus } from "../../db/internalTransferPicking.js";
+import { listInternalTransferOrderLogs } from "../../db/internalTransfer.js";
+import type { OrderLogsParams } from "../../db/picking.js";
 import { awaitAllocationTask } from "../../db/allocate.js";
 import { actorFrom } from "../../auth/middleware.js";
 
@@ -121,6 +126,69 @@ adminInternalTransferRoute.post("/internal-transfer-orders/:id/items/:itemId/all
 // allocation_not_found, 409 lock_held; no order-status check.
 adminInternalTransferRoute.delete("/internal-transfer-orders/:id/items/:itemId/allocations/:allocationId", async (c) => {
   const result = await removeInternalTransferAllocation(
+    db,
+    c.req.param("id"),
+    c.req.param("itemId"),
+    c.req.param("allocationId"),
+    actorFrom(c).id
+  );
+  return c.json(result);
+});
+
+// Same optional paging/search/sort params as the other order-log endpoints
+// (routes/admin/issues.ts logParams convention).
+function logParams(c: { req: { query: (name: string) => string | undefined } }): OrderLogsParams {
+  const page = c.req.query("page");
+  const q = (c.req.query("q") ?? "").trim();
+  const sort = c.req.query("sort");
+  const rawDir = c.req.query("dir");
+  const dir: "asc" | "desc" | undefined = rawDir === "asc" || rawDir === "desc" ? rawDir : undefined;
+  return {
+    page: page !== undefined ? Math.max(1, Number(page) || 1) : undefined,
+    pageSize: Math.min(200, Math.max(1, Number(c.req.query("pageSize")) || 50)),
+    q: q || undefined,
+    sort,
+    dir,
+  };
+}
+
+// Audit trail for one internal transfer order: order rows + item rows,
+// newest first (spec 2026-11-24-internal-transfer-admin-staged-views-design.md).
+adminInternalTransferRoute.get("/internal-transfer-orders/:id/logs", async (c) => {
+  const params = logParams(c);
+  return c.json(await listInternalTransferOrderLogs(db, c.req.param("id"), params));
+});
+
+// Link-dialog candidates: open picking orders matching the transfer item's
+// part + to_-pair (share members widened), uncovered open qty > 0.
+// ?q=<picking order no / po no>. 404 transfer_item_not_found.
+adminInternalTransferRoute.get("/internal-transfer-orders/:id/items/:itemId/pickable-orders", async (c) => {
+  return c.json(
+    await listPickablePickingOrders(db, c.req.param("id"), c.req.param("itemId"), c.req.query("q") || undefined)
+  );
+});
+
+// Manual promise: link part of the transfer item's qty to one picking item
+// (partial allowed — several picking orders can share one transfer item).
+// Body {pickingItemId, qty}. 400 invalid_qty / part_mismatch /
+// picking_item_required, 404 transfer_order_not_found / transfer_item_not_found,
+// 409 order_not_open / lock_held / over_promise.
+adminInternalTransferRoute.post("/internal-transfer-orders/:id/items/:itemId/promise", async (c) => {
+  const body = await c.req.json<{ pickingItemId?: string; qty?: number }>();
+  const result = await addManualTransferPromise(
+    db,
+    c.req.param("id"),
+    c.req.param("itemId"),
+    body,
+    actorFrom(c).id
+  );
+  return c.json(result);
+});
+
+// Unlink one manual promise row. Engine (non-manual) rows are refused
+// (409 engine_promise) — they belong to the picking allocation engine.
+adminInternalTransferRoute.delete("/internal-transfer-orders/:id/items/:itemId/promise/:allocationId", async (c) => {
+  const result = await removeManualTransferPromise(
     db,
     c.req.param("id"),
     c.req.param("itemId"),

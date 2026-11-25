@@ -3561,7 +3561,7 @@ const LOG_SORTS: Record<string, SQL> = {
 
 /** Shared SELECT/ORDER BY helpers for the order-log queries. `where` already
  *  scopes the rows to one order; `q` adds the ILIKE search predicate. */
-function logsQueryParts(params: OrderLogsParams | undefined, scope: SQL) {
+export function logsQueryParts(params: OrderLogsParams | undefined, scope: SQL) {
   const q = params?.q?.trim();
   const like = `%${(q ?? "").replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
   const where = q

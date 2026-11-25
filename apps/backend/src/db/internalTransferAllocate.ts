@@ -8,7 +8,15 @@ import { emitEvent } from "./events.js";
 import { now } from "./now.js";
 import { allowDockStock } from "../config.js";
 import { logTransition, recomputeLot } from "./picking.js";
-import { loadLotSources, workLockExpiry, resolveFromSubinventoryLocation, type DemandRow } from "./allocate.js";
+import {
+  loadLotSources,
+  workLockExpiry,
+  resolveFromSubinventoryLocation,
+  refreshAllocationStatus,
+  resolveTransferSupplyPair,
+  transferSupplyPairMatches,
+  type DemandRow,
+} from "./allocate.js";
 
 // ---------------------------------------------------------------------------
 // Internal transfer allocation engine (spec
@@ -1017,5 +1025,302 @@ export async function addManualInternalTransferAllocations(
       },
     });
     return { allocations, totalQty };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Manual transfer promise (spec
+// 2026-11-24-internal-transfer-admin-staged-views-design.md): the admin link
+// dialog on an unconfirmed transfer item — search the to_-pair picking
+// orders containing that item and promise part of the item's qty to one.
+// The promise row is an `allocations` row (picking_item_id +
+// internal_transfer_item_id, manual: true) — the same shape the picking
+// engine's supply tier creates, so netting / wipe-survival behave identically.
+// ---------------------------------------------------------------------------
+
+export interface PickablePickingOrderRow {
+  pickingOrderId: string;
+  pickingOrderNo: string;
+  status: string;
+  prioritySeq: number;
+  pickingItemId: string;
+  lineNumber: number | null;
+  poNo: string | null;
+  openQty: number;
+  promisedQty: number;
+  availableQty: number;
+}
+
+/**
+ * Candidate picking orders for the link dialog on one transfer item: open
+ * demand (pending/picking, no live work lock), item not cancelled, open
+ * qty still uncovered after existing promises, part match identical to the
+ * supply tier (`pi.part_no = iti.part_no OR pi.part_no = iti.wcl_item_no`),
+ * and the transfer's resolved supply pair matching the picking demand pair
+ * (share members widened — transferSupplyPairMatches). `q` filters by
+ * picking order no / po_no. 404 transfer_item_not_found.
+ */
+export async function listPickablePickingOrders(
+  db: AppDb,
+  transferOrderId: string,
+  transferItemId: string,
+  q?: string
+): Promise<PickablePickingOrderRow[]> {
+  const item = await queryGet<{
+    partNo: string;
+    wclItemNo: string | null;
+    poNo: string | null;
+    toOrgId: number | null;
+    toSubInventoryCode: string | null;
+  }>(
+    db,
+    sql`SELECT iti.part_no AS "partNo", iti.wcl_item_no AS "wclItemNo", iti.po_no AS "poNo",
+               ito.to_org_id AS "toOrgId", ito.to_sub_inventory_code AS "toSubInventoryCode"
+        FROM internal_transfer_items iti
+        JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
+        WHERE iti.id = ${transferItemId} AND iti.transfer_order_id = ${transferOrderId}`
+  );
+  if (!item) throw new HTTPException(404, { message: "transfer_item_not_found" });
+  const pair = resolveTransferSupplyPair(item);
+  const expiry = workLockExpiry();
+  const like = `%${(q ?? "").replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
+  const rows = await queryAll<Record<string, unknown>>(
+    db,
+    sql`SELECT po.id AS "pickingOrderId", po.order_no AS "pickingOrderNo", po.status,
+               po.priority_seq AS "prioritySeq", po.org_id AS "orgId",
+               po.sub_inventory_code AS "subInventoryCode",
+               pi.id AS "pickingItemId", pi.line_number AS "lineNumber",
+               pi.additional_data ->> 'po_no' AS "poNo",
+               (pi.qty - COALESCE(pkg.qty, 0)) AS "openQty",
+               COALESCE(prm.qty, 0) AS "promisedQty"
+        FROM picking_items pi
+        JOIN picking_orders po ON po.id = pi.picking_order_id
+        LEFT JOIN (
+          SELECT picking_item_id, SUM(qty)::int AS qty FROM picking_packages GROUP BY picking_item_id
+        ) pkg ON pkg.picking_item_id = pi.id
+        LEFT JOIN (
+          SELECT picking_item_id, SUM(qty)::int AS qty FROM allocations
+          WHERE internal_transfer_item_id = ${transferItemId}
+          GROUP BY picking_item_id
+        ) prm ON prm.picking_item_id = pi.id
+        WHERE po.status IN ('pending', 'picking')
+          AND (po.working_by IS NULL OR po.working_at IS NULL OR po.working_at < ${expiry})
+          AND pi.status <> 'cancelled'
+          AND (pi.part_no = ${item.partNo}
+               OR (${item.wclItemNo}::text IS NOT NULL AND pi.part_no = ${item.wclItemNo}))
+          AND (pi.qty - COALESCE(pkg.qty, 0) - COALESCE(prm.qty, 0)) > 0
+          AND (${q ?? null}::text IS NULL OR po.order_no ILIKE ${like} OR po.po_no ILIKE ${like}
+               OR pi.additional_data ->> 'po_no' ILIKE ${like})
+        ORDER BY po.priority_seq, po.order_no, pi.id`
+  );
+  const shareMembers = await queryAll<{ orgId: number; code: string; shareGroup: string }>(
+    db,
+    sql`SELECT org_id AS "orgId", code, share_group AS "shareGroup" FROM sub_inventory_share_members`
+  );
+  return rows
+    .filter((r) =>
+      transferSupplyPairMatches(
+        shareMembers,
+        { orgId: r.orgId as number | null, subInventoryCode: r.subInventoryCode as string | null },
+        pair.orgId,
+        pair.subInventoryCode
+      )
+    )
+    .map((r) => ({
+      pickingOrderId: r.pickingOrderId as string,
+      pickingOrderNo: r.pickingOrderNo as string,
+      status: r.status as string,
+      prioritySeq: r.prioritySeq as number,
+      pickingItemId: r.pickingItemId as string,
+      lineNumber: (r.lineNumber as number | null) ?? null,
+      poNo: (r.poNo as string | null) ?? null,
+      openQty: r.openQty as number,
+      promisedQty: r.promisedQty as number,
+      availableQty: (r.openQty as number) - (r.promisedQty as number),
+    }));
+}
+
+/**
+ * Create one manual transfer promise: link `qty` of the transfer item to a
+ * picking item (partial promises allowed — several picking orders can share
+ * one transfer item). Guards in-tx: order open (pending/allocated/picking)
+ * + no live work lock (409 order_not_open / lock_held); transfer item
+ * remaining qty (item qty − Σ ALL promises, 409 over_promise); picking item
+ * open, matching part (400 part_mismatch), uncovered open qty (409
+ * over_promise). Bumps picking_items.allocated_qty, refreshes the picking
+ * allocation statuses, logs a transaction_logs row, emits allocation.computed.
+ */
+export async function addManualTransferPromise(
+  db: AppDb,
+  transferOrderId: string,
+  transferItemId: string,
+  input: { pickingItemId?: string; qty?: number },
+  actorId: string
+): Promise<{ allocationId: string; qty: number }> {
+  const qty = Math.floor(Number(input.qty));
+  if (!Number.isFinite(qty) || qty <= 0) throw new HTTPException(400, { message: "invalid_qty" });
+  if (!input.pickingItemId) throw new HTTPException(400, { message: "picking_item_required" });
+  const expiry = workLockExpiry();
+
+  return db.transaction(async (tx) => {
+    const order = await queryGet<{ status: string; orderNo: string; workingBy: string | null; workingAt: Date | null }>(
+      tx,
+      sql`SELECT status, order_no AS "orderNo", working_by AS "workingBy", working_at AS "workingAt"
+          FROM internal_transfer_orders WHERE id = ${transferOrderId} FOR UPDATE`
+    );
+    if (!order) throw new HTTPException(404, { message: "transfer_order_not_found" });
+    if (order.status !== "pending" && order.status !== "allocated" && order.status !== "picking") {
+      throw new HTTPException(409, { message: "order_not_open" });
+    }
+    if (order.workingBy && order.workingAt && order.workingAt >= expiry) {
+      throw new HTTPException(409, { message: "lock_held" });
+    }
+    const item = await queryGet<{ partNo: string; wclItemNo: string | null; qty: number; promised: number }>(
+      tx,
+      sql`SELECT iti.part_no AS "partNo", iti.wcl_item_no AS "wclItemNo", iti.qty,
+                 COALESCE((SELECT SUM(a.qty)::int FROM allocations a WHERE a.internal_transfer_item_id = ${transferItemId}), 0) AS "promised"
+          FROM internal_transfer_items iti WHERE iti.id = ${transferItemId} AND iti.transfer_order_id = ${transferOrderId}`
+    );
+    if (!item) throw new HTTPException(404, { message: "transfer_item_not_found" });
+    if (item.promised + qty > item.qty) throw new HTTPException(409, { message: "over_promise" });
+
+    const picking = await queryGet<{
+      pickingOrderId: string;
+      pickingOrderNo: string;
+      partNo: string;
+      openQty: number;
+      allocated: number;
+    }>(
+      tx,
+      sql`SELECT po.id AS "pickingOrderId", po.order_no AS "pickingOrderNo", pi.part_no AS "partNo",
+                 (pi.qty - COALESCE(pkg.qty, 0)) AS "openQty",
+                 COALESCE((SELECT SUM(a.qty)::int FROM allocations a WHERE a.picking_item_id = ${input.pickingItemId}), 0) AS "allocated"
+          FROM picking_items pi
+          JOIN picking_orders po ON po.id = pi.picking_order_id
+          LEFT JOIN (
+            SELECT picking_item_id, SUM(qty)::int AS qty FROM picking_packages GROUP BY picking_item_id
+          ) pkg ON pkg.picking_item_id = pi.id
+          WHERE pi.id = ${input.pickingItemId}
+            AND po.status IN ('pending', 'picking')
+            AND pi.status <> 'cancelled'`
+    );
+    if (!picking) throw new HTTPException(409, { message: "order_not_open" });
+    if (picking.partNo !== item.partNo && picking.partNo !== item.wclItemNo) {
+      throw new HTTPException(400, { message: "part_mismatch" });
+    }
+    if (picking.allocated + qty > picking.openQty) throw new HTTPException(409, { message: "over_promise" });
+
+    const allocationId = newId();
+    await tx.execute(
+      sql`INSERT INTO allocations (id, picking_item_id, internal_transfer_item_id, qty, manual)
+          VALUES (${allocationId}, ${input.pickingItemId}, ${transferItemId}, ${qty}, true)`
+    );
+    await tx.execute(
+      sql`UPDATE picking_items SET allocated_qty = (SELECT COALESCE(SUM(a.qty), 0) FROM allocations a WHERE a.picking_item_id = ${input.pickingItemId}),
+             last_update_date = ${now()}
+          WHERE id = ${input.pickingItemId}`
+    );
+    await refreshAllocationStatus(tx);
+    await logTransition(tx, {
+      entityType: "internal_transfer_order",
+      entityId: transferOrderId,
+      fromState: order.status,
+      toState: order.status,
+      actorId,
+      metadata: {
+        action: "manual_promise",
+        allocationId,
+        transferItemId,
+        partNo: item.partNo,
+        pickingItemId: input.pickingItemId,
+        pickingOrderNo: picking.pickingOrderNo,
+        qty,
+      },
+    });
+    await emitEvent(tx, {
+      type: "allocation.computed",
+      topics: ["/picking-orders", "/internal-transfer-orders"],
+      data: {
+        scope: "internal-transfer-promise",
+        transferOrderId,
+        transferItemId,
+        pickingOrderId: picking.pickingOrderId,
+        allocationId,
+        manual: true,
+        qty,
+      },
+    });
+    return { allocationId, qty };
+  });
+}
+
+/**
+ * Unlink one manual transfer promise (the link dialog's remove). Only
+ * manual rows are removable (409 engine_promise — engine rows belong to the
+ * picking allocation's wipe/rebuild). Same order guards as the add;
+ * restores picking_items.allocated_qty, refreshes statuses, logs the unlink.
+ */
+export async function removeManualTransferPromise(
+  db: AppDb,
+  transferOrderId: string,
+  transferItemId: string,
+  allocationId: string,
+  actorId: string
+): Promise<{ removedQty: number }> {
+  const expiry = workLockExpiry();
+  return db.transaction(async (tx) => {
+    const order = await queryGet<{ status: string; workingBy: string | null; workingAt: Date | null }>(
+      tx,
+      sql`SELECT status, working_by AS "workingBy", working_at AS "workingAt"
+          FROM internal_transfer_orders WHERE id = ${transferOrderId} FOR UPDATE`
+    );
+    if (!order) throw new HTTPException(404, { message: "transfer_order_not_found" });
+    if (order.status !== "pending" && order.status !== "allocated" && order.status !== "picking") {
+      throw new HTTPException(409, { message: "order_not_open" });
+    }
+    if (order.workingBy && order.workingAt && order.workingAt >= expiry) {
+      throw new HTTPException(409, { message: "lock_held" });
+    }
+    const row = await queryGet<{ manual: boolean; qty: number; pickingItemId: string }>(
+      tx,
+      sql`SELECT manual, qty, picking_item_id AS "pickingItemId"
+          FROM allocations
+          WHERE id = ${allocationId} AND internal_transfer_item_id = ${transferItemId}`
+    );
+    if (!row) throw new HTTPException(404, { message: "promise_not_found" });
+    if (!row.manual) throw new HTTPException(409, { message: "engine_promise" });
+    await tx.execute(sql`DELETE FROM allocations WHERE id = ${allocationId}`);
+    await tx.execute(
+      sql`UPDATE picking_items SET allocated_qty = (SELECT COALESCE(SUM(a.qty), 0) FROM allocations a WHERE a.picking_item_id = ${row.pickingItemId}),
+             last_update_date = ${now()}
+          WHERE id = ${row.pickingItemId}`
+    );
+    await refreshAllocationStatus(tx);
+    await logTransition(tx, {
+      entityType: "internal_transfer_order",
+      entityId: transferOrderId,
+      fromState: order.status,
+      toState: order.status,
+      actorId,
+      metadata: {
+        action: "manual_promise_removed",
+        allocationId,
+        transferItemId,
+        pickingItemId: row.pickingItemId,
+        qty: row.qty,
+      },
+    });
+    await emitEvent(tx, {
+      type: "allocation.computed",
+      topics: ["/picking-orders", "/internal-transfer-orders"],
+      data: {
+        scope: "internal-transfer-promise",
+        transferOrderId,
+        transferItemId,
+        allocationId,
+        removedQty: row.qty,
+      },
+    });
+    return { removedQty: row.qty };
   });
 }
