@@ -42,7 +42,17 @@ async function searchParts(q: string): Promise<PartOption[]> {
   const hit = resultCache.get(key);
   if (hit) return hit;
   const res = await flow.searchParts({ q, pageSize: 20 });
-  const rows = res.rows.map((r) => ({ wclItemNo: r.wclItemNo, partNo: r.partNo, description: r.description }));
+  const seen = new Set<string>();
+  const rows: PartOption[] = [];
+  for (const r of res.rows) {
+    // Upstream sync carries duplicate parts rows — dedupe the options by the
+    // master pair, not by wcl_item_no alone (different part_no values can
+    // share one wcl_item_no, and one pair may repeat verbatim).
+    const k = `${r.wclItemNo}\u0000${r.partNo}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    rows.push({ wclItemNo: r.wclItemNo, partNo: r.partNo, description: r.description });
+  }
   if (resultCache.size >= CACHE_CAP) resultCache.delete(resultCache.keys().next().value!);
   resultCache.set(key, rows);
   return rows;
@@ -187,7 +197,7 @@ onBeforeUnmount(() => {
       <div v-if="open" ref="panelRef" :style="panelStyle" class="pns-panel">
       <div
         v-for="o in options"
-        :key="o.wclItemNo"
+        :key="`${o.wclItemNo}\u0000${o.partNo}`"
         class="pns-item"
         @mousedown.prevent="pick(o)"
       >

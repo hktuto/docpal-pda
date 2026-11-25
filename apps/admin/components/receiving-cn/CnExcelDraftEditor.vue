@@ -211,7 +211,12 @@ const invalidQtyCount = computed(() => props.draft.items.filter((i) => !isCnQtyV
         <input v-model="row.cartonNo" class="cell-input" type="text" />
       </template>
       <template #cell-partNo="{ row }">
-        <ReceivingCnPartNoSelect v-model="row.partNo" @pick="(o) => (row.wclItemNo = o.wclItemNo)" />
+        <!-- Derived/read-only once the row has a wcl_item_no — the wcl column
+             is the editing surface and a pick syncs both keys. Rows without a
+             wcl key (TE confirmation sheets carry none; unknown parts) keep
+             the combobox as the manual-fix escape hatch. -->
+        <span v-if="row.wclItemNo?.trim()">{{ row.partNo }}</span>
+        <ReceivingCnPartNoSelect v-else v-model="row.partNo" @pick="(o) => (row.wclItemNo = o.wclItemNo)" />
       </template>
       <template #cell-wclItemNo="{ row }">
         <ReceivingCnPartNoSelect v-model="row.wclItemNo" @pick="(o) => (row.partNo = o.partNo)" />
