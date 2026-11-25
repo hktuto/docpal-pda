@@ -353,7 +353,7 @@ function collapsedMeta(group: ItemGroup): string {
       itemFields: detailConfig.value.itemFields,
       allocations: group.allocations,
       dateCodeFormat: dateCodeFormat.value,
-      dateCodeBrandFormats: brandFormats.value,
+      dateCodeBrandFormats: dateCodeBrandFormats.value,
     },
     t
   );
