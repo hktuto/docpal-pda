@@ -138,6 +138,31 @@ export function cancelInvoiceSyncIntervalSec(): number {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 120;
 }
 
+// ---------------------------------------------------------------------------
+// sync_events housekeeping prune (docs/backend/event-catalog.md):
+// sync_events is append-only and unbounded — every backend-committed change
+// to a business table adds a row the external sync service reads by id cursor.
+// Prune rows older than a retention window (the cursor is far past them by
+// then; the id column stays monotonic for the resume cursor). Default 7 days.
+// ---------------------------------------------------------------------------
+
+/** Env kill-switch for the sync_events prune cron (SYNC_EVENTS_PRUNE=off). */
+export function syncEventsPruneDisabled(): boolean {
+  return process.env.SYNC_EVENTS_PRUNE === "off";
+}
+
+/** Retention window for sync_events rows in days (default 7). */
+export function syncEventsPruneRetentionDays(): number {
+  const n = Number(process.env.SYNC_EVENTS_PRUNE_DAYS ?? 7);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 7;
+}
+
+/** Cron interval for the sync_events prune (seconds, default 6 h). */
+export function syncEventsPruneIntervalSec(): number {
+  const n = Number(process.env.SYNC_EVENTS_PRUNE_INTERVAL_SEC ?? 21600);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 21600;
+}
+
 // DocPal groupId → local group codes. DocPal has 1 group = 1 role and the
 // role carries the permissions (UAT credentials sheet): the API only returns
 // groups, so permissions are enforced through this mapping:

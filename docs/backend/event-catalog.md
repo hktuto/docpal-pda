@@ -52,6 +52,13 @@ The `GET /sync-events?since=<id>&limit=<n>` poll endpoint was removed
 2026-10. External consumers read the `sync_events` table directly, using the
 monotonic `id` as resume cursor (rows with `id > since`, oldest first).
 
+**Retention:** rows are pruned by the backend `sync_events` housekeeping cron
+(`src/jobs/syncEventsPrune.ts`) — rows older than 7 days
+(`SYNC_EVENTS_PRUNE_DAYS`) are deleted in batches + VACUUMed, on a 6 h interval
+(`SYNC_EVENTS_PRUNE=off` disables). Safe because consumers keep their id cursor
+well inside the window; consumers that fall more than the retention window
+behind would need a re-sync.
+
 Response, oldest-first — the service stores the last seen `id` as its cursor:
 
 ```json
