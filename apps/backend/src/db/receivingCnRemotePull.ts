@@ -4,6 +4,7 @@ import type { AppDb } from "../db.js";
 import { createSql, patchTimestampHandling } from "./client.js";
 import { receivingCnRemoteDbUrl, receivingCnRemoteSchema } from "../config.js";
 import { now } from "./now.js";
+import { resolveCnPulledItemKeys } from "./receivingCn.js";
 import { receivingOrdersCn, receivingInvoicesCn, receivingInvoiceItemsCn } from "./schema/receivingCn.js";
 
 // ---------------------------------------------------------------------------
@@ -197,14 +198,25 @@ export async function pullCnOrderFromRemote(
         }
         if (items.length) {
           const invoiceOrgById = new Map(invoices.map((i: RemoteCnInvoiceRow) => [i.id, i.orgId]));
+          // Normalize the part keys against the parts master before insert:
+          // whitespace-only wcl_item_no mismatches resolve to the canonical
+          // keys (resolveCnPulledItemKeys), so admin matching works without
+          // manual space cleanup.
+          const canonicalKeys = new Map<string, { partNo: string | null; wclItemNo: string | null }>();
+          for (const item of items) {
+            canonicalKeys.set(
+              item.id,
+              await resolveCnPulledItemKeys(tx, item.partNo, item.wclItemNo)
+            );
+          }
           await tx
             .insert(receivingInvoiceItemsCn)
             .values(
               items.map((item: RemoteCnItemRow) => ({
                 id: item.id,
                 receivingInvoiceId: item.receivingInvoiceId,
-                partNo: item.partNo,
-                wclItemNo: item.wclItemNo,
+                partNo: canonicalKeys.get(item.id)?.partNo ?? item.partNo,
+                wclItemNo: canonicalKeys.get(item.id)?.wclItemNo ?? item.wclItemNo,
                 poNo: item.poNo,
                 poLine: item.poLine,
                 lineQty: item.lineQty,

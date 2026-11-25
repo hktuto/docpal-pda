@@ -645,6 +645,38 @@ async function resolvePartByWclItemNo(tx: DbOrTx, wclItemNo: string): Promise<{ 
   return rows.length === 1 ? rows[0] : null;
 }
 
+/** Canonical part keys for one remotely-pulled CN item (remote pull
+ *  normalization): upstream OCR data often carries whitespace-only
+ *  wcl_item_no mismatches — resolve both keys through the parts master using
+ *  the shared normalized matchers (space/case-insensitive, TE
+ *  AMP(...)/TE-AMP(...) unwrapped). A unique wcl_item_no match supplies the
+ *  canonical wcl_item_no and backfills a blank part_no; a unique either-
+ *  column match (wcl blank) fills both. Unmatched keys are trimmed only —
+ *  no silent rewriting of genuinely different part numbers. */
+export async function resolveCnPulledItemKeys(
+  tx: DbOrTx,
+  partNo: string | null,
+  wclItemNo: string | null
+): Promise<{ partNo: string | null; wclItemNo: string | null }> {
+  let p = partNo?.trim() || null;
+  let w = wclItemNo?.trim() || null;
+  if (w) {
+    const byWcl = await resolvePartByWclItemNo(tx, w);
+    if (byWcl) {
+      w = byWcl.wclItemNo;
+      if (!p || normalizePartNo(p) === normalizePartNo(byWcl.partNo)) p = byWcl.partNo;
+    }
+  }
+  if (!w && p) {
+    const byKey = await resolvePartByKey(tx, p);
+    if (byKey) {
+      p = byKey.partNo;
+      w = byKey.wclItemNo;
+    }
+  }
+  return { partNo: p, wclItemNo: w };
+}
+
 /** The parts-master row for one excel-upload item (all three wire modes): a
  *  unique wcl_item_no match wins, else a unique part_no match. part_no AND
  *  wcl_item_no are both non-unique in the upstream-synced parts table — the
