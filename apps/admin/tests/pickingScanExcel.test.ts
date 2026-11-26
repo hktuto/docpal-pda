@@ -98,8 +98,8 @@ describe("buildPickingScanAoa", () => {
     const aoa = buildPickingScanAoa({ order: o, dateCodeFormat: "yyww" });
     expect(aoa[0]).toEqual([...PICKING_SCAN_EXCEL_HEADERS]);
     expect(aoa.length).toBe(3);
-    expect(aoa[1]).toEqual([1, "HK2611-0011", "wcl_item_A", 20000, "20260101", "2601", "", "JP", "", ""]);
-    expect(aoa[2]).toEqual([2, "HK2611-0011", "wcl_item_A", 100, "20260910", "2637", "", "CN", "", ""]);
+    expect(aoa[1]).toEqual([1, "HK2611-0011", "wcl_item_A", "PART-A", 20000, "20260101", "2601", "", "JP", "", ""]);
+    expect(aoa[2]).toEqual([2, "HK2611-0011", "wcl_item_A", "PART-A", 100, "20260910", "2637", "", "CN", "", ""]);
   });
 
   it("prefers the pick-time scanned batch fields and skips cancelled items", () => {
@@ -137,7 +137,7 @@ describe("buildPickingScanAoa", () => {
     } as Partial<PickingOrderDetail>) as PickingOrderDetail;
     const aoa = buildPickingScanAoa({ order: o, dateCodeFormat: "wwyy" });
     expect(aoa.length).toBe(2);
-    expect(aoa[1]).toEqual([1, "HK2611-0011", "wcl_item_A", 20000, "20260305", "1026", "", "CN", "", "D-123"]);
+    expect(aoa[1]).toEqual([1, "HK2611-0011", "wcl_item_A", "PART-A", 20000, "20260305", "1026", "", "CN", "", "D-123"]);
   });
 
   it("uses the pick-time scanned lot code when set", () => {
@@ -160,7 +160,7 @@ describe("buildPickingScanAoa", () => {
       ],
     } as Partial<PickingOrderDetail>) as PickingOrderDetail;
     const aoa = buildPickingScanAoa({ order: o, dateCodeFormat: "yyww" });
-    expect(aoa[1][6]).toBe("L-SCAN");
+    expect(aoa[1][7]).toBe("L-SCAN");
   });
 
   it("omits box columns entirely", () => {
@@ -184,6 +184,6 @@ describe("buildPickingScanAoa", () => {
     } as Partial<PickingOrderDetail>) as PickingOrderDetail;
     const aoa = buildPickingScanAoa({ order: o, dateCodeFormat: "yyww" });
     expect(aoa[0]).toEqual([...PICKING_SCAN_EXCEL_HEADERS]);
-    expect(aoa[1]).toHaveLength(10); // no box_no / box_index columns
+    expect(aoa[1]).toHaveLength(11); // no box_no / box_index columns
   });
 });

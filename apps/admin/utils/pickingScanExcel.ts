@@ -12,6 +12,7 @@ export const PICKING_SCAN_EXCEL_HEADERS = [
   "#",
   "order_no",
   "wcl_item_no",
+  "part_no",
   "qty",
   "date_code_yyyymmdd",
   "date_code_original",
@@ -65,7 +66,7 @@ export function buildPickingScanAoa(
     (brand && dateCodeBrandFormats?.[brand]) || dateCodeFormat;
   const rows: (string | number)[][] = [[...PICKING_SCAN_EXCEL_HEADERS]];
   let seq = 1;
-  const emit = (wcl: string, p: PickingPackage) => {
+  const emit = (partNo: string, wcl: string, p: PickingPackage) => {
     const canonical = p.scannedDateCode ?? p.dateCode;
     const yyyymmdd = canonicalDateCodeToYyyymmdd(canonical) ?? "";
     const original = canonical ? (toBrandDateCode(canonical, resolveFormat(p.partBrand)) ?? canonical) : "";
@@ -73,6 +74,7 @@ export function buildPickingScanAoa(
       seq++,
       order.orderNo,
       wcl,
+      partNo,
       p.qty,
       yyyymmdd,
       original,
@@ -87,10 +89,10 @@ export function buildPickingScanAoa(
   // one-line-per-scan truth.
   for (const item of order.items ?? []) {
     if (item.status === "cancelled") continue;
-    for (const p of item.packages ?? []) emit(item.wclItemNo ?? item.partNo, p);
+    for (const p of item.packages ?? []) emit(p.partNo ?? item.partNo, item.wclItemNo ?? item.partNo, p);
   }
   for (const p of order.orderScanRecord ?? []) {
-    emit(p.scannedWclItemNo ?? p.scannedPartNo ?? "", p);
+    emit(p.partNo ?? p.scannedPartNo ?? "", p.scannedWclItemNo ?? p.scannedPartNo ?? "", p);
   }
   return rows;
 }

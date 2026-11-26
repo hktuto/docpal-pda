@@ -111,6 +111,8 @@ export interface PickingItemRow {
   packages: {
     id: string;
     qty: number;
+    /** Resolved part_no (scanned → item → picking_part_no). */
+    partNo?: string | null;
     dateCode: string | null;
     lotCode: string | null;
     coo: string | null;
