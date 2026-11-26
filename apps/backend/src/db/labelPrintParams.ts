@@ -12,6 +12,7 @@ import { queryAll, queryGet, type DbOrTx } from "./query.js";
 import { getPickingOrderDetail, type PickingItemDetail, type PickingOrderDetail, type PickingPackageDetail } from "./picking.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
 import { dateCodeRank } from "./dateCode.js";
+import { extractMoq, lookupCustItems } from "./custItemLookup.js";
 import type { UserScopeEntry } from "./user-scope.js";
 import { dynamicPrint } from "../print.js";
 import { newId } from "./id.js";
@@ -39,6 +40,7 @@ type LinkedLabelParamConverter = (ctx: LabelPrintContext) => Promise<LabelPrintP
 // payloads, DB-enriched fields).
 const linkedConverters: Record<string, LinkedLabelParamConverter> = {
   "yhft-ch-01": yhftCh01Linked,
+  "gd-rfdl-01": gdRfdl01Linked,
 };
 
 interface BatchFields {
@@ -346,6 +348,109 @@ async function yhftCh01Linked(ctx: LabelPrintContext): Promise<LabelPrintParamRo
           shippingBoxId: null,
           packageId: pkg.id,
           params: yhftCh01Row(order, item, pkg, pkg.qty, drawingNoOf(pkg)),
+        });
+      }
+    }
+  }
+
+  const total = rows.length;
+  return rows.map((row, i) => ({
+    ...row,
+    params: { ...row.params, page: String(i + 1), total: String(total) },
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// gd-rfdl-01: item labels repeat by MOQ — a package of qty Q with MOQ M
+// prints floor(Q / M) labels, each printing qty = MOQ (PCS/箱), same rule as
+// the custom-label CSV utils/customLabelCsv.ts: no usable MOQ or MOQ > qty →
+// no labels at all. custPartNo is the customer item number from the same
+// custom-label lookup chain as MOQ (orderNo → customer → account_number →
+// mtl_cross_references, db/custItemLookup.ts).
+// ---------------------------------------------------------------------------
+
+/** Batched MOQ lookup by wcl_item_no (parts.moq, else `MOQ=` parsed from
+ *  description via extractMoq). wcl_item_no is NOT unique — DISTINCT ON + id
+ *  keeps one stable row, same as the custom-label lookup. */
+async function lookupMoqByWcl(
+  db: DbOrTx,
+  wclItemNos: string[]
+): Promise<Map<string, number | null>> {
+  const out = new Map<string, number | null>();
+  const keys = [...new Set(wclItemNos.filter(Boolean))];
+  if (keys.length === 0) return out;
+  const rows = await queryAll<{ wclItemNo: string; moq: string | number | null; description: string | null }>(
+    db,
+    sql`SELECT DISTINCT ON (wcl_item_no)
+               wcl_item_no AS "wclItemNo", moq AS "moq", description
+        FROM parts
+        WHERE wcl_item_no IN (${sql.join(keys.map((v) => sql`${v}`), sql`, `)})
+        ORDER BY wcl_item_no, id`
+  );
+  for (const r of rows) out.set(r.wclItemNo, extractMoq(r.moq, r.description));
+  return out;
+}
+
+function gdRfdl01Row(
+  order: PickingOrderDetail,
+  moq: number,
+  lotCode: string,
+  custPartNo: string,
+  iqcDate: string
+): Record<string, unknown> {
+  const qty = String(moq);
+  return {
+    custPartNo,
+    qty,
+    // 每箱数量 printed as "<MOQ> PCS/箱".
+    mpn: `${qty} PCS/箱`,
+    lotNo: lotCode,
+    orderNo: order.orderNo,
+    iqcDate,
+    qrcode1: [custPartNo, "P", lotCode, qty].filter((s) => s !== "").join("#"),
+    qrcode2: order.orderNo,
+  };
+}
+
+async function gdRfdl01Linked(ctx: LabelPrintContext): Promise<LabelPrintParamRow[]> {
+  const { db, order, match } = ctx;
+  if (match.labelType === "carton") {
+    // MOQ repeating is an item-label concern; carton keeps the default rows.
+    return buildDefaultLinkedLabelPrintParams(match.labelType, order);
+  }
+
+  const wclItemNos = order.items.map((i) => str(i.wclItemNo));
+  const moqByWcl = await lookupMoqByWcl(db, wclItemNos);
+
+  // custPartNo via the custom-label chain (batched): (orderNo, wcl_item_no) →
+  // custItemNumber. Missing chain hops leave it blank.
+  const custResults = await lookupCustItems(
+    db,
+    [...new Set(wclItemNos.filter(Boolean))].map((wclItemNo) => ({ orderNo: order.orderNo, wclItemNo }))
+  );
+  const custPartNoByWcl = new Map(custResults.map((r) => [r.wclItemNo, r.custItemNumber ?? ""]));
+
+  const rows: LabelPrintParamRow[] = [];
+  // IQC 日期: print day as YYYYMMDD (one stamp for the whole print run).
+  const now = new Date();
+  const iqcDate =
+    `${now.getUTCFullYear()}` +
+    `${String(now.getUTCMonth() + 1).padStart(2, "0")}` +
+    `${String(now.getUTCDate()).padStart(2, "0")}`;
+  for (const item of order.items) {
+    const wcl = str(item.wclItemNo);
+    const moq = moqByWcl.get(wcl) ?? null;
+    const custPartNo = custPartNoByWcl.get(wcl) ?? "";
+    for (const pkg of item.packages) {
+      // No usable MOQ (or MOQ exceeds the package qty) → this package prints
+      // no labels (same convention as the custom-label CSV).
+      const copies = moq && moq > 0 ? Math.floor(pkg.qty / moq) : 0;
+      const lotCode = packageBatch(pkg).lotCode;
+      for (let n = 0; n < copies; n++) {
+        rows.push({
+          shippingBoxId: null,
+          packageId: pkg.id,
+          params: gdRfdl01Row(order, moq as number, lotCode, custPartNo, iqcDate),
         });
       }
     }
