@@ -300,19 +300,19 @@ defineExpose({
     <DataTable :table="scanTable" :on-reset-columns="resetScanColumns">
       <template #cell-dc="{ row }">
         <span :class="{ overridden: row.dcOverridden }" :title="row.dcOverridden ? $t('admin.pages.pickingOrders.pickingFinished.overriddenHint') : undefined">
-          {{ row.dc }}<template v-if="row.dcOverridden"> ✎</template>
+          {{ row.dc }}
         </span>
       </template>
       <template #cell-lot="{ row }">
         <span :class="{ overridden: row.lotOverridden }" :title="row.lotOverridden ? $t('admin.pages.pickingOrders.pickingFinished.overriddenHint') : undefined">
-          {{ row.lot }}<template v-if="row.lotOverridden"> ✎</template>
+          {{ row.lot }}
         </span>
       </template>
       <template #cell-coo="{ row }">
-        <span :class="{ overridden: row.cooOverridden }">{{ row.coo }}<template v-if="row.cooOverridden"> ✎</template></span>
+        <span :class="{ overridden: row.cooOverridden }">{{ row.coo }}</span>
       </template>
       <template #cell-cow="{ row }">
-        <span :class="{ overridden: row.cowOverridden }">{{ row.cow }}<template v-if="row.cowOverridden"> ✎</template></span>
+        <span :class="{ overridden: row.cowOverridden }">{{ row.cow }}</span>
       </template>
       <template #cell-verified="{ row }">
         <template v-if="row.verified">{{ $t("admin.pages.pickingOrders.verified") }}</template>
