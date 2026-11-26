@@ -448,7 +448,10 @@ const manualEntryItems = computed(() => {
     if (item.status === "cancelled") continue;
     if (!seen.has(item.partNo)) seen.set(item.partNo, item.wclItemNo || item.partNo);
   }
-  return [...seen.entries()].map(([value, label]) => ({ value, label }));
+  return [...seen.entries()].map(([value, label]) => {
+    const brand = orderItems.value.find((i) => i.partNo === value)?.brand ?? undefined;
+    return { value, label, brand };
+  });
 });
 
 async function commitManualEntry(payload: {

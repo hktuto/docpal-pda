@@ -3,6 +3,7 @@ import CountrySelect from "~/components/CountrySelect.vue";
 import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import type { ParsedFields } from "~/utils/parseOcrScan";
+import { normalizePartNo } from "~/utils/text";
 
 // Manual label entry (手動輸入收貨, spec
 // docs/superpowers/specs/2026-11-25-manual-entry-receiving-design.md): for
@@ -23,8 +24,8 @@ import type { ParsedFields } from "~/utils/parseOcrScan";
 //   are never sent — the fields typed/scanned here are the source of truth.
 const props = defineProps<{
   modelValue: boolean;
-  /** Part candidates: {value: partNo, label: display}. Empty = free entry. */
-  items: { value: string; label: string }[];
+  /** Part candidates: {value: partNo, label: display, brand?}. Empty = free entry. */
+  items: { value: string; label: string; brand?: string }[];
   /** Commit one entry (qty = total units). Throws on failure. */
   commit: (payload: { partNo: string; qty: number; dateCode: string; lotCode: string; coo: string; cow: string }) => Promise<void>;
 }>();
@@ -66,17 +67,27 @@ const records = ref<{ uid: number; part: string; qty: number }[]>([]);
 let nextUid = 1;
 
 // Free-entry mode: re-search the parts master as the operator types (the
-// selected brand narrows the search server-side).
+// selected brand narrows the search server-side). Every partNo change also
+// reverse-fills the brand dropdown — locally from candidate items that carry
+// a brand, else from the parts master (normalized compare: the order item's
+// part_no can normalize differently from the master's, e.g. AMP(...) vs
+// TE-AMP(...)).
 watch(
   [() => partNo.value, () => brand.value],
   ([value, b], [prevValue]) => {
-    if (props.items.length && value === prevValue) return; // brand change → candidate filter below
+    if (value === prevValue) return; // brand changed → candidate filter handles it
     clearTimeout(searchTimer);
     const q = value.trim();
     if (q.length < 2) {
       remoteParts.value = [];
       return;
     }
+    const normQ = normalizePartNo(q);
+    // Immediate local reverse-fill from candidate items carrying a brand.
+    const local = props.items.find(
+      (i) => i.brand && (normalizePartNo(i.value) === normQ || normalizePartNo(i.label) === normQ)
+    );
+    if (local?.brand && brand.value !== local.brand) brand.value = local.brand;
     searchTimer = setTimeout(async () => {
       try {
         const parts = await warehouse.getParts({ search: q, brand: b || undefined });
@@ -91,7 +102,11 @@ watch(
         }));
         // Reverse-fill: picking a part sets the brand dropdown (the reverse
         // direction of brand → part filtering).
-        const exact = parts.find((p) => (p.wclItemNo || p.partNo) === q || p.partNo === q);
+        const exact = parts.find(
+          (p) =>
+            normalizePartNo(p.wclItemNo || p.partNo) === normQ ||
+            normalizePartNo(p.partNo) === normQ
+        );
         if (exact?.brand && brand.value !== exact.brand) brand.value = exact.brand;
       } catch {
         remoteParts.value = [];
