@@ -57,6 +57,17 @@
         @click="openScan"
       />
 
+      <!-- Manual entry button (spec 2026-11-25-manual-entry-receiving-design) -->
+      <button
+        v-if="selectedBrand"
+        type="button"
+        class="btn btn--secondary manual-entry-btn"
+        :disabled="committing"
+        @click="manualEntryOpen = true"
+      >
+        {{ $t('manualEntry.title') }}
+      </button>
+
       <!-- Item list -->
       <section v-if="items.length" class="section">
         <div class="section__header">
@@ -140,6 +151,13 @@
       </section>
 
       </template>
+
+    <ManualEntryModal
+      v-model="manualEntryOpen"
+      :items="[]"
+      simple-qty
+      :commit="commitManualEntry"
+    />
   </div>
 </template>
 
@@ -158,6 +176,7 @@ import { captureLabel } from "~/composables/useLabelScan";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import SearchableSelect from "~/components/SearchableSelect.vue";
 import ScanFab from "~/components/ScanFab.vue";
+import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import type { AdHocPutAwayItem, Shelf } from "~/services/types";
 
 definePageMeta({ title: "meta.adHocPutAway" });
@@ -189,8 +208,44 @@ const itemScanKeys = new Map<AdHocPutAwayItem, string>();
 
 // Scanner setup — useHardwareScanner manages its own lifecycle
 useHardwareScanner({
+  enabled: () => !manualEntryOpen.value,
   onScan: handleHardwareScan,
 });
+
+// Manual entry (spec 2026-11-25-manual-entry-receiving-design): free part
+// entry through the shared modal, master-resolved, staged like a scan.
+const manualEntryOpen = ref(false);
+
+async function commitManualEntry(payload: {
+  partNo: string;
+  qty: number;
+  dateCode: string;
+  lotCode: string;
+  coo: string;
+  cow: string;
+}) {
+  let partNo = payload.partNo;
+  let wclItemNo: string | null = payload.partNo;
+  try {
+    const master = await warehouse.lookupAdHocPutAwayPart(payload.partNo);
+    if (master) {
+      partNo = master.partNo;
+      wclItemNo = master.wclItemNo || wclItemNo;
+    }
+  } catch { /* unknown part — the commit re-validates server-side */ }
+  addItem({
+    partNo,
+    wclItemNo,
+    qty: payload.qty,
+    dateCode: payload.dateCode || null,
+    lotCode: payload.lotCode || null,
+    coo: payload.coo || null,
+    cow: payload.cow || null,
+    serialNo: null,
+    orgId: 0,
+    subInventoryCode: "",
+  });
+}
 
 // Brand symbology scope — watches selectedBrand internally
 const brandList = computed(() => (selectedBrand.value ? [selectedBrand.value] : []));

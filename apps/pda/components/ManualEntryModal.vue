@@ -22,12 +22,16 @@ import { normalizePartNo } from "~/utils/text";
 // - scan: every box scan commits immediately (the parent's commit is the API
 //   call); records + running total shown, 完成 just closes. Raw scan values
 //   are never sent — the fields typed/scanned here are the source of truth.
+// simpleQty replaces both with a single 數量 field committed on 完成
+// (shelf-exchange / ad-hoc put-away: one qty, no box math).
 const props = defineProps<{
   modelValue: boolean;
   /** Part candidates: {value: partNo, label: display, brand?}. Empty = free entry. */
   items: { value: string; label: string; brand?: string }[];
   /** Commit one entry (qty = total units). Throws on failure. */
   commit: (payload: { partNo: string; qty: number; dateCode: string; lotCode: string; coo: string; cow: string }) => Promise<void>;
+  /** Single 數量 field instead of the box-count / per-box-scan modes. */
+  simpleQty?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -215,10 +219,11 @@ function payload(qty: number) {
 
 async function commitBoxes() {
   partTouched.value = true;
-  if (!fieldsValid.value || boxesTotal.value === null || committing.value) return;
+  const total = props.simpleQty ? Number(qtyPerBox.value) : boxesTotal.value;
+  if (!fieldsValid.value || !Number.isInteger(total) || (total as number) <= 0 || committing.value) return;
   committing.value = true;
   try {
-    await props.commit(payload(boxesTotal.value));
+    await props.commit(payload(total as number));
     emit("committed");
     close();
   } catch (e) {
@@ -354,7 +359,7 @@ async function onCameraScan() {
         <button class="modal__close" :aria-label="$t('actions.cancel')" @click="close">✕</button>
       </div>
 
-      <div class="mode-tabs">
+      <div v-if="!simpleQty" class="mode-tabs">
         <button
           class="filter-chip"
           :class="{ 'filter-chip--active': mode === 'boxes' }"
@@ -432,11 +437,11 @@ async function onCameraScan() {
       </label>
 
       <label class="modal__field">
-        <span>{{ $t("manualEntry.qtyPerBox") }}</span>
+        <span>{{ simpleQty ? $t("manualEntry.qty") : $t("manualEntry.qtyPerBox") }}</span>
         <input v-model.number="qtyPerBox" class="modal__input" type="number" inputmode="numeric" min="1" step="1" />
       </label>
 
-      <template v-if="mode === 'boxes'">
+      <template v-if="mode === 'boxes' && !simpleQty">
         <label class="modal__field">
           <span>{{ $t("manualEntry.boxCount") }}</span>
           <input v-model.number="boxCount" class="modal__input" type="number" inputmode="numeric" min="1" step="1" />
@@ -464,7 +469,7 @@ async function onCameraScan() {
         <button
           v-if="mode === 'boxes'"
           class="btn"
-          :disabled="!fieldsValid || boxesTotal === null || committing"
+          :disabled="!fieldsValid || committing || (!simpleQty && boxesTotal === null)"
           @click="commitBoxes"
         >
           {{ committing ? $t("actions.confirming") : $t("manualEntry.finish") }}

@@ -330,6 +330,7 @@ export default {
     allBrands: "全部品牌",
     partNoHint: "掃描或下拉選產品",
     partNoScanHint: "可掃描產品 QR；輸入至少 2 個字會搜尋產品",
+    qty: "數量",
     lotCode: "批次號",
     noPartNo: "掃描未能識別產品，請先選擇 Part No",
     qtyRequired: "請先填 QTY/盒",

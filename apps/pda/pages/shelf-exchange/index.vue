@@ -84,6 +84,14 @@
         </template>
         <template v-else>
           <p class="section__label">{{ $t("shelfExchange.stepItem") }}</p>
+          <button
+            type="button"
+            class="btn"
+            :disabled="previewing || committing"
+            @click="manualEntryOpen = true"
+          >
+            {{ $t("manualEntry.title") }}
+          </button>
         </template>
       </section>
     </template>
@@ -95,6 +103,15 @@
       :committing="committing"
       @confirm="confirm"
       @cancel="cancelConfirm"
+    />
+
+    <!-- Manual entry (spec 2026-11-25-manual-entry-receiving-design): key the
+         item label fields in, resolved server-side like a label scan. -->
+    <ManualEntryModal
+      v-model="manualEntryOpen"
+      :items="[]"
+      simple-qty
+      :commit="commitManualEntry"
     />
   </div>
 </template>
@@ -113,6 +130,7 @@ import { captureLabel } from "~/composables/useLabelScan";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import ScanFab from "~/components/ScanFab.vue";
 import ShelfExchangeConfirmModal from "~/components/ShelfExchangeConfirmModal.vue";
+import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import type { Shelf, ShelfExchangePreview } from "~/services/types";
 
 // Shelf exchange (spec 2026-10-12-shelf-exchange-design.md): scan-driven
@@ -141,9 +159,34 @@ const confirmPreview = ref<
 // the handler returns false on a rejected scan (error buzz), true otherwise
 // (success beep). Scanning is disabled while the confirm dialog is open.
 useHardwareScanner({
-  enabled: () => !confirmPreview.value && !committing.value,
+  enabled: () => !confirmPreview.value && !committing.value && !manualEntryOpen.value,
   onScan: handleHardwareScan,
 });
+
+// Manual entry (spec 2026-11-25-manual-entry-receiving-design): key the item
+// label in when the product has no QR — committed through the same server
+// preview as a label scan. Identity rides both keys; the backend resolves
+// the lot on the source shelf.
+const manualEntryOpen = ref(false);
+
+async function commitManualEntry(payload: {
+  partNo: string;
+  qty: number;
+  dateCode: string;
+  lotCode: string;
+  coo: string;
+  cow: string;
+}) {
+  await previewItem({
+    partNo: payload.partNo,
+    wclItemNo: payload.partNo,
+    qty: payload.qty,
+    dateCode: payload.dateCode || null,
+    lotCode: payload.lotCode || null,
+    coo: payload.coo || null,
+    cow: payload.cow || null,
+  });
+}
 
 // No supplier/brand context exists on this page → no symbology whitelist
 // applied; shelf QRs must stay decodable (withShelfCodes).
