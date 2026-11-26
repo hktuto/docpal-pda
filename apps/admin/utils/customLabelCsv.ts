@@ -188,7 +188,8 @@ export async function convertToPrintData(csvData: Record<string, string>[]) {
       return f
     }
     // create delivery date , orginal value : 2026-01-01, need to remove all - and / then remove first 2 letter
-     const deliverDay = custItem.deliveryDate.replaceAll('-','').replaceAll('/','').slice(2)
+    const deliverDay = custItem.deliveryDate.replaceAll('-', '').replaceAll('/', '').slice(2)
+    console.log("deliverDay", deliverDay)
     // update currentBoxCount
     if (Number(c.物品序列) === 1) {
       currentBoxCount++
@@ -275,9 +276,9 @@ export async function convertToPrintData(csvData: Record<string, string>[]) {
       items: groups.map((g, i) => ({
         item: String(i + 1),
         partNumber: '114701095.1',
-        desc: g.wclItemNo,
+        desc: g.wclItemNo.replaceAll('KOA+',""),
         qty: g.qty.toLocaleString("en-US"),
-        poNumber: g.orderNo,
+        poNumber: '4000345118',
         drawingNo: "", // externally managed in our case — always empty
       })),
       cusNo: "惠州市蓝微新源技术有限公司",
