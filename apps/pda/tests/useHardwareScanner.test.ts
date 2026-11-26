@@ -30,7 +30,7 @@ vi.mock('../utils/scanBeep', () => ({
   playScanError,
 }));
 
-const { useHardwareScanner, simulateScan } = await import('../composables/useHardwareScanner');
+const { useHardwareScanner, simulateScan, resetScannerInstancesForTest } = await import('../composables/useHardwareScanner');
 
 describe('useHardwareScanner', () => {
   let handler: ReturnType<typeof vi.fn>;
@@ -58,6 +58,7 @@ describe('useHardwareScanner', () => {
   });
 
   afterEach(() => {
+    resetScannerInstancesForTest();
     registeredHandler = null;
     vi.restoreAllMocks();
   });
@@ -278,10 +279,19 @@ describe('useHardwareScanner', () => {
       expect(handler).toHaveBeenCalledWith('SIM123');
     });
 
-    it('honours the page enabled guard', async () => {
+    it('honours the enabled guard when every mounted scanner is disabled', async () => {
       useHardwareScanner({ onScan: handler, enabled: () => false });
       expect(await simulateScan('SIM123')).toBe(false);
       expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('skips a disabled instance and falls back to the newest enabled one', async () => {
+      // ManualEntryModal pattern: a conditionally-enabled child registers
+      // AFTER the page's scanner and would hijack a plain last-mounted slot.
+      useHardwareScanner({ onScan: handler });
+      useHardwareScanner({ onScan: vi.fn(), enabled: () => false });
+      expect(await simulateScan('SIM123')).toBe(true);
+      expect(handler).toHaveBeenCalledWith('SIM123');
     });
 
     it('targets the most recently mounted instance', async () => {

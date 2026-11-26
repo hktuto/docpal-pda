@@ -34,20 +34,34 @@ interface ActiveScannerInstance {
 }
 
 // Dev scan simulator target: the most recently mounted useHardwareScanner
-// instance. simulateScan routes through the same deliver() path as hardware
-// scans (page enabled guard, beeps, order-link QR interception).
-let activeInstance: ActiveScannerInstance | null = null;
+// instance that is currently ENABLED. A plain "last mounted" slot breaks on
+// pages that keep a conditionally-enabled child scanner mounted (e.g.
+// ManualEntryModal registers at setup while closed with enabled=false and
+// would permanently hijack the slot) — the simulator must skip disabled
+// instances and fall back to the page's own scanner.
+const scannerInstances: ActiveScannerInstance[] = [];
+
+/** Test-only: clear the mounted-scanner registry between unit tests. */
+export function resetScannerInstancesForTest(): void {
+  scannerInstances.length = 0;
+}
 
 /**
- * Deliver a simulated scan string to the currently active page scanner.
- * Returns false when no scanner is mounted or the page's guard is disabled.
+ * Deliver a simulated scan string to the newest mounted scanner whose enabled
+ * guard passes. Returns false when no scanner is mounted or every mounted
+ * scanner's guard is disabled.
  */
 export async function simulateScan(value: string): Promise<boolean> {
-  const instance = activeInstance;
-  if (!instance) return false;
-  if (instance.enabled && !instance.enabled()) return false;
-  await instance.deliver(value);
-  return true;
+  for (let i = scannerInstances.length - 1; i >= 0; i--) {
+    const instance = scannerInstances[i];
+    if (instance.enabled && !instance.enabled()) continue;
+    (window as unknown as Record<string, unknown>).__scanSimFail = null;
+    await instance.deliver(value);
+    return true;
+  }
+  (window as unknown as Record<string, unknown>).__scanSimFail =
+    scannerInstances.length > 0 ? "all-page-disabled" : "no-instance";
+  return false;
 }
 
 /**
@@ -192,7 +206,7 @@ export function useHardwareScanner(options: UseHardwareScannerOptions) {
   };
 
   onMounted(() => {
-    activeInstance = registration;
+    scannerInstances.push(registration);
     window.addEventListener('keydown', onKeydown, { capture: true });
     void ScannerBroadcast.addListener('scan', (data) => {
       void onBroadcastScan(data.value);
@@ -204,7 +218,8 @@ export function useHardwareScanner(options: UseHardwareScannerOptions) {
 
   onUnmounted(() => {
     unmounted = true;
-    if (activeInstance === registration) activeInstance = null;
+    const idx = scannerInstances.indexOf(registration);
+    if (idx >= 0) scannerInstances.splice(idx, 1);
     window.removeEventListener('keydown', onKeydown, { capture: true });
     clearIdleTimer();
     if (broadcastHandle) {

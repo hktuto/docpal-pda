@@ -151,15 +151,17 @@ describe('useGuidedPicking', () => {
     expect(g.steps.value[0].totalQty).toBe(1500);
   });
 
-  it('a dock-sourced transfer promise keeps the waiting note (no shelf step)', () => {
+  it('a dock-sourced transfer promise becomes a guided dock step on the transfer order (dock divert)', () => {
     const order = makeOrder([
       item('i1', 'SG73P2ATTD 4701F', 1500, [
         allocation({ qty: 1500, transfer: { orderId: 't1', orderNo: 'TR-1', status: 'allocated', shelves: [], shelfCodes: [], dateCodes: [] } }),
       ]),
     ]);
     const g = useGuidedPicking({ order: ref(order), queuedQtyByItem: ref({}) });
-    expect(g.transferPendingParts.value).toEqual(['SG73P2ATTD4701F']);
-    expect(g.steps.value.length).toBe(0);
+    expect(g.transferPendingParts.value).toEqual([]);
+    expect(g.steps.value.length).toBe(1);
+    expect(g.steps.value[0].kind).toBe('dock');
+    expect(g.steps.value[0].batchNo).toBe('TR-1');
   });
 
   it('dock steps sort by receiving batchNo then carton no, after shelf steps', () => {
@@ -180,7 +182,7 @@ describe('useGuidedPicking', () => {
     ]);
   });
 
-  it('transfer-promise allocations are skipped and reported via transferPendingParts', () => {
+  it('transfer-promise allocations guide at their shelf; dock-sourced ones guide as dock steps', () => {
     const order = makeOrder([
       item('i1', 'PART-A', 5, [
         allocation({ qty: 2, lot: shelfLot('A01') }),
@@ -188,7 +190,7 @@ describe('useGuidedPicking', () => {
       ]),
     ]);
     const g = useGuidedPicking({ order: ref(order), queuedQtyByItem: ref({}) });
-    expect(g.steps.value[0].totalQty).toBe(2);
-    expect(g.transferPendingParts.value).toEqual(['PART-A']); // normalizePartNo keeps case
+    expect(g.steps.value.map((s) => [s.kind, s.totalQty])).toEqual([['shelf', 2], ['dock', 3]]);
+    expect(g.transferPendingParts.value).toEqual([]);
   });
 });

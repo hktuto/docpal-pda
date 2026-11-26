@@ -156,13 +156,14 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
           if (allocation.transfer) {
             // Transfer promise (spec 2026-11-23): with from-side shelf lots it
             // is a real guided step at the named shelf — the scan consumes the
-            // promise directly. Dock-sourced promises (no shelves) fall
-            // through to the waiting note.
+            // promise directly. Dock-sourced promises (no shelves) divert too
+            // (commit 14ff67a8): the scan consumes the transfer's in-hand
+            // receiving batches — guide them as a dock step on the transfer
+            // order, no shelf/carton to scan.
             const code = allocation.transfer.shelfCodes?.[0] ?? null;
-            if (!code) continue;
             const take = Math.min(allocation.qty, outstanding);
-            outstanding -= take;
             if (take <= 0) continue;
+            outstanding -= take;
             const entry: GuidedStepEntry = {
               partNo: item.partNo,
               wclItemNo: item.wclItemNo,
@@ -171,6 +172,19 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
               dateCode: allocation.transfer.dateCodes?.[0] ?? null,
               brand: null,
             };
+            if (!code) {
+              const key = `dock|ito|${allocation.transfer.orderId}`;
+              let step = dockSteps.get(key);
+              if (!step) {
+                step = {
+                  kind: "dock", key, shelfCode: null, batchNo: allocation.transfer.orderNo, cartonNo: null,
+                  sortBatch: allocation.transfer.orderNo, entries: [], totalQty: 0,
+                };
+                dockSteps.set(key, step);
+              }
+              appendMerged(step, partKey, entry, take);
+              continue;
+            }
             const key = `shelf|${code}`;
             let step = shelfSteps.get(key);
             if (!step) {
@@ -221,20 +235,12 @@ export function useGuidedPicking(options: GuidedPickingOptions) {
     return [...shelves, ...docks];
   });
 
-  /** Dock-sourced transfer promises with outstanding demand — no shelf to
-   *  fetch from, the transfer's own picking must finish first. */
+  /** Dock-sourced transfer promises with outstanding demand. Since the
+   *  dock-source divert (commit 14ff67a8) they are guided dock steps, so
+   *  nothing waits on the transfer any more — kept for promise kinds the
+   *  client cannot guide (currently none). */
   const transferPendingParts = computed(() => {
-    const data = order.value;
-    if (!data) return [];
-    const queued = queuedQtyByItem.value;
-    const parts: string[] = [];
-    for (const item of data.items) {
-      const partKey = normalizePartNo(item.partNo);
-      if (parts.includes(partKey)) continue;
-      if (partProgress(data, queued, partKey).outstanding <= 0) continue;
-      if ((item.allocations ?? []).some((a) => a.transfer && a.qty > 0 && !a.transfer.shelfCodes?.length)) parts.push(partKey);
-    }
-    return parts;
+    return [] as string[];
   });
 
   const currentStep = computed(() => steps.value[0] ?? null);

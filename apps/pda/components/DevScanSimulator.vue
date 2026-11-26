@@ -173,7 +173,7 @@ async function simulateQr() {
   if (!value) return;
   status.value = (await simulateScan(value))
     ? `Sent: ${value}`
-    : "No active scanner on this page";
+    : `No active scanner on this page (${(window as unknown as Record<string, unknown>).__scanSimFail ?? "?"})`;
 }
 
 async function simulateOcr() {
@@ -185,7 +185,7 @@ async function simulateOcr() {
   const value = captureRawLabelValue(capture);
   status.value = (await simulateScan(value))
     ? `Sent: ${value}`
-    : "No active scanner on this page";
+    : `No active scanner on this page (${(window as unknown as Record<string, unknown>).__scanSimFail ?? "?"})`;
 }
 
 async function generateQr() {
