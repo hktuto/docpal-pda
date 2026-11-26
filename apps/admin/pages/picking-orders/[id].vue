@@ -75,7 +75,7 @@ const apiBaseUrl = useRuntimeConfig().public.apiBaseUrl as string;
 const downloadingPickingList = ref(false);
 // Picked-scan Excel (picking_finished view): one row per package in scan
 // order — util builds the AOA, XLSX writes it client-side.
-const dateCodeFormat = useDateCodeFormat();
+const { format: dateCodeFormat, brandFormats } = useDateCodeFormat();
 const downloadingScanExcel = ref(false);
 async function downloadScanExcel() {
   if (!order.value || downloadingScanExcel.value) return;
@@ -85,7 +85,7 @@ async function downloadScanExcel() {
     const XLSX = await import("xlsx");
     const aoa = buildPickingScanAoa({
       order: order.value,
-      dateCodeFormat: dateCodeFormat.format.value,
+      dateCodeFormat: dateCodeFormat.value,
       dateCodeBrandFormats: brandFormats.value,
     });
     const ws = XLSX.utils.aoa_to_sheet(aoa);
