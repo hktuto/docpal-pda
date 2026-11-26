@@ -3,6 +3,7 @@ import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
 import { I18nError } from "~/composables/i18nError";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import { buildCnScanGroups, type CnScanGroup } from "~/utils/cnScanGroups";
+import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
 import type {
   CnFlagItemInput,
@@ -150,9 +151,40 @@ useHardwareScanner({
     !flagOpen.value &&
     !finalizeOpen.value &&
     !removeEvent.value &&
-    !submitting.value,
+    !submitting.value &&
+    !manualEntryOpen.value,
   onScan: handleRawScan,
 });
+
+// ---- manual entry (spec 2026-11-25-manual-entry-receiving-design) ----
+
+const manualEntryOpen = ref(false);
+const manualEntryItems = computed(() => {
+  const seen = new Map<string, string>();
+  for (const item of items.value) {
+    if (!seen.has(item.partNo)) seen.set(item.partNo, item.wclItemNo || item.partNo);
+  }
+  return [...seen.entries()].map(([value, label]) => ({ value, label }));
+});
+
+async function commitManualEntry(payload: {
+  partNo: string;
+  qty: number;
+  dateCode: string;
+  coo: string;
+  cow: string;
+}) {
+  // No raw — a manual scan carries no dedup key and the aggregate matcher
+  // credits the part's open lines FIFO. Response replaces the whole detail.
+  const updated = await warehouse.scanCnTaskAggregate(taskId, {
+    partNo: payload.partNo,
+    qty: payload.qty,
+    ...(payload.dateCode ? { dateCode: payload.dateCode } : {}),
+    ...(payload.coo ? { coo: payload.coo } : {}),
+    ...(payload.cow ? { cow: payload.cow } : {}),
+  });
+  detail.value = { order: updated.order, items: updated.items, scanEvents: updated.scanEvents ?? [] };
+}
 
 async function onCameraScan() {
   const capture = await captureLabel();
@@ -524,11 +556,22 @@ const flagReasons: CnFlagItemInput["reason"][] = [
       <ScanFab :loading="scanning" @click="onCameraScan" />
 
       <div class="footer">
+        <button class="btn btn--ghost" @click="manualEntryOpen = true">
+          {{ $t("manualEntry.title") }}
+        </button>
         <button class="btn" :disabled="submitting" @click="finalizeOpen = true">
           {{ submitting ? $t("actions.confirming") : $t("receivingScan.finalize") }}
         </button>
       </div>
     </template>
+
+    <!-- Manual entry (spec 2026-11-25-manual-entry-receiving-design): explicit
+         fields through scan-aggregate, no raw → no dedup, per-box commits. -->
+    <ManualEntryModal
+      v-model="manualEntryOpen"
+      :items="manualEntryItems"
+      :commit="commitManualEntry"
+    />
 
     <!-- Flag dialog (applies to the group's open lines) -->
     <div v-if="flagOpen && flagGroup" class="modal-backdrop" @click.self="flagOpen = false">

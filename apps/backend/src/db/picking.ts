@@ -1177,9 +1177,15 @@ export async function getPickingOrderDetail(
         pp.scanned_drawing_no AS "scannedDrawingNo",
         pp.shipping_box_id AS "shippingBoxId",
         pp.source_type AS "sourceType", pp.source_id AS "sourceId",
-        (SELECT pm2.part_no FROM ${partsMasterByWcl} pm2
-         WHERE pm2.wcl_item_no = COALESCE(pp.scanned_wcl_item_no, pp.scanned_part_no, pp.picking_part_no)
-         LIMIT 1) AS "partNo",
+        COALESCE(
+          (SELECT pi.part_no FROM picking_items pi
+           WHERE pi.picking_order_id = pp.picking_order_id AND pi.part_no = pp.picking_part_no
+           LIMIT 1),
+          (SELECT pm2.part_no FROM ${partsMasterByWcl} pm2
+           WHERE pm2.wcl_item_no = COALESCE(pp.scanned_wcl_item_no, pp.scanned_part_no, pp.picking_part_no)
+           LIMIT 1),
+          pp.picking_part_no
+        ) AS "partNo",
         il.drawing_no AS "drawingNo",
         il.shelf_code AS "sourceShelfCode",
         ro.batch_no AS "sourceBatchNo",

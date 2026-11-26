@@ -1,0 +1,524 @@
+<script setup lang="ts">
+import CountrySelect from "~/components/CountrySelect.vue";
+import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
+import { playScanError, playScanSuccess } from "~/utils/scanBeep";
+import type { ParsedFields } from "~/utils/parseOcrScan";
+
+// Manual label entry (手動輸入收貨, spec
+// docs/superpowers/specs/2026-11-25-manual-entry-receiving-design.md): for
+// products without a QR code the operator keys the label fields in and the
+// parent commits them through the flow's own scan endpoint — the modal only
+// owns the fields and the two modes.
+//
+// Part No: searchable dropdown (input + datalist) over the parent's candidate
+// list; free text when no candidates (manual-receiving). A product QR scan
+// (hardware or camera) fills the part + empty batch fields via /scan/decode —
+// in scan mode it also credits one box (parsed qty, else QTY/盒); an
+// unresolved scan credits one box of the selected part.
+//
+// Two modes:
+// - boxes: 箱數 × QTY/盒 committed once on 完成.
+// - scan: every box scan commits immediately (the parent's commit is the API
+//   call); records + running total shown, 完成 just closes. Raw scan values
+//   are never sent — the fields typed/scanned here are the source of truth.
+const props = defineProps<{
+  modelValue: boolean;
+  /** Part candidates: {value: partNo, label: display}. Empty = free entry. */
+  items: { value: string; label: string }[];
+  /** Commit one entry (qty = total units). Throws on failure. */
+  commit: (payload: { partNo: string; qty: number; dateCode: string; coo: string; cow: string }) => Promise<void>;
+}>();
+
+const emit = defineEmits<{
+  (e: "update:modelValue", value: boolean): void;
+  (e: "committed"): void;
+}>();
+
+const { t } = useI18n();
+const { showToast } = useToast();
+const { parseRawValue } = useLabelScan();
+const warehouse = useWarehouse();
+
+// Free-entry mode (no candidates, e.g. manual-receiving): suggestions come
+// from the parts master — debounced GET /parts?search= (server-side ILIKE,
+// capped at 50 rows). Declared below partNo.
+const remoteParts = ref<{ value: string; label: string; brand?: string }[]>([]);
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+
+const mode = ref<"boxes" | "scan">("boxes");
+const brand = ref("");
+const brandOptions = ref<string[]>([]);
+/** partNos covered by the selected brand (parts master) — narrows the part
+ *  candidates in flows whose order items carry no brand (receiving/CN). */
+const brandPartSet = ref<Set<string> | null>(null);
+const partNo = ref("");
+const partTouched = ref(false);
+const dateCode = ref("");
+const coo = ref("");
+const cow = ref("");
+const qtyPerBox = ref<number | null>(null);
+const boxCount = ref<number | null>(null);
+const committing = ref(false);
+const scanning = ref(false);
+// Committed records in scan mode (local echo only — the server credited them).
+const records = ref<{ uid: number; part: string; qty: number }[]>([]);
+let nextUid = 1;
+
+// Free-entry mode: re-search the parts master as the operator types (the
+// selected brand narrows the search server-side).
+watch(
+  [() => partNo.value, () => brand.value],
+  ([value, b], [prevValue]) => {
+    if (props.items.length && value === prevValue) return; // brand change → candidate filter below
+    clearTimeout(searchTimer);
+    const q = value.trim();
+    if (q.length < 2) {
+      remoteParts.value = [];
+      return;
+    }
+    searchTimer = setTimeout(async () => {
+      try {
+        const parts = await warehouse.getParts({ search: q, brand: b || undefined });
+        remoteParts.value = parts.map((p) => ({
+          // The field is WCL Part No: the picked value IS the wcl item no
+          // (fallback partNo when the master row has none) — the flows'
+          // servers match part_no/wcl_item_no interchangeably and the
+          // manual-receipt commit re-resolves the canonical partNo.
+          value: p.wclItemNo || p.partNo,
+          label: [p.wclItemNo, p.description].filter(Boolean).join(" · ") || p.partNo,
+          brand: p.brand ?? "",
+        }));
+        // Reverse-fill: picking a part sets the brand dropdown (the reverse
+        // direction of brand → part filtering).
+        const exact = parts.find((p) => (p.wclItemNo || p.partNo) === q || p.partNo === q);
+        if (exact?.brand && brand.value !== exact.brand) brand.value = exact.brand;
+      } catch {
+        remoteParts.value = [];
+      }
+    }, 300);
+  }
+);
+
+// Brand → part narrowing: candidates mode intersects the order items with the
+// brand's parts master rows; free mode just passes the brand to the search.
+watch(
+  () => brand.value,
+  async (b) => {
+    brandPartSet.value = null;
+    if (!b || !props.items.length) return;
+    try {
+      const parts = await warehouse.getParts({ brand: b });
+      brandPartSet.value = new Set(parts.map((p) => p.partNo));
+    } catch {
+      brandPartSet.value = null;
+    }
+  }
+);
+
+// Brand dropdown list: distinct brands from the parts master (cached service).
+watch(
+  () => props.modelValue,
+  async (open) => {
+    if (!open || brandOptions.value.length) return;
+    try {
+      brandOptions.value = await warehouse.getAdHocPutAwayBrands();
+    } catch {
+      brandOptions.value = [];
+    }
+  },
+  { immediate: true }
+);
+
+/** Part options narrowed by the selected brand when one is set. */
+const visibleItems = computed(() => {
+  if (!brand.value || !brandPartSet.value) return props.items;
+  const narrowed = props.items.filter((i) => brandPartSet.value!.has(i.value));
+  return narrowed.length ? narrowed : props.items;
+});
+
+const partLabel = computed(() => {
+  const hit = props.items.find((i) => i.value === partNo.value);
+  return hit?.label ?? partNo.value;
+});
+const scanTotal = computed(() => records.value.reduce((sum, r) => sum + r.qty, 0));
+const groupedRecords = computed(() => {
+  const map = new Map<string, { part: string; count: number; qty: number }>();
+  for (const r of records.value) {
+    const row = map.get(r.part) ?? { part: r.part, count: 0, qty: 0 };
+    row.count += 1;
+    row.qty += r.qty;
+    map.set(r.part, row);
+  }
+  return [...map.values()];
+});
+const boxesTotal = computed(() => {
+  const perBox = Number(qtyPerBox.value);
+  const boxes = Number(boxCount.value);
+  if (!Number.isInteger(perBox) || perBox <= 0 || !Number.isInteger(boxes) || boxes <= 0) return null;
+  return perBox * boxes;
+});
+
+const partFilled = computed(() =>
+  props.items.length === 0 ? partNo.value.trim() !== "" : partNo.value !== ""
+);
+const fieldsValid = computed(() => {
+  const perBox = Number(qtyPerBox.value);
+  return partFilled.value && Number.isInteger(perBox) && perBox > 0;
+});
+
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (open) {
+      mode.value = "boxes";
+      brand.value = "";
+      brandPartSet.value = null;
+      partTouched.value = false;
+      partNo.value = props.items.length === 1 ? props.items[0].value : "";
+      dateCode.value = "";
+      coo.value = "";
+      cow.value = "";
+      qtyPerBox.value = null;
+      boxCount.value = null;
+      records.value = [];
+      remoteParts.value = [];
+      clearTimeout(searchTimer);
+      committing.value = false;
+    }
+  }
+);
+
+function close() {
+  emit("update:modelValue", false);
+}
+
+function payload(qty: number) {
+  return { partNo: partNo.value.trim(), qty, dateCode: dateCode.value.trim(), coo: coo.value, cow: cow.value };
+}
+
+async function commitBoxes() {
+  partTouched.value = true;
+  if (!fieldsValid.value || boxesTotal.value === null || committing.value) return;
+  committing.value = true;
+  try {
+    await props.commit(payload(boxesTotal.value));
+    emit("committed");
+    close();
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : String(e));
+  } finally {
+    committing.value = false;
+  }
+}
+
+/** Commit one box for the currently selected part (qty defaults to QTY/盒). */
+async function commitOneBox(qty?: number): Promise<boolean> {
+  const perBox = Number(qtyPerBox.value);
+  const boxQty = qty ?? perBox;
+  if (!partFilled.value || !Number.isInteger(boxQty) || boxQty <= 0 || committing.value || scanning.value) {
+    return false;
+  }
+  scanning.value = true;
+  try {
+    await props.commit(payload(boxQty));
+    records.value.push({ uid: nextUid++, part: partLabel.value, qty: boxQty });
+    emit("committed");
+    return true;
+  } catch (e) {
+    showToast(e instanceof Error ? e.message : String(e));
+    return false;
+  } finally {
+    scanning.value = false;
+  }
+}
+
+/**
+ * A scanned label (hardware or camera). Decodes through /scan/decode: a
+ * recognized part fills the Part No + empty batch fields — in scan mode it
+ * also credits one box (parsed qty, else QTY/盒). An unrecognized scan only
+ * credits a box in scan mode (previous behavior); in boxes mode it's an error.
+ */
+async function handleModalScan(raw: string): Promise<boolean> {
+  const value = raw.trim();
+  if (!value || committing.value || scanning.value) return false;
+  let parsed: ParsedFields | null = null;
+  try {
+    parsed = (await parseRawValue(value)).parsed;
+  } catch {
+    parsed = null;
+  }
+  const scannedPart = parsed?.itemId || parsed?.wclItemNo || "";
+  if (scannedPart) {
+    // Resolve the scanned identity to the parts master's wcl item no — the
+    // field is WCL Part No, not the label's raw part no.
+    let resolved = scannedPart;
+    try {
+      const master = await warehouse.lookupAdHocPutAwayPart(scannedPart);
+      if (master?.wclItemNo) resolved = master.wclItemNo;
+    } catch { /* unknown part — keep the scanned identity */ }
+    partNo.value = resolved;
+    if (!dateCode.value && parsed?.dateCode) dateCode.value = parsed.dateCode;
+    if (!coo.value && parsed?.coo) coo.value = parsed.coo;
+    if (!cow.value && parsed?.cow) cow.value = parsed.cow;
+    if (!qtyPerBox.value && parsed?.qty && parsed.qty > 0) qtyPerBox.value = parsed.qty;
+    if (mode.value !== "scan") return true;
+    const qty = parsed?.qty && parsed.qty > 0 ? parsed.qty : Number(qtyPerBox.value);
+    if (!Number.isInteger(qty) || qty <= 0) {
+      showToast(t("manualEntry.qtyRequired"));
+      return false;
+    }
+    const ok = await commitOneBox(qty);
+    if (ok) playScanSuccess();
+    else playScanError();
+    return ok;
+  }
+  if (mode.value === "scan") {
+    if (!fieldsValid.value) {
+      showToast(t("manualEntry.noPartNo"));
+      return false;
+    }
+    const ok = await commitOneBox();
+    if (ok) playScanSuccess();
+    else playScanError();
+    return ok;
+  }
+  showToast(t("manualEntry.noPartNo"));
+  return false;
+}
+
+// Hardware scanner: active while the modal is open (both modes — in boxes
+// mode a product QR fills the part fields instead of crediting a box).
+useHardwareScanner({
+  enabled: () => props.modelValue && !committing.value,
+  onScan: handleModalScan,
+});
+
+async function onCameraScan() {
+  const capture = await captureLabel();
+  if (!capture) return;
+  await handleModalScan(captureRawLabelValue(capture));
+}
+</script>
+
+<template>
+  <div v-if="modelValue" class="modal-backdrop" @click.self="close">
+    <div class="modal">
+      <div class="modal__head">
+        <h3 class="modal__title">{{ $t("manualEntry.title") }}</h3>
+        <button class="modal__close" :aria-label="$t('actions.cancel')" @click="close">✕</button>
+      </div>
+
+      <div class="mode-tabs">
+        <button
+          class="filter-chip"
+          :class="{ 'filter-chip--active': mode === 'boxes' }"
+          @click="mode = 'boxes'"
+        >
+          {{ $t("manualEntry.modeBoxes") }}
+        </button>
+        <button
+          class="filter-chip"
+          :class="{ 'filter-chip--active': mode === 'scan' }"
+          @click="mode = 'scan'"
+        >
+          {{ $t("manualEntry.modeScan") }}
+        </button>
+      </div>
+
+      <label v-if="brandOptions.length" class="modal__field">
+        <span>{{ $t("manualEntry.brand") }}</span>
+        <select v-model="brand" class="modal__input">
+          <option value="">{{ $t("manualEntry.allBrands") }}</option>
+          <option v-for="b in brandOptions" :key="b" :value="b">{{ b }}</option>
+        </select>
+      </label>
+
+      <label class="modal__field">
+        <span>{{ $t("manualEntry.partNo") }}</span>
+        <input
+          v-model="partNo"
+          class="modal__input"
+          :class="{ 'modal__input--error': partTouched && !partFilled }"
+          type="text"
+          :list="visibleItems.length || remoteParts.length ? 'manual-entry-parts' : undefined"
+          :placeholder="$t('manualEntry.partNoPlaceholder')"
+          autocomplete="off"
+          @blur="partTouched = true"
+        />
+        <datalist v-if="visibleItems.length || remoteParts.length" id="manual-entry-parts">
+          <option v-for="opt in (items.length ? visibleItems : remoteParts)" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+        </datalist>
+        <span v-if="partTouched && !partFilled" class="modal__error">{{ $t("manualEntry.partNoRequired") }}</span>
+        <span v-else class="modal__hint">{{ items.length ? $t("manualEntry.partNoHint") : $t("manualEntry.partNoScanHint") }}</span>
+      </label>
+
+      <label class="modal__field">
+        <span>{{ $t("manualEntry.dateCode") }}</span>
+        <input v-model="dateCode" class="modal__input" type="text" />
+      </label>
+
+      <label class="modal__field">
+        <span>{{ $t("manualEntry.coo") }}</span>
+        <CountrySelect v-model="coo" :placeholder="$t('manualEntry.coo')" />
+      </label>
+
+      <label class="modal__field">
+        <span>{{ $t("manualEntry.cow") }}</span>
+        <CountrySelect v-model="cow" :placeholder="$t('manualEntry.cow')" />
+      </label>
+
+      <label class="modal__field">
+        <span>{{ $t("manualEntry.qtyPerBox") }}</span>
+        <input v-model.number="qtyPerBox" class="modal__input" type="number" inputmode="numeric" min="1" step="1" />
+      </label>
+
+      <template v-if="mode === 'boxes'">
+        <label class="modal__field">
+          <span>{{ $t("manualEntry.boxCount") }}</span>
+          <input v-model.number="boxCount" class="modal__input" type="number" inputmode="numeric" min="1" step="1" />
+        </label>
+        <p v-if="boxesTotal !== null" class="modal__total">
+          {{ $t("manualEntry.total", { qty: boxesTotal.toLocaleString() }) }}
+        </p>
+      </template>
+
+      <template v-else>
+        <p class="modal__hint">{{ $t("manualEntry.scanHint") }}</p>
+        <div v-if="groupedRecords.length" class="records">
+          <div v-for="row in groupedRecords" :key="row.part" class="records__row">
+            <span class="records__part">{{ row.part }}</span>
+            <span class="records__count">×{{ row.count }}</span>
+          </div>
+        </div>
+        <p class="modal__total">
+          {{ $t("manualEntry.total", { qty: scanTotal.toLocaleString() }) }}
+        </p>
+      </template>
+
+      <div class="modal__actions">
+        <button class="btn btn--ghost" @click="close">{{ $t("actions.cancel") }}</button>
+        <button
+          v-if="mode === 'boxes'"
+          class="btn"
+          :disabled="!fieldsValid || boxesTotal === null || committing"
+          @click="commitBoxes"
+        >
+          {{ committing ? $t("actions.confirming") : $t("manualEntry.finish") }}
+        </button>
+        <button v-else class="btn" @click="close">{{ $t("manualEntry.finish") }}</button>
+      </div>
+
+      <ScanFab v-if="mode === 'scan'" :loading="scanning" @click="onCameraScan" />
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.modal {
+  position: relative;
+  background: var(--surface);
+  border-radius: 1rem;
+  padding: 1rem;
+  width: 100%;
+  max-width: 22rem;
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  display: grid;
+  gap: 0.75rem;
+}
+.modal__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.modal__title {
+  margin: 0;
+  font-size: 1rem;
+}
+.modal__close {
+  border: none;
+  background: none;
+  font-size: 1rem;
+  color: var(--muted);
+  padding: 0.25rem;
+  cursor: pointer;
+}
+.mode-tabs {
+  display: flex;
+  gap: 0.5rem;
+}
+.modal__field {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.modal__input {
+  padding: 0.5rem 0.75rem;
+  font-size: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  color: var(--text);
+}
+.modal__hint {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.modal__total {
+  margin: 0;
+  text-align: right;
+  font-weight: 700;
+}
+.modal__input--error,
+.modal__input.modal__input--error {
+  border-color: var(--danger, #dc2626);
+}
+.modal__error {
+  font-size: 0.8rem;
+  color: var(--danger, #dc2626);
+}
+.records {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px dashed var(--border);
+  border-radius: 0.5rem;
+  font-size: 0.9rem;
+}
+.records__row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.records__part {
+  font-weight: 600;
+  word-break: break-all;
+}
+.records__count {
+  flex-shrink: 0;
+  font-weight: 700;
+}
+.modal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+/* The FAB lives inside the modal card; keep it clear of the action buttons. */
+:deep(.scan-fab) {
+  position: static;
+  align-self: center;
+}
+</style>

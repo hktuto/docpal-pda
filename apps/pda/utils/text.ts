@@ -23,12 +23,13 @@ export function normalizePartNo(value: string): string {
  *  differently, e.g. `SG73P2ATTD4701F` vs `KOA*SG73P2ATTD4701F`); the row
  *  matches a picking item under ANY of them. */
 export function reelRecordPartKeys(r: {
+  partNo?: string | null;
   scannedPartNo?: string | null;
   scannedWclItemNo?: string | null;
 }): string[] {
   return [
     ...new Set(
-      [r.scannedPartNo, r.scannedWclItemNo]
+      [r.partNo, r.scannedPartNo, r.scannedWclItemNo]
         .filter((k): k is string => !!k?.trim())
         .map((k) => normalizePartNo(k))
     ),

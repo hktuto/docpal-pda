@@ -321,6 +321,28 @@ export default {
     min: "Min",
     max: "Max"
   },
+  manualEntry: {
+    title: "Manual Entry",
+    partNo: "WCL Part No",
+    partNoPlaceholder: "Select a product",
+    partNoRequired: "WCL Part No. is required",
+    brand: "Brand",
+    allBrands: "All brands",
+    partNoHint: "Scan a product QR or pick from the dropdown",
+    partNoScanHint: "Scan a product QR, or type 2+ characters to search parts",
+    noPartNo: "Scan did not resolve a product — pick a Part No first",
+    qtyRequired: "Fill QTY / Box first",
+    dateCode: "Date Code",
+    coo: "COO",
+    cow: "COW",
+    qtyPerBox: "QTY / Box",
+    boxCount: "Box count",
+    modeBoxes: "Enter box count",
+    modeScan: "Scan boxes",
+    scanHint: "Scan a product QR to fill the part and record one box; an unrecognized label counts as one box",
+    total: "Total: {qty}",
+    finish: "Done"
+  },
   manualReceiving: {
     title: "Manual Receiving",
     boxUnit: "Box",

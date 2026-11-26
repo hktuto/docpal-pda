@@ -488,6 +488,7 @@ export interface PartOption {
   partNo: string;
   brand: string | null;
   description: string | null;
+  wclItemNo: string | null;
 }
 
 // ------------------------------------------------------------------

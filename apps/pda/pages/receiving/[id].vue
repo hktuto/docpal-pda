@@ -66,6 +66,13 @@
         @update:model-value="onReportModalModelValueUpdate"
         @confirm="onConfirmIssue"
       />
+
+      <ManualEntryModal
+        v-model="manualEntryOpen"
+        :items="manualEntryItems"
+        :commit="commitManualEntry"
+        @committed="onManualEntryCommitted"
+      />
     </template>
 
   </div>
@@ -88,6 +95,7 @@ import { useWarehouse } from "~/composables/useWarehouse";
 import { useFlowSteps } from "~/composables/useFlowSteps";
 import { useToast } from "~/composables/useToast";
 import ReportIssueModal from "~/components/ReportIssueModal.vue";
+import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import type { PageHeaderAction } from "~/composables/usePageHeader";
 import { DisplayReceivingItem, DisplayReceivingOrder } from "~/components/receiving/types";
 import type {
@@ -153,7 +161,7 @@ const multiResults = ref<MultiApplyResult[] | null>(null);
 useSupplierSymbologyScope(computed(() => order.value?.supplier?.code ?? undefined));
 
 useHardwareScanner({
-  enabled: () => !reviewOpen.value && !multiOpen.value,
+  enabled: () => !reviewOpen.value && !multiOpen.value && !manualEntryOpen.value,
   onScan: async (rawValue: string) => {
     const result = await submitRaw(orderId, rawValue, order.value?.supplier?.code ?? undefined);
     if (result.status === "error") {
@@ -282,6 +290,13 @@ usePageHeader({
     const list: PageHeaderAction[] = [];
     if (o.status === "pending" || o.status === "provisional_received") {
       list.push({
+        key: "manual-entry",
+        label: t("manualEntry.title"),
+        onClick: () => {
+          manualEntryOpen.value = true;
+        },
+      });
+      list.push({
         key: "confirm-arrival",
         label: confirming.value ? t("actions.confirming") : t("receiving.detail.confirmArrived"),
         disabled: confirming.value,
@@ -325,6 +340,41 @@ async function openScan() {
     showToast(result.message);
   }
   // applied → onApplied reloaded + toasted; review/cancelled need nothing.
+}
+
+// ---- manual entry (手動輸入收貨, spec 2026-11-25-manual-entry-receiving-design):
+// products without a QR code — key the label fields in, commit through the
+// same scan endpoint with explicit fields (no raw → no label dedup).
+const manualEntryOpen = ref(false);
+const manualEntryItems = computed(() => {
+  const seen = new Map<string, string>();
+  for (const invoice of order.value?.invoices ?? []) {
+    for (const item of invoice.items) {
+      if (!seen.has(item.partNo)) seen.set(item.partNo, item.wclItemNo || item.partNo);
+    }
+  }
+  return [...seen.entries()].map(([value, label]) => ({ value, label }));
+});
+
+async function commitManualEntry(payload: {
+  partNo: string;
+  qty: number;
+  dateCode: string;
+  coo: string;
+  cow: string;
+}) {
+  await warehouse.scanReceiving(orderId, {
+    partNo: payload.partNo,
+    qty: payload.qty,
+    ...(payload.dateCode ? { dateCode: payload.dateCode } : {}),
+    ...(payload.coo ? { coo: payload.coo } : {}),
+    ...(payload.cow ? { cow: payload.cow } : {}),
+  });
+}
+
+async function onManualEntryCommitted() {
+  await load();
+  showToast(t("common.scanSuccess"));
 }
 
 function openReportIssue(item: DisplayReceivingItem) {

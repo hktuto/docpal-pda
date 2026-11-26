@@ -295,6 +295,8 @@ export interface PartOptionRow {
   partNo: string;
   brand: string | null;
   description: string | null;
+  /** Business key (min across the part's rows; parts.part_no is not unique) */
+  wclItemNo: string | null;
 }
 
 /**
@@ -315,12 +317,13 @@ export async function searchLabelPrintParts(
   const brandLike = q.brand?.trim() ? `%${q.brand.trim()}%` : "";
   return queryAll<PartOptionRow>(
     db,
-    sql`SELECT part_no AS "partNo", min(brand) AS "brand", min(description) AS "description"
+    sql`SELECT part_no AS "partNo", min(brand) AS "brand", min(description) AS "description",
+               min(wcl_item_no) AS "wclItemNo"
         FROM parts
         WHERE ${term ? sql`(part_no ILIKE ${like} OR wcl_item_no ILIKE ${like} OR description ILIKE ${like})` : sql`TRUE`}
           AND ${brandLike ? sql`brand ILIKE ${brandLike}` : sql`TRUE`}
         GROUP BY part_no
         ORDER BY part_no
-        LIMIT 50`
+        LIMIT 200`
   );
 }

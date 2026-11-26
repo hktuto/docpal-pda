@@ -65,6 +65,14 @@
         >
           {{ $t('picking.scanSession.scanAllTypes') }}
         </button>
+        <button
+          type="button"
+          v-if="aggregateScan"
+          class="btn btn--small"
+          @click="manualEntryOpen = true"
+        >
+          {{ $t('manualEntry.title') }}
+        </button>
         <button class="btn btn--small" :disabled="applying || ocrCapturing || !!heldByOther || !!scanBlock" @click="captureOcr">
           <template v-if="ocrCapturing"><InlineSpinner /> {{ $t('picking.scanSession.ocrCapture') }}</template>
           <template v-else>{{ $t('picking.scanSession.ocrCapture') }}</template>
@@ -118,6 +126,15 @@
         :order="order"
         :matches="printPromptMatches"
       />
+
+      <!-- Manual entry (spec 2026-11-25-manual-entry-receiving-design): the
+           same modal as receiving — aggregate reel mode only, committed
+           through POST /picking-orders/:id/scan-reel with explicit fields. -->
+      <ManualEntryModal
+        v-model="manualEntryOpen"
+        :items="manualEntryItems"
+        :commit="commitManualEntry"
+      />
     </template>
   </div>
 </template>
@@ -155,6 +172,7 @@ import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import { useGuidedPicking, partProgress } from "~/composables/useGuidedPicking";
 import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
 import LabelPrintPrompt from "~/components/picking/LabelPrintPrompt.vue";
+import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import type { OcrInput } from "~/utils/ocrNormalize";
 import type { LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
 import type { ScanSessionResult } from "~/composables/usePickingScanSession";
@@ -414,9 +432,54 @@ useHardwareScanner({
     !reviewOpen.value &&
     !scanBlock.value &&
     !heldByOther.value &&
+    !manualEntryOpen.value &&
     !!order.value,
   onScan: async (rawValue: string) => await deliverScan(rawValue),
 });
+
+// ---- manual entry (spec 2026-11-25-manual-entry-receiving-design) —
+// aggregate reel mode only: POST /picking-orders/:id/scan-reel with explicit
+// fields consumes the part's allocations FIFO + per-part room checks
+// server-side (allocationId intentionally empty, same as label scans).
+const manualEntryOpen = ref(false);
+const manualEntryItems = computed(() => {
+  const seen = new Map<string, string>();
+  for (const item of orderItems.value) {
+    if (item.status === "cancelled") continue;
+    if (!seen.has(item.partNo)) seen.set(item.partNo, item.wclItemNo || item.partNo);
+  }
+  return [...seen.entries()].map(([value, label]) => ({ value, label }));
+});
+
+async function commitManualEntry(payload: {
+  partNo: string;
+  qty: number;
+  dateCode: string;
+  coo: string;
+  cow: string;
+}) {
+  if (requireShelfScan.value && !pendingShelf.value) {
+    throw new Error(t("picking.scanSession.scanShelfFirst"));
+  }
+  await warehouse.scanPickingOrderReel(orderId, {
+    qty: payload.qty,
+    partNo: payload.partNo,
+    wclItemNo: orderItems.value.find((i) => i.partNo === payload.partNo)?.wclItemNo ?? undefined,
+    dateCode: payload.dateCode || undefined,
+    coo: payload.coo || undefined,
+    cow: payload.cow || undefined,
+    // Manual entry has no scanned label — the typed fields are the scan truth
+    // on both channels (mirrors the label path's coo + scannedCoo pairing).
+    scannedDateCode: payload.dateCode || undefined,
+    scannedCoo: payload.coo || undefined,
+    scannedCow: payload.cow || undefined,
+    shelfCode: requireShelfScan.value ? pendingShelf.value?.shelfCode ?? undefined : undefined,
+    boxId: requireShelfScan.value ? pendingShelf.value?.boxId ?? undefined : undefined,
+  });
+  // The backend rebuilds allocation rows after every applied scan — refetch
+  // so the counters and the finish gate reflect the manual entry.
+  order.value = withVisibleItems(await warehouse.getPickingOrder(orderId));
+}
 
 async function captureOcr() {
   // The shelf gate is per-scan (handleParsed checks the matched sources) — a
@@ -797,6 +860,22 @@ function beforeUnload(e: BeforeUnloadEvent) {
 
 onMounted(() => {
   window.addEventListener("beforeunload", beforeUnload);
+  // Dev-only scan-guard diagnostic: DevScanSimulator "No active scanner" can
+  // mean either no mounted scanner or a false enabled() guard — expose the
+  // live guard values so the console can say which one blocks the page.
+  if (import.meta.dev) {
+    (window as unknown as Record<string, unknown>).__scanGuards = () => ({
+      ocrCapturing: ocrCapturing.value,
+      completed: completed.value,
+      reviewOpen: reviewOpen.value,
+      scanBlock: scanBlock.value,
+      heldByOther: heldByOther.value,
+      manualEntryOpen: manualEntryOpen.value,
+      hasOrder: !!order.value,
+      guidedMode: guidedMode.value,
+      guidedSteps: guided.steps.value.map((s) => s.key),
+    });
+  }
 });
 onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
 </script>

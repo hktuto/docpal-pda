@@ -10,6 +10,7 @@ import {
   type ManualReceivingDraftOrder,
 } from "~/utils/manualReceiving";
 import type { CnManualReceiptOrder } from "~/services/types";
+import ManualEntryModal from "~/components/ManualEntryModal.vue";
 
 // 手動收貨 (spec 2026-10-27-manual-receiving-pda-design): one page, two views.
 // Task view stages order numbers + their scanned items locally; the scan view
@@ -206,9 +207,51 @@ async function handleRawScan(raw: string): Promise<boolean | void> {
 }
 
 useHardwareScanner({
-  enabled: () => view.value === "scan" && !editItemOpen.value && !scanning.value,
+  enabled: () => view.value === "scan" && !editItemOpen.value && !scanning.value && !manualEntryOpen.value,
   onScan: handleRawScan,
 });
+
+// ---- manual entry (spec 2026-11-25-manual-entry-receiving-design): products
+// without a QR code — key the label fields in and stage the item locally;
+// the commit still happens with the whole task on 完成. No candidate list
+// (parts are free-entry here), and the task brand applies if already locked.
+const manualEntryOpen = ref(false);
+
+async function commitManualEntry(payload: {
+  partNo: string;
+  qty: number;
+  dateCode: string;
+  coo: string;
+  cow: string;
+}) {
+  const order = scanOrder.value;
+  if (!order) return;
+  // Resolve the parts master: the item's wcl key + the task's brand lock.
+  // A brand-less task gets locked here just like the first template scan —
+  // without it the submit's brandRequired gate would block manual-only tasks.
+  let wclItemNo = payload.partNo;
+  let brand = taskBrand.value ?? undefined;
+  try {
+    const master = await warehouse.lookupAdHocPutAwayPart(payload.partNo);
+    if (master) {
+      wclItemNo = master.wclItemNo || wclItemNo;
+      brand = brand ?? master.brand;
+      if (!taskBrand.value && brand) taskBrand.value = brand;
+    }
+  } catch { /* unknown part — the commit re-resolves server-side */ }
+  order.items.push({
+    uid: nextUid++,
+    partNo: payload.partNo,
+    wclItemNo,
+    brand,
+    qty: payload.qty,
+    dateCode: payload.dateCode,
+    lotCode: "",
+    coo: payload.coo,
+    cow: payload.cow,
+    raw: "",
+  });
+}
 
 async function onCameraScan() {
   const capture = await captureLabel();
@@ -357,12 +400,21 @@ async function submit() {
       <ScanFab :loading="scanning" @click="onCameraScan" />
 
       <div class="footer">
+        <button class="btn btn--ghost" @click="manualEntryOpen = true">{{ $t("manualEntry.title") }}</button>
         <button class="btn btn--ghost" @click="cancelScan">{{ $t("actions.cancel") }}</button>
         <button class="btn" :disabled="!scanOrder || scanOrder.items.length === 0" @click="finishScan">
           {{ $t("manualReceiving.finishScan") }}
         </button>
       </div>
     </template>
+
+    <!-- Manual entry (spec 2026-11-25-manual-entry-receiving-design): stage
+         one item by hand — no candidate list, committed with the task. -->
+    <ManualEntryModal
+      v-model="manualEntryOpen"
+      :items="[]"
+      :commit="commitManualEntry"
+    />
 
     <!-- Edit order no dialog -->
     <div v-if="editOrderOpen" class="modal-backdrop" @click.self="editOrderOpen = false">

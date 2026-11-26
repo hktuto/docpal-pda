@@ -321,6 +321,28 @@ export default {
     min: "最小值",
     max: "最大值"
   },
+  manualEntry: {
+    title: "手动输入",
+    partNo: "WCL Part No",
+    partNoPlaceholder: "请选择产品",
+    partNoRequired: "WCL Part No. 是必填",
+    brand: "Brand",
+    allBrands: "全部品牌",
+    partNoHint: "扫描或下拉选产品",
+    partNoScanHint: "可扫描产品 QR；输入至少 2 个字会搜寻产品",
+    noPartNo: "扫描未能识别产品，请先选择 Part No",
+    qtyRequired: "请先填 QTY/盒",
+    dateCode: "Date Code",
+    coo: "COO",
+    cow: "COW",
+    qtyPerBox: "QTY / 盒",
+    boxCount: "箱数",
+    modeBoxes: "手动输入箱数",
+    modeScan: "扫码输入",
+    scanHint: "扫描产品 QR 自动带入产品并记录一箱；无法识别的标签视为一箱",
+    total: "总数: {qty}",
+    finish: "完成"
+  },
   manualReceiving: {
     title: "手动收货",
     boxUnit: "件",

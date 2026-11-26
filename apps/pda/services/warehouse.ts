@@ -358,7 +358,7 @@ export interface WarehouseService {
   getCountries(): Promise<CountryRow[]>;
 
   // Parts master search for the /print-product-label part dropdown (GET
-  // /parts?search=&brand=) — server-side ILIKE, capped at 50 rows so the PDA
+  // /parts?search=&brand=) — server-side ILIKE, capped at 200 rows so the PDA
   // never ships the ~100k-row table.
   getParts(query?: { search?: string; brand?: string }): Promise<PartOption[]>;
 
