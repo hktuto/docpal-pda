@@ -330,6 +330,7 @@ export default {
     allBrands: "All brands",
     partNoHint: "Scan a product QR or pick from the dropdown",
     partNoScanHint: "Scan a product QR, or type 2+ characters to search parts",
+    lotCode: "Lot Code",
     noPartNo: "Scan did not resolve a product — pick a Part No first",
     qtyRequired: "Fill QTY / Box first",
     dateCode: "Date Code",

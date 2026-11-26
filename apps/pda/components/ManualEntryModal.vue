@@ -26,7 +26,7 @@ const props = defineProps<{
   /** Part candidates: {value: partNo, label: display}. Empty = free entry. */
   items: { value: string; label: string }[];
   /** Commit one entry (qty = total units). Throws on failure. */
-  commit: (payload: { partNo: string; qty: number; dateCode: string; coo: string; cow: string }) => Promise<void>;
+  commit: (payload: { partNo: string; qty: number; dateCode: string; lotCode: string; coo: string; cow: string }) => Promise<void>;
 }>();
 
 const emit = defineEmits<{
@@ -54,6 +54,7 @@ const brandPartSet = ref<Set<string> | null>(null);
 const partNo = ref("");
 const partTouched = ref(false);
 const dateCode = ref("");
+const lotCode = ref("");
 const coo = ref("");
 const cow = ref("");
 const qtyPerBox = ref<number | null>(null);
@@ -176,6 +177,7 @@ watch(
       partTouched.value = false;
       partNo.value = props.items.length === 1 ? props.items[0].value : "";
       dateCode.value = "";
+      lotCode.value = "";
       coo.value = "";
       cow.value = "";
       qtyPerBox.value = null;
@@ -193,7 +195,7 @@ function close() {
 }
 
 function payload(qty: number) {
-  return { partNo: partNo.value.trim(), qty, dateCode: dateCode.value.trim(), coo: coo.value, cow: cow.value };
+  return { partNo: partNo.value.trim(), qty, dateCode: dateCode.value.trim(), lotCode: lotCode.value.trim(), coo: coo.value, cow: cow.value };
 }
 
 async function commitBoxes() {
@@ -238,6 +240,11 @@ async function commitOneBox(qty?: number): Promise<boolean> {
  * also credits one box (parsed qty, else QTY/盒). An unrecognized scan only
  * credits a box in scan mode (previous behavior); in boxes mode it's an error.
  */
+// Focus-aware scanning: when a text input is focused, a scan fills THAT
+// input only (no box credit, no other actions) — the operator is editing,
+// not counting boxes.
+const focusedField = ref<"partNo" | "dateCode" | "lotCode" | null>(null);
+
 async function handleModalScan(raw: string): Promise<boolean> {
   const value = raw.trim();
   if (!value || committing.value || scanning.value) return false;
@@ -248,6 +255,30 @@ async function handleModalScan(raw: string): Promise<boolean> {
     parsed = null;
   }
   const scannedPart = parsed?.itemId || parsed?.wclItemNo || "";
+  if (focusedField.value === "partNo") {
+    // Resolve the scanned identity to the parts master's wcl item no — the
+    // field is WCL Part No, not the label's raw part no.
+    let resolved = scannedPart || value;
+    if (scannedPart) {
+      try {
+        const master = await warehouse.lookupAdHocPutAwayPart(scannedPart);
+        if (master?.wclItemNo) resolved = master.wclItemNo;
+      } catch { /* unknown part — keep the scanned identity */ }
+    }
+    partNo.value = resolved;
+    partTouched.value = false;
+    return true;
+  }
+  if (focusedField.value === "dateCode") {
+    if (parsed?.dateCode) dateCode.value = parsed.dateCode;
+    else dateCode.value = value;
+    return true;
+  }
+  if (focusedField.value === "lotCode") {
+    if (parsed?.lotCode) lotCode.value = parsed.lotCode;
+    else lotCode.value = value;
+    return true;
+  }
   if (scannedPart) {
     // Resolve the scanned identity to the parts master's wcl item no — the
     // field is WCL Part No, not the label's raw part no.
@@ -343,7 +374,8 @@ async function onCameraScan() {
           :list="visibleItems.length || remoteParts.length ? 'manual-entry-parts' : undefined"
           :placeholder="$t('manualEntry.partNoPlaceholder')"
           autocomplete="off"
-          @blur="partTouched = true"
+          @focus="focusedField = 'partNo'"
+          @blur="focusedField = null; partTouched = true"
         />
         <datalist v-if="visibleItems.length || remoteParts.length" id="manual-entry-parts">
           <option v-for="opt in (items.length ? visibleItems : remoteParts)" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
@@ -354,7 +386,24 @@ async function onCameraScan() {
 
       <label class="modal__field">
         <span>{{ $t("manualEntry.dateCode") }}</span>
-        <input v-model="dateCode" class="modal__input" type="text" />
+        <input
+          v-model="dateCode"
+          class="modal__input"
+          type="text"
+          @focus="focusedField = 'dateCode'"
+          @blur="focusedField = null"
+        />
+      </label>
+
+      <label class="modal__field">
+        <span>{{ $t("manualEntry.lotCode") }}</span>
+        <input
+          v-model="lotCode"
+          class="modal__input"
+          type="text"
+          @focus="focusedField = 'lotCode'"
+          @blur="focusedField = null"
+        />
       </label>
 
       <label class="modal__field">

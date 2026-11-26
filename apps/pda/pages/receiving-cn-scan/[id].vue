@@ -171,6 +171,7 @@ async function commitManualEntry(payload: {
   partNo: string;
   qty: number;
   dateCode: string;
+  lotCode: string;
   coo: string;
   cow: string;
 }) {
@@ -180,6 +181,7 @@ async function commitManualEntry(payload: {
     partNo: payload.partNo,
     qty: payload.qty,
     ...(payload.dateCode ? { dateCode: payload.dateCode } : {}),
+    ...(payload.lotCode ? { lotCode: payload.lotCode } : {}),
     ...(payload.coo ? { coo: payload.coo } : {}),
     ...(payload.cow ? { cow: payload.cow } : {}),
   });

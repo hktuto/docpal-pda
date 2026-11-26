@@ -455,6 +455,7 @@ async function commitManualEntry(payload: {
   partNo: string;
   qty: number;
   dateCode: string;
+  lotCode: string;
   coo: string;
   cow: string;
 }) {
@@ -466,11 +467,13 @@ async function commitManualEntry(payload: {
     partNo: payload.partNo,
     wclItemNo: orderItems.value.find((i) => i.partNo === payload.partNo)?.wclItemNo ?? undefined,
     dateCode: payload.dateCode || undefined,
+    lotCode: payload.lotCode || undefined,
     coo: payload.coo || undefined,
     cow: payload.cow || undefined,
     // Manual entry has no scanned label — the typed fields are the scan truth
     // on both channels (mirrors the label path's coo + scannedCoo pairing).
     scannedDateCode: payload.dateCode || undefined,
+    scannedLotCode: payload.lotCode || undefined,
     scannedCoo: payload.coo || undefined,
     scannedCow: payload.cow || undefined,
     shelfCode: requireShelfScan.value ? pendingShelf.value?.shelfCode ?? undefined : undefined,
