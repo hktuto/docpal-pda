@@ -100,6 +100,7 @@ export async function lookupCustItemNumbers(csvData: Record<string, string>[]): 
     orderNo: row["單號"] ?? "",
     wclItemNo: row["物料號"] ?? "",
   }));
+  console.log("lines", lines)
   const { results } = await api.post<{ results: CustItemLookupResult[] }>("/admin/cust-item-lookup", { lines });
   console.log("lookupCustItemNumbers", results)
   return results;
@@ -127,8 +128,6 @@ export interface CustPartRefResult {
   orderNo: string;
   wclItemNo: string;
   custPartNo: string | null;
-  /** DocPal oracle order-item-refs cust_po_no (customer PO). */
-  custPoNo: string | null;
 }
 
 export async function lookupCustPartNos(csvData: Record<string, string>[]): Promise<CustPartRefResult[]> {

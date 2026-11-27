@@ -11,7 +11,7 @@ import type { PickingOrderDetail } from "~/utils/flowApi";
 import OrderDetailView from "~/components/picking-orders/OrderDetailView.vue";
 import PickingFinishedView from "~/components/picking-orders/PickingFinishedView.vue";
 import { buildPickingScanAoa } from "~/utils/pickingScanExcel";
-import { lookupCustItemNumbers, lookupCustPartNos } from "~/utils/customLabelCsv";
+import { lookupCustItemNumbers } from "~/utils/customLabelCsv";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -102,27 +102,6 @@ async function downloadScanExcel() {
         );
       } catch (e) {
         console.warn("scan excel: cust-item-lookup failed — cus_item_no/moq left blank", e);
-      }
-      try {
-        // DocPal order-item-refs keys on the item's upstream/Oracle order no
-        // (picking_items.additional_data.order_no), NOT the picking order's
-        // own order_no. Unbound order-scan rows carry no Oracle order no →
-        // their customer columns stay blank.
-        const pairs = [
-          ...new Map(
-            (order.value.items ?? [])
-              .filter((i) => i.status !== "cancelled" && i.oracleOrderNo && (i.packages ?? []).length > 0)
-              .map((i) => [i.wclItemNo ?? i.partNo, { "單號": i.oracleOrderNo!, 物料號: i.wclItemNo ?? i.partNo }])
-          ).values(),
-        ].filter((p) => p.物料號);
-        if (pairs.length > 0) {
-          const refs = await lookupCustPartNos(pairs);
-          aoaInput.custPartByWcl = Object.fromEntries(
-            refs.map((r) => [r.wclItemNo, { custPoNo: r.custPoNo, custPartNo: r.custPartNo }])
-          );
-        }
-      } catch (e) {
-        console.warn("scan excel: cust-part-refs failed — cust_po_no/cust_part_no left blank", e);
       }
     }
     const aoa = buildPickingScanAoa(aoaInput);
