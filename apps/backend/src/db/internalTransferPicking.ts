@@ -379,7 +379,7 @@ async function consumeAllocationRowSource(
       // resolve the part's lot there, scoped to the transfer's tn-converted
       // source partition (transferFromScope — same scope the allocator used,
       // so a foreign from_org_id still finds the local stock).
-      const fromScope = transferFromScope(order);
+      const fromScope = await transferFromScope(tx, order);
       lot = await queryGet<LotSourceRow>(
         tx,
         sql`SELECT il.id, il.total_qty AS "totalQty", il.shelf_code AS "shelfCode", il.box_id AS "boxId",

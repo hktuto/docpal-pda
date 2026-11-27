@@ -7,6 +7,8 @@ import { internalTransferAllocations, inventoryTransactions } from "./schema/ind
 import { emitEvent } from "./events.js";
 import { now } from "./now.js";
 import { allowDockStock } from "../config.js";
+import { matchSubInventoryRule } from "./receiving.js";
+import { receivingSubInventoryRules } from "../config.js";
 import { logTransition, recomputeLot } from "./picking.js";
 import {
   loadLotSources,
@@ -73,20 +75,46 @@ export interface TransferAllocateResult {
  *  re-scope to that group's org with the sub resolved by the receiving rules
  *  over the order's own order_no / additional_data po_no. An already-local
  *  pair (group org == from_org_id, e.g. HK's own 2/STORE1) stays raw — the
- *  order's pair is physically correct there. Used by the allocation engine,
- *  the PDA scanned-shelf fallback, and the admin availability dialog. */
-export function transferFromScope(order: {
-  fromOrgId: number | null;
-  fromSubInventoryCode: string | null;
-  orderNo?: string | null;
-  poNo?: string | null;
-}): { orgId: number | null; subInventoryCode: string | null } {
-  const converted = resolveFromSubinventoryLocation(
-    order.fromSubInventoryCode,
-    order.orderNo?.trim() || order.poNo?.trim() || null
-  );
+ *  order's pair is physically correct there.
+ *
+ *  Sub-inventory codes are not unique across ERP offices (STORE1 exists
+ *  under orgs 2, 140, 143, 7), so the code-only tn lookup mis-scopes orders
+ *  synced from an office that has its OWN receiving-rule group — HK stock
+ *  follows the item's office (confirm-arrival stamps per org), so such an
+ *  order must stay in its own partition: sub resolved by that office's
+ *  rules (validated against org_info; an invalid stamp like the "DEFAULT"
+ *  sentinel falls back to the raw code), org unchanged. Offices with no
+ *  rule group keep the tn conversion. Spec
+ *  2026-12-02-transfer-scope-multi-store1-design.md. Used by the allocation
+ *  engine, the PDA scanned-shelf fallback, and the admin availability dialog. */
+export async function transferFromScope(
+  dbOrTx: DbOrTx,
+  order: {
+    fromOrgId: number | null;
+    fromSubInventoryCode: string | null;
+    orderNo?: string | null;
+    poNo?: string | null;
+  }
+): Promise<{ orgId: number | null; subInventoryCode: string | null }> {
+  const raw = { orgId: order.fromOrgId, subInventoryCode: order.fromSubInventoryCode };
+  if (order.fromOrgId == null) return raw;
+  const ruleRef = order.orderNo?.trim() || order.poNo?.trim() || null;
+  const ownGroup = receivingSubInventoryRules().find((g) => g.orgIds.includes(order.fromOrgId!));
+  if (ownGroup) {
+    const sub =
+      matchSubInventoryRule(order.fromOrgId, ruleRef, receivingSubInventoryRules()) ??
+      order.fromSubInventoryCode;
+    const valid =
+      sub != null &&
+      (await queryGet(
+        dbOrTx,
+        sql`SELECT 1 FROM org_info WHERE org_id = ${order.fromOrgId} AND upper(secondary_inventory_name) = upper(${sub})`
+      )) != null;
+    return valid ? { orgId: order.fromOrgId, subInventoryCode: sub } : raw;
+  }
+  const converted = resolveFromSubinventoryLocation(order.fromSubInventoryCode, ruleRef);
   if (!converted || converted.orgId === order.fromOrgId) {
-    return { orgId: order.fromOrgId, subInventoryCode: order.fromSubInventoryCode };
+    return raw;
   }
   return converted;
 }
@@ -434,7 +462,7 @@ export async function allocateForInternalTransferOrder(db: AppDb, transferOrderI
     }
     lotDelta.clear();
 
-    const from = transferFromScope(order);
+    const from = await transferFromScope(tx, order);
     const lotUsed = new Map<string, number>();
     const recvUsed = new Map<string, number>();
 

@@ -578,9 +578,9 @@ test("source scope: a foreign from_org_id converts via the from_subinventory →
 
 test("source scope: a pair already at the rule's own org stays raw (local orders unaffected)", async () => {
   // (2, STORE1) is HK's own partition and STORE1 is listed under the org-2
-  // group — the org matches, so the pair must stay raw even though the
-  // receiving rule would say DEFAULT (the tn conversion applies to foreign
-  // offices only; local synced orders keep working with zero config care).
+  // group — org 2 has its own receiving-rule group, but its default stamp
+  // "DEFAULT" has no org_info row, so it falls back to the raw synced code
+  // (STORE1). Local synced orders keep working with zero config care.
   _setPickingFromSubinventoryOrgsForTests([{ orgId: 2, fromSubinventories: ["STORE1"] }]);
   _setReceivingSubInventoryRulesForTests([{ orgIds: [2], patterns: [], default: "DEFAULT" }]);
   try {
@@ -591,6 +591,46 @@ test("source scope: a pair already at the rule's own org stays raw (local orders
     const rows = await client.db.execute(sql`
       SELECT inventory_lot_id AS lot FROM internal_transfer_allocations WHERE transfer_item_id = ${itemId}`);
     assert.equal((rows[0] as any).lot, LOT_18);
+  } finally {
+    _resetFlowConfigForTests();
+  }
+});
+
+// --- negative-qty auto-close (spec
+// 2026-11-17-internal-transfer-negative-qty-autoclose-design.md) -------------
+
+test("source scope: an office with its own rule group keeps its OWN partition even when another org lists the same sub code", async () => {
+  // STORE1 exists under several orgs (2, 140, 143, 7) — the code-only tn
+  // lookup re-scoped a 143/STORE1 order to the org-2 group's partition and
+  // its "DEFAULT" rule default, finding no stock (live HK order 23678519).
+  // Org 143 has its own receiving-rule group, so the demand must stay at
+  // (143, STORE1) — the org_info-invalid "DEFAULT" would fall back to the
+  // raw code the same way.
+  _setPickingFromSubinventoryOrgsForTests([
+    { orgId: 2, fromSubinventories: ["STORE1"] },
+    { orgId: 143, fromSubinventories: ["SZHK2"] },
+  ]);
+  _setReceivingSubInventoryRulesForTests([
+    { orgIds: [2], patterns: [], default: "DEFAULT" },
+    { orgIds: [143], patterns: [], default: "STORE1" },
+  ]);
+  try {
+    await client.db.execute(sql`
+      INSERT INTO org_info (id, org_id, secondary_inventory_name, creation_date, last_update_date)
+      VALUES ('ORGINFO-143-STORE1B', 143, 'STORE1', now(), now())
+      ON CONFLICT (org_id, secondary_inventory_name) DO NOTHING`);
+    const srcLot = randomUUID();
+    await client.db.execute(sql`
+      INSERT INTO inventory_lots (id, part_no, org_id, sub_inventory_code, date_code, total_qty, allocated_qty, created_date, last_update_date)
+      VALUES (${srcLot}, 'RK73H1JTTD1002F', 143, 'STORE1', '0326', 400, 0, now(), now())`);
+    const transferId = await insertTransfer("ITO-MULTI-STORE1", { fromOrgId: 143, fromSub: "STORE1" });
+    const itemId = await insertTransferItem(transferId, "RK73H1JTTD1002F", 300);
+
+    const res = await allocateForInternalTransferOrder(client.db, transferId);
+    assert.equal(res.allocationsCreated, 1);
+    const rows = await client.db.execute(sql`
+      SELECT inventory_lot_id AS lot FROM internal_transfer_allocations WHERE transfer_item_id = ${itemId}`);
+    assert.equal((rows[0] as any).lot, srcLot); // own partition, NOT the org-2 group's
   } finally {
     _resetFlowConfigForTests();
   }

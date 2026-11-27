@@ -190,7 +190,7 @@ async function resolveTransferItemContext(transferItemIds: string[]): Promise<Lo
         WHERE ${inArray(sql`i.id`, transferItemIds)}`
   );
   if (rows.length === 0) return null;
-  const scopes = rows.map(transferFromScope);
+  const scopes = await Promise.all(rows.map((r) => transferFromScope(db, r)));
   const first = scopes[0];
   const same = scopes.every(
     (s) => s.orgId === first.orgId && s.subInventoryCode === first.subInventoryCode
