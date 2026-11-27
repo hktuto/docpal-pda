@@ -249,6 +249,35 @@ async function reduceAllocation(tx: DbOrTx, allocationId: string, qty: number): 
   }
 }
 
+/** Reduce an allocation by qty — when the scan physically consumed a lot the
+ *  allocation does NOT name (scanned-shelf override: the operator scanned a
+ *  shelf other than the allocation lot's, and resolveScannedShelfLot picked
+ *  the scanned shelf's lot), move the allocation onto the consumed lot
+ *  instead. Shrinking the old allocation alone would leave the allocation
+ *  pointing at the untouched shelf while the scanned shelf's stock leaves
+ *  with no allocation recorded against it (its allocated_qty stays up, the
+ *  old lot's drops without a pick). The move keeps Σ allocations per picking
+ *  item unchanged — only the lot reference follows the physical pick. */
+async function reduceAllocationForPortions(
+  tx: DbOrTx,
+  alloc: AllocationRow,
+  qty: number,
+  portions: PackagePortion[]
+): Promise<void> {
+  const lotPortion = portions.find((p) => p.sourceType === "inventory_lot");
+  const consumedLotId = lotPortion?.inventoryLotId ?? null;
+  if (alloc.inventoryLotId && consumedLotId && consumedLotId !== alloc.inventoryLotId) {
+    await reduceAllocation(tx, alloc.id, qty);
+    await bumpAllocation(tx, {
+      pickingItemId: alloc.pickingItemId,
+      qty,
+      inventoryLotId: consumedLotId,
+    });
+    return;
+  }
+  await reduceAllocation(tx, alloc.id, qty);
+}
+
 /** Find-or-create the allocation for (picking item, source) and add qty back. */
 async function bumpAllocation(
   tx: DbOrTx,
@@ -2081,7 +2110,7 @@ export async function scanPickingItem(
       shelfScanMode,
     });
 
-    await reduceAllocation(tx, alloc.id, input.qty);
+    await reduceAllocationForPortions(tx, alloc, input.qty, portions);
 
     // Package rows (batch snapshot = source attrs, explicit body fields win) +
     // two PICK ledger rows per portion (reserved −qty / on_hand −qty).
@@ -2395,7 +2424,7 @@ export async function scanPickingOrderReel(
             qty: take,
             shelfScanMode,
           });
-          await reduceAllocation(tx, alloc.id, take);
+          await reduceAllocationForPortions(tx, alloc, take, p);
           portions.push(...p);
           consumedItemIds.push(allocItem.id);
           left -= take;
@@ -2423,7 +2452,7 @@ export async function scanPickingOrderReel(
         qty: take,
         shelfScanMode,
       });
-      await reduceAllocation(tx, alloc.id, take);
+      await reduceAllocationForPortions(tx, alloc, take, p);
       portions.push(...p);
       consumedItemIds.push(allocItem.id);
       left -= take;
