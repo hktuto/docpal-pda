@@ -992,6 +992,7 @@ export async function getPickingOrderDetail(
         pi.line_id AS "lineId", pi.line_number AS "lineNumber",
         pi.shipment_number AS "shipmentNumber", pi.status,
         pi.additional_data ->> 'order_no' AS "oracleOrderNo"
+      FROM picking_items pi
       -- Upstream-synced DBs may carry duplicate parts rows per wcl_item_no
       -- (the unique constraint is not enforced everywhere — observed on the
       -- UAT remote): a plain JOIN fans every item out once per duplicate. The
