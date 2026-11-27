@@ -82,11 +82,11 @@ export interface TransferAllocateResult {
  *  synced from an office that has its OWN receiving-rule group — HK stock
  *  follows the item's office (confirm-arrival stamps per org), so such an
  *  order must stay in its own partition: sub resolved by that office's
- *  rules (validated against org_info; an invalid stamp like the "DEFAULT"
- *  sentinel falls back to the raw code), org unchanged. Offices with no
- *  rule group keep the tn conversion. Spec
- *  2026-12-02-transfer-scope-multi-store1-design.md. Used by the allocation
- *  engine, the PDA scanned-shelf fallback, and the admin availability dialog. */
+ *  rules (validated against org_info, the "DEFAULT" sentinel falls back to
+ *  the raw code), org unchanged. Offices with no rule group keep the tn
+ *  conversion. Spec 2026-12-02-transfer-scope-multi-store1-design.md.
+ *  Used by the allocation engine, the PDA scanned-shelf fallback, and the
+ *  admin availability dialog. */
 export async function transferFromScope(
   dbOrTx: DbOrTx,
   order: {
@@ -101,9 +101,7 @@ export async function transferFromScope(
   const ruleRef = order.orderNo?.trim() || order.poNo?.trim() || null;
   const ownGroup = receivingSubInventoryRules().find((g) => g.orgIds.includes(order.fromOrgId!));
   if (ownGroup) {
-    const sub =
-      matchSubInventoryRule(order.fromOrgId, ruleRef, receivingSubInventoryRules()) ??
-      order.fromSubInventoryCode;
+    const sub = matchSubInventoryRule(order.fromOrgId, ruleRef, receivingSubInventoryRules()) ?? order.fromSubInventoryCode;
     const valid =
       sub != null &&
       (await queryGet(
