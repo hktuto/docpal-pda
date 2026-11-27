@@ -648,16 +648,16 @@ receivingRoute.get("/receiving-orders/:id/picking", async (c) => {
         db,
         sql`
           SELECT
-            id, picking_item_id AS "pickingItemId", qty,
-            date_code AS "dateCode", lot_code AS "lotCode",
-            verified, shipping_box_id AS "shippingBoxId",
+            pp2.id, pp2.picking_item_id AS "pickingItemId", pp2.qty,
+            pp2.date_code AS "dateCode", pp2.lot_code AS "lotCode",
+            pp2.verified, pp2.shipping_box_id AS "shippingBoxId",
             (SELECT pt.brand FROM parts pt
              WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(picking_part_no, pi3.part_no), ' ', ''))
              LIMIT 1) AS "brand"
           FROM picking_packages pp2
           LEFT JOIN picking_items pi3 ON pi3.id = pp2.picking_item_id
           WHERE ${inArray(sql`picking_item_id`, itemIds)}
-          ORDER BY created_date, id
+          ORDER BY pp2.created_date, pp2.id
         `
       )
     : [];
