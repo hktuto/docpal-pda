@@ -3,6 +3,7 @@
     :loading="pending"
     :error="error"
     :empty="tasks.length === 0"
+    search-inputmode="numeric"
     empty-text="receivingScan.noTasks"
     :shown="tasks.length"
     :total="tasks.length"
