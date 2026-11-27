@@ -314,6 +314,15 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
   const items = await queryAll<ItemRow>(
     db,
     sql`
+      WITH order_alloc_pool AS (
+        SELECT pi.part_no, SUM(a.qty)::int AS qty
+        FROM allocations a
+        JOIN picking_items pi ON pi.id = a.picking_item_id
+        JOIN picking_orders po ON po.id = pi.picking_order_id
+        WHERE a.receiving_order_id = ${id}
+          AND po.status IN ('pending', 'picking', 'allocated')
+        GROUP BY pi.part_no
+      )
       SELECT
         rii.id, rii.receiving_invoice_id AS "receivingInvoiceId",
         rii.part_no AS "partNo", rii.wcl_item_no AS "wclItemNo",
@@ -327,10 +336,45 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
         rii.mismatch_note AS "mismatchNote",
         rii.additional_data AS "additionalData",
         rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode",
-        COALESCE((
-          SELECT SUM(a.qty) FROM allocations a
-          WHERE a.receiving_invoice_item_id = rii.id
-        ), 0)::int AS "allocatedQty",
+        -- item-level (carton) allocations plus this line's FIFO share of the
+        -- whole-order (dock, receiving_order_id) allocation pool for its part.
+        -- Part match mirrors loadReceivingSources (part_no OR wcl_item_no).
+        -- The pool is depleted line by line in rii.id order, each line taking
+        -- at most its remaining open qty (line_qty − item-level allocated), so
+        -- the same pool qty is never counted on two lines.
+        (
+          COALESCE((
+            SELECT SUM(a.qty) FROM allocations a
+            WHERE a.receiving_invoice_item_id = rii.id
+          ), 0)
+          + GREATEST(0, LEAST(
+              GREATEST(rii.line_qty - COALESCE((
+                SELECT SUM(a.qty) FROM allocations a
+                WHERE a.receiving_invoice_item_id = rii.id
+              ), 0), 0),
+              COALESCE((SELECT SUM(pool.qty) FROM order_alloc_pool pool
+                        WHERE pool.part_no IN (rii.part_no, rii.wcl_item_no)), 0)
+              - COALESCE((
+                SELECT SUM(LEAST(
+                  GREATEST(r2.line_qty - COALESCE((
+                    SELECT SUM(a2.qty) FROM allocations a2
+                    WHERE a2.receiving_invoice_item_id = r2.id
+                  ), 0), 0),
+                  COALESCE((SELECT SUM(pool2.qty) FROM order_alloc_pool pool2
+                            WHERE pool2.part_no IN (r2.part_no, r2.wcl_item_no)), 0)
+                ))
+                FROM receiving_invoice_items r2
+                JOIN receiving_invoices inv2 ON inv2.id = r2.receiving_invoice_id
+                WHERE inv2.receiving_order_id = ${id}
+                  AND r2.id < rii.id
+                  -- sibling line: draws from the same pool rows as rii
+                  AND EXISTS (SELECT 1 FROM order_alloc_pool pm
+                              WHERE pm.part_no IN (r2.part_no, r2.wcl_item_no)
+                                AND pm.part_no IN (rii.part_no, rii.wcl_item_no))
+                  ${userScopeFilter(sql`r2.org_id`, sql`r2.sub_inventory_code`, scope)}
+              ), 0)
+            ))
+        )::int AS "allocatedQty",
         p.id AS "partPk", p.wcl_item_no AS "partWclItemNo",
         p.description AS "partDescription"
       FROM receiving_invoice_items rii
@@ -338,6 +382,7 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
       -- parts wcl_item_no is no longer unique on upstream-synced DBs: join
       -- the deduped master (partsMaster.ts) to avoid fan-out per item.
       LEFT JOIN ${partsMasterByWcl} p ON p.wcl_item_no = rii.wcl_item_no
+      LEFT JOIN order_alloc_pool ON order_alloc_pool.part_no IN (rii.part_no, rii.wcl_item_no)
       WHERE inv.receiving_order_id = ${id}
       ${userScopeFilter(sql`rii.org_id`, sql`rii.sub_inventory_code`, scope)}
       ORDER BY rii.wcl_item_no ASC, rii.part_no ASC, rii.po_no, rii.po_line, rii.id
@@ -359,6 +404,8 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
         orderNo: string;
         orderStatus: string;
         lotDateCode: string | null;
+        receivingOrderId: string | null;
+        pickingPartNo: string;
       }>(
         db,
         sql`
@@ -367,15 +414,32 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
             a.qty, a.manual,
             pi.id AS "pickingItemId",
             po.id AS "pickingOrderId", po.order_no AS "orderNo", po.status AS "orderStatus",
-            il.date_code AS "lotDateCode"
+            il.date_code AS "lotDateCode",
+            a.receiving_order_id AS "receivingOrderId",
+            pi.part_no AS "pickingPartNo"
           FROM allocations a
           JOIN picking_items pi ON pi.id = a.picking_item_id
           JOIN picking_orders po ON po.id = pi.picking_order_id
           LEFT JOIN inventory_lots il ON il.id = a.inventory_lot_id
           WHERE ${inArray(sql`a.receiving_invoice_item_id`, itemIds)}
+             OR (a.receiving_order_id = ${id}
+                 AND pi.part_no IN (
+                   SELECT part_no FROM receiving_invoice_items WHERE id IN (${sql.join(itemIds, sql`, `)})
+                   UNION SELECT wcl_item_no FROM receiving_invoice_items WHERE id IN (${sql.join(itemIds, sql`, `)})
+                 ))
           ORDER BY po.order_no, a.id
         `
       );
+
+  // Earliest invoice line per part — whole-order (dock) allocation rows are
+  // attributed to it so they surface exactly once in the per-item lists.
+  // Keys cover both match forms (part_no and wcl_item_no) used by the
+  // allocator's receiving-source lookup.
+  const firstItemByPart = new Map<string, string>();
+  for (const i of items) {
+    if (i.partNo && !firstItemByPart.has(i.partNo)) firstItemByPart.set(i.partNo, i.id);
+    if (i.wclItemNo && !firstItemByPart.has(i.wclItemNo)) firstItemByPart.set(i.wclItemNo, i.id);
+  }
 
   return c.json(
     {
@@ -440,7 +504,14 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
             orgId: i.orgId,
             subInventoryCode: i.subInventoryCode,
             allocations: allocRows
-              .filter((a) => a.receivingInvoiceItemId === i.id)
+              .filter((a) =>
+                a.receivingInvoiceItemId === i.id ||
+                // whole-order (dock) allocations trace by part — show each on
+                // the earliest matching invoice line only
+                (a.receivingOrderId === order.id &&
+                 a.receivingInvoiceItemId === null &&
+                 firstItemByPart.get(a.pickingPartNo) === i.id)
+              )
               .map((a) => ({
                 id: a.id,
                 qty: a.qty,
