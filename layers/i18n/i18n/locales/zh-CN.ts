@@ -1631,6 +1631,7 @@ export default {
       searchPlaceholder: "搜索{entity}…",
       filterPlaceholder: "筛选…",
       noRecords: "暂无记录。",
+      confirmFilter: "确认",
       deleteConfirm: "删除 {id}？",
       editTitle: "编辑{title}",
       newTitle: "新增{title}",

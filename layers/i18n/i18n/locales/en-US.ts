@@ -1630,6 +1630,7 @@ export default {
       searchPlaceholder: "Search {entity}…",
       filterPlaceholder: "Filter…",
       noRecords: "No records.",
+      confirmFilter: "Confirm",
       deleteConfirm: "Delete {id}?",
       editTitle: "Edit {title}",
       newTitle: "New {title}",

@@ -1631,6 +1631,7 @@ export default {
       searchPlaceholder: "搜尋{entity}…",
       filterPlaceholder: "篩選…",
       noRecords: "暫無記錄。",
+      confirmFilter: "確認",
       deleteConfirm: "刪除 {id}？",
       editTitle: "編輯{title}",
       newTitle: "新增{title}",

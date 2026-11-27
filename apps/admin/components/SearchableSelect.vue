@@ -175,6 +175,11 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
           </template>
           <div v-if="filtered.length === 0" class="ssel-item muted">{{ t("admin.common.noRecords") }}</div>
         </div>
+        <div v-if="multiple" class="ssel-footer">
+          <button type="button" class="ssel-confirm" @click="open = false">
+            {{ t("admin.common.confirmFilter") }}
+          </button>
+        </div>
       </div>
     </Teleport>
   </div>
@@ -274,5 +279,23 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
 .ssel-check {
   font-size: 0.6875rem;
   margin-left: auto;
+}
+.ssel-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 0.375rem;
+  border-top: 1px solid var(--border, #e2e8f0);
+}
+.ssel-confirm {
+  padding: 0.3125rem 0.875rem;
+  border: none;
+  border-radius: 0.25rem;
+  background: var(--brand-teal, #0f766e);
+  color: #fff;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.ssel-confirm:hover {
+  background: var(--brand-teal-dark, #115e59);
 }
 </style>
