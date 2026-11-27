@@ -11,6 +11,7 @@ import type { PickingOrderDetail } from "~/utils/flowApi";
 import OrderDetailView from "~/components/picking-orders/OrderDetailView.vue";
 import PickingFinishedView from "~/components/picking-orders/PickingFinishedView.vue";
 import { buildPickingScanAoa } from "~/utils/pickingScanExcel";
+import { lookupCustItemNumbers } from "~/utils/customLabelCsv";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -83,11 +84,27 @@ async function downloadScanExcel() {
   error.value = "";
   try {
     const XLSX = await import("xlsx");
-    const aoa = buildPickingScanAoa({
-      order: order.value,
-      dateCodeFormat: dateCodeFormat.value,
-      dateCodeBrandFormats: brandFormats.value,
-    });
+    // CUST_ITEM_NUMBER + MOQ per 物料號 — batched through the custom-label
+    // lookup API (picking order customer chain → mtl_cross_references +
+    // parts.moq). Fail-soft: lookup errors leave the columns blank.
+    const aoaInput = { order: order.value, dateCodeFormat: dateCodeFormat.value, dateCodeBrandFormats: brandFormats.value };
+    const wclKeys = [...new Set(
+      [
+        ...(order.value.items ?? []).filter((i) => i.status !== "cancelled").flatMap((i) => (i.packages ?? []).map(() => i.wclItemNo ?? i.partNo)),
+        ...(order.value.orderScanRecord ?? []).map((p) => p.scannedWclItemNo ?? p.scannedPartNo ?? ""),
+      ].filter((k): k is string => !!k)
+    )];
+    if (wclKeys.length > 0) {
+      try {
+        const results = await lookupCustItemNumbers(wclKeys.map((wclItemNo) => ({ "單號": order.value!.orderNo, 物料號: wclItemNo })));
+        aoaInput.custItemByWcl = Object.fromEntries(
+          results.map((r) => [r.wclItemNo, { custItemNumber: r.custItemNumber, moq: r.moq }])
+        );
+      } catch (e) {
+        console.warn("scan excel: cust-item-lookup failed — cus_item_no/moq left blank", e);
+      }
+    }
+    const aoa = buildPickingScanAoa(aoaInput);
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "scan");

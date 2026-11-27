@@ -111,13 +111,14 @@ export interface PickingItemRow {
   packages: {
     id: string;
     qty: number;
-    /** Resolved part_no (scanned → item → picking_part_no). */
-    partNo?: string | null;
     dateCode: string | null;
     lotCode: string | null;
     coo: string | null;
     cow: string | null;
     verified: boolean;
+    /** parts.brand of the package's part — per-brand date-code display
+     *  (spec 2026-11-24). Null when the part isn't in the local master. */
+    partBrand?: string | null;
     verifyVerified: boolean;
     /** Re-scan credit (aggregate re-scan completion, docs/backend/verify-measuring.md). */
     rescannedQty: number;

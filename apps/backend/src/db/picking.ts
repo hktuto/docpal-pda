@@ -806,10 +806,6 @@ export interface PickingPackageDetail {
   /** parts.brand of the package's part — per-brand date-code display (spec
    *  2026-11-24). Null when the part isn't in the local master. */
   partBrand: string | null;
-  /** parts.part_no of the package's part, looked up in the parts master via
-   *  its wcl_item_no (the product name without the brand name). Null when
-   *  the part isn't in the local master. */
-  partNo: string | null;
   verified: boolean;
   verifyVerified: boolean;
   rescannedQty: number;
@@ -1138,9 +1134,6 @@ export async function getPickingOrderDetail(
             pp.scanned_drawing_no AS "scannedDrawingNo",
             pp.shipping_box_id AS "shippingBoxId",
             pp.source_type AS "sourceType", pp.source_id AS "sourceId",
-            (SELECT pm2.part_no FROM ${partsMasterByWcl} pm2
-             WHERE pm2.wcl_item_no = COALESCE(pp.scanned_wcl_item_no, pi2.part_no, pp.picking_part_no)
-             LIMIT 1) AS "partNo",
             il.drawing_no AS "drawingNo",
             il.shelf_code AS "sourceShelfCode",
             ro.batch_no AS "sourceBatchNo",
@@ -1180,9 +1173,6 @@ export async function getPickingOrderDetail(
         COALESCE(
           (SELECT pi.part_no FROM picking_items pi
            WHERE pi.picking_order_id = pp.picking_order_id AND pi.part_no = pp.picking_part_no
-           LIMIT 1),
-          (SELECT pm2.part_no FROM ${partsMasterByWcl} pm2
-           WHERE pm2.wcl_item_no = COALESCE(pp.scanned_wcl_item_no, pp.scanned_part_no, pp.picking_part_no)
            LIMIT 1),
           pp.picking_part_no
         ) AS "partNo",

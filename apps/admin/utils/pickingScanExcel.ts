@@ -1,5 +1,6 @@
 import type { PickingOrderDetail } from "~/utils/flowApi";
 import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat } from "~/utils/dateCode";
+import type { CustItemLookupResult } from "~/utils/customLabelCsv";
 
 /**
  * Picked-scan Excel (picking_finished view "download scan excel"): one row
@@ -12,7 +13,8 @@ export const PICKING_SCAN_EXCEL_HEADERS = [
   "#",
   "order_no",
   "wcl_item_no",
-  "part_no",
+  "cus_item_no",
+  "moq",
   "qty",
   "date_code_yyyymmdd",
   "date_code_original",
@@ -54,6 +56,10 @@ export interface PickingScanExcelInput {
    *  part is configured, else dateCodeFormat. Optional ({} = off). */
   dateCodeBrandFormats?: Record<string, BrandDateCodeFormat>;
   /** Boxes in display order — box_index is "position/total" by this order. */
+  /** CUST_ITEM_NUMBER + MOQ per 物料號 (wcl_item_no), pre-resolved by the
+   *  caller via POST /admin/cust-item-lookup. Empty/missing key → blank
+   *  columns. */
+  custItemByWcl?: Record<string, Pick<CustItemLookupResult, "custItemNumber" | "moq">>;
 }
 
 /** One row per package, in scan order. Effective date code = pick-time
@@ -66,15 +72,17 @@ export function buildPickingScanAoa(
     (brand && dateCodeBrandFormats?.[brand]) || dateCodeFormat;
   const rows: (string | number)[][] = [[...PICKING_SCAN_EXCEL_HEADERS]];
   let seq = 1;
-  const emit = (partNo: string, wcl: string, p: PickingPackage) => {
+  const emit = (wcl: string, p: PickingPackage) => {
     const canonical = p.scannedDateCode ?? p.dateCode;
     const yyyymmdd = canonicalDateCodeToYyyymmdd(canonical) ?? "";
     const original = canonical ? (toBrandDateCode(canonical, resolveFormat(p.partBrand)) ?? canonical) : "";
+    const cust = wcl ? input.custItemByWcl?.[wcl] : undefined;
     rows.push([
       seq++,
       order.orderNo,
       wcl,
-      partNo,
+      cust?.custItemNumber ?? "",
+      cust?.moq ?? "",
       p.qty,
       yyyymmdd,
       original,
@@ -89,10 +97,10 @@ export function buildPickingScanAoa(
   // one-line-per-scan truth.
   for (const item of order.items ?? []) {
     if (item.status === "cancelled") continue;
-    for (const p of item.packages ?? []) emit(p.partNo ?? item.partNo, item.wclItemNo ?? item.partNo, p);
+    for (const p of item.packages ?? []) emit(item.wclItemNo ?? item.partNo, p);
   }
   for (const p of order.orderScanRecord ?? []) {
-    emit(p.partNo ?? p.scannedPartNo ?? "", p.scannedWclItemNo ?? p.scannedPartNo ?? "", p);
+    emit(p.scannedWclItemNo ?? p.scannedPartNo ?? "", p);
   }
   return rows;
 }
