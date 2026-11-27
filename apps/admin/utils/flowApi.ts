@@ -61,10 +61,6 @@ export interface PickingItemRow {
   lineNumber: number | null;
   shipmentNumber: number | null;
   status: string;
-  /** picking_items.additional_data.order_no — the upstream/Oracle order no
-   *  the DocPal customer-ref lookups must be keyed by (NOT the picking
-   *  order's own order_no). Null when the item has no upstream extra. */
-  oracleOrderNo?: string | null;
   allocations: {
     id: string;
     qty: number;
