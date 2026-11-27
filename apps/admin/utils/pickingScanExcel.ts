@@ -12,9 +12,9 @@ import type { CustItemLookupResult } from "~/utils/customLabelCsv";
 export const PICKING_SCAN_EXCEL_HEADERS = [
   "#",
   "order_no",
-  "wcl_item_no",
   "cus_item_no",
   "moq",
+  "wcl_item_no",
   "qty",
   "date_code_yyyymmdd",
   "date_code_original",
@@ -80,9 +80,9 @@ export function buildPickingScanAoa(
     rows.push([
       seq++,
       order.orderNo,
-      wcl,
       cust?.custItemNumber ?? "",
       cust?.moq ?? "",
+      wcl,
       p.qty,
       yyyymmdd,
       original,

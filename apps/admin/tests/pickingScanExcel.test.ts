@@ -98,8 +98,8 @@ describe("buildPickingScanAoa", () => {
     const aoa = buildPickingScanAoa({ order: o, dateCodeFormat: "yyww", custItemByWcl: { wcl_item_A: { custItemNumber: "CUST-A", moq: 10000 } } });
     expect(aoa[0]).toEqual([...PICKING_SCAN_EXCEL_HEADERS]);
     expect(aoa.length).toBe(3);
-    expect(aoa[1]).toEqual([1, "HK2611-0011", "wcl_item_A", "CUST-A", 10000, 20000, "20260101", "2601", "", "JP", "", ""]);
-    expect(aoa[2]).toEqual([2, "HK2611-0011", "wcl_item_A", "CUST-A", 10000, 100, "20260910", "2637", "", "CN", "", ""]);
+    expect(aoa[1]).toEqual([1, "HK2611-0011", "CUST-A", 10000, "wcl_item_A", 20000, "20260101", "2601", "", "JP", "", ""]);
+    expect(aoa[2]).toEqual([2, "HK2611-0011", "CUST-A", 10000, "wcl_item_A", 100, "20260910", "2637", "", "CN", "", ""]);
   });
 
   it("prefers the pick-time scanned batch fields and skips cancelled items", () => {
@@ -137,7 +137,7 @@ describe("buildPickingScanAoa", () => {
     } as Partial<PickingOrderDetail>) as PickingOrderDetail;
     const aoa = buildPickingScanAoa({ order: o, dateCodeFormat: "wwyy" });
     expect(aoa.length).toBe(2);
-    expect(aoa[1]).toEqual([1, "HK2611-0011", "wcl_item_A", "", "", 20000, "20260305", "1026", "", "CN", "", "D-123"]);
+    expect(aoa[1]).toEqual([1, "HK2611-0011", "", "", "wcl_item_A", 20000, "20260305", "1026", "", "CN", "", "D-123"]);
   });
 
   it("uses the pick-time scanned lot code when set", () => {
