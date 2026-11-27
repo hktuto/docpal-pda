@@ -29,6 +29,7 @@ shelfBatchImportRoute.post("/", async (c) => {
 
   const valid: ShelfBatchRow[] = [];
   const errors: { code: string; message: string }[] = [];
+  const seenCodes = new Set<string>();
 
   for (const raw of body.shelves) {
     const row = raw as Record<string, unknown>;
@@ -37,6 +38,13 @@ shelfBatchImportRoute.post("/", async (c) => {
       errors.push({ code: "(empty)", message: "code is required" });
       continue;
     }
+    if (seenCodes.has(code)) {
+      // A duplicate inside the same payload would otherwise collide in the
+      // batch insert (unique violation on shelves.code → whole tx 500s).
+      errors.push({ code, message: "duplicate code in import file" });
+      continue;
+    }
+    seenCodes.add(code);
 
     const displayName = row.displayName != null ? String(row.displayName).trim() || null : null;
     const zone = row.zone != null ? String(row.zone).trim() || null : null;
