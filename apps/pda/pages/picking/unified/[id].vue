@@ -462,7 +462,22 @@ async function commitManualEntry(payload: {
   coo: string;
   cow: string;
 }) {
-  if (requireShelfScan.value && !pendingShelf.value) {
+  // The shelf/box scan is required ONLY when the part's outstanding
+  // allocations include a lot-sourced one (the backend's shelf_scan_required
+  // fires inside the inventory-lot branch only) — receiving-order/dock
+  // allocations have no shelf to scan, so a manually typed entry for them
+  // commits without scanning a shelf or carton first (mirrors handleParsed's
+  // needsShelf logic).
+  const partKey = normalizePartNo(payload.partNo);
+  const needsShelf =
+    requireShelfScan.value &&
+    orderItems.value.some(
+      (i) =>
+        i.status !== "cancelled" &&
+        (normalizePartNo(i.partNo) === partKey || (i.wclItemNo != null && normalizePartNo(i.wclItemNo) === partKey)) &&
+        (i.allocations ?? []).some((a) => (a.lot != null || !!a.transfer?.shelfCodes?.length) && a.qty > 0)
+    );
+  if (needsShelf && !pendingShelf.value) {
     throw new Error(t("picking.scanSession.scanShelfFirst"));
   }
   await warehouse.scanPickingOrderReel(orderId, {
@@ -479,8 +494,8 @@ async function commitManualEntry(payload: {
     scannedLotCode: payload.lotCode || undefined,
     scannedCoo: payload.coo || undefined,
     scannedCow: payload.cow || undefined,
-    shelfCode: requireShelfScan.value ? pendingShelf.value?.shelfCode ?? undefined : undefined,
-    boxId: requireShelfScan.value ? pendingShelf.value?.boxId ?? undefined : undefined,
+    shelfCode: needsShelf ? pendingShelf.value?.shelfCode ?? undefined : undefined,
+    boxId: needsShelf ? pendingShelf.value?.boxId ?? undefined : undefined,
   });
   // The backend rebuilds allocation rows after every applied scan — refetch
   // so the counters and the finish gate reflect the manual entry.
