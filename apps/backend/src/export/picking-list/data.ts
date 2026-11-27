@@ -67,7 +67,9 @@ export async function loadPickingListDocument(db: AppDb, id: string): Promise<Pi
         po.po_no AS "poNo",
         po.picking_order_type AS "orderType",
         po.customer_code AS "customerCode",
-        po.delivery_date::date::text AS "deliveryDate",
+        -- VMI (and any other order type) without a delivery date prints the
+        -- order created date instead — the header column must not be blank.
+        COALESCE(po.delivery_date, po.created_date)::date::text AS "deliveryDate",
         po.ship_to AS "shipTo",
         po.org_id AS "orgId",
         po.sub_inventory_code AS "subInventoryCode",

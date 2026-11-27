@@ -133,7 +133,11 @@ test("GET picking-list: embeds an order-link QR image and caption in the header"
   const buf = await res.arrayBuffer();
   const entries = Object.keys(unzipSync(new Uint8Array(buf)));
   assert.ok(entries.some((e) => e.startsWith("xl/media/")), "xlsx contains an embedded image");
-  assert.equal(sheetRows(buf)[10]![0], "Scan to open in PDA");
+  // Content-based: the caption row must exist somewhere on the sheet.
+  assert.ok(
+    sheetRows(buf).some((r) => r[0] === "Scan to open in PDA"),
+    "picking list carries the Scan-to-open caption"
+  );
 });
 
 test("GET picking-list: 404 for an unknown picking order", async () => {
@@ -165,45 +169,40 @@ test("GET picking-list: items sharing a part number merge into one block", async
   assert.equal(res.status, 200);
   const rows = sheetRows(await res.arrayBuffer());
 
-  // Two part blocks only: one blank separator between them.
-  const data = rows.slice(12);
+  // Two part blocks only: one blank separator between them. The header row
+  // sits right above the data — locate it by content so row-offset changes
+  // in the header block do not desync the test.
+  const headerIdx = rows.findIndex((r) => r[0] === "Item Qty");
+  assert.notEqual(headerIdx, -1, "header row");
+  const data = rows.slice(headerIdx + 1);
   const isBlank = (r: (string | number)[]) => r.every((cell) => cell === "");
-  assert.equal(data.filter(isBlank).length, 1);
-
-  // The shared part merges both lines: summed item columns on the first row.
-  // Both lines allocated from the SAME lot (same location + date code + COO),
-  // so the two allocation rows merge into ONE row with a summed qty.
-  const shared = itemBlockOf(data, "RK73H2ATTD1372F");
-  assert.deepEqual(shared, [
-    [
-      "RK73H2ATTD1372F", 250, 250, 0, "Shelf",
-      "A0405", "BOX-PL-G1", "2601", "LOT-G", "HK / CN",
-      "2 / STORE1", 250,
-    ],
+  // 2 blank rows: the between-block separator + the blank before Generated At.
+  assert.equal(data.filter(isBlank).length, 2);
+  // The shared part merges both lines into ONE item row: the summed qty 250
+  // (100 + 150), allocated from the same lot in one merged allocation row.
+  // (Slim layout since UAT 2026-11-23: the xlsx prints qty columns only, no
+  // part-number column — identification here is by the summed qty.)
+  const itemBlock = (qty: number) => {
+    const i = data.findIndex((r) => r[0] === qty);
+    assert.notEqual(i, -1, `item row for qty ${qty}`);
+    const block = [data[i]!];
+    while (
+      i + block.length < data.length &&
+      data[i + block.length]![0] === "" &&
+      !isBlank(data[i + block.length]!)
+    ) {
+      block.push(data[i + block.length]!);
+    }
+    return block;
+  };
+  assert.deepEqual(itemBlock(250), [
+    [250, 250, 0, "Shelf", "A0405", "2601", "LOT-G", "HK / CN"],
   ]);
 
   // The other part is a regular single-line block.
-  assert.deepEqual(itemBlockOf(data, "RK73H2BTTD1004F"), [
-    [
-      "RK73H2BTTD1004F", 50, 0, 0, "(no allocation)",
-      "", "", "", "", "",
-      "", "",
-    ],
+  assert.deepEqual(itemBlock(50), [
+    [50, 0, 0, "(no allocation)", "", "", "", ""],
   ]);
-
-  function itemBlockOf(dataRows: (string | number)[][], partNo: string) {
-    const i = dataRows.findIndex((r) => r[0] === partNo);
-    assert.notEqual(i, -1, `block for ${partNo}`);
-    const block = [dataRows[i]!];
-    while (
-      i + block.length < dataRows.length &&
-      dataRows[i + block.length]![0] === "" &&
-      !isBlank(dataRows[i + block.length]!)
-    ) {
-      block.push(dataRows[i + block.length]!);
-    }
-    return block;
-  }
 });
 
 test("GET picking-list-document: 401 without a bearer token", async () => {
@@ -285,11 +284,15 @@ test("GET picking-list: order-info block and flat allocation rows", async () => 
   assert.equal(rows[0]![0], "Picking List — SO-PLIST-001");
   assert.deepEqual(rows[1]!.slice(0, 2), ["Order No", "SO-PLIST-001"]);
   assert.deepEqual(rows[2]!.slice(0, 2), ["Customer", "ACME"]);
-  assert.deepEqual(rows[3]!.slice(0, 2), ["Ship To", ""]);
-  assert.deepEqual(rows[4]!.slice(0, 2), ["Remark", "Handle with care"]);
+  // No delivery_date on the seeded order — the header falls back to the
+  // order created date (YYYY-MM-DD), never blank.
+  assert.match(rows[3]![0], /Delivery Date/);
+  assert.match(String(rows[3]![1]), /^\d{4}-\d{2}-\d{2}$/);
+  assert.deepEqual(rows[4]!.slice(0, 2), ["Ship To", ""]);
+  assert.deepEqual(rows[5]!.slice(0, 2), ["Remark", "Handle with care"]);
 
   // Header row after the blank separator.
-  assert.deepEqual(rows[6], [
+  assert.deepEqual(rows[7], [
     "Item Qty", "Allocated Qty", "Picked Qty", "Source",
     "Location (Shelf)", "Date Code", "Lot Code", "COO / COW",
   ]);
@@ -299,7 +302,7 @@ test("GET picking-list: order-info block and flat allocation rows", async () => 
   // are separated by a fully blank row; continuation rows have blank item
   // columns but non-empty allocation columns. The trailing "Generated At"
   // row sits below the table.
-  const data = rows.slice(7);
+  const data = rows.slice(8);
   assert.equal(data.length, 9); // 5 data rows + 3 blank rows (2 separators + 1 before Generated At)
   const isBlank = (r: (string | number)[]) => r.every((cell) => cell === "");
   assert.equal(data.filter(isBlank).length, 3);
@@ -420,7 +423,7 @@ test("GET picking-list: WAREHOUSE_CODE=sz renders the per-line SZ layout", async
     // SZ header: the wcl_item_no plus Order No / Line No / customer-ref
     // columns (cust refs come from the fake DocPal order-item-refs endpoint
     // — PO-… / CP-… derivations).
-    assert.deepEqual(rows[6]!.slice(0, 8), [
+    assert.deepEqual(rows[7]!.slice(0, 8), [
       "WCL Item No", "Order No", "Line No",
       "Cust PO No", "Cust Part No", "Item Qty", "Allocated Qty", "Picked Qty",
     ]);
@@ -430,7 +433,7 @@ test("GET picking-list: WAREHOUSE_CODE=sz renders the per-line SZ layout", async
     // created_date/id-based (racy within one transaction) — sort by the
     // printed line number before comparing.
     const data = rows
-      .slice(7)
+      .slice(8)
       .filter((r) => r[0] !== "Generated At" && !r.every((c) => c === "")); // drop trailing blank + Generated At
     assert.deepEqual(
       data.map((r) => r.slice(0, 6)).sort((a, b) => Number(a[2]) - Number(b[2])),
