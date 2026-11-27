@@ -20,12 +20,14 @@ interface RefLine {
 
 interface RefResult extends RefLine {
   custPartNo: string | null;
+  custPoNo: string | null;
 }
 
 interface DocPalRefItem {
   order_no?: string;
   wcl_item_no?: string;
   cust_part_no?: string;
+  cust_po_no?: string;
 }
 
 export const adminCustPartRefsRoute = new Hono();
@@ -65,7 +67,7 @@ adminCustPartRefsRoute.post("/cust-part-refs", async (c) => {
   const results = new Map<string, RefResult>();
   for (const [key, p] of pairs) {
     const [orderNo, wclItemNo] = key.split("|");
-    results.set(key, { orderNo, wclItemNo, custPartNo: null });
+    results.set(key, { orderNo, wclItemNo, custPartNo: null, custPoNo: null });
   }
 
   const base = docpalBaseUrl();
@@ -87,6 +89,7 @@ adminCustPartRefsRoute.post("/cust-part-refs", async (c) => {
           const key = `${item.order_no}|${item.wcl_item_no}`;
           const hit = results.get(key);
           if (hit && item.cust_part_no) hit.custPartNo = item.cust_part_no;
+          if (hit && item.cust_po_no) hit.custPoNo = item.cust_po_no;
         }
       }
     } catch (err) {

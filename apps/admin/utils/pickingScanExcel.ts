@@ -1,6 +1,6 @@
 import type { PickingOrderDetail } from "~/utils/flowApi";
 import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat } from "~/utils/dateCode";
-import type { CustItemLookupResult } from "~/utils/customLabelCsv";
+import type { CustItemLookupResult, CustPartRefResult } from "~/utils/customLabelCsv";
 
 /**
  * Picked-scan Excel (picking_finished view "download scan excel"): one row
@@ -15,6 +15,8 @@ export const PICKING_SCAN_EXCEL_HEADERS = [
   "wcl_item_no",
   "cus_item_no",
   "moq",
+  "cust_po_no",
+  "cust_part_no",
   "qty",
   "date_code_yyyymmdd",
   "date_code_original",
@@ -60,6 +62,9 @@ export interface PickingScanExcelInput {
    *  caller via POST /admin/cust-item-lookup. Empty/missing key → blank
    *  columns. */
   custItemByWcl?: Record<string, Pick<CustItemLookupResult, "custItemNumber" | "moq">>;
+  /** DocPal customer PO + part no per 物料號, pre-resolved by the caller
+   *  via POST /admin/cust-part-refs (oracle order-item-refs). */
+  custPartByWcl?: Record<string, Pick<CustPartRefResult, "custPoNo" | "custPartNo">>;
 }
 
 /** One row per package, in scan order. Effective date code = pick-time
@@ -77,12 +82,15 @@ export function buildPickingScanAoa(
     const yyyymmdd = canonicalDateCodeToYyyymmdd(canonical) ?? "";
     const original = canonical ? (toBrandDateCode(canonical, resolveFormat(p.partBrand)) ?? canonical) : "";
     const cust = wcl ? input.custItemByWcl?.[wcl] : undefined;
+    const ref = wcl ? input.custPartByWcl?.[wcl] : undefined;
     rows.push([
       seq++,
       order.orderNo,
       wcl,
       cust?.custItemNumber ?? "",
       cust?.moq ?? "",
+      ref?.custPoNo ?? "",
+      ref?.custPartNo ?? "",
       p.qty,
       yyyymmdd,
       original,

@@ -127,9 +127,11 @@ export interface CustPartRefResult {
   orderNo: string;
   wclItemNo: string;
   custPartNo: string | null;
+  /** DocPal oracle order-item-refs cust_po_no (customer PO). */
+  custPoNo: string | null;
 }
 
-async function lookupCustPartNos(csvData: Record<string, string>[]): Promise<CustPartRefResult[]> {
+export async function lookupCustPartNos(csvData: Record<string, string>[]): Promise<CustPartRefResult[]> {
   const pairs = new Set(csvData.map((r) => `${r["單號"] ?? ""}|${r["物料號"] ?? ""}`));
   if (pairs.size === 0) return [];
   const api = useApi();

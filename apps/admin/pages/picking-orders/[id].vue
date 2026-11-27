@@ -11,7 +11,7 @@ import type { PickingOrderDetail } from "~/utils/flowApi";
 import OrderDetailView from "~/components/picking-orders/OrderDetailView.vue";
 import PickingFinishedView from "~/components/picking-orders/PickingFinishedView.vue";
 import { buildPickingScanAoa } from "~/utils/pickingScanExcel";
-import { lookupCustItemNumbers } from "~/utils/customLabelCsv";
+import { lookupCustItemNumbers, lookupCustPartNos } from "~/utils/customLabelCsv";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -102,6 +102,14 @@ async function downloadScanExcel() {
         );
       } catch (e) {
         console.warn("scan excel: cust-item-lookup failed — cus_item_no/moq left blank", e);
+      }
+      try {
+        const refs = await lookupCustPartNos(wclKeys.map((wclItemNo) => ({ "單號": order.value!.orderNo, 物料號: wclItemNo })));
+        aoaInput.custPartByWcl = Object.fromEntries(
+          refs.map((r) => [r.wclItemNo, { custPoNo: r.custPoNo, custPartNo: r.custPartNo }])
+        );
+      } catch (e) {
+        console.warn("scan excel: cust-part-refs failed — cust_po_no/cust_part_no left blank", e);
       }
     }
     const aoa = buildPickingScanAoa(aoaInput);
