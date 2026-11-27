@@ -160,6 +160,8 @@ async function create() {
   try {
     const body: VmiPickingOrderCreate[] = orders.value.map((o) => ({
       orderNo: o.orderNo,
+      // Customer Name is what the picking-list "Customer" header prints.
+      customerName: o.customerName || undefined,
       customerCode: o.customerCode || undefined,
       orgId: o.orgId!,
       subInventoryCode: o.subInventoryCode.trim(),

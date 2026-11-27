@@ -18,6 +18,9 @@ interface OrderHeadRow {
   orderId: string;
   orderNo: string;
   poNo: string | null;
+  /** picking_orders.picking_order_type — 'vmi' orders have no upstream
+   *  Oracle order lines; their per-line Order No prints the Customer PO. */
+  orderType: string | null;
   customerCode: string | null;
   deliveryDate: string | null;
   shipTo: string | null;
@@ -62,6 +65,7 @@ export async function loadPickingListDocument(db: AppDb, id: string): Promise<Pi
         po.id AS "orderId",
         po.order_no AS "orderNo",
         po.po_no AS "poNo",
+        po.picking_order_type AS "orderType",
         po.customer_code AS "customerCode",
         po.delivery_date::date::text AS "deliveryDate",
         po.ship_to AS "shipTo",
@@ -197,7 +201,10 @@ export async function loadPickingListDocument(db: AppDb, id: string): Promise<Pi
       // merged allocation rows — the SZ layout prints these instead of the
       // merged group block.
       lines: group.items.map((item) => ({
-        orderNo: item.orderNo,
+        orderNo:
+          head.orderType === "vmi"
+            ? head.poNo // VMI: the per-line order no is the Customer PO
+            : item.orderNo,
         lineNumber: item.lineNumber,
         mfrPartNo: item.mfrPartNo,
         custPoNo: null, // filled by route-level enrichCustRefs (SZ layout)

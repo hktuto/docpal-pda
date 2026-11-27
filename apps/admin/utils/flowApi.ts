@@ -235,6 +235,9 @@ export interface TestPickingOrderCreate {
  *  Ref.No group; the backend fixes pickingOrderType to 'vmi'. */
 export interface VmiPickingOrderCreate {
   orderNo: string;
+  /** VMI sheet Customer Name — stored as the order's customer display
+   *  (falls back to customerCode when absent). */
+  customerName?: string;
   customerCode?: string;
   orgId: number;
   subInventoryCode: string;

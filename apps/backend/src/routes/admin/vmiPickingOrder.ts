@@ -58,7 +58,10 @@ adminVmiPickingOrderRoute.post("/picking-orders/vmi-create", async (c) => {
       orderNo: reqStr(o, "orderNo"),
       orgId: reqInt(o, "orgId"),
       subInventoryCode: reqStr(o, "subInventoryCode"),
-      customerCode: optStr(o, "customerCode"),
+      // The picking-list "Customer" header prints customer_code; the VMI
+      // sheet's Customer Name is what operators expect there, so the name
+      // wins when the sheet carries it (falls back to Customer Code).
+      customerCode: optStr(o, "customerName") || optStr(o, "customerCode"),
       shipTo: optStr(o, "shipTo"),
       poNo: optStr(o, "poNo"),
       items,
