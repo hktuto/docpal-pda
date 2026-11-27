@@ -8,6 +8,7 @@
     :total="rows.length"
     :has-more="false"
     hide-footer
+    search-inputmode="numeric"
     :reload="load"
     :topics="['/put-back-tasks']"
   >

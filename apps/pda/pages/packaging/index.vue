@@ -7,6 +7,7 @@
     :shown="rows.length"
     :total="rows.length"
     :has-more="false"
+    search-inputmode="numeric"
     hide-footer
     :reload="load"
     :topics="['/packaging-orders', '/picking-orders', '/shipping-orders']"

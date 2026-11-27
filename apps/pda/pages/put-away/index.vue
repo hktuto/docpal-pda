@@ -7,6 +7,7 @@
     :error="error"
     :empty="taskMode ? visibleTasks.length === 0 : visibleCandidates.length === 0"
     :empty-text="taskMode ? 'putAway.noTasks' : 'common.noReceivingOrdersNeedPutAway'"
+    search-inputmode="numeric"
     :shown="taskMode ? visibleTasks.length : visibleCandidates.length"
     :total="taskMode ? visibleTasks.length : visibleCandidates.length"
     :has-more="false"

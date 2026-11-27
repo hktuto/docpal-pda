@@ -2,6 +2,7 @@
   <AppListPage
     v-model:search="search"
     v-model:filter="filter"
+    search-inputmode="numeric"
     search-placeholder="common.searchByRefOrSupplier"
     :filters="filters"
     :loading="loading"

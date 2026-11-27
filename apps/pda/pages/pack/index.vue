@@ -10,6 +10,7 @@
     :total="total"
     :has-more="hasMore"
     :reload="refresh"
+    search-inputmode="numeric"
     :topics="['/pack-orders', '/shipping-orders']"
     :applyOnSearch="true"
     @apply="load(true)"
