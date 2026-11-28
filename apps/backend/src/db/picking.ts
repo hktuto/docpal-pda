@@ -10,6 +10,7 @@ import { now } from "./now.js";
 import { emitEvent } from "./events.js";
 import { workLockExpiry } from "./allocate.js";
 import { recomputeTransferItem } from "./internalTransferAllocate.js";
+import { autoFinishFullyPickedTransferByPackages } from "./internalTransferPicking.js";
 import { isStepEnabled, outdatedStockYears, pickingFromSubinventoryOrgs, pickingShelfScan, receivingSubInventoryRules, dateCodeFormat } from "../config.js";
 import { dateCodeRank, outdatedThresholdRank, toCanonicalDateCode } from "./dateCode.js";
 import { allowedOrgCondition, allowedOrgFilter } from "./org-filter.js";
@@ -2063,7 +2064,7 @@ export async function scanPickingItem(
   pickingItemId: string,
   input: ScanPickingItemInput
 ): Promise<{ packageIds: string[]; outdatedWarning: OutdatedWarningInfo | null }> {
-  return db.transaction(async (tx) => {
+  const txResult = await db.transaction(async (tx) => {
     const item = await queryGet<{ id: string; pickingOrderId: string; partNo: string; qty: number; packagedQty: number }>(
       tx,
       sql`SELECT pi.id, pi.picking_order_id AS "pickingOrderId", pi.part_no AS "partNo", pi.qty,
@@ -2229,6 +2230,9 @@ export async function scanPickingItem(
     await recomputePickingItem(tx, item.id);
     return { packageIds, outdatedWarning };
   });
+  // A diverted transfer promise can leave the transfer fully picked — auto-finish it (UAT 2026-11-28).
+  await autoFinishFullyPickedTransferByPackages(db, txResult.packageIds, input.actorId);
+  return txResult;
 }
 
 /** Order-level reel scan (2026-11-19 aggregate scan-record spec, scheme 1):
@@ -2261,7 +2265,7 @@ export async function scanPickingOrderReel(
   orderId: string,
   input: ScanPickingOrderReelInput
 ): Promise<{ packageIds: string[]; partNo: string; outdatedWarning: OutdatedWarningInfo | null }> {
-  return db.transaction(async (tx) => {
+  const txResult = await db.transaction(async (tx) => {
     await assertActor(tx, input.actorId);
     const order = await loadOrderForWrite(tx, orderId);
     assertOrderWritable(order);
@@ -2583,6 +2587,9 @@ export async function scanPickingOrderReel(
     }
     return { packageIds, partNo, outdatedWarning };
   });
+  // A diverted transfer promise can leave the transfer fully picked — auto-finish it (UAT 2026-11-28).
+  await autoFinishFullyPickedTransferByPackages(db, txResult.packageIds, input.actorId);
+  return txResult;
 }
 
 /** Reverse one scanned package: restore the source quantities + allocation
@@ -2918,6 +2925,41 @@ export async function finishPickingOrder(
       toState: "picking_finished",
       actorId: input.actorId,
     });
+    // Finishing picking is enough to close the receiving order (HK product
+    // decision 2026-12): every receiving order this pick drew dock stock from
+    // runs the same auto-clear check the put-away flow uses — fully consumed
+    // (picked / put away / staged, nothing left) → 'clear' + put-away task
+    // completed. Dynamic import: putaway.ts imports logTransition from here,
+    // a static import would be a module cycle at load time.
+    const receivingOrderIds = await queryAll<{ id: string }>(
+      tx,
+      sql`SELECT id FROM receiving_orders WHERE id IN (
+            SELECT ri2.receiving_order_id
+            FROM picking_packages pp2
+            JOIN picking_items pi2 ON pi2.id = pp2.picking_item_id
+            JOIN receiving_invoice_items rii2 ON rii2.id = pp2.source_id AND pp2.source_type = 'receiving_invoice_item'
+            JOIN receiving_invoices ri2 ON ri2.id = rii2.receiving_invoice_id
+            WHERE pi2.picking_order_id = ${order.id}
+            UNION
+            SELECT ri3.receiving_order_id
+            FROM picking_packages pp
+            JOIN picking_items pi3 ON pi3.id = pp.picking_item_id
+            JOIN receiving_invoice_items rii3 ON rii3.id = pp.receiving_invoice_item_id
+            JOIN receiving_invoices ri3 ON ri3.id = rii3.receiving_invoice_id
+            WHERE pi3.picking_order_id = ${order.id}
+            UNION
+            SELECT a2.receiving_order_id
+            FROM allocations a2
+            JOIN picking_items pi4 ON pi4.id = a2.picking_item_id
+            WHERE a2.receiving_order_id IS NOT NULL AND pi4.picking_order_id = ${order.id}
+          )`
+    );
+    if (receivingOrderIds.length > 0) {
+      const { tryMarkReceivingOrderClear } = await import("./putaway.js");
+      for (const ro of receivingOrderIds) {
+        await tryMarkReceivingOrderClear(tx, { receivingOrderId: ro.id, actorId: input.actorId });
+      }
+    }
     // Label printing + labeling stages (specs
     // 2026-11-02-label-printing-step-design.md and
     // 2026-10-28-picking-labeling-step-design.md): with the label-printing

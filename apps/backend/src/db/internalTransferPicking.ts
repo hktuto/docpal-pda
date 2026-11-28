@@ -379,6 +379,7 @@ async function consumeAllocationRowSource(
       // resolve the part's lot there, scoped to the transfer's tn-converted
       // source partition (transferFromScope — same scope the allocator used,
       // so a foreign from_org_id still finds the local stock).
+      const reservedShelf = lot.shelfCode;
       const fromScope = await transferFromScope(tx, order);
       lot = await queryGet<LotSourceRow>(
         tx,
@@ -399,7 +400,17 @@ async function consumeAllocationRowSource(
             ORDER BY il.date_code ASC NULLS LAST, il.id
             LIMIT 1`
       );
-      if (!lot) throw new HTTPException(409, { message: "no_stock_at_scanned_shelf" });
+      if (!lot) {
+        // Tell the operator where the system thought the reserved stock was
+        // (2026-11-27: raw 409 left them guessing which shelf to scan).
+        throw new HTTPException(409, {
+          message: "no_stock_at_scanned_shelf",
+          res: new Response(
+            JSON.stringify({ error: "no_stock_at_scanned_shelf", expectedShelf: reservedShelf }),
+            { status: 409, headers: { "content-type": "application/json" } }
+          ),
+        });
+      }
     }
     if (lot.totalQty < take) throw new HTTPException(409, { message: "insufficient_lot_qty" });
     // Conditional decrement (audit 2026-11-03 #2): 0 rows = a concurrent
@@ -1405,4 +1416,60 @@ export async function overrideInternalTransferStatus(
     });
     return { id: order.id, status: input.status };
   });
+}
+
+/**
+ * Auto-finish after a promise diversion (UAT 2026-11-28): when a picking
+ * pick consumes a transfer's stock directly (divertTransferPromiseSource),
+ * the transfer previously stayed 'picking' forever until someone tapped
+ * Finish — even with nothing left to pick. When EVERY item of the transfer
+ * is fully picked, finish it here with the same actor. A no-op when items
+ * are partially picked or the order is already closed; concurrent finish
+ * conflicts (409) are swallowed — the losing scan's transfer state is
+ * consistent either way.
+ */
+export async function autoFinishFullyPickedTransfer(
+  db: AppDb,
+  transferItemId: string,
+  actorId: string
+): Promise<void> {
+  const item = await queryGet<{ transferOrderId: string }>(
+    db,
+    sql`SELECT transfer_order_id AS "transferOrderId" FROM internal_transfer_items WHERE id = ${transferItemId}`
+  );
+  if (!item) return;
+  const order = await queryGet<{ id: string; status: string }>(
+    db,
+    sql`SELECT id, status FROM internal_transfer_orders WHERE id = ${item.transferOrderId}`
+  );
+  if (!order || !(order.status === "allocated" || order.status === "picking" || order.status === "issue")) return;
+  const items = await queryAll<{ fullyPicked: boolean }>(
+    db,
+    sql`SELECT (picked_qty >= qty) AS "fullyPicked" FROM internal_transfer_items WHERE transfer_order_id = ${order.id}`
+  );
+  if (items.length === 0 || !items.every((i) => i.fullyPicked)) return;
+  try {
+    await finishInternalTransferOrder(db, order.id, actorId);
+  } catch (e) {
+    if (e instanceof HTTPException && e.status === 409) return;
+    throw e;
+  }
+}
+
+/** Package-driven entry: auto-finish the transfer(s) behind diverted picking
+ *  packages (see autoFinishFullyPickedTransfer). */
+export async function autoFinishFullyPickedTransferByPackages(
+  db: AppDb,
+  packageIds: string[],
+  actorId: string
+): Promise<void> {
+  if (packageIds.length === 0) return;
+  const items = await queryAll<{ transferItemId: string }>(
+    db,
+    sql`SELECT DISTINCT transfer_item_id AS "transferItemId"
+        FROM internal_transfer_packages WHERE picking_package_id IN (${sql.join(packageIds.map((id) => sql`${id}`), sql`, `)})`
+  );
+  for (const it of items) {
+    await autoFinishFullyPickedTransfer(db, it.transferItemId, actorId);
+  }
 }

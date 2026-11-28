@@ -23,7 +23,6 @@ import {
   reportPickingOrderIssues,
   resolvePickingOrderIssue,
   scanPickingItem,
-  listPickingOrderLogs,
 } from "./picking.js";
 import { createPackBox, scanPack } from "./pack.js";
 import { finishInternalTransferOrder } from "./internalTransferPicking.js";
@@ -888,19 +887,31 @@ test("scan-reel: transfer promise skipped FIFO — the real lot source is consum
   assert.equal(scan.packageIds.length, 1);
 
   // promise fully consumed via divert; the lot allocation (second in FIFO)
-  // was never reached — the promise covered the whole scan
+  // was never reached — the promise covered the whole scan.
+  // Auto-finish (UAT 2026-11-28): the transfer item is fully picked, so the
+  // scan auto-finishes the transfer — the manual promise pin is deleted by
+  // the finish (fulfilled) and the transfer lands in 'finished'.
+  const transferOrder = await queryGet<{ status: string }>(
+    client.db,
+    sql`SELECT status FROM internal_transfer_orders WHERE id = ${transfer.orderId}`
+  );
+  assert.equal(transferOrder!.status, "finished");
   const promise = await queryGet<{ qty: number }>(client.db, sql`SELECT qty FROM allocations WHERE id = ${promiseId}`);
-  assert.equal(promise!.qty, 0);
+  assert.equal(promise, undefined);
+  // the diverted package row remains linked to the picking package (audit)
+  const itp = await queryGet<{ qty: number; pickingPackageId: string | null }>(
+    client.db,
+    sql`SELECT qty, picking_package_id AS "pickingPackageId" FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.equal(itp!.qty, 500);
+  assert.equal(itp!.pickingPackageId, scan.packageIds[0]);
+  // the item's remaining demand was re-allocated from the lot by the finish's
+  // post-finish re-allocate
   const lotAlloc = await queryGet<{ qty: number }>(
     client.db,
     sql`SELECT qty FROM allocations WHERE picking_item_id = ${itemId} AND inventory_lot_id IS NOT NULL`
   );
   assert.equal(lotAlloc!.qty, 500);
-  const itp = await queryGet<{ qty: number }>(
-    client.db,
-    sql`SELECT qty FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
-  );
-  assert.equal(itp!.qty, 500);
 });
 
 test("scan: promise-only part — 409 transfer_source_pending naming the transfer order", async () => {
@@ -1013,7 +1024,8 @@ test("scan: diverted transfer finish — diverted qty never materializes at the 
   );
   await scanPickingItem(client.db, itemId, { actorId, allocationId: promise!.id, qty: 500 });
 
-  await finishInternalTransferOrder(client.db, transfer.orderId, actorId);
+  // Auto-finish (UAT 2026-11-28): the divert fully picked the transfer, so the
+  // transfer is already finished — a manual finish here would 409.
   const order = await queryGet<{ status: string }>(
     client.db,
     sql`SELECT status FROM internal_transfer_orders WHERE id = ${transfer.orderId}`
