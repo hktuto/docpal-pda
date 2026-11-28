@@ -17,6 +17,9 @@ const props = defineProps<{
   /** packaged_at IS the packaged truth — the order status stays
    *  picking_finished until shipped; done = !!packagedAt. */
   packaged?: boolean;
+  /** Pack (verify) stage truth: false while the order still has packages to
+   *  box (rescanned_qty < qty or no box). */
+  packComplete?: boolean;
 }>();
 const { t } = useI18n();
 
@@ -41,7 +44,12 @@ const currentIndex = computed(() => {
   if (s === "picking_finished") {
     if (props.labelPrintingEnabled && !props.labelPrintingDone) return stages.value.findIndex((x) => x.key === "labelPrinting");
     if (props.labelingEnabled && !props.labelingDone) return stages.value.findIndex((x) => x.key === "labeling");
-    if (props.verifyEnabled) return stages.value.findIndex((x) => x.key === "verify");
+    // Pack (verify) stage truth is the packed packages, not the order status —
+    // the status stays picking_finished until shipped. Pack done = nothing
+    // left to box; packaging done = packaged_at (spec 2026-11-10). Found in
+    // the 2026-11-28 clean-DB UAT: verifyEnabled pinned the bar at Pack
+    // forever even after packaging confirmed.
+    if (props.verifyEnabled && !props.packComplete) return stages.value.findIndex((x) => x.key === "verify");
     if (props.packagingEnabled && !props.packaged) return stages.value.findIndex((x) => x.key === "packaging");
     return stages.value.findIndex((x) => x.key === "ship");
   }

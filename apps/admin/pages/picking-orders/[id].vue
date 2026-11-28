@@ -23,6 +23,19 @@ const loading = ref(true);
 const error = ref("");
 const logsKey = ref(0);
 
+/** Pack (verify) stage truth for the progress header: false while any
+ *  non-cancelled package still needs boxing (rescanned_qty < qty or no box).
+ *  Covers both item-bound packages and unbound reel-scan packages. */
+const packComplete = computed(() => {
+  const o = order.value;
+  if (!o) return false;
+  const pkgs = [
+    ...(o.items ?? []).filter((i) => i.status !== "cancelled").flatMap((i) => i.packages ?? []),
+    ...(o.orderScanRecord ?? []),
+  ];
+  return pkgs.length > 0 && pkgs.every((p) => (p.rescannedQty ?? 0) >= (p.qty ?? 0) && !!p.shippingBoxId);
+});
+
 // Status → body view. Each entry is a focused stage view; statuses without
 // one yet fall back to the `detail` placeholder.
 const stageViews = { detail: OrderDetailView, pickingFinished: PickingFinishedView } as const;
@@ -288,6 +301,7 @@ const {
         :label-printing-done="!order.labelPrintingPending"
         :labeling-done="!order.labelingPending"
         :packaged="!!order.packagedAt"
+        :pack-complete="packComplete"
       />
 
       <!-- Status-driven body view (placeholder for every status for now). -->
