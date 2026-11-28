@@ -7,6 +7,7 @@ import { transactionLogs } from "./schema/index.js";
 import { emitEvent } from "./events.js";
 import { now } from "./now.js";
 import { getPutAwayAggregate, orderPair, type PutAwayAggregate } from "./putaway.js";
+import { isStepEnabled, putAwayConfig } from "../config.js";
 import { receivingOrderNameTemplate } from "../config.js";
 import { formatReceivingOrderName } from "../receivingOrderName.js";
 import { assigneeFilter } from "./user-scope.js";
@@ -20,6 +21,27 @@ import { assigneeFilter } from "./user-scope.js";
 // ---------------------------------------------------------------------------
 
 /**
+ * Backfill for upstream-synced arrivals (spec gap found 2026-11-28): the
+ * external sync writes receiving orders straight to `in_hand`, bypassing
+ * confirmReceivingArrival — and with it the task auto-create. Runs on every
+ * task-list read (idempotent via the receiving_order_id unique index) so the
+ * queue self-heals for orders the sync brought in.
+ */
+export async function reconcilePutAwayTasks(db: AppDb): Promise<void> {
+  if (!isStepEnabled("put-away") || !putAwayConfig().autoCreateTasks) return;
+  const missing = await queryAll<{ id: string }>(
+    db,
+    sql`SELECT ro.id
+        FROM receiving_orders ro
+        WHERE ro.status = 'in_hand'
+          AND NOT EXISTS (SELECT 1 FROM put_away_tasks t WHERE t.receiving_order_id = ro.id)`
+  );
+  for (const o of missing) {
+    await createPutAwayTaskTx(db, { receivingOrderId: o.id, actorId: null });
+  }
+}
+
+/**
  * Create the pending task for an order that just went in_hand (same tx as the
  * arrival confirm so it can't be lost). Idempotent via the
  * receiving_order_id unique index — a re-confirm after provisional receipt is
@@ -27,7 +49,7 @@ import { assigneeFilter } from "./user-scope.js";
  */
 export async function createPutAwayTaskTx(
   tx: DbOrTx,
-  input: { receivingOrderId: string; actorId: string }
+  input: { receivingOrderId: string; actorId: string | null }
 ): Promise<void> {
   const order = await queryGet<{ id: string }>(
     tx,
@@ -89,6 +111,9 @@ export interface PutAwayTaskListRow {
  *  this warehouse — it's actionable work here regardless of org scope (same
  *  rule as the CN list below). `username` applies the assignee filter. */
 export async function listPutAwayTasks(db: AppDb, status?: string, username?: string): Promise<PutAwayTaskListRow[]> {
+  // Self-heal the queue before reading: arrivals written by the upstream sync
+  // never pass confirmReceivingArrival, so their task rows are missing.
+  await reconcilePutAwayTasks(db);
   const rows = await queryAll<Omit<PutAwayTaskListRow, "displayName">>(
     db,
     sql`

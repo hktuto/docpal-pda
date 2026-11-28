@@ -2,11 +2,11 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
-import { queryAll, queryGet } from "./query.js";
+import { queryAll, queryGet, queryRun } from "./query.js";
 import { confirmReceivingArrival } from "./receiving.js";
 import { insertReceivingOrder } from "./test-fixtures.js";
 import { addAllUnboxedToBox, createShelfBox, getPutAwayAggregate, recordPutAwayScan } from "./putaway.js";
-import { createPutAwayTaskTx, getPutAwayTaskDetail, listPutAwayTasks } from "./putawaytasks.js";
+import { createPutAwayTaskTx, getPutAwayTaskDetail, listPutAwayTasks, reconcilePutAwayTasks } from "./putawaytasks.js";
 import { _setPutAwayConfigForTests } from "../config.js";
 
 // Put-away tasks (spec 2026-08-10-put-away-tasks-design.md).
@@ -73,6 +73,42 @@ async function daitoInHand(): Promise<{ orderId: string; actorId: string }> {
 }
 
 // --- creation -----------------------------------------------------------------
+
+test("reconcile: upstream-synced in_hand order without a task gets one on the next list read", async () => {
+  await reseed(client);
+  _setPutAwayConfigForTests({ autoCreateTasks: true });
+  try {
+    // Simulate the upstream sync: insert the order directly as in_hand with no
+    // task row (confirmReceivingArrival never ran).
+    await insertReceivingOrder(client.db, "04958211", {
+      order: { supplierCode: "DAITO", deliveryDate: "2026-07-29", dateCode: "2610" },
+      invoices: [
+        {
+          invoiceNo: "INV-04958211-01",
+          wclCompanyName: "WCL Components Ltd",
+          totalQty: 8000,
+          totalCtn: 2,
+          items: [
+            { partNo: "RK73B1JTTD181G", poNo: "PO-DAI-302", poLine: "1", lineQty: 5000, dateCode: "2610", coo: "JP", cow: "JP", orgId: 2, subInventoryCode: "STORE1" },
+          ],
+        },
+      ],
+    });
+    const orderId = await orderIdOf("04958211");
+    await queryRun(client.db, sql`UPDATE receiving_orders SET status = 'in_hand' WHERE id = ${orderId}`);
+    assert.equal(await taskOf(orderId), undefined);
+
+    await listPutAwayTasks(client.db); // triggers reconcilePutAwayTasks
+    const task = await taskOf(orderId);
+    assert.ok(task);
+    assert.equal(task!.status, "pending");
+    // Second read is a no-op (idempotent, no duplicate).
+    await listPutAwayTasks(client.db);
+    assert.equal(await queryGet<{ n: number }>(client.db, sql`SELECT COUNT(*)::int AS n FROM put_away_tasks WHERE receiving_order_id = ${orderId}`).then((r) => r.n), 1);
+  } finally {
+    _setPutAwayConfigForTests({ autoCreateTasks: false });
+  }
+});
 
 test("autoCreateTasks on: confirm arrival creates a pending task in the same tx", async () => {
   await reseed(client);
