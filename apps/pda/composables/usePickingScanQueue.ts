@@ -168,6 +168,27 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
 
   const queuedRows = computed(() => rows.value.filter((r) => r.status !== "applied"));
 
+  /** Distinct receiving cartons over open allocations — the carton-picker
+   *  dialog's list (spec 2026-11-28-picking-carton-picker-dialog). Blank/
+   *  whitespace `boxId` never enters (upstream writes junk), fully-queued
+   *  cartons stay listed but report remaining 0 (dimmed in the UI). */
+  const cartonList = computed(() => {
+    const byCtn = new Map<string, { ctn: string; parts: Set<string>; remaining: number; total: number }>();
+    for (const item of items.value) {
+      for (const allocation of item.allocations ?? []) {
+        if (allocation.qty <= 0) continue;
+        const ctn = allocation.boxId?.trim();
+        if (!ctn) continue;
+        const g = byCtn.get(ctn.toUpperCase()) ?? { ctn, parts: new Set<string>(), remaining: 0, total: 0 };
+        g.parts.add(item.partNo);
+        g.total += allocation.qty;
+        g.remaining += Math.max(0, allocation.qty - queuedQtyForAllocation(allocation.id));
+        byCtn.set(ctn.toUpperCase(), g);
+      }
+    }
+    return [...byCtn.values()];
+  });
+
   function queuedQtyForAllocation(allocationId: string, excludeKey?: string): number {
     return rows.value
       .filter(
@@ -695,5 +716,5 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     return rows.value.filter((r) => r.status === "failed").length;
   }
 
-  return { rows, queuedRows, queuedQtyByItem, addScan, addScanAggregate, findTargets, matchBoxAllocations, matchCartonAllocations, addCartonScan, addCartonScanAggregate, allocationRemaining, addAllocationScan, removeRow, forgetAppliedRaw, reresolveQueued, applyAll };
+  return { rows, queuedRows, cartonList, queuedQtyByItem, addScan, addScanAggregate, findTargets, matchBoxAllocations, matchCartonAllocations, addCartonScan, addCartonScanAggregate, allocationRemaining, addAllocationScan, removeRow, forgetAppliedRaw, reresolveQueued, applyAll };
 }

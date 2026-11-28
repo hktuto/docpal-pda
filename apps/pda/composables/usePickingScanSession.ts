@@ -18,7 +18,7 @@ export interface ScanSessionResult {
    *  scanned/expected) — the queue's ScanRejection params, flattened here. */
   params?: Record<string, string>;
   /** What happened on success — the page maps it to a toast. */
-  kind?: "queued" | "carton" | "shelf" | "boxpick";
+  kind?: "queued" | "carton" | "shelf" | "boxpick" | "order-link";
   /** Carton auto-queue summary (kind "carton"). */
   count?: number;
   qty?: number;
@@ -69,6 +69,7 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
     findTargets,
     matchBoxAllocations,
     matchCartonAllocations,
+    cartonList,
     addCartonScan,
     addCartonScanAggregate,
     allocationRemaining,
@@ -231,6 +232,42 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
     if (matches.length === 0) return { ok: false, message: "no_match" };
     boxPickId.value = rawValue.trim();
     return { ok: true, kind: "boxpick" };
+  }
+
+  // Carton-picker dialog (spec 2026-11-28-picking-carton-picker-dialog):
+  // the list of the order's cartons doubles as the scan target — while it is
+  // open, any scanned barcode selects a box (symbology widened by the page);
+  // rows can also be tapped, which covers cartons without a barcode.
+  const cartonPickerOpen = ref(false);
+  const openCartonPicker = (): void => {
+    if (cartonList.value.length === 0) return;
+    cartonPickerOpen.value = true;
+  };
+  const closeCartonPicker = (): void => {
+    cartonPickerOpen.value = false;
+  };
+
+  /** Scan inside the carton-picker dialog: a carton barcode queues it and
+   *  closes the dialog (identical to a direct carton scan); an order-link QR
+   *  signals the page to navigate (kind "order-link"); anything else is a
+   *  no_match toast with the dialog kept open. */
+  async function handleCartonPickerScan(rawValue: string): Promise<ScanSessionResult> {
+    if (matchCartonAllocations(rawValue).length > 0) {
+      const result = queueCarton(rawValue);
+      if (!result.ok) return result;
+      cartonPickerOpen.value = false;
+      return result;
+    }
+    return { ok: false, message: "no_match" };
+  }
+
+  /** Dialog row tap — the fallback for cartons without a barcode. The ctn
+   *  value itself exact-matches the allocation's boxId (matchCartonAllocations
+   *  semantics), so the same queueCarton path applies. */
+  function queueCartonByRow(ctn: string): ScanSessionResult {
+    const result = queueCarton(ctn);
+    if (result.ok) cartonPickerOpen.value = false;
+    return result;
   }
 
   /** Receiving-carton scan: queue everything this order still needs from it. */
@@ -402,6 +439,12 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
     pendingShelf,
     boxPickId,
     boxPickEntries,
+    cartonList,
+    cartonPickerOpen,
+    openCartonPicker,
+    closeCartonPicker,
+    handleCartonPickerScan,
+    queueCartonByRow,
     orderBrands,
     orderTargets,
     completed,

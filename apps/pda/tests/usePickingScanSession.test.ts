@@ -339,3 +339,62 @@ describe('usePickingScanSession', () => {
     expect(await session.confirm(async () => {}, String)).toBe(0);
   });
 });
+
+describe('usePickingScanSession — carton picker dialog', () => {
+  beforeEach(() => {
+    parseRawValue.mockReset();
+  });
+
+  it('openCartonPicker is a no-op when the order has no cartons', () => {
+    const { items, session } = setup('off');
+    // strip the carton allocation → the order becomes shelf-only
+    items.value = items.value.map((i) => ({
+      ...i,
+      allocations: (i.allocations ?? []).filter((a) => !a.boxId),
+    })) as Items;
+    session.openCartonPicker();
+    expect(session.cartonPickerOpen.value).toBe(false);
+  });
+
+  it('opens the dialog for carton orders and exposes the list', () => {
+    const { session } = setup('off', undefined, makeDockItems());
+    session.openCartonPicker();
+    expect(session.cartonPickerOpen.value).toBe(true);
+    expect(session.cartonList.value).toHaveLength(1);
+    expect(session.cartonList.value[0]).toMatchObject({ ctn: 'CTN-9', remaining: 500, total: 500 });
+  });
+
+  it('dialog scan: carton barcode queues it and closes the dialog', async () => {
+    const { session } = setup('off', undefined, makeDockItems());
+    session.openCartonPicker();
+    const r = await session.handleCartonPickerScan('CTN-9');
+    expect(r).toMatchObject({ ok: true, kind: 'carton', count: 1, qty: 500 });
+    expect(session.cartonPickerOpen.value).toBe(false);
+    expect(session.rows.value[0]).toMatchObject({ allocationId: 'alloc-9', qty: 500 });
+  });
+
+  it('dialog scan: unmatched scan is a no_match with the dialog kept open', async () => {
+    const { session } = setup('off', undefined, makeDockItems());
+    session.openCartonPicker();
+    parseRawValue.mockResolvedValue(label('PART-9', 100));
+    const r = await session.handleCartonPickerScan('LABEL-XXX');
+    expect(r).toMatchObject({ ok: false, message: 'no_match' });
+    expect(session.cartonPickerOpen.value).toBe(true);
+  });
+
+  it('row tap queues the carton and closes the dialog (barcode-less fallback)', () => {
+    const { session } = setup('off', undefined, makeDockItems());
+    session.openCartonPicker();
+    const r = session.queueCartonByRow('CTN-9');
+    expect(r).toMatchObject({ ok: true, kind: 'carton', qty: 500 });
+    expect(session.cartonPickerOpen.value).toBe(false);
+  });
+
+  it('row tap on a non-carton value fails without closing', () => {
+    const { session } = setup('off', undefined, makeDockItems());
+    session.openCartonPicker();
+    const r = session.queueCartonByRow('NOT-A-CTN');
+    expect(r).toMatchObject({ ok: false, message: 'no_match' });
+    expect(session.cartonPickerOpen.value).toBe(true);
+  });
+});

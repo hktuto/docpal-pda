@@ -136,11 +136,15 @@
   `barcode_types` union (`useBrandSymbologyScope`; any unmapped brand = no
   restriction, full set restored on page leave), but the shelf/box QR
   symbologies always stay enabled so shelf scans and the pick-from-box dialog
-  keep working (`{ withShelfCodes: true }`). The footer's "All barcode types"
-  toggle lifts the restriction for this page (it empties the brand list the
-  scope watches — empty list = no restriction; the label decode keeps the
-  real brands) — needed for carton barcodes whose type differs from the
-  item-label types.
+  keep working (`{ withShelfCodes: true }`). The old "All barcode types"
+  toggle is REPLACED by the carton-picker dialog (spec
+  `2026-11-28-picking-carton-picker-dialog-design.md`): while the dialog is
+  open the brand list is emptied (no decoder restriction — carton barcodes
+  differ from the item-label types) and the dialog owns the scan routing
+  (carton → queue + close, `warehouse://` order-link → navigate, else
+  no_match with the dialog kept open); closing the dialog restores the
+  brand whitelist via the same scope. Cartons without a barcode are covered
+  by tapping their dialog row (`queueCartonByRow`).
   Each progress row covers one part — same-part lines are merged with their
   required/scanned/queued totals, joined line/shipment numbers, and the
   allocation source chips (`allocationChipLabel` in

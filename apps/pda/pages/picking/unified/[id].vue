@@ -56,14 +56,17 @@
         >
           {{ guidedMode ? $t('picking.guided.exit') : $t('picking.guided.start') }}
         </button>
+        <!-- Carton picker (spec 2026-11-28): hidden for orders with no carton
+             allocations (shelf-lot orders) — the dialog lists the order's
+             boxes and its open state widens the scanner symbology. -->
         <button
           type="button"
+          v-if="cartonList.length > 0"
           class="btn btn--small"
-          :class="{ 'btn--ghost': !scanAllTypes }"
-          :aria-pressed="scanAllTypes"
-          @click="scanAllTypes = !scanAllTypes"
+          :class="{ 'btn--primary': cartonPickerOpen }"
+          @click="cartonPickerOpen ? closeCartonPicker() : openCartonPicker()"
         >
-          {{ $t('picking.scanSession.scanAllTypes') }}
+          {{ $t('picking.cartonPicker.title') }} ({{ cartonList.length }})
         </button>
         <button
           type="button"
@@ -109,6 +112,16 @@
         :box-id="boxPickId"
         :entries="boxPickEntries"
         @close="session.closeBoxPick"
+      />
+
+      <!-- Carton picker (spec 2026-11-28): the carton list doubles as the
+           scan target — while open, any scanned barcode selects a box;
+           rows are tappable for cartons without a barcode. -->
+      <CartonPickerDialog
+        v-if="cartonPickerOpen"
+        :cartons="cartonList"
+        @select="onCartonSelect"
+        @close="closeCartonPicker"
       />
 
       <!-- Blocking scan-failure dialog: a failed scan must be acknowledged
@@ -166,6 +179,8 @@ import InlineSpinner from "~/components/InlineSpinner.vue";
 import PickingIssueBanner from "~/components/picking/PickingIssueBanner.vue";
 import PickingScanReviewModal from "~/components/picking/PickingScanReviewModal.vue";
 import PickFromBoxDialog from "~/components/picking/PickFromBoxDialog.vue";
+import CartonPickerDialog from "~/components/picking/CartonPickerDialog.vue";
+import { resolveOrderScanRoute } from "~/utils/orderScanRoute";
 import PickingUnifiedItems from "~/components/picking/PickingUnifiedItems.vue";
 import GuidedPickView from "~/components/picking/GuidedPickView.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
@@ -192,6 +207,28 @@ const { heldByOther } = usePickingWorkLock(orderId);
 const { t } = useI18n();
 const statusLabel = useStatusLabel();
 const errorMessage = useErrorMessage();
+const router = useRouter();
+
+/** Carton-picker dialog row tap — the fallback for cartons without a
+ *  barcode: queue that carton with the same toast as a direct scan. */
+async function onCartonSelect(ctn: string) {
+  const result = queueCartonByRow(ctn);
+  if (result.ok) {
+    showToast(
+      t("picking.scanSession.cartonQueued", {
+        carton: ctn,
+        count: result.count ?? 0,
+        qty: result.qty ?? 0,
+      })
+    );
+  } else {
+    scanBlock.value = {
+      raw: ctn,
+      reason: t(`picking.scanSession.${result.message}`, result.params ?? undefined),
+    };
+    playScanError();
+  }
+}
 const { showToast } = useToast();
 const { flowSteps, pickingShelfScan: shelfScanMode, dateCodeFormat, pickingScanRecord } = useFlowSteps();
 // Guided picking mode (spec 2026-12-01-picking-guided-scan-mode): the
@@ -275,6 +312,12 @@ const {
   pendingShelf,
   boxPickId,
   boxPickEntries,
+  cartonList,
+  cartonPickerOpen,
+  openCartonPicker,
+  closeCartonPicker,
+  handleCartonPickerScan,
+  queueCartonByRow,
   completed,
   requireShelfScan,
   shelfWorkRemaining,
@@ -352,12 +395,14 @@ const displayItems = computed(() => {
 });
 const orderPartNos = computed(() => orderItems.value.map((i) => i.partNo));
 
-// "All barcode types" footer toggle: on = no decoder restriction, so
-// barcodes of other types reach the app (e.g. a KOA carton's Code128 vs its
-// PDF417 item labels). Rides the scope's empty-brand-list semantic (no
-// restriction) — the label decode below keeps using the real brands.
-const scanAllTypes = ref(false);
-const symbologyScopeBrands = computed(() => (scanAllTypes.value ? [] : session.orderBrands.value));
+// Symbology scope: the order brands' whitelist while picking; WIDENED to no
+// restriction while the carton-picker dialog is open (a carton's barcode type
+// is usually outside the item-label whitelist — e.g. KOA carton Code128 vs
+// PDF417 labels). Restores on close/unmount via useBrandSymbologyScope.
+// Replaces the removed "All barcode types" footer toggle.
+const symbologyScopeBrands = computed(() =>
+  cartonPickerOpen.value ? [] : session.orderBrands.value
+);
 
 // Restrict the hardware decoder to the order brands' barcode-type whitelist
 // (e.g. KOA → PDF417) while this page is open; restored on leave. Shelf/box
@@ -373,6 +418,40 @@ const collapsedStyle = computed(() => viewConfig.value.pickingDetail.collapsedSt
 // composable owns logic.
 async function deliverScan(rawValue: string): Promise<boolean> {
   if (!order.value) return false;
+  // Carton-picker dialog (spec 2026-11-28): it owns the scan while open —
+  // order-link QRs still navigate (useful to hop orders), cartons queue +
+  // close, everything else is a no_match toast with the dialog kept open.
+  if (cartonPickerOpen.value) {
+    const link = resolveOrderScanRoute(rawValue);
+    if (link) {
+      closeCartonPicker();
+      await router.push(link).catch(() => {});
+      return true;
+    }
+    try {
+      const result = await handleCartonPickerScan(rawValue);
+      if (!result.ok) {
+        scanBlock.value = {
+          raw: rawValue.trim(),
+          reason: t(`picking.scanSession.${result.message}`, result.params ?? undefined),
+        };
+        playScanError();
+        return false;
+      }
+      showToast(
+        t("picking.scanSession.cartonQueued", {
+          carton: rawValue.trim(),
+          count: result.count ?? 0,
+          qty: result.qty ?? 0,
+        })
+      );
+      return true;
+    } catch (e) {
+      scanBlock.value = { raw: "", reason: errorMessage(e) };
+      playScanError();
+      return false;
+    }
+  }
   try {
     const result: ScanSessionResult = boxPickId.value
       ? await session.handleBoxPickScan(rawValue)

@@ -623,3 +623,68 @@ describe('usePickingScanQueue', () => {
     expect(q.rows.value).toHaveLength(0);
   });
 });
+
+describe('usePickingScanQueue — carton picker list', () => {
+  function cartonItems(): Items {
+    return [
+      {
+        id: 'item-1',
+        partNo: 'PART-A',
+        qty: 3000,
+        pickedQty: 0,
+        allocatedQty: 3000,
+        allocations: [
+          { id: 'alloc-1', qty: 2000, lot: null, receivingInvoiceItemId: 'ri-1', receivingOrderId: 'ro-1', boxId: 'CTN-1' },
+          { id: 'alloc-2', qty: 1000, lot: null, receivingInvoiceItemId: 'ri-2', receivingOrderId: 'ro-1', boxId: 'CTN-2' },
+        ],
+        packages: [],
+        transitionLogs: [],
+      },
+      {
+        id: 'item-2',
+        partNo: 'PART-B',
+        qty: 500,
+        pickedQty: 0,
+        allocatedQty: 500,
+        allocations: [
+          // same carton as alloc-1 — one part group
+          { id: 'alloc-3', qty: 500, lot: null, receivingInvoiceItemId: 'ri-3', receivingOrderId: 'ro-1', boxId: ' CTN-1 ' },
+          // blank carton — must never enter the list
+          { id: 'alloc-4', qty: 200, lot: null, receivingInvoiceItemId: 'ri-4', receivingOrderId: 'ro-1', boxId: '   ' },
+        ],
+        packages: [],
+        transitionLogs: [],
+      },
+    ] as unknown as Items;
+  }
+
+  it('lists distinct cartons with per-carton parts/remaining/total', () => {
+    const { cartonList } = usePickingScanQueue(ref(cartonItems()), { dateCodeFormat: ref('yyww') });
+    expect(cartonList.value).toHaveLength(2);
+    const ctn1 = cartonList.value.find((c) => c.ctn === 'CTN-1')!;
+    expect(ctn1.parts).toEqual(new Set(['PART-A', 'PART-B']));
+    expect(ctn1.total).toBe(2500);
+    expect(ctn1.remaining).toBe(2500);
+    expect(cartonList.value.find((c) => c.ctn === 'CTN-2')).toMatchObject({ remaining: 1000, total: 1000 });
+  });
+
+  it('never lists blank/whitespace cartons', () => {
+    const { cartonList } = usePickingScanQueue(ref(cartonItems()), { dateCodeFormat: ref('yyww') });
+    expect(cartonList.value.some((c) => !c.ctn.trim())).toBe(false);
+  });
+
+  it('nets queued rows out of remaining; a fully queued carton reports 0', () => {
+    const q = usePickingScanQueue(ref(cartonItems()), { dateCodeFormat: ref('yyww') });
+    q.addCartonScan(
+      [{ item: { id: 'item-1', partNo: 'PART-A', wclItemNo: null, allocations: [] }, allocation: { id: 'alloc-1', qty: 2000, boxId: 'CTN-1' } }],
+      'CTN-1'
+    );
+    const ctn1 = q.cartonList.value.find((c) => c.ctn === 'CTN-1')!;
+    expect(ctn1.remaining).toBe(500);
+    q.addCartonScan(
+      [{ item: { id: 'item-2', partNo: 'PART-B', wclItemNo: null, allocations: [] }, allocation: { id: 'alloc-3', qty: 500, boxId: 'CTN-1' } }],
+      'CTN-1-2ND'
+    );
+    expect(q.cartonList.value.find((c) => c.ctn === 'CTN-1')!.remaining).toBe(0);
+  });
+});
