@@ -1,0 +1,14 @@
+{
+ "id": "BUG-063",
+ "dateFound": "2026-11-28",
+ "functionId": "PDA-014",
+ "description": "Picking the internal-transfer-promise line of HK2611-0025 (line 19, KOA+RK73H2ARTTD 2000F) always 409 transfer_source_pending ('貨物仍在內部轉貨單 23669747 上 現存於貨架 MK-P'), even with the transfer confirmed and the promise pickable. Two independent blockers stacked: (1) SHELF MISMATCH — the transfer's from-side lot sits on shelf code MKP whose display name is MK-P; the PDA guided flow / operator sends shelfCode 'MK-P' and scannedLocationMatches compares raw equality against shelf_code, so the lot is always skipped (same class as the 127.0.0.1-vs-localhost display-vs-code traps); (2) UNREPRESENTABLE DATE GATE — the MKP lot carries upstream date_code '1713' (a 2017 code on 2026 stock, same upstream-dirty-data class as the NCC YYMM issue fixed 2026-11-24). The divert branch requires scanned date ≤ lot date; any KOA label decodes to a recent code (the KOA month-counter decode resolves counters against today, so even a literal '1713' segment decodes to 2926), so the gate is unsatisfiable for this lot — proven by [DIVERT-DBG] logs (skip location / skip date) plus /scan/decode probes",
+ "reproSteps": "1. Allocate transfer 23669747 (143/STORE1 → org 2), promise it to HK2611-0025 line 19, confirm the transfer (status → allocated). 2. On the PDA picking page scan shelf 'MK-P' + the item's KOA label → 409 transfer_source_pending. [DIVERT-DBG] shows 'skip location: lot shelf=MKP' when MK-P is sent. 3. Scan shelf 'MKP' + KOA label → [DIVERT-DBG] 'skip date: lot=1713 < scanned=2438'. 4. /scan/decode of a raw carrying literal segment '1713' → decoded dateCode 2926 (still newer), so no KOA label can pass the gate",
+ "severity": "Major",
+ "status": "Open",
+ "retestResult": "",
+ "owner": "dev",
+ "closedDate": "",
+ "tester": "",
+ "remarks": "Workarounds used to continue UAT: scan shelf by its code 'MKP' (not display 'MK-P'), and/or scan with no date code (free text 'KOA+RK73H2ARTTD 2000F Q6000' → no dateCode → gate skipped), and/or correct the lot's date_code in test data (1713 → 2648). Proper fixes to decide: normalize shelf display-name vs code in scannedLocationMatches (or have the PDA send the code), and audit upstream lot date_code formats (1713-style codes on KOA lots) — same family as the NCC YYMM fix. Also see BUG-062's log trail: debug logs [DIVERT-DBG] added temporarily in src/db/picking.ts (remove before shipping)"
+}
