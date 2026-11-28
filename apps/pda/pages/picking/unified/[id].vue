@@ -48,6 +48,7 @@
 
       <footer v-if="actionable" class="unified-footer">
         <button
+          v-if="!allItemsPicked"
           type="button"
           class="btn btn--small"
           :class="guidedMode ? 'btn--primary' : 'btn--ghost'"
@@ -58,10 +59,11 @@
         </button>
         <!-- Carton picker (spec 2026-11-28): hidden for orders with no carton
              allocations (shelf-lot orders) — the dialog lists the order's
-             boxes and its open state widens the scanner symbology. -->
+             boxes and its open state widens the scanner symbology. Also
+             hidden once every item is picked — nothing left to queue. -->
         <button
           type="button"
-          v-if="cartonList.length > 0"
+          v-if="cartonList.length > 0 && !allItemsPicked"
           class="btn btn--small"
           :class="{ 'btn--primary': cartonPickerOpen }"
           @click="cartonPickerOpen ? closeCartonPicker() : openCartonPicker()"
@@ -70,13 +72,13 @@
         </button>
         <button
           type="button"
-          v-if="aggregateScan"
+          v-if="aggregateScan && !allItemsPicked"
           class="btn btn--small"
           @click="manualEntryOpen = true"
         >
           {{ $t('manualEntry.title') }}
         </button>
-        <button class="btn btn--small" :disabled="applying || ocrCapturing || !!heldByOther || !!scanBlock" @click="captureOcr">
+        <button v-if="!allItemsPicked" class="btn btn--small" :disabled="applying || ocrCapturing || !!heldByOther || !!scanBlock" @click="captureOcr">
           <template v-if="ocrCapturing"><InlineSpinner /> {{ $t('picking.scanSession.ocrCapture') }}</template>
           <template v-else>{{ $t('picking.scanSession.ocrCapture') }}</template>
         </button>
