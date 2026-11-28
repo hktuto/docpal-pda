@@ -73,6 +73,68 @@ function packageTrace(item: PickingItemDetail, pkg: PickingPackageDetail): strin
     .join("|");
 }
 
+/**
+ * Every printable package of an order, each paired with its part identity:
+ * item-bound packages pair with their order line; reel (aggregate
+ * scan-record) packages — `picking_item_id` NULL, part on the row itself —
+ * get a pseudo item resolved through the parts master by the scanned wcl
+ * item no (fallback: the row's own partNo). Without this, orders picked in
+ * the default aggregate mode printed ZERO labels: the converters walked
+ * item-bound packages only (found in the 2026-11-28 clean-DB UAT).
+ */
+interface PrintablePackage {
+  pkg: PickingPackageDetail;
+  item: PickingItemDetail;
+}
+
+async function printablePackages(db: DbOrTx, order: PickingOrderDetail): Promise<PrintablePackage[]> {
+  const entries: PrintablePackage[] = [];
+  for (const item of order.items) {
+    for (const pkg of item.packages) entries.push({ pkg, item });
+  }
+  const reel = order.orderScanRecord ?? [];
+  if (reel.length === 0) return entries;
+  // Resolve the reel identity through the parts master (brand + canonical
+  // partNo/wcl pair); unmatched keys fall back to the row's own values.
+  const keys = [...new Set(
+    reel
+      .map((p) => str(p.scannedWclItemNo) || str(p.partNo) || str(p.scannedPartNo))
+      .filter((k) => k !== "")
+  )];
+  const masterRows = keys.length
+    ? await queryAll<{ wclItemNo: string; partNo: string; brand: string | null }>(
+        db,
+        sql`SELECT DISTINCT ON (wcl_item_no)
+                   wcl_item_no AS "wclItemNo", part_no AS "partNo", brand
+            FROM parts
+            WHERE wcl_item_no IN (${sql.join(keys.map((k) => sql`${k}`), sql`, `)})
+            ORDER BY wcl_item_no, id`
+      )
+    : [];
+  const masterByWcl = new Map(masterRows.map((r) => [r.wclItemNo, r]));
+  for (const pkg of reel) {
+    const key = str(pkg.scannedWclItemNo) || str(pkg.partNo ?? pkg.scannedPartNo);
+    const master = masterByWcl.get(key);
+    const pseudoItem = {
+      id: "",
+      partNo: master?.partNo ?? str(pkg.partNo ?? pkg.scannedPartNo),
+      wclItemNo: master?.wclItemNo ?? key,
+      brand: master?.brand ?? null,
+      qty: pkg.qty,
+      pickedQty: pkg.qty,
+      allocatedQty: pkg.qty,
+      lineId: "",
+      lineNumber: 0,
+      shipmentNumber: 0,
+      status: "picked",
+      allocations: [],
+      packages: [pkg],
+    } as unknown as PickingItemDetail;
+    entries.push({ pkg, item: pseudoItem });
+  }
+  return entries;
+}
+
 function identityFields(order: PickingOrderDetail): Record<string, string> {
   return {
     orderNo: order.orderNo,
@@ -325,11 +387,35 @@ async function yhftCh01Linked(ctx: LabelPrintContext): Promise<LabelPrintParamRo
   const drawingNoOf = (pkg: PickingPackageDetail | null | undefined): string =>
     pkg?.sourceType === "inventory_lot" ? (drawingByLotId.get(pkg.sourceId) ?? "") : "";
 
+  const entries = await printablePackages(db, order);
+  const itemByPackageId = new Map(entries.map((e) => [e.pkg.id, e.item]));
+
   const rows: LabelPrintParamRow[] = [];
   if (match.labelType === "carton") {
     const boxes = [...order.boxes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     for (const box of boxes) {
-      const boxPkgs = boxContents(order, box.id);
+      // Item-bound contents via boxContents; reel (aggregate) packages join
+      // via the same box match — they carry the box id / pack scans on the
+      // row itself, with the pseudo item from printablePackages.
+      const scansInBox = (order.packScans ?? []).filter((s) => s.shippingBoxId === box.id);
+      const boxPkgs = [
+        ...boxContents(order, box.id).map((c) => ({ pkg: c.pkg, qty: c.qty, item: c.item })),
+        // Reel (aggregate) packages packed into this box: a pack-scan row
+        // carries the credited qty; a whole-package claim (no scan row) uses
+        // the package's own qty.
+        ...entries
+          .filter(
+            (e) =>
+              !order.items.some((i) => i.packages.some((bp) => bp.id === e.pkg.id)) &&
+              (scansInBox.some((s) => s.packageId === e.pkg.id) ||
+                (e.pkg.shippingBoxId === box.id && !scansInBox.some((s) => s.packageId === e.pkg.id)))
+          )
+          .map((e) => ({
+            pkg: e.pkg,
+            qty: scansInBox.filter((s) => s.packageId === e.pkg.id).reduce((sum, s) => sum + s.qty, 0) || e.pkg.qty,
+            item: e.item,
+          })),
+      ];
       // Same single-part rule as the default builder: mixed boxes leave the
       // part/batch fields empty.
       const distinctParts = new Set(boxPkgs.map(({ item }) => item.partNo));
@@ -342,14 +428,12 @@ async function yhftCh01Linked(ctx: LabelPrintContext): Promise<LabelPrintParamRo
       });
     }
   } else {
-    for (const item of order.items) {
-      for (const pkg of item.packages) {
-        rows.push({
-          shippingBoxId: null,
-          packageId: pkg.id,
-          params: yhftCh01Row(order, item, pkg, pkg.qty, drawingNoOf(pkg)),
-        });
-      }
+    for (const { pkg, item } of entries) {
+      rows.push({
+        shippingBoxId: null,
+        packageId: pkg.id,
+        params: yhftCh01Row(order, item, pkg, pkg.qty, drawingNoOf(pkg)),
+      });
     }
   }
 
@@ -419,7 +503,8 @@ async function gdRfdl01Linked(ctx: LabelPrintContext): Promise<LabelPrintParamRo
     return buildDefaultLinkedLabelPrintParams(match.labelType, order);
   }
 
-  const wclItemNos = order.items.map((i) => str(i.wclItemNo));
+  const entries = await printablePackages(db, order);
+  const wclItemNos = entries.map((e) => str(e.item.wclItemNo));
   const moqByWcl = await lookupMoqByWcl(db, wclItemNos);
 
   // custPartNo via the custom-label chain (batched): (orderNo, wcl_item_no) →
@@ -437,22 +522,20 @@ async function gdRfdl01Linked(ctx: LabelPrintContext): Promise<LabelPrintParamRo
     `${now.getUTCFullYear()}` +
     `${String(now.getUTCMonth() + 1).padStart(2, "0")}` +
     `${String(now.getUTCDate()).padStart(2, "0")}`;
-  for (const item of order.items) {
+  for (const { pkg, item } of entries) {
     const wcl = str(item.wclItemNo);
     const moq = moqByWcl.get(wcl) ?? null;
     const custPartNo = custPartNoByWcl.get(wcl) ?? "";
-    for (const pkg of item.packages) {
-      // No usable MOQ (or MOQ exceeds the package qty) → this package prints
-      // no labels (same convention as the custom-label CSV).
-      const copies = moq && moq > 0 ? Math.floor(pkg.qty / moq) : 0;
-      const lotCode = packageBatch(pkg).lotCode;
-      for (let n = 0; n < copies; n++) {
-        rows.push({
-          shippingBoxId: null,
-          packageId: pkg.id,
-          params: gdRfdl01Row(order, moq as number, lotCode, custPartNo, iqcDate),
-        });
-      }
+    // No usable MOQ (or MOQ exceeds the package qty) → this package prints
+    // no labels (same convention as the custom-label CSV).
+    const copies = moq && moq > 0 ? Math.floor(pkg.qty / moq) : 0;
+    const lotCode = packageBatch(pkg).lotCode;
+    for (let n = 0; n < copies; n++) {
+      rows.push({
+        shippingBoxId: null,
+        packageId: pkg.id,
+        params: gdRfdl01Row(order, moq as number, lotCode, custPartNo, iqcDate),
+      });
     }
   }
 

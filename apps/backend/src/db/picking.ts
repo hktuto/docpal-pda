@@ -846,6 +846,13 @@ export interface PickingPackageDetail {
   scannedLotCode: string | null;
   scannedCoo: string | null;
   scannedCow: string | null;
+  /** Pick-time scanned part identity — populated on the order-level scan
+   *  record (reel packages); null on item-bound rows. */
+  scannedPartNo?: string | null;
+  scannedWclItemNo?: string | null;
+  scannedDrawingNo?: string | null;
+  /** Aggregate-scan part key — the raw part_no stored on unbound packages. */
+  partNo?: string | null;
   shippingBoxId: string | null;
   sourceType: string;
   sourceId: string;
