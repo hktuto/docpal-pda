@@ -3534,6 +3534,45 @@ export async function resetPickingOrderProgress(
       await reverseScannedPackageTx(tx, pkg, input.actorId, "admin order reset");
     }
 
+    // Reopen transfers that were AUTO-FINISHED on a diverted pick this reset
+    // just reversed (UAT 2026-11-28): the reversal restored the transfer's
+    // reservation and emptied picked_qty, but its status stayed 'finished' —
+    // its promise demand is open again, so the transfer returns to
+    // 'allocated' for re-confirm (the promise pins survive).
+    const reopenedTransfers = await queryAll<{ id: string; orderNo: string }>(
+      tx,
+      sql`SELECT ito.id, ito.order_no AS "orderNo" FROM internal_transfer_orders ito
+          WHERE ito.status = 'finished'
+            AND EXISTS (
+              SELECT 1 FROM internal_transfer_items iti
+              JOIN allocations a ON a.internal_transfer_item_id = iti.id
+              JOIN picking_items pi ON pi.id = a.picking_item_id
+              WHERE iti.transfer_order_id = ito.id AND pi.picking_order_id = ${order.id}
+            )`
+    );
+    if (reopenedTransfers.length > 0) {
+      await queryRun(
+        tx,
+        sql`UPDATE internal_transfer_orders SET status = 'allocated', last_update_date = ${now()}
+            WHERE id IN (${sql.join(reopenedTransfers.map((t) => sql`${t.id}`), sql`, `)})`
+      );
+      for (const t of reopenedTransfers) {
+        await logTransition(tx, {
+          entityType: "internal_transfer_order",
+          entityId: t.id,
+          fromState: "finished",
+          toState: "allocated",
+          actorId: input.actorId,
+          metadata: { reason: "picking order reset reopened the diverted transfer" },
+        });
+        await emitEvent(tx, {
+          type: "internal-transfer.updated",
+          topics: ["/internal-transfer-orders"],
+          data: { transferOrderId: t.id, status: "allocated", actorId: input.actorId },
+        });
+      }
+    }
+
     // Boxes owned by this order go too; packages of OTHER orders packed into
     // them (cross-order packing) are unboxed first so their order keeps them.
     await queryRun(

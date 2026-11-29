@@ -23,7 +23,7 @@ import {
   reportPickingOrderIssues,
   resolvePickingOrderIssue,
   scanPickingItem,
-} from "./picking.js";
+  resetPickingOrderProgress,} from "./picking.js";
 import { createPackBox, scanPack } from "./pack.js";
 import { finishInternalTransferOrder } from "./internalTransferPicking.js";
 
@@ -166,6 +166,13 @@ async function insertTransferOrder(orderNo: string, partNo: string, qty: number)
       VALUES (${randomUUID()}, ${itemId}, ${lot.id}, ${qty}, now(), now())`);
   }
   return { orderId, itemId };
+}
+
+async function transferOf(transferOrderId: string): Promise<{ status: string }> {
+  return (await queryGet<{ status: string }>(
+    client.db,
+    sql`SELECT status FROM internal_transfer_orders WHERE id = ${transferOrderId}`
+  ))!;
 }
 
 /** Manual picking promise on a transfer item — backdated so the reel FIFO
@@ -1008,6 +1015,40 @@ test("scan: promise divert — item-bound scan picks the transfer's from-side lo
     sql`SELECT qty FROM allocations WHERE id = ${promise.id}`
   );
   assert.equal(promiseAfter!.qty, 200);
+});
+
+test("order reset reopens an auto-finished diverted transfer", async () => {
+  await reseed(client);
+  const orderId = await insertPickingOrder("SO-DIVERT-3", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  const transfer = await insertTransferOrder("ITO-DIVERT-3", "RK73H1JTTD1002F", 500);
+  const promiseId = await insertTransferPromise(itemId, transfer.itemId, 500);
+  await allocateForPickingOrder(client.db, orderId);
+  const actorId = await actorIdOf();
+  const promise = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM allocations WHERE internal_transfer_item_id = ${transfer.itemId}`
+  );
+  // the divert auto-finishes the transfer (picked 500 = qty)
+  await scanPickingItem(client.db, itemId, { actorId, allocationId: promise!.id, qty: 500 });
+  assert.equal((await transferOf(transfer.orderId)).status, "finished");
+
+  // resetting the picking order reverses the diversion: the transfer's
+  // reservation is restored but its status stayed finished — the reset must
+  // REOPEN it (the promise demand is open again)
+  await resetPickingOrderProgress(client.db, { orderId, actorId });
+  const reopened = await transferOf(transfer.orderId);
+  assert.equal(reopened.status, "allocated");
+  const item = await queryGet<{ pickedQty: number; qty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty", qty FROM internal_transfer_items WHERE id = ${transfer.itemId}`
+  );
+  assert.equal(item!.pickedQty, 0);
+  // the promise allocation is back (re-allocation after reset)
+  assert.ok(await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM allocations WHERE internal_transfer_item_id = ${transfer.itemId} AND qty > 0`
+  ));
 });
 
 test("scan: diverted transfer finish — diverted qty never materializes at the destination", async () => {
