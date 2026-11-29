@@ -18,15 +18,40 @@
         />
       </div>
 
-      <p v-if="matches.length === 0" class="info-line">{{ $t('labelPrinting.noLongerMatch') }}</p>
+      <!-- Inline apply mode (spec 2026-11-28-labeling-apply-verify): per-reel
+           loop — scan the product reel → print ONE label (+ auto-applied) →
+           next, until every label is printed. -->
+      <div v-if="inlineMode && matches.length > 0" class="inline-section">
+        <p class="info-line">{{ $t('labelPrinting.inline.hint') }}</p>
+        <ul class="inline-list">
+          <li v-for="pkg in inlinePackages" :key="pkg.packageId" :class="{ 'inline-list__row--done': pkg.printed >= pkg.total }">
+            <span class="inline-list__part">{{ pkg.partNo }}</span>
+            <span class="inline-list__meta">
+              {{ $t('labelPrinting.inline.progress', { done: pkg.printed, total: pkg.total, qty: pkg.qtyPerLabel }) }}
+            </span>
+            <button
+              type="button"
+              class="btn btn--small"
+              :disabled="pkg.printed >= pkg.total || printing"
+              @click="printInline(pkg.packageId)"
+            >
+              {{ $t('labelPrinting.inline.printOne') }}
+            </button>
+          </li>
+        </ul>
+        <p v-if="allInlinePrinted" class="info-line">{{ $t('labelPrinting.inline.done') }}</p>
+      </div>
       <template v-else>
-        <LabelPrintRulesPanel ref="panel" :order="order" :matches="matches" />
-        <div class="print-all-row">
-          <button class="btn" :disabled="panel?.printingAll || panel?.allPrinted" @click="panel?.printAll()">
-            <template v-if="panel?.printingAll"><InlineSpinner /> {{ $t('picking.printLabels.printing') }}</template>
-            <template v-else>{{ $t('picking.printLabels.printAll') }}</template>
-          </button>
-        </div>
+        <p v-if="matches.length === 0" class="info-line">{{ $t('labelPrinting.noLongerMatch') }}</p>
+        <template v-else>
+          <LabelPrintRulesPanel ref="panel" :order="order" :matches="matches" />
+          <div class="print-all-row">
+            <button class="btn" :disabled="panel?.printingAll || panel?.allPrinted" @click="panel?.printAll()">
+              <template v-if="panel?.printingAll"><InlineSpinner /> {{ $t('picking.printLabels.printing') }}</template>
+              <template v-else>{{ $t('picking.printLabels.printAll') }}</template>
+            </button>
+          </div>
+        </template>
       </template>
 
       <footer class="label-printing-footer">
@@ -49,7 +74,9 @@ import InlineSpinner from "~/components/InlineSpinner.vue";
 import LabelPrintRulesPanel from "~/components/picking/LabelPrintRulesPanel.vue";
 import { badgeClass } from "~/composables/useStatusBadge";
 import { finishLabelPrintingOrAlreadyDone } from "~/utils/labeling";
-import type { LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
+import { useFlowSteps } from "~/composables/useFlowSteps";
+import { useHardwareScanner } from "~/composables/useHardwareScanner";
+import type { LabelPrintRuleMatch, LabelingApplyEntry, PickingOrderDetail } from "~/services/types";
 
 definePageMeta({ title: "meta.labelPrintingDetail" });
 
@@ -69,6 +96,67 @@ const order = ref<PickingOrderDetail | null>(null);
 const matches = ref<LabelPrintRuleMatch[]>([]);
 const finishing = ref(false);
 const panel = ref<InstanceType<typeof LabelPrintRulesPanel> | null>(null);
+
+// Inline apply mode (spec 2026-11-28-labeling-apply-verify): flow config
+// labelingApplyMode = "inline" — per-reel loop; each print = ONE label +
+// its apply record. Scanning a product reel triggers the next label print.
+const { labelingApplyMode } = useFlowSteps();
+const inlineMode = computed(() => labelingApplyMode.value === "inline");
+const applyLabels = ref<LabelingApplyEntry[]>([]);
+const printing = ref(false);
+
+const inlinePackages = computed(() => {
+  const rows = applyLabels.value;
+  const byPkg = new Map<string, { packageId: string; partNo: string; qtyPerLabel: number; total: number; printed: number }>();
+  for (const l of rows) {
+    const g = byPkg.get(l.packageId) ?? {
+      packageId: l.packageId, partNo: partNoOf(l), qtyPerLabel: l.qtyPerLabel, total: 0, printed: 0,
+    };
+    g.total += 1;
+    if (l.applied) g.printed += 1;
+    byPkg.set(l.packageId, g);
+  }
+  return [...byPkg.values()];
+});
+const allInlinePrinted = computed(() => inlinePackages.value.length > 0 && inlinePackages.value.every((p) => p.printed >= p.total));
+
+function partNoOf(l: LabelingApplyEntry): string {
+  return order.value?.items?.find((i) => i.packages?.some?.((p) => p.id === l.packageId))?.partNo ?? l.raw;
+}
+
+async function loadApplyList() {
+  try {
+    applyLabels.value = (await warehouse.getLabelingApplyList(orderId)).labels;
+  } catch {
+    applyLabels.value = [];
+  }
+}
+
+async function printInline(packageId: string) {
+  if (printing.value) return;
+  printing.value = true;
+  try {
+    const itemRule = matches.value.find((m) => m.labelType === "item" && m.labelSource === "internal");
+    if (!itemRule) return;
+    const r = await warehouse.printPickingLabel(orderId, itemRule.ruleId, undefined, packageId);
+    showToast(t("labelPrinting.inline.printed", { count: r.labelCount }));
+    await loadApplyList();
+  } catch (e) {
+    showToast(errorMessage(e));
+  } finally {
+    printing.value = false;
+  }
+}
+
+// scan = product reel → trigger the next label print for the scanned part
+useHardwareScanner({
+  enabled: () => !finishing.value && !printing.value,
+  onScan: async (raw) => {
+    const pkg = inlinePackages.value.find((p) => p.printed < p.total);
+    if (!pkg) return;
+    await printInline(pkg.packageId);
+  },
+});
 
 async function load() {
   pending.value = true;

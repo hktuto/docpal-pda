@@ -14,6 +14,8 @@ import type {
   PickingOrderDetail,
   PickingWorkLock,
   LabelPrintRuleMatch,
+  LabelingApplyEntry,
+  LabelingVerifyResult,
   PrintPickingLabelResult,
   AutoLabelingJob,
   LabelingOrderListQuery,
@@ -273,14 +275,22 @@ export function createBackendWarehouseService(
       );
       return res.matches;
     },
+    async getLabelingApplyList(orderId: string): Promise<{ labels: LabelingApplyEntry[]; unapplied: number }> {
+      return client.get(`/labeling/${orderId}/apply-list`);
+    },
+    async verifyLabelingLabel(orderId: string, raw: string, productRaw?: string | null): Promise<LabelingVerifyResult> {
+      return client.post(`/labeling/verify-label`, { orderId, raw, productRaw: productRaw ?? null });
+    },
     async printPickingLabel(
       orderId: string,
       ruleId: string,
-      printer?: { serviceId: string; deviceKey: string }
+      printer?: { serviceId: string; deviceKey: string },
+      inlinePackageId?: string
     ): Promise<PrintPickingLabelResult> {
       return client.post<PrintPickingLabelResult>(`/picking-orders/${orderId}/label-print`, {
         ruleId,
         ...printer,
+        ...(inlinePackageId ? { inlinePackageId } : {}),
       });
     },
     // Auto labeling machine (spec 2026-11-12): create the pending print job;

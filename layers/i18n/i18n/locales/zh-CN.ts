@@ -145,6 +145,15 @@ export default {
     alreadyDone: "该订单已完成贴标签",
     totals: "总数",
     boxesItems: "{boxes} 箱 · {items} 项",
+      apply: {
+        title: "贴标验证",
+        scanProductFirst: "先扫产品卷标（reel），再逐张扫打印出的内标 QR",
+        product: "已配对产品卷：{raw}",
+        productClear: "清除",
+        each: "每张 {qty} 件",
+        packageDone: "该包全部标签已验证",
+        moqWarning: "警告：卷装数量 {qty} 不是 MOQ {moq} 的倍数",
+      },
     noLongerMatch: "标签打印规则已不再匹配此订单 — 请直接完成贴标签以继续。"
   },
   pack: {
@@ -230,6 +239,8 @@ export default {
         chunks: "{done}/{total} 已验",
         each: "每张 {qty} 件",
       },
+      labeling_pending: "还有 {n} 张标签未贴（去 labeling 完成贴标验证才可以装箱）",
+      labels_not_printed: "该单要印标签——先在拣货完成时完成打印才可以装箱",
       product_scan_scan_label: "该物料需验标签：请扫描打印出的内标 QR（每张 {moq} 件）",
       product_scan_moq_warning: "警告：产品数量 {qty} 不是 MOQ {moq} 的倍数",
       pack_scan_duplicate: "这个条码已经扫描过了",

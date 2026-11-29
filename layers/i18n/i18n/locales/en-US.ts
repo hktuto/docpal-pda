@@ -145,6 +145,15 @@ export default {
     alreadyDone: "Labeling was already finished",
     totals: "Total",
     boxesItems: "{boxes} box(es) · {items} item(s)",
+      apply: {
+        title: "Label apply & verify",
+        scanProductFirst: "Scan the product reel first, then each printed inner-label QR",
+        product: "Product reel paired: {raw}",
+        productClear: "Clear",
+        each: "{qty} pcs each",
+        packageDone: "All labels of this package verified",
+        moqWarning: "Warning: reel qty {qty} is not a multiple of MOQ {moq}",
+      },
     noLongerMatch: "Label print rules no longer match this order — mark labeling done to continue."
   },
   packaging: {
@@ -274,6 +283,8 @@ export default {
         chunks: "{done}/{total} verified",
         each: "{qty} pcs each",
       },
+      labeling_pending: "{n} printed labels not yet applied — finish label apply & verify at labeling first",
+      labels_not_printed: "This order requires printed labels — complete the print at picking finish before packing",
       product_scan_scan_label: "This part requires label verification: scan the printed inner-label QR (MOQ {moq} pcs each)",
       product_scan_moq_warning: "Warning: reel qty {qty} is not a multiple of MOQ {moq}",
       pack_scan_duplicate: "This barcode was already scanned for this order",

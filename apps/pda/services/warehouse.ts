@@ -14,6 +14,8 @@ import type {
   PickingOrderDetail,
   PickingWorkLock,
   LabelPrintRuleMatch,
+  LabelingApplyEntry,
+  LabelingVerifyResult,
   PrintPickingLabelResult,
   AutoLabelingJob,
   LabelingOrderListQuery,
@@ -108,6 +110,12 @@ export interface WarehouseService {
   // Label-print rules matching a finished picking order (spec 2026-10-27;
   // first-match-wins per label type, at most one carton/item_box/item match).
   getPickingLabelPrintRules(orderId: string): Promise<LabelPrintRuleMatch[]>;
+  // Label apply + verify (spec 2026-11-28-labeling-apply-verify): the printed
+  // inner labels with apply state + the pack-gate unapplied count.
+  getLabelingApplyList(orderId: string): Promise<{ labels: LabelingApplyEntry[]; unapplied: number }>;
+  // 貼標 pairing: apply ONE printed label (exact raw match; productRaw pairs
+  // the reel). Sets label_verified when the package's labels are all applied.
+  verifyLabelingLabel(orderId: string, raw: string, productRaw?: string | null): Promise<LabelingVerifyResult>;
   // Server-side label print (spec 2026-10-29): the backend converts the order
   // to printingParams and proxies the print service. `printer` is the
   // caller-picked agent printer (serviceId + deviceKey); absent = the
@@ -115,7 +123,8 @@ export interface WarehouseService {
   printPickingLabel(
     orderId: string,
     ruleId: string,
-    printer?: { serviceId: string; deviceKey: string }
+    printer?: { serviceId: string; deviceKey: string },
+    inlinePackageId?: string
   ): Promise<PrintPickingLabelResult>;
   // Auto labeling machine (spec 2026-11-12): create the pending print job
   // for an auto_machine rule; the machine claims it at its physical button.

@@ -49,3 +49,13 @@ If another operator already finished the order, the app treats the
   tied to the picker who finished the order.
 - The immediate print prompt at picking finish still appears; this queue is
   the print-later / bench-printing path.
+
+## Inline apply mode (一邊print一邊貼)
+
+Flow config `steps.labeling.applyMode = "inline"` (spec
+2026-11-28-labeling-apply-verify): the print-all row is replaced by a
+**per-reel loop** — one row per package (part, printed/total, MOQ qty).
+Scan the product reel (or press 打印一張): the backend prints ONE label of
+that package and records its apply immediately (print = apply = verify).
+When every label is printed the order is fully applied — pack unlocks
+directly (the labeling stage has nothing left to do).

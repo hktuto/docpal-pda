@@ -29,6 +29,29 @@
         </div>
       </template>
 
+      <!-- 貼標 apply+verify (spec 2026-11-28-labeling-apply-verify): scan the
+           printed label QR (one MOQ per scan); product reel pairs first. -->
+      <div v-if="applyLabels.length > 0" class="apply-section">
+        <h3 class="apply-section__title">{{ $t('labeling.apply.title') }}</h3>
+        <p v-if="pendingProduct" class="apply-section__product">
+          {{ $t('labeling.apply.product', { raw: pendingProduct }) }}
+          <button class="btn btn--small btn--secondary" @click="pendingProduct = null">
+            {{ $t('labeling.apply.productClear') }}
+          </button>
+        </p>
+        <p v-else class="apply-section__hint">{{ $t('labeling.apply.scanProductFirst') }}</p>
+        <ul class="apply-list">
+          <li v-for="(l, i) in applyLabels" :key="l.labelPrintId + ':' + l.rowIndex" :class="{ 'apply-list__row--done': l.applied }">
+            <button class="apply-list__row" :disabled="l.applied" @click="applyLabel(l)">
+              <span class="apply-list__raw">{{ l.raw }}</span>
+              <span class="apply-list__meta">{{ $t('labeling.apply.each', { qty: l.qtyPerLabel }) }}</span>
+              <span v-if="l.applied" class="apply-list__done">✓</span>
+              <span v-else class="apply-list__num">#{{ i + 1 }}</span>
+            </button>
+          </li>
+        </ul>
+      </div>
+
       <footer class="labeling-footer">
         <button class="btn labeling-footer__finish" :disabled="finishing" @click="finish">
           <template v-if="finishing"><InlineSpinner /> {{ $t('actions.finishing') }}</template>
@@ -49,7 +72,7 @@ import InlineSpinner from "~/components/InlineSpinner.vue";
 import LabelPrintRulesPanel from "~/components/picking/LabelPrintRulesPanel.vue";
 import { badgeClass } from "~/composables/useStatusBadge";
 import { finishLabelingOrAlreadyDone } from "~/utils/labeling";
-import type { LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
+import type { LabelingApplyEntry, LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
 
 definePageMeta({ title: "meta.labelingDetail" });
 
@@ -70,6 +93,51 @@ const matches = ref<LabelPrintRuleMatch[]>([]);
 const finishing = ref(false);
 const panel = ref<InstanceType<typeof LabelPrintRulesPanel> | null>(null);
 
+// 貼標 apply+verify (spec 2026-11-28-labeling-apply-verify): sticky product
+// reel scan, then one printed-label QR per apply (one scan = one MOQ).
+const applyLabels = ref<LabelingApplyEntry[]>([]);
+const pendingProduct = ref<string | null>(null);
+
+const applyScanning = ref(false);
+async function loadApplyList() {
+  try {
+    applyLabels.value = (await warehouse.getLabelingApplyList(orderId)).labels;
+  } catch {
+    applyLabels.value = [];
+  }
+}
+
+async function applyLabel(l: LabelingApplyEntry) {
+  if (applyScanning.value || l.applied) return;
+  applyScanning.value = true;
+  try {
+    const r = await warehouse.verifyLabelingLabel(orderId, l.raw, pendingProduct.value);
+    if (r.moqWarning) showToast(t("labeling.apply.moqWarning", { qty: r.reelQty, moq: r.moq }));
+    showToast(t(r.packageVerified ? "labeling.apply.packageDone" : "common.scanSuccess"));
+    pendingProduct.value = null;
+    await loadApplyList();
+  } catch (e) {
+    showToast(errorMessage(e));
+  } finally {
+    applyScanning.value = false;
+  }
+}
+
+useHardwareScanner({
+  enabled: () => !finishing.value && !applyScanning.value,
+  onScan: async (raw) => {
+    // The printed-label QRs are exact keys — a match applies; anything else
+    // is the product reel (sticks as the pairing context).
+    const l = applyLabels.value.find((x) => x.raw === raw.trim() && !x.applied);
+    if (l) {
+      await applyLabel(l);
+      return;
+    }
+    pendingProduct.value = raw.trim();
+    showToast(t("labeling.apply.product", { raw: raw.trim() }));
+  },
+});
+
 async function load() {
   pending.value = true;
   error.value = null;
@@ -84,6 +152,7 @@ async function load() {
       return;
     }
     order.value = detail;
+    void loadApplyList();
     // Live rule re-evaluation (rules may have been edited since finish);
     // a fetch failure leaves the print list empty — the finish action stays.
     try {
@@ -177,5 +246,67 @@ useVisibleReload(load, ["/labeling-orders", "/picking-orders"]);
 
 .labeling-footer__finish {
   min-width: 10rem;
+}
+
+.apply-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.75rem;
+  margin-bottom: 1rem;
+}
+.apply-section__title {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+.apply-section__hint,
+.apply-section__product {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+.apply-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+.apply-list__row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg, #fff);
+  font: inherit;
+}
+.apply-list__row:disabled {
+  opacity: 0.55;
+}
+.apply-list__row--done .apply-list__raw {
+  text-decoration: line-through;
+}
+.apply-list__raw {
+  flex: 1;
+  font-weight: 600;
+  word-break: break-all;
+}
+.apply-list__meta {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.apply-list__done {
+  color: var(--success, #12b76a);
+  font-weight: 700;
+}
+.apply-list__num {
+  font-size: 0.75rem;
+  color: var(--muted);
 }
 </style>

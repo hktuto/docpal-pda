@@ -145,6 +145,15 @@ export default {
     alreadyDone: "該訂單已完成貼標籤",
     totals: "總數",
     boxesItems: "{boxes} 箱 · {items} 項",
+      apply: {
+        title: "貼標驗證",
+        scanProductFirst: "先掃產品卷標（reel），再逐張掃印出嚟嘅內標 QR",
+        product: "已配對產品卷：{raw}",
+        productClear: "清除",
+        each: "每張 {qty} 件",
+        packageDone: "呢個包全部標籤已驗證",
+        moqWarning: "警告：卷裝數量 {qty} 唔係 MOQ {moq} 嘅倍數",
+      },
     noLongerMatch: "標籤打印規則已不再符合此訂單 — 請直接完成貼標籤以繼續。"
   },
   pack: {
@@ -230,6 +239,8 @@ export default {
         chunks: "{done}/{total} 已驗",
         each: "每張 {qty} 件",
       },
+      labeling_pending: "仲有 {n} 張標籤未貼（去 labeling 完成貼標驗證先可以裝箱）",
+      labels_not_printed: "呢張單要印標籤——先喺揀貨完成時完成打印先可以裝箱",
       product_scan_scan_label: "呢個物料要驗標籤：請掃描印出嚟嘅內標 QR（每張 {moq} 件）",
       product_scan_moq_warning: "警告：產品數量 {qty} 唔係 MOQ {moq} 嘅倍數",
       pack_scan_duplicate: "呢個條碼已經掃描過",

@@ -20,3 +20,11 @@
 3. **Label mode** — inner-label orders need no separate label step: the one
    scan verifies the printed label (already-used labels reject), hard-compares
    part/COO/date code, and packs.
+
+## Labeling gate (spec 2026-11-28-labeling-apply-verify)
+
+Orders that printed inner labels (細標籤) pack only after the labeling stage
+applied them (貼標驗證). Scanning on the pack page while labels are un-applied
+rejects with「仲有 N 張標籤未貼」— finish the labeling stage first. Applied
+packages pack in ONE scan per reel (full qty; no MOQ chunks at pack — MOQ
+lives in printing + labeling).

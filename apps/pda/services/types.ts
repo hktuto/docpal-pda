@@ -444,6 +444,25 @@ export interface PickingWorkLock {
  *  (GET /picking-orders/:id/label-print-rules → {matches}) — first-match-wins
  *  per label type (spec 2026-10-27). labelCount is the backend-converted
  *  param-row count (spec 2026-10-29). */
+export interface LabelingApplyEntry {
+  labelPrintId: string;
+  rowIndex: number;
+  packageId: string;
+  /** The QR content the operator scans (exact match key). */
+  raw: string;
+  /** MOQ pcs per label. */
+  qtyPerLabel: number;
+  applied: boolean;
+}
+
+export interface LabelingVerifyResult {
+  applied: number;
+  packageVerified: boolean;
+  moqWarning: boolean;
+  moq: number;
+  reelQty: number;
+}
+
 export interface LabelPrintRuleMatch {
   ruleId: string;
   name: string;
@@ -1680,7 +1699,9 @@ export interface FlowConfig {
    *  when on, the packaging confirm gains the 每箱 mode. Optional — older
    *  backends omit it (= off). */
   packagingBoxEntries?: boolean;
+  labelingApplyMode?: "labeling" | "inline";
 }
+
 
 /** GET /config viewConfig section (fully resolved server-side; the client
  *  still merges defensively over its own defaults). */

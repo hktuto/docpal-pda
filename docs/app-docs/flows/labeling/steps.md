@@ -37,6 +37,22 @@ If the rules were edited since the order finished and no longer match, an
 info line says so in place of the print rows — the finish action stays
 available.
 
+## 3a. 貼標 apply + verify (spec 2026-11-28-labeling-apply-verify)
+
+When the order printed inner labels (細標籤, e.g. gd-rfdl-01 — MOQ-qty labels),
+the labeling stage gains an **apply & verify** section before Finish:
+
+- **Scan the product reel** first (any barcode type) — it sticks as the
+  pairing context (shown with a clear button).
+- **Scan each printed inner-label QR** (or tap its row) — one scan = one
+  label = one MOQ credit, recorded immediately (row strikethrough + ✓).
+- When every label of a package is applied the package is
+  `label_verified`; the reel's qty not being a MOQ multiple raises a
+  warning (display-only).
+- Finish stays available but a rule with un-applied labels rejects it
+  (`labeling_apply_incomplete`) — 貼標未完成就去唔到 pack: the pack page
+  rejects scans with `labeling_pending` until this stage completes.
+
 ## 4. Finish labeling
 
 Tap **Finish labeling** and confirm. The order leaves the queue and its boxes
