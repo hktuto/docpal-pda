@@ -293,7 +293,10 @@ async function handlePickScan(raw: string): Promise<boolean> {
     try {
       shelves.value = await warehouse.getShelves();
     } catch {
-      // shelf list unavailable — fall through to the item match
+      // Shelf list unavailable — shelf QRs can't be recognized this round.
+      // Warn instead of silently falling through to the item match (a shelf
+      // scan then looks like "no match" and the Pick 409s on shelf_scan_required).
+      showToast(t("internalTransfer.pda.shelfListUnavailable"));
     }
   }
   const shelfHit = shelves.value.find((s) => s.code.toUpperCase() === value);

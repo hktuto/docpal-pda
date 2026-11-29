@@ -46,6 +46,10 @@ const goodsVerifyMode = ref<"confirm" | "count">("confirm");
 // carried inside steps.packaging like goods-verify's mode — the rebuilt steps
 // object would wipe it on every save without this.
 const packagingBoxEntries = ref(false);
+// Label apply+verify placement (spec 2026-11-28-labeling-apply-verify):
+// "labeling" = apply at the labeling stage; "inline" = scan-while-printing
+// at the label-PRINTING stage (print one per reel scan).
+const labelingApplyMode = ref<"labeling" | "inline">("labeling");
 
 const pickingShelfScanOptions = computed<SearchableSelectOption[]>(() => [
   { value: "off", label: t("admin.pages.flowConfig.pickingShelfScanModes.off") },
@@ -61,6 +65,11 @@ const dateCodeFormatOptions = computed<SearchableSelectOption[]>(() => [
 const goodsVerifyModeOptions = computed<SearchableSelectOption[]>(() => [
   { value: "confirm", label: t("admin.pages.flowConfig.goodsVerifyModes.confirm") },
   { value: "count", label: t("admin.pages.flowConfig.goodsVerifyModes.count") },
+]);
+
+const labelingApplyModeOptions = computed<SearchableSelectOption[]>(() => [
+  { value: "labeling", label: t("admin.pages.flowConfig.labelingApplyModes.labeling") },
+  { value: "inline", label: t("admin.pages.flowConfig.labelingApplyModes.inline") },
 ]);
 
 const suggestShelfOptions = computed<SearchableSelectOption[]>(() => [
@@ -98,6 +107,7 @@ async function load() {
     dateCodeFormat.value = state.value.config.dateCodeFormat ?? "wwyy";
     goodsVerifyMode.value = state.value.config.goodsVerify?.mode ?? "confirm";
     packagingBoxEntries.value = !!state.value.config.steps.packaging?.boxEntries;
+    labelingApplyMode.value = (state.value.config.steps as any).labeling?.applyMode ?? "labeling";
     allowedOrgIdsText.value = state.value.config.allowedOrgIds.join(", ");
     outdatedStockYearsText.value = String(state.value.config.outdatedStockYears);
     groups.value = state.value.config.receivingSubInventoryRules.map((g) => ({
@@ -200,6 +210,7 @@ async function save() {
     // object would wipe the mode back to the default on every save.
     steps["goods-verify"] = { ...steps["goods-verify"], mode: goodsVerifyMode.value };
     steps["packaging"] = { ...steps["packaging"], boxEntries: packagingBoxEntries.value };
+    steps["labeling"] = { ...steps["labeling"], applyMode: labelingApplyMode.value };
     // The backend PUT stores the raw body as the whole "flow" row, so merge
     // over the stored JSON — otherwise keys owned by the other config editors
     // (dateCodeDisplayTemplate / receivingOrderNameTemplate on display-config,
@@ -319,6 +330,23 @@ onMounted(load);
           </label>
         </div>
         <p class="hint-text">{{ $t("admin.pages.flowConfig.packagingBoxEntriesHint") }}</p>
+      </div>
+
+      <div class="card form-card">
+        <h2>{{ $t("admin.pages.flowConfig.labelingApplySection") }}</h2>
+        <div class="form-row">
+          <label for="fc-labeling-apply-mode">{{ $t("admin.pages.flowConfig.labelingApplyMode") }}</label>
+          <SearchableSelect
+            id="fc-labeling-apply-mode"
+            v-model="labelingApplyMode"
+            :options="labelingApplyModeOptions"
+            :all-label="$t('admin.pages.flowConfig.labelingApplyMode')"
+            :aria-label="$t('admin.pages.flowConfig.labelingApplyMode')"
+            :multiple="false"
+            :show-all="false"
+          />
+        </div>
+        <p class="hint-text">{{ $t("admin.pages.flowConfig.labelingApplyModeHint") }}</p>
       </div>
 
       <div class="card form-card">

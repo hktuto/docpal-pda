@@ -2806,9 +2806,16 @@ export default {
         goodsVerifySection: "每日盘点（查货）",
         goodsVerifyMode: "盘点模式",
         goodsVerifyModeHint: "「一键确认」＝ PDA 操作员查看货架异动摘要后一键确认（香港做法）。「回填数量」＝ PDA 操作员只见架位和产品，逐行回填实盘数量，管理员对照系统最新数量确认或驳回重新盘（其他仓做法）。",
+        labelingApplySection: "贴标验证（边印边贴）",
+        labelingApplyMode: "贴标验证模式",
         packagingSection: "打包（每箱录入）",
         packagingBoxEntries: "启用每箱模式（逐箱尺寸 / 净重 / 毛重 / COO）",
         packagingBoxEntriesHint: "开启后，打包页多了「每箱」模式：逐箱拣尺寸（或自定义）、净重由净重公式自动带出可改、毛重手动输入、COO 自动带出可改。只建议需要逐箱称重的仓开启。",
+        labelingApplyModeHint: "贴标验证 ＝ 印完标签后在「贴标」步骤逐张核对（先扫产品卷装，再逐张扫标签 QR）。边印边贴 ＝ 在「打印标签」步骤逐卷扫描：扫一次印一张、即扫即贴即核对，贴标步骤无事可做。",
+        labelingApplyModes: {
+          labeling: "贴标步骤验证",
+          inline: "边印边贴（打印时验证）",
+        },
         goodsVerifyModes: {
           confirm: "一键确认（香港）",
           count: "回填数量（盲盘＋管理员对数）"

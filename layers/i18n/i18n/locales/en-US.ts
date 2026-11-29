@@ -2810,9 +2810,16 @@ export default {
         goodsVerifySection: "Daily stocktake (goods verify)",
         goodsVerifyMode: "Stocktake mode",
         goodsVerifyModeHint: "\"One-press confirm\" = the PDA operator reviews the shelf movement summary and confirms with one press (the HK way). \"Count entry\" = the PDA operator sees only the shelf and products, keys in the physical count per line, and an admin compares against the system's live totals to confirm or send back for a re-count (other warehouses).",
+        labelingApplySection: "Label apply & verify",
+        labelingApplyMode: "Apply & verify mode",
         packagingSection: "Packaging (per-box entries)",
         packagingBoxEntries: "Enable per-box mode (size / net weight / gross weight / COO per box)",
         packagingBoxEntriesHint: "Adds the per-box mode to the packaging page: size per box (dropdown or custom), net weight pre-filled from the net-weight formula (editable), gross weight manual, COO pre-filled (editable). Only enable where boxes are weighed individually.",
+        labelingApplyModeHint: "Labeling stage = verify labels one by one at the labeling step (scan the product reel, then each label QR). Inline = at the label-PRINTING step: each reel scan prints one label and applies it on the spot; the labeling step has nothing left to do.",
+        labelingApplyModes: {
+          labeling: "Verify at labeling step",
+          inline: "Print-while-applying (verify at print)",
+        },
         goodsVerifyModes: {
           confirm: "One-press confirm (HK)",
           count: "Count entry (blind count + admin check)"
