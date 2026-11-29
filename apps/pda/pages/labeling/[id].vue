@@ -118,7 +118,7 @@ const applyGroups = computed(() => {
   }>();
   for (const l of applyLabels.value) {
     const g = byPkg.get(l.packageId) ?? {
-      packageId: l.packageId, partNo: (l as LabelingApplyEntry).partNo || "", firstRaw: l.raw,
+      packageId: l.packageId, partNo: (l as LabelingApplyEntry).wclItemNo || (l as LabelingApplyEntry).partNo || "", firstRaw: l.raw,
       totalQty: 0, total: 0, applied: 0,
     };
     g.totalQty += l.qtyPerLabel;

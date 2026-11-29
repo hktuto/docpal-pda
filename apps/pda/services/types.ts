@@ -455,6 +455,8 @@ export interface LabelingApplyEntry {
   applied: boolean;
   /** Package part (scanned part when pick-time decode found one). */
   partNo: string;
+  /** Package wcl item no (the operator-facing product code). */
+  wclItemNo: string;
 }
 
 export interface LabelingVerifyResult {

@@ -48,6 +48,8 @@ export interface LabelApplyEntry {
   applied: boolean;
   /** Package part (scanned part when pick-time decode found one). */
   partNo: string;
+  /** Package wcl item no (the operator-facing product code). */
+  wclItemNo: string;
 }
 
 /** The order's printed inner labels with apply state — the labeling page's
@@ -68,15 +70,16 @@ export async function listPrintedLabels(db: AppDb, orderId: string): Promise<Lab
   const packageIds = [...new Set(prints.flatMap((lp) => lp.payload.map((el) => el?.packageId).filter(Boolean) as string[]))];
   const packageParts = new Map<string, string>();
   if (packageIds.length > 0) {
-    const parts = await queryAll<{ id: string; partNo: string }>(
+    const parts = await queryAll<{ id: string; partNo: string; wclItemNo: string }>(
       db,
       sql`SELECT pp.id,
-                 COALESCE(NULLIF(pp.scanned_part_no, ''), pmi.part_no, pp.picking_part_no) AS "partNo"
+                 COALESCE(NULLIF(pp.scanned_part_no, ''), pmi.part_no, pp.picking_part_no) AS "partNo",
+                 COALESCE(NULLIF(pp.scanned_wcl_item_no, ''), pmi.wcl_item_no, pp.picking_part_no) AS "wclItemNo"
           FROM picking_packages pp
           LEFT JOIN parts pmi ON pmi.wcl_item_no = COALESCE(NULLIF(pp.scanned_wcl_item_no, ''), pp.picking_part_no)
           WHERE pp.id IN (${sql.join(packageIds.map((id) => sql`${id}`), sql`, `)})`
     );
-    for (const r of parts) packageParts.set(r.id, r.partNo ?? "");
+    for (const r of parts) packageParts.set(r.id, `${r.partNo ?? ""}\u0000${r.wclItemNo ?? ""}`);
   }
   const applied = new Map<string, Set<number>>();
   for (const r of arRows) {
@@ -94,7 +97,8 @@ export async function listPrintedLabels(db: AppDb, orderId: string): Promise<Lab
         raw: labelRawOf(el),
         qtyPerLabel: Number(el.params?.qty) > 0 ? Number(el.params?.qty) : 1,
         applied: applied.get(lp.id)?.has(rowIndex) ?? false,
-        partNo: packageParts.get(el.packageId) ?? ""
+        partNo: packageParts.get(el.packageId)?.split("\u0000")[0] ?? "",
+        wclItemNo: packageParts.get(el.packageId)?.split("\u0000")[1] ?? ""
       });
     });
   }
