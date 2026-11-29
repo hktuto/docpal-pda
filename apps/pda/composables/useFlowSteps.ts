@@ -90,6 +90,12 @@ const goodsVerifyMode = ref<"confirm" | "count">("confirm");
 // predating the key omit it.
 const packagingBoxEntries = ref<boolean>(false);
 
+// Label apply+verify mode (GET /config labelingApplyMode, spec
+// 2026-11-28-labeling-apply-verify): "labeling" default — apply+verify at the
+// labeling stage; "inline" — at the label-PRINTING stage (print one per reel
+// scan).
+const labelingApplyMode = ref<"labeling" | "inline">("labeling");
+
 let loading: Promise<void> | null = null;
 
 async function loadFlowSteps(): Promise<void> {
@@ -126,6 +132,9 @@ async function loadFlowSteps(): Promise<void> {
       if (config.packagingBoxEntries !== undefined) {
         packagingBoxEntries.value = !!config.packagingBoxEntries;
       }
+      if (config.labelingApplyMode) {
+        labelingApplyMode.value = config.labelingApplyMode;
+      }
       if (config.viewConfig) {
         applyViewConfig(config.viewConfig);
       } else {
@@ -158,6 +167,7 @@ export function useFlowSteps() {
       return dateCodeFormat.value;
     },
     pickingScanRecord: readonly(pickingScanRecord),
+    labelingApplyMode: readonly(labelingApplyMode),
     cnReceiving: readonly(cnReceiving),
     goodsVerifyMode: readonly(goodsVerifyMode),
     packagingBoxEntries: readonly(packagingBoxEntries),
