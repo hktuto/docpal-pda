@@ -348,11 +348,12 @@ pickingRoute.post("/picking-orders/:id/label-printing-finish", async (c) => {
 // row; the optional productRaw pairs the reel (normalized part keys). Sets
 // label_verified when the package's labels are all applied.
 pickingRoute.post("/labeling/verify-label", async (c) => {
-  const body = await readJson<{ raw?: string; productRaw?: string }>(c);
+  const body = await readJson<{ orderId?: string; raw?: string; productRaw?: string }>(c);
+  if (!body.orderId?.trim()) throw new HTTPException(400, { message: "order_id_required" });
   if (!body.raw?.trim()) throw new HTTPException(400, { message: "raw_required" });
   const raw = (body.raw ?? "").trim();
   const result = await verifyLabelApply(db, {
-    orderId: c.req.param("id")!,
+    orderId: body.orderId.trim(),
     raw,
     productRaw: body.productRaw ?? null,
     actorId: actorFrom(c).id,

@@ -141,11 +141,14 @@ export async function verifyLabelApply(
     if (input.productRaw?.trim()) {
       const prod = input.productRaw.trim();
       const keys = [pkg.wclItemNo, pkg.partNo].filter((v): v is string => !!v).map((k) => normalizePartNo(k));
-      // The product raw may carry extra wording — try the full raw then the
-      // bare part (strip a leading brand prefix like KOA+/MMC-).
-      const stripped = prod.replace(/^[A-Za-z0-9]+[+/|\-]/, "");
-      const prodKeys = [prod, stripped].map((k) => normalizePartNo(k));
-      if (!prodKeys.some((k) => keys.includes(k))) {
+      // The product raw may carry extra wording — try the full raw, the
+      // brand-stripped raw, and every delimiter-separated segment (KOA raws
+      // are colon-delimited: ":PART::53:X:9507:P0001:KOA+PART"; brand-prefixed
+      // segments strip a leading brand like KOA+/MMC-).
+      const segments = prod.split(/[:#|,/]+/).filter(Boolean); // NOT \s — part nos carry meaningful spaces
+      const brandStripped = (v: string) => v.replace(/^[A-Za-z0-9]+[+/|-]/, "");
+      const prodKeys = new Set<string>([prod, ...segments].flatMap((v) => [normalizePartNo(v), normalizePartNo(brandStripped(v))]));
+      if (![...prodKeys].some((k) => keys.includes(k))) {
         throw new HTTPException(409, { message: "product_mismatch" });
       }
     }
