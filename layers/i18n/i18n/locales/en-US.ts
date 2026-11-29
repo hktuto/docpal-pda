@@ -151,6 +151,7 @@ export default {
         product: "Product reel paired: {raw}",
         productClear: "Clear",
         each: "{qty} pcs each",
+        groupMeta: "{qty} pcs · {done}/{total} labels applied",
         packageDone: "All labels of this package verified",
         moqWarning: "Warning: reel qty {qty} is not a multiple of MOQ {moq}",
       },

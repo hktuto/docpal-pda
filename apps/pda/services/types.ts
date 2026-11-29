@@ -453,6 +453,8 @@ export interface LabelingApplyEntry {
   /** MOQ pcs per label. */
   qtyPerLabel: number;
   applied: boolean;
+  /** Package part (scanned part when pick-time decode found one). */
+  partNo: string;
 }
 
 export interface LabelingVerifyResult {

@@ -151,6 +151,7 @@ export default {
         product: "已配对产品卷：{raw}",
         productClear: "清除",
         each: "每张 {qty} 件",
+        groupMeta: "共 {qty} 件 · 已扫 {done}/{total} 张",
         packageDone: "该包全部标签已验证",
         moqWarning: "警告：卷装数量 {qty} 不是 MOQ {moq} 的倍数",
       },

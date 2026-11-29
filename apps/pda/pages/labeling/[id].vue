@@ -41,12 +41,13 @@
         </p>
         <p v-else class="apply-section__hint">{{ $t('labeling.apply.scanProductFirst') }}</p>
         <ul class="apply-list">
-          <li v-for="(l, i) in applyLabels" :key="l.labelPrintId + ':' + l.rowIndex" :class="{ 'apply-list__row--done': l.applied }">
-            <button class="apply-list__row" :disabled="l.applied" @click="applyLabel(l)">
-              <span class="apply-list__raw">{{ l.raw }}</span>
-              <span class="apply-list__meta">{{ $t('labeling.apply.each', { qty: l.qtyPerLabel }) }}</span>
-              <span v-if="l.applied" class="apply-list__done">✓</span>
-              <span v-else class="apply-list__num">#{{ i + 1 }}</span>
+          <li v-for="g in applyGroups" :key="g.packageId" :class="{ 'apply-list__row--done': g.done }">
+            <button class="apply-list__row" :disabled="g.done" @click="applyNextOfGroup(g)">
+              <span class="apply-list__raw">{{ g.partNo || g.firstRaw }}</span>
+              <span class="apply-list__meta">
+                {{ $t('labeling.apply.groupMeta', { qty: g.totalQty, done: g.applied, total: g.total }) }}
+              </span>
+              <span v-if="g.done" class="apply-list__done">✓</span>
             </button>
           </li>
         </ul>
@@ -71,6 +72,7 @@ import DetailRow from "~/components/DetailRow.vue";
 import InlineSpinner from "~/components/InlineSpinner.vue";
 import LabelPrintRulesPanel from "~/components/picking/LabelPrintRulesPanel.vue";
 import { badgeClass } from "~/composables/useStatusBadge";
+import { computed, ref } from "vue";
 import { finishLabelingOrAlreadyDone } from "~/utils/labeling";
 import type { LabelingApplyEntry, LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
 
@@ -105,6 +107,31 @@ async function loadApplyList() {
   } catch {
     applyLabels.value = [];
   }
+}
+
+// Grouped view (one row per product reel): part, printed qty, applied/total
+// labels. Verification is still one scan per label — a group tap applies its
+// next un-applied label (manual fallback for unscannable QRs).
+const applyGroups = computed(() => {
+  const byPkg = new Map<string, {
+    packageId: string; partNo: string; firstRaw: string; totalQty: number; total: number; applied: number;
+  }>();
+  for (const l of applyLabels.value) {
+    const g = byPkg.get(l.packageId) ?? {
+      packageId: l.packageId, partNo: (l as LabelingApplyEntry).partNo || "", firstRaw: l.raw,
+      totalQty: 0, total: 0, applied: 0,
+    };
+    g.totalQty += l.qtyPerLabel;
+    g.total += 1;
+    if (l.applied) g.applied += 1;
+    byPkg.set(l.packageId, g);
+  }
+  return [...byPkg.values()].map((g) => ({ ...g, done: g.applied >= g.total }));
+});
+
+async function applyNextOfGroup(g: { packageId: string }) {
+  const next = applyLabels.value.find((x) => x.packageId === g.packageId && !x.applied);
+  if (next) await applyLabel(next);
 }
 
 async function applyLabel(l: LabelingApplyEntry) {

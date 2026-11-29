@@ -46,6 +46,8 @@ export interface LabelApplyEntry {
   /** MOQ pcs per label. */
   qtyPerLabel: number;
   applied: boolean;
+  /** Package part (scanned part when pick-time decode found one). */
+  partNo: string;
 }
 
 /** The order's printed inner labels with apply state — the labeling page's
@@ -63,6 +65,19 @@ export async function listPrintedLabels(db: AppDb, orderId: string): Promise<Lab
     sql`SELECT label_print_id AS "labelPrintId", row_index AS "rowIndex" FROM label_apply_records
         WHERE label_print_id IN (SELECT id FROM label_prints WHERE picking_order_id = ${orderId})`
   );
+  const packageIds = [...new Set(prints.flatMap((lp) => lp.payload.map((el) => el?.packageId).filter(Boolean) as string[]))];
+  const packageParts = new Map<string, string>();
+  if (packageIds.length > 0) {
+    const parts = await queryAll<{ id: string; partNo: string }>(
+      db,
+      sql`SELECT pp.id,
+                 COALESCE(NULLIF(pp.scanned_part_no, ''), pmi.part_no, pp.picking_part_no) AS "partNo"
+          FROM picking_packages pp
+          LEFT JOIN parts pmi ON pmi.wcl_item_no = COALESCE(NULLIF(pp.scanned_wcl_item_no, ''), pp.picking_part_no)
+          WHERE pp.id IN (${sql.join(packageIds.map((id) => sql`${id}`), sql`, `)})`
+    );
+    for (const r of parts) packageParts.set(r.id, r.partNo ?? "");
+  }
   const applied = new Map<string, Set<number>>();
   for (const r of arRows) {
     if (!applied.has(r.labelPrintId)) applied.set(r.labelPrintId, new Set());
@@ -79,6 +94,7 @@ export async function listPrintedLabels(db: AppDb, orderId: string): Promise<Lab
         raw: labelRawOf(el),
         qtyPerLabel: Number(el.params?.qty) > 0 ? Number(el.params?.qty) : 1,
         applied: applied.get(lp.id)?.has(rowIndex) ?? false,
+        partNo: packageParts.get(el.packageId) ?? ""
       });
     });
   }
