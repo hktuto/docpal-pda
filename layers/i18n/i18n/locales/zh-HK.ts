@@ -224,6 +224,12 @@ export default {
       pack_order_not_ready: "此訂單未完成揀貨，唔可以裝箱",
       pack_order_labels_pending: "此訂單仲等緊標籤",
       pack_lock_required: "裝箱工作階段已過期——請重新開啟訂單以取得工作鎖",
+      verifyLabel: {
+        title: "驗標籤",
+        scanHint: "開住呢個視窗時，掃印出嚟嘅內標 QR（每掃一次入一個 MOQ）；冇 QR 就撳該行",
+        chunks: "{done}/{total} 已驗",
+        each: "每張 {qty} 件",
+      },
       product_scan_scan_label: "呢個物料要驗標籤：請掃描印出嚟嘅內標 QR（每張 {moq} 件）",
       product_scan_moq_warning: "警告：產品數量 {qty} 唔係 MOQ {moq} 嘅倍數",
       pack_scan_duplicate: "呢個條碼已經掃描過",

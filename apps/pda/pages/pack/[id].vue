@@ -11,6 +11,15 @@
       <div v-if="complete && !detail.order.packConfirmedAt" class="complete-banner">
         <p class="complete-banner__title">{{ $t('pack.readyToConfirm') }}</p>
         <p class="complete-banner__hint">{{ $t('pack.readyHint') }}</p>
+        <button
+            v-if="verifyLabelEntries.length > 0"
+            type="button"
+            class="btn btn--small"
+            :class="{ 'btn--primary': verifyDialogOpen }"
+            @click="verifyDialogOpen ? (verifyDialogOpen = false) : (verifyDialogOpen = true)"
+          >
+            {{ $t('pack.verifyLabel.title') }}
+          </button>
         <button type="button" class="btn complete-banner__confirm" :disabled="confirming" @click="confirmComplete">
           <template v-if="confirming"><InlineSpinner /> {{ $t('pack.confirming') }}</template>
           <template v-else>{{ $t('pack.confirmComplete') }}</template>
@@ -209,6 +218,15 @@
         </div>
       </div>
 
+      <!-- Verify-label dialog (spec 2026-11-28): printed inner labels; scan
+           (any type) or tap to credit one MOQ chunk per label. -->
+      <VerifyLabelDialog
+        v-if="verifyDialogOpen"
+        :labels="verifyLabelEntries"
+        @select="onVerifySelect"
+        @close="verifyDialogOpen = false"
+      />
+
       <!-- Move package dialog: to another box or out of a box. -->
       <div
         v-if="moveTarget"
@@ -357,6 +375,7 @@ import { useErrorMessage } from "~/composables/errorMessage";
 import { useWarehouse } from "~/composables/useWarehouse";
 import { usePackWorkLock } from "~/composables/usePackWorkLock";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
+import VerifyLabelDialog from "~/components/pack/VerifyLabelDialog.vue";
 import { captureLabel } from "~/composables/useLabelScan";
 import { decodeLabel } from "~/utils/labelDecode";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
@@ -749,8 +768,34 @@ const scanning = ref(false);
  * errors as plain-text snake_case (I18nError) or a structured 409 body
  * (lock_held, label_item_mismatch with a `fields` array).
  */
+// Verify-label dialog (spec 2026-11-28-pack-moq-label-verify): lists the
+// printed inner labels; while open the operator scans (or taps) the labels —
+// each scan credits one MOQ chunk. Auto-opens when a product scan hits the
+// label gate.
+const verifyDialogOpen = ref(false);
+const verifyLabelEntries = computed(() => {
+  const rows = detail.value?.printedLabels ?? [];
+  const byRaw = new Map<string, { raw: string; partNo: string; qtyPerLabel: number; count: number; credited: number }>();
+  for (const l of rows) {
+    const g = byRaw.get(l.raw);
+    if (g) g.count += 1;
+    else byRaw.set(l.raw, { raw: l.raw, partNo: l.partNo, qtyPerLabel: l.qty, count: 1, credited: l.credited });
+  }
+  return [...byRaw.values()];
+});
+
 function packErrorMessage(e: unknown): string {
   if (e instanceof ApiError && e.body && typeof e.body === "object") {
+    if (e.body.error === "product_scan_scan_label") {
+      verifyDialogOpen.value = true;
+      const moq = typeof e.body.moq === "number" ? e.body.moq : 0;
+      const qty = typeof e.body.qty === "number" ? e.body.qty : 0;
+      const base = t("pack.errors.product_scan_scan_label", { moq });
+      if (e.body.moqWarning) {
+        return `${base}\n${t("pack.errors.product_scan_moq_warning", { qty, moq })}`;
+      }
+      return base;
+    }
     if (e.body.error === "label_item_mismatch" && Array.isArray(e.body.fields)) {
       const fields = (e.body.fields as unknown[])
         .map((f) => t(`pack.labelFields.${String(f)}`))
@@ -777,6 +822,12 @@ function packErrorMessage(e: unknown): string {
     if (translated !== key) return translated;
   }
   return errorMessage(e);
+}
+
+async function onVerifySelect(raw: string) {
+  const ok = await handleScan(raw);
+  if (ok) playScanSuccess();
+  else playScanError();
 }
 
 async function handleScan(rawValue: string): Promise<boolean> {

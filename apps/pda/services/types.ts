@@ -1477,6 +1477,9 @@ export interface PackOrderDetail {
    *  targets. Batch fields are what the scan carried (may differ from the
    *  pick-time anchor). */
   scans: PackScanRow[];
+  /** Printed inner labels (label-mode orders): one row per printed label.
+   *  `raw` = the QR content; each scan credits `qty` (MOQ) pcs. */
+  printedLabels: { packageId: string; raw: string; qty: number; partNo: string; credited: number }[];
 }
 
 /** One accepted pack scan (POST /pack-orders/:orderId/scan → one row per
