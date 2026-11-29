@@ -2,6 +2,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
+import { extractMoq } from "./custItemLookup.js";
 import { HTTPException } from "hono/http-exception";
 import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
 import { _setFlowStepsDisabledForTests } from "../config.js";
@@ -484,6 +485,8 @@ test("label mode: one inner-label scan verifies + packs the linked package; dedu
   const ruleId = await insertItemRule("SO-DEMO-*");
   const target = fx.packageIds[1];
   await insertPrint(fx.orderId, ruleId, target, "RAW-INNER-1");
+  // the demo part carries no MOQ — set one so the product-scan gate engages
+  await client.db.execute(sql`UPDATE parts SET moq = 1000 WHERE part_no = 'RK73H1JTTD2202F'`);
 
   // MOQ gate (spec 2026-11-28-pack-moq-label-verify): a product scan (raw
   // matching no print row) against a part with printed labels does NOT
@@ -501,25 +504,39 @@ test("label mode: one inner-label scan verifies + packs the linked package; dedu
   const fallbackBody = (await fallback.getResponse().json()) as { error: string; partNo: string; moq: number; qty: number; moqWarning: boolean };
   assert.equal(fallbackBody.error, "product_scan_scan_label");
   assert.equal(fallbackBody.partNo, p1!.partNo);
+  assert.equal(fallbackBody.moq, 1000);
 
   // the printed inner label: one scan does label-verify + batch hard-compare + pack
   const labeled = await scanPack(client.db, {
     orderId: fx.orderId, raw: "RAW-INNER-1", boxId: fx.boxId,
     identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId,
   });
-  // credited = the full package qty (MOQ chunk(s) + unlabelled remainder sweep)
-  assert.deepEqual(labeled.credited, [{ packageId: target, qty: p1!.qty }]);
+  // credited = exactly ONE MOQ chunk (capped at remaining) — no sweeps
+  const moqRow = await queryGet<{ moq: string | number | null; description: string | null }>(
+    client.db, sql`SELECT moq, description FROM parts WHERE wcl_item_no = ${p1!.partNo} ORDER BY id LIMIT 1`);
+  const moq = extractMoq(moqRow!.moq, moqRow!.description) ?? 0;
+  const expectedQty = moq > 0 ? Math.min(moq, p1!.qty) : p1!.qty;
+  assert.deepEqual(labeled.credited, [{ packageId: target, qty: expectedQty }]);
   const stamped = await pkgOf(target);
   assert.equal(stamped.labelVerified, true);
   assert.equal(stamped.shippingBoxId, fx.boxId);
-  assert.equal(stamped.rescannedQty, p1!.qty);
+  assert.equal(stamped.rescannedQty, expectedQty);
 
-  // second scan of the same physical label → already used
-  const dup = await catchHttp(
-    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", boxId: fx.boxId, identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId })
-  );
-  assert.equal(dup.status, 409);
-  assert.equal(dup.message, "label_already_used");
+  // repeated scans of the same label text are the per-chunk credit path:
+  // each scan credits one MOQ chunk until the package is full → already used
+  let credited = 0;
+  for (;;) {
+    try {
+      const r = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", boxId: fx.boxId, identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId });
+      credited += r.credited.reduce((sum, c) => sum + c.qty, 0);
+      assert.ok(credited <= p1!.qty);
+    } catch (err) {
+      assert.ok(err instanceof HTTPException && err.status === 409 && err.message === "label_already_used", `expected label_already_used, got ${String(err)}`);
+      break;
+    }
+  }
+  assert.equal(credited, p1!.qty - expectedQty);
+  assert.equal((await pkgOf(target)).rescannedQty, p1!.qty);
 
   // a DIFFERENT printed raw: the scan credits the package via its WCL key, but
   // the decoded partNo disagrees with the package's anchored part → mismatch.
@@ -541,7 +558,7 @@ test("label mode: one inner-label scan verifies + packs the linked package; dedu
 test("carton rules: filtered from the finish print rules; order-level print 409s; pack detail exposes label mode", async () => {
   await reset();
   const fx = await packReadyOrder();
-  await insertItemRule("SO-DEMO-*");
+  const ruleId = await insertItemRule("SO-DEMO-*");
   const cartonRuleId = randomUUID();
   await client.db.execute(sql`
     INSERT INTO label_print_rules
@@ -571,6 +588,8 @@ test("carton rules: filtered from the finish print rules; order-level print 409s
   // pack one package → the box shows up in the detail with contents
   const p0 = await queryGet<{ partNo: string; qty: number }>(
     client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
+  // labeled order → packing requires a printed label for the package first
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[0], "RAW-DETAIL");
   await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DETAIL", boxId: fx.boxId, identity: identity(p0!.partNo, p0!.qty), actorId: fx.actorId });
   const withBox = await getPackOrderDetail(client.db, fx.orderId);
   assert.equal(withBox.boxes.length, 1);

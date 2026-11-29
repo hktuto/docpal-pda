@@ -871,6 +871,14 @@ export async function scanPack(
     let printedLabels: Map<string, { labels: number }> | null = null;
     let moqs: Map<string, number> | null = null;
     if (labeled) {
+      printedLabels = await loadOrderPrintedLabels(tx, order.id);
+      moqs = await loadPartMoqs(tx, own);
+      if (printedLabels.size === 0) {
+        // The order requires printed inner labels but none were printed yet —
+        // nothing is packable until the print prompt is completed (product
+        // decision 2026-11-28).
+        throw new HTTPException(409, { message: "labels_not_printed" });
+      }
       printRow = (await queryGet<{ packageId: string | null }>(
         tx,
         sql`SELECT el ->> 'packageId' AS "packageId"
@@ -885,16 +893,20 @@ export async function scanPack(
       if (!printRow?.packageId) {
         const probe = matchCandidates(own, scan, raw, format);
         if (probe && probe !== "already-done") {
-          printedLabels = await loadOrderPrintedLabels(tx, order.id);
-          moqs = await loadPartMoqs(tx, own);
-          const gated = probe.credits.filter((c) => printedLabels!.has(c.packageId));
+          const moqMap = await loadPartMoqs(tx, own);
+          moqs = moqMap;
+          // Gate EVERY part that carries a MOQ (printable): the operator must
+          // verify through the printed inner labels. Packages without MOQ
+          // (nothing printable) keep the plain credit path.
+          const gated = probe.credits.filter((c) => {
+            const pkg = own.find((o) => o.id === c.packageId)!;
+            return (moqMap.get(pkg.wclItemNo ?? pkg.partNo) ?? 0) > 0;
+          });
           if (gated.length > 0) {
             const gatedPkg = own.find((c) => c.id === gated[0].packageId)!;
-            const moq = moqs.get(gatedPkg.wclItemNo ?? gatedPkg.partNo) ?? 0;
+            const moq = moqMap.get(gatedPkg.wclItemNo ?? gatedPkg.partNo) ?? 0;
             throw productScanNeedsLabel(gatedPkg.partNo, moq, scanQty);
           }
-          // no label-gated package involved (e.g. qty < MOQ, nothing printed)
-          // → plain credit below, unchanged.
         }
       }
     }
@@ -1009,7 +1021,6 @@ export async function scanPack(
       printedLabels ??= await loadOrderPrintedLabels(tx, order.id);
       moqs ??= await loadPartMoqs(tx, own);
       const moq = moqs.get(target.wclItemNo ?? target.partNo) ?? 0;
-      const labelledQty = (printedLabels.get(target.id)?.labels ?? 0) * moq;
       // The scan's raw IS this package's printed label — hard-compare the
       // part keys only (an empty anchor never contradicts); batch fields
       // may differ from the print-time/pick-time anchor (2026-11-21).
@@ -1017,18 +1028,12 @@ export async function scanPack(
       if (scan.partNo !== undefined && normalizePartNo(scan.partNo) !== normalizePartNo(target.partNo)) differing.push("partNo");
       if (scan.wclItemNo !== undefined && target.wclItemNo && normalizePartNo(scan.wclItemNo) !== normalizePartNo(target.wclItemNo)) differing.push("wclItemNo");
       if (differing.length > 0) throw mismatch(differing);
-      // Credit one MOQ chunk; the last label of the package sweeps the
-      // unlabelled remainder (qty beyond printed MOQ chunks) so it stays
-      // packable. Same-QR-text repeats are the chunk path, not duplicates.
+      // Credit exactly ONE MOQ per label scan (product decision 2026-11-28:
+      // "one label scan once" — no multi-label sweeps; package quantities are
+      // MOQ multiples by policy, so no remainder exists). Same-QR-text
+      // repeats are the per-chunk credit path, not duplicates.
       const remaining = target.qty - target.rescannedQty;
-      let chunk = moq > 0 ? Math.min(moq, remaining) : Math.min(scanQty, remaining);
-      if (moq > 0 && labelledQty > 0) {
-        const labelledCredited = target.rescannedQty + chunk;
-        if (labelledCredited >= labelledQty) {
-          const remainder = target.qty - labelledQty;
-          if (remainder > 0) chunk = Math.min(chunk + remainder, target.qty - target.rescannedQty);
-        }
-      }
+      const chunk = moq > 0 ? Math.min(moq, remaining) : Math.min(scanQty, remaining);
       finalCredits = [{ packageId: target.id, qty: chunk }];
       labelModePackageId = target.id;
     }
