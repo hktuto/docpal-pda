@@ -16,7 +16,7 @@ import { extractMoq, lookupCustItems } from "./custItemLookup.js";
 import type { UserScopeEntry } from "./user-scope.js";
 import { dynamicPrint } from "../print.js";
 import { newId } from "./id.js";
-import { labelPrints } from "./schema/index.js";
+import { labelApplyRecords, labelPrints } from "./schema/index.js";
 import { now } from "./now.js";
 
 export interface LabelPrintContext {
@@ -571,6 +571,10 @@ export async function printOrderLabel(
     // Caller-picked agent printer (serviceId + deviceKey from
     // GET /print/printers); absent = the template's default printer.
     printer?: { serviceId: string; deviceKey: string };
+    // Inline apply mode (spec 2026-11-28-labeling-apply-verify): print ONE
+    // label — the package's next un-applied payload row — and record its
+    // apply in the same tx (print = apply = verify in this mode).
+    inlinePackageId?: string;
   }
 ): Promise<PrintOrderLabelResult> {
   const rule = await queryGet<{ id: string; active: boolean }>(
@@ -604,7 +608,22 @@ export async function printOrderLabel(
   if (rows.length === 0) {
     throw new HTTPException(400, { message: "printing_params_required" });
   }
-  const printingParams = rows.map((row) => row.params);
+  // Inline apply mode: narrow to ONE row — the package's next un-applied
+  // payload row — and record its apply (print = apply = verify).
+  let inlineRowIndex = -1;
+  if (input.inlinePackageId) {
+    const { listPrintedLabels } = await import("./labelApply.js");
+    const applied = new Set(
+      (await listPrintedLabels(db, input.orderId))
+        .filter((l) => l.packageId === input.inlinePackageId && l.applied)
+        .map((l) => l.rowIndex)
+    );
+    const idx2 = rows.findIndex((r) => r.packageId === input.inlinePackageId && !applied.has(rows.indexOf(r)));
+    if (idx2 < 0) throw new HTTPException(409, { message: "label_already_applied" });
+    inlineRowIndex = idx2;
+  }
+  const printingRows = inlineRowIndex >= 0 ? [rows[inlineRowIndex]] : rows;
+  const printingParams = printingRows.map((row) => row.params);
 
   const data = (await dynamicPrint({
     templateId: match.printTemplateId,
@@ -622,8 +641,11 @@ export async function printOrderLabel(
 
   // Print history (2026-10-30): one row per print action, recording the exact
   // per-label payload linked to its package/box. Only on upstream success.
+  // Inline mode records ONLY the printed label's row and its apply record
+  // (print = apply = verify, spec 2026-11-28-labeling-apply-verify).
+  const printId = newId();
   await db.insert(labelPrints).values({
-    id: newId(),
+    id: printId,
     pickingOrderId: input.orderId,
     ruleId: match.ruleId,
     labelType: match.labelType,
@@ -631,13 +653,37 @@ export async function printOrderLabel(
     printerName: input.printer?.deviceKey ?? null,
     serviceId: input.printer?.serviceId ?? null,
     deviceKey: input.printer?.deviceKey ?? null,
-    expectedLabelCount: rows.length,
-    payload: rows,
+    expectedLabelCount: printingRows.length,
+    payload: printingRows,
     result: jobs,
     printedBy: input.actorId,
     createdDate: now(),
     lastUpdateDate: now(),
   });
+  if (inlineRowIndex >= 0) {
+    const inlinePackageId = printingRows[0].packageId!;
+    await db.insert(labelApplyRecords).values({
+      id: newId(),
+      labelPrintId: printId,
+      rowIndex: 0,
+      packageId: inlinePackageId,
+      productRaw: null,
+      appliedBy: input.actorId,
+      appliedAt: now(),
+      createdDate: now(),
+      lastUpdateDate: now(),
+    });
+    // Package verified when every printed label of the package has an apply
+    // record (same rule as the labeling pairing flow).
+    const { listPrintedLabels } = await import("./labelApply.js");
+    const labels = await listPrintedLabels(db, input.orderId);
+    if (labels.filter((l) => l.packageId === inlinePackageId).every((l) => l.applied)) {
+      await db.execute(
+        sql`UPDATE picking_packages SET label_verified = true, label_verified_at = now(), label_verified_by = ${input.actorId}, last_update_date = now()
+            WHERE id = ${inlinePackageId} AND label_verified = false`
+      );
+    }
+  }
 
-  return { jobs, labelCount: rows.length };
+  return { jobs, labelCount: printingRows.length };
 }

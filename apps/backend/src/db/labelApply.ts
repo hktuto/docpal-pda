@@ -1,0 +1,200 @@
+// Label apply + verify (spec 2026-11-28-labeling-apply-verify-design.md):
+// printed inner labels are applied onto the goods at the LABELING stage (貼標)
+// with one-by-one pairing — scan the printed label QR (+ the product reel it
+// goes onto); one scan = one label = one MOQ. A labeled order's packages must
+// all be applied before pack accepts scans (pack gate, see pack.ts).
+
+import { HTTPException } from "hono/http-exception";
+import { sql } from "drizzle-orm";
+import type { AppDb } from "../db.js";
+import { labelApplyRecords } from "./schema/index.js";
+import { queryAll, queryGet } from "./query.js";
+import { newId } from "./id.js";
+import { now } from "./now.js";
+import { normalizePartNo } from "../decode/codecs.js";
+import { emitEvent } from "./events.js";
+
+interface PayloadRow {
+  packageId?: string | null;
+  params?: Record<string, unknown>;
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : v == null ? "" : String(v);
+}
+
+/** Label raw for a payload row: known QR param keys first (qrcode1/qrcode2/
+ *  barcodeValue), then the LONGEST string param — jsonb re-orders object keys
+ *  by length, so positional order is meaningless (found 2026-11-28: the
+ *  serial "S-1" beat "RAW-INNER-1"). */
+function labelRawOf(el: PayloadRow): string {
+  const params = el.params ?? {};
+  for (const key of ["qrcode1", "qrcode2", "barcodeValue", "raw"]) {
+    const v = str(params[key]);
+    if (v !== "") return v;
+  }
+  const values = Object.values(params).map((v) => str(v)).filter((v) => v !== "");
+  return values.sort((a, b) => b.length - a.length)[0] ?? "";
+}
+
+export interface LabelApplyEntry {
+  labelPrintId: string;
+  rowIndex: number;
+  packageId: string;
+  /** The QR content the operator scans (exact-match key). */
+  raw: string;
+  /** MOQ pcs per label. */
+  qtyPerLabel: number;
+  applied: boolean;
+}
+
+/** The order's printed inner labels with apply state — the labeling page's
+ *  pairing list and the pack detail's printedLabels rows. */
+export async function listPrintedLabels(db: AppDb, orderId: string): Promise<LabelApplyEntry[]> {
+  const prints = await queryAll<{ id: string; payload: PayloadRow[] }>(
+    db,
+    sql`SELECT id, payload FROM label_prints
+        WHERE picking_order_id = ${orderId} AND label_type IN ('item', 'item_box')
+        ORDER BY created_date, id`
+  );
+  if (prints.length === 0) return [];
+  const arRows = await queryAll<{ labelPrintId: string; rowIndex: number }>(
+    db,
+    sql`SELECT label_print_id AS "labelPrintId", row_index AS "rowIndex" FROM label_apply_records
+        WHERE label_print_id IN (SELECT id FROM label_prints WHERE picking_order_id = ${orderId})`
+  );
+  const applied = new Map<string, Set<number>>();
+  for (const r of arRows) {
+    if (!applied.has(r.labelPrintId)) applied.set(r.labelPrintId, new Set());
+    applied.get(r.labelPrintId)!.add(r.rowIndex);
+  }
+  const out: LabelApplyEntry[] = [];
+  for (const lp of prints) {
+    lp.payload.forEach((el, rowIndex) => {
+      if (!el?.packageId) return;
+      out.push({
+        labelPrintId: lp.id,
+        rowIndex,
+        packageId: el.packageId,
+        raw: labelRawOf(el),
+        qtyPerLabel: Number(el.params?.qty) > 0 ? Number(el.params?.qty) : 1,
+        applied: applied.get(lp.id)?.has(rowIndex) ?? false,
+      });
+    });
+  }
+  return out;
+}
+
+/** Un-applied printed-label count for a labeled order — the pack gate (0 =
+ *  labeling apply complete, pack may proceed). */
+export async function unappliedLabelCount(db: AppDb, orderId: string): Promise<number> {
+  const labels = await listPrintedLabels(db, orderId);
+  return labels.filter((l) => !l.applied).length;
+}
+
+/** True when the order still matches an item-type internal label rule (the
+ *  "requires printed inner labels" definition). */
+export async function isLabelRequiredOrder(db: AppDb, orderId: string): Promise<boolean> {
+  const { resolveLabelPrintRulesForOrder } = await import("./labelPrint.js");
+  const { matches } = await resolveLabelPrintRulesForOrder(db, orderId);
+  return matches.some((m) => m.labelType === "item" && m.labelSource === "internal");
+}
+
+export interface VerifyLabelApplyResult {
+  applied: number;
+  packageVerified: boolean;
+  /** The paired reel's qty is not a MOQ multiple — data alert (display only). */
+  moqWarning: boolean;
+  moq: number;
+  reelQty: number;
+}
+
+/** Apply ONE printed label (the labeling stage's pairing scan): the raw must
+ *  exact-match an un-applied payload row; the optional product raw pairs the
+ *  reel (normalized part keys must equal the package's). Sets the package's
+ *  `label_verified` when all its labels are applied. */
+export async function verifyLabelApply(
+  db: AppDb,
+  input: { orderId: string; raw: string; productRaw?: string | null; actorId: string }
+): Promise<VerifyLabelApplyResult> {
+  const raw = input.raw.trim();
+  if (!raw) throw new HTTPException(400, { message: "raw_required" });
+  return db.transaction(async (tx) => {
+    const labels = await listPrintedLabels(tx, input.orderId);
+    const target = labels.find((l) => l.raw === raw);
+    if (!target) throw new HTTPException(409, { message: "label_not_printed" });
+    if (target.applied) throw new HTTPException(409, { message: "label_already_applied" });
+
+    // Product pairing: the scanned product raw must decode to the package's
+    // part keys (normalized; brand prefix tolerated via part-key fallback).
+    // Empty productRaw = pairing via the label only (tests / unscannable).
+    const pkg = await queryGet<{ partNo: string; wclItemNo: string | null; moq: number | null; qty: number }>(
+      tx,
+      sql`SELECT COALESCE(NULLIF(pp.scanned_part_no, ''), pmi.part_no, pp.picking_part_no) AS "partNo",
+                 COALESCE(NULLIF(pp.scanned_wcl_item_no, ''), pmi.wcl_item_no) AS "wclItemNo",
+                 pmi.moq, pp.qty
+          FROM picking_packages pp
+          LEFT JOIN parts pmi ON pmi.wcl_item_no = COALESCE(NULLIF(pp.scanned_wcl_item_no, ''), pp.picking_part_no)
+          WHERE pp.id = ${target.packageId}`
+    );
+    if (!pkg) throw new HTTPException(409, { message: "label_print_not_found" });
+    if (input.productRaw?.trim()) {
+      const prod = input.productRaw.trim();
+      const keys = [pkg.wclItemNo, pkg.partNo].filter((v): v is string => !!v).map((k) => normalizePartNo(k));
+      // The product raw may carry extra wording — try the full raw then the
+      // bare part (strip a leading brand prefix like KOA+/MMC-).
+      const stripped = prod.replace(/^[A-Za-z0-9]+[+/|\-]/, "");
+      const prodKeys = [prod, stripped].map((k) => normalizePartNo(k));
+      if (!prodKeys.some((k) => keys.includes(k))) {
+        throw new HTTPException(409, { message: "product_mismatch" });
+      }
+    }
+
+    await tx.insert(labelApplyRecords).values({
+      id: newId(),
+      labelPrintId: target.labelPrintId,
+      rowIndex: target.rowIndex,
+      packageId: target.packageId,
+      productRaw: input.productRaw?.trim() || null,
+      appliedBy: input.actorId,
+      appliedAt: now(),
+      createdDate: now(),
+      lastUpdateDate: now(),
+    });
+
+    // Package verified when every printed label of the package is applied.
+    const packageVerified = labels
+      .filter((l) => l.packageId === target.packageId)
+      .every((l) => l.applied || (l.labelPrintId === target.labelPrintId && l.rowIndex === target.rowIndex));
+    if (packageVerified) {
+      await tx.execute(
+        sql`UPDATE picking_packages SET label_verified = true, label_verified_at = now(), label_verified_by = ${input.actorId}, last_update_date = now()
+            WHERE id = ${target.packageId} AND label_verified = false`
+      );
+    }
+
+    await emitEvent(tx, {
+      type: "labeling.applied",
+      topics: ["/labeling-orders", "/pack-orders", "/picking-orders"],
+      data: { orderId: input.orderId, packageId: target.packageId, packageVerified, actorId: input.actorId },
+    });
+
+    const moq = pkg.moq != null ? pkg.moq : 0;
+    return {
+      applied: 1,
+      packageVerified,
+      moqWarning: moq > 0 && pkg.qty % moq !== 0,
+      moq,
+      reelQty: pkg.qty,
+    };
+  });
+}
+
+/** Pack gate: labeled order (item-type internal rule match) with un-applied
+ *  printed labels → labeling apply must complete first (product decision
+ *  2026-11-28: 未完成貼標就去唔到 pack). Returns the unapplied count (0 =
+ *  pack may proceed; non-labeled orders always 0). */
+export async function labelingApplyGate(db: AppDb, orderId: string): Promise<number> {
+  if (!(await isLabelRequiredOrder(db, orderId))) return 0;
+  return unappliedLabelCount(db, orderId);
+}

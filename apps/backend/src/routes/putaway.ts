@@ -16,6 +16,7 @@ import {
   deleteStagedPutAwayScan,
 } from "../db/putaway.js";
 import { getPutAwayTaskDetail, listPutAwayTasks } from "../db/putawaytasks.js";
+import { releaseUnconfirmedDockAllocations } from "../db/putawayRelease.js";
 import { actorFrom, visibilityUsername } from "../auth/middleware.js";
 
 // Empty bodies parse as {} — after the auth migration several mutations no
@@ -57,7 +58,14 @@ putawayRoute.get("/put-away-tasks/:id", async (c) => {
 // + non-staging boxes with their items (replaces the old 3-call stitch), with
 // per-item shelf suggestions (unless FLOW_CONFIG steps.put-away.suggestShelf=off).
 putawayRoute.get("/receiving-orders/:id/put-away", async (c) => {
-  return c.json(await getPutAwayAggregate(db, c.req.param("id")), 200);
+  const orderId = c.req.param("id");
+  // Entering the put-away screen releases unconfirmed (not-yet-confirm-
+  // allocation) picking orders' reservations on this order's dock stock up
+  // front (spec 2026-11-24-putaway-auto-release-dock-allocations-design.md —
+  // previously only at first scan/commit; product decision 2026-12: release
+  // on entry). Live PDA work locks are respected by the release itself.
+  await db.transaction((tx) => releaseUnconfirmedDockAllocations(tx, orderId, actorFrom(c).id));
+  return c.json(await getPutAwayAggregate(db, orderId), 200);
 });
 
 // Record one staging scan (staging-box insert + batch-attr backfill on the

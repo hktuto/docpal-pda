@@ -18,6 +18,7 @@ import { assigneeFilter, userScopeCondition, type UserScopeEntry } from "./user-
 import { normalizePartNo } from "../decode/codecs.js";
 import { matchSubInventoryRule } from "./receiving.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
+import { unappliedLabelCount } from "./labelApply.js";
 import {
   assertNoUnresolvedOutdatedWarnings,
   checkPartScanOutdated,
@@ -3086,6 +3087,18 @@ export async function finishLabeling(
     await assertActor(tx, input.actorId);
     if (order.status !== "picking_finished" || !order.labelingPending) {
       throw new HTTPException(409, { message: "labeling_not_pending" });
+    }
+    // Apply+verify gate (spec 2026-11-28-labeling-apply-verify): when the
+    // order printed inner labels, every label must be APPLIED before the
+    // labeling stage can finish.
+    const unapplied = await unappliedLabelCount(db, input.pickingOrderId);
+    if (unapplied > 0) {
+      throw new HTTPException(409, {
+        res: new Response(
+          JSON.stringify({ error: "labeling_apply_incomplete", unapplied }),
+          { status: 409, headers: { "content-type": "application/json" } }
+        ),
+      });
     }
     const at = now();
     await queryRun(

@@ -12,6 +12,7 @@ export * from "./config.js";
 export * from "./label-print.js";
 export * from "./auto-labeling.js";
 export * from "./label-prints.js";
+export * from "./label-apply.js";
 export * from "./outdated.js";
 export * from "./adhocPutaway.js";
 export * from "./inventory-labels.js";

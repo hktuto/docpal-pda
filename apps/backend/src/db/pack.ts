@@ -12,7 +12,7 @@ import { dateCodeFormat } from "../config.js";
 import { toCanonicalDateCode, type DateCodeFormat } from "./dateCode.js";
 import { normalizePartNo } from "../decode/codecs.js";
 import { resolveLabelPrintRulesForOrder } from "./labelPrint.js";
-import { extractMoq } from "./custItemLookup.js";
+import { labelingApplyGate } from "./labelApply.js";
 import { buildLinkedLabelPrintParams } from "./labelPrintParams.js";
 import { getPickingOrderDetail, type PickingOrderDetail } from "./picking.js";
 import { assigneeFilter, type UserScopeEntry } from "./user-scope.js";
@@ -47,7 +47,8 @@ const normalizeCode = (v: string): string =>
 // of a recorded label_prints payload row's params.
 // ---------------------------------------------------------------------------
 
-/** Subset of `orderIds` that are labeled (≥ 1 internal active rule match). */
+
+
 export async function labeledOrderIds(db: DbOrTx, orderIds: string[]): Promise<Set<string>> {
   const labeled = new Set<string>();
   for (const orderId of new Set(orderIds)) {
@@ -62,73 +63,9 @@ function paramsContainRaw(raw: string): ReturnType<typeof sql> {
   return sql`EXISTS (SELECT 1 FROM jsonb_each_text(el -> 'params') kv WHERE kv.value = ${raw})`;
 }
 
-/** Printed inner labels of one order, per credited package: payload rows
- *  carry the packageId + per-label params (label qty = MOQ for MOQ converters
- *  like gd-rfdl-01). Empty map = no printed labels. */
-async function loadOrderPrintedLabels(
-  tx: DbOrTx,
-  orderId: string
-): Promise<Map<string, { labels: number }>> {
-  const rows = await queryAll<{ packageId: string; labels: number }>(
-    tx,
-    sql`SELECT el ->> 'packageId' AS "packageId", COUNT(*)::int AS labels
-        FROM label_prints lp, jsonb_array_elements(lp.payload) el
-        WHERE lp.picking_order_id = ${orderId}
-          AND lp.label_type IN ('item', 'item_box')
-          AND el ->> 'packageId' IS NOT NULL
-        GROUP BY 1`
-  );
-  return new Map(rows.map((r) => [r.packageId, { labels: r.labels }]));
-}
-
-/** MOQ per part (parts.moq / `MOQ=` in description) for the candidate
- *  packages — the inner-label credit unit (spec 2026-11-28). */
-async function loadPartMoqs(
-  tx: DbOrTx,
-  candidates: CandidatePackage[]
-): Promise<Map<string, number>> {
-  const keys = [...new Set(
-    candidates
-      .flatMap((c) => [c.wclItemNo, c.partNo])
-      .filter((v): v is string => !!v && v.trim() !== "")
-  )];
-  const out = new Map<string, number>();
-  if (keys.length === 0) return out;
-  const rows = await queryAll<{ wclItemNo: string; partNo: string; moq: string | number | null; description: string | null }>(
-    tx,
-    sql`SELECT DISTINCT ON (wcl_item_no)
-               wcl_item_no AS "wclItemNo", part_no AS "partNo", moq, description
-        FROM parts
-        WHERE wcl_item_no IN (${sql.join(keys.map((k) => sql`${k}`), sql`, `)})
-        ORDER BY wcl_item_no, id`
-  );
-  for (const r of rows) {
-    const moq = extractMoq(r.moq, r.description);
-    if (moq && moq > 0) {
-      out.set(r.wclItemNo, moq);
-      out.set(r.partNo, moq);
-    }
-  }
-  return out;
-}
-
 /** Structured 409: the scanned raw is the PRODUCT label of a part whose
  *  packages carry printed inner labels — the operator must scan the inner
  *  label QR instead (spec 2026-11-28-pack-moq-label-verify). */
-function productScanNeedsLabel(partNo: string, moq: number, qty: number): HTTPException {
-  return new HTTPException(409, {
-    res: new Response(
-      JSON.stringify({
-        error: "product_scan_scan_label",
-        partNo,
-        moq,
-        qty,
-        moqWarning: moq > 0 && qty > 0 && qty % moq !== 0,
-      }),
-      { status: 409, headers: { "content-type": "application/json" } }
-    ),
-  });
-}
 
 // ---------------------------------------------------------------------------
 // Types
@@ -223,6 +160,12 @@ export interface PackOrderDetail {
   boxes: PackBoxRow[];
   /** This order's pack-scan rows (display + move/remove targets). */
   scans: PackScanRow[];
+  /** Printed inner labels pending verification (spec 2026-11-28
+   *  pack-moq-label-verify): one row per payload label. `raw` is the QR
+   *  content the operator scans; `qty` = the MOQ chunk it credits;
+   *  `credited` = MOQ chunks already scanned for that package. Empty when
+   *  the order printed nothing (plain-credit pack). */
+  printedLabels: { packageId: string; raw: string; qty: number; partNo: string; credited: number }[];
 }
 
 export interface ShippingBoxListRow {
@@ -408,6 +351,35 @@ export async function getPackOrderDetail(
     const match = matches.find((m) => m.labelType === "carton");
     if (match) cartonRule = { ruleId: match.ruleId, name: match.name };
   }
+  // Printed inner labels for the verify dialog: qrcode1 (or the first
+  // non-empty string param) is the QR content; credited = MOQ chunks already
+  // scanned = rescannedQty / qty-per-label (floor).
+  const printedLabels: PackOrderDetail["printedLabels"] = [];
+  if (labeled.has(orderId)) {
+    const printRows = await queryAll<{ payload: { packageId: string; params: Record<string, unknown> }[] }>(
+      db,
+      sql`SELECT payload FROM label_prints WHERE picking_order_id = ${orderId} AND label_type IN ('item', 'item_box') ORDER BY created_date`
+    );
+    for (const pr of printRows) {
+      for (const el of pr.payload) {
+        if (!el?.packageId) continue;
+        const params = el.params ?? {};
+        const raw =
+          Object.values(params).find((v) => typeof v === "string" && (v as string).includes("#") && (v as string).length > 4) ??
+          Object.values(params).find((v) => typeof v === "string" && (v as string) !== "") ??
+          "";
+        const pkg = packages.find((p) => p.id === el.packageId);
+        const qtyPerLabel = Number(params.qty) > 0 ? Number(params.qty) : 1;
+        printedLabels.push({
+          packageId: el.packageId,
+          raw: String(raw),
+          qty: qtyPerLabel,
+          partNo: pkg?.partNo ?? String(params.mpn ?? ""),
+          credited: Math.floor((pkg?.rescannedQty ?? 0) / Math.max(1, qtyPerLabel)),
+        });
+      }
+    }
+  }
   return {
     order: { ...order, labelMode: labeled.has(orderId), cartonRule },
     totals: {
@@ -419,6 +391,7 @@ export async function getPackOrderDetail(
     groups: [...groups.values()],
     boxes,
     scans,
+    printedLabels,
   };
 }
 
@@ -860,54 +833,22 @@ export async function scanPack(
     // cross-order fallback is gone — a scan never credits another order's
     // package; a mis-scanned label names the order that owns it instead).
     const own = await loadCandidates(tx, order.id);
-    // Label-mode gate (spec 2026-11-28-pack-moq-label-verify): for a labeled
-    // order, printed inner labels are the ONLY packable route for their
-    // packages — each scan credits one MOQ chunk. Resolve the print-row
-    // match FIRST; a product scan (no print-row match) against label-gated
-    // packages never credits — it guides the operator to the inner-label QR
-    // (with the MOQ-multiple warning when the reel isn't one).
+    // Labeling-apply gate (spec 2026-11-28-labeling-apply-verify): a labeled
+    // order packs ONLY after its printed inner labels were all applied +
+    // verified at the labeling stage (貼標). Until then every scan 409s
+    // naming the labeling task; after it, a verified package credits its
+    // FULL qty in one product scan (no MOQ chunking at pack — MOQ lives in
+    // printing + labeling only).
     const labeled = (await labeledOrderIds(tx, [order.id])).has(order.id);
-    let printRow: { packageId: string | null } | null = null;
-    let printedLabels: Map<string, { labels: number }> | null = null;
-    let moqs: Map<string, number> | null = null;
     if (labeled) {
-      printedLabels = await loadOrderPrintedLabels(tx, order.id);
-      moqs = await loadPartMoqs(tx, own);
-      if (printedLabels.size === 0) {
-        // The order requires printed inner labels but none were printed yet —
-        // nothing is packable until the print prompt is completed (product
-        // decision 2026-11-28).
-        throw new HTTPException(409, { message: "labels_not_printed" });
-      }
-      printRow = (await queryGet<{ packageId: string | null }>(
-        tx,
-        sql`SELECT el ->> 'packageId' AS "packageId"
-            FROM label_prints lp, jsonb_array_elements(lp.payload) el
-            WHERE lp.picking_order_id = ${order.id}
-              AND lp.label_type IN ('item', 'item_box')
-              AND el ->> 'packageId' IS NOT NULL
-              AND ${paramsContainRaw(raw)}
-            ORDER BY lp.created_date DESC
-            LIMIT 1`
-      ).catch(() => null)) ?? null;
-      if (!printRow?.packageId) {
-        const probe = matchCandidates(own, scan, raw, format);
-        if (probe && probe !== "already-done") {
-          const moqMap = await loadPartMoqs(tx, own);
-          moqs = moqMap;
-          // Gate EVERY part that carries a MOQ (printable): the operator must
-          // verify through the printed inner labels. Packages without MOQ
-          // (nothing printable) keep the plain credit path.
-          const gated = probe.credits.filter((c) => {
-            const pkg = own.find((o) => o.id === c.packageId)!;
-            return (moqMap.get(pkg.wclItemNo ?? pkg.partNo) ?? 0) > 0;
-          });
-          if (gated.length > 0) {
-            const gatedPkg = own.find((c) => c.id === gated[0].packageId)!;
-            const moq = moqMap.get(gatedPkg.wclItemNo ?? gatedPkg.partNo) ?? 0;
-            throw productScanNeedsLabel(gatedPkg.partNo, moq, scanQty);
-          }
-        }
+      const unapplied = await labelingApplyGate(tx, order.id);
+      if (unapplied > 0) {
+        throw new HTTPException(409, {
+          res: new Response(
+            JSON.stringify({ error: "labeling_pending", unapplied }),
+            { status: 409, headers: { "content-type": "application/json" } }
+          ),
+        });
       }
     }
     const ownMatch = matchCandidates(own, scan, raw, format);
@@ -974,17 +915,12 @@ export async function scanPack(
 
     // Duplicate guard (operator feedback 2026-11-21): one barcode credits
     // once per order's pack session — a repeat scan of the same raw is
-    // rejected even while aggregate remaining exists. EXCEPTION: a raw that
-    // matches a printed inner label — all copies of a package carry the
-    // SAME QR text (MOQ converters print identical payloads), so repeated
-    // scans of that text are the per-MOQ-chunk credit path, not duplicates.
+    // rejected even while aggregate remaining exists.
     const dup = await queryGet<{ id: string }>(
       tx,
       sql`SELECT id FROM pack_scans WHERE picking_order_id = ${order.id} AND raw = ${raw} LIMIT 1`
     );
-    if (dup && !(labeled && printRow?.packageId)) {
-      throw new HTTPException(409, { message: "pack_scan_duplicate" });
-    }
+    if (dup) throw new HTTPException(409, { message: "pack_scan_duplicate" });
 
     // 4. Label mode of the credited order: the raw must be that order's
     // printed inner label (dedupe via the print row's package link); the
@@ -1007,36 +943,6 @@ export async function scanPack(
 
     let labelModePackageId: string | null = null;
     let finalCredits = credits;
-    if (labeled && printRow?.packageId) {
-      // The physical inner label identifies exactly one package — the credit
-      // pins to it (no FIFO spanning). Credit = one MOQ chunk (the printed
-      // label's qty — the operator's scanned qty is not used); the
-      // unlabelled remainder sweeps in with the LAST label of the package so
-      // it stays packable (spec 2026-11-28-pack-moq-label-verify).
-      const target = byId.get(printRow.packageId);
-      if (!target) throw new HTTPException(409, { message: "label_print_not_found" });
-      if (target.rescannedQty >= target.qty) {
-        throw new HTTPException(409, { message: "label_already_used" });
-      }
-      printedLabels ??= await loadOrderPrintedLabels(tx, order.id);
-      moqs ??= await loadPartMoqs(tx, own);
-      const moq = moqs.get(target.wclItemNo ?? target.partNo) ?? 0;
-      // The scan's raw IS this package's printed label — hard-compare the
-      // part keys only (an empty anchor never contradicts); batch fields
-      // may differ from the print-time/pick-time anchor (2026-11-21).
-      const differing: string[] = [];
-      if (scan.partNo !== undefined && normalizePartNo(scan.partNo) !== normalizePartNo(target.partNo)) differing.push("partNo");
-      if (scan.wclItemNo !== undefined && target.wclItemNo && normalizePartNo(scan.wclItemNo) !== normalizePartNo(target.wclItemNo)) differing.push("wclItemNo");
-      if (differing.length > 0) throw mismatch(differing);
-      // Credit exactly ONE MOQ per label scan (product decision 2026-11-28:
-      // "one label scan once" — no multi-label sweeps; package quantities are
-      // MOQ multiples by policy, so no remainder exists). Same-QR-text
-      // repeats are the per-chunk credit path, not duplicates.
-      const remaining = target.qty - target.rescannedQty;
-      const chunk = moq > 0 ? Math.min(moq, remaining) : Math.min(scanQty, remaining);
-      finalCredits = [{ packageId: target.id, qty: chunk }];
-      labelModePackageId = target.id;
-    }
 
     // 5. One COO per box over the resulting composition — judged by what the
     // scanned label actually carries (pack-time batch may differ from pick).

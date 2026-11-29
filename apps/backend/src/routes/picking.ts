@@ -24,6 +24,7 @@ import {
 import { shipPickingOrder } from "../db/shipping.js";
 import { resolveLabelPrintRulesForOrder } from "../db/labelPrint.js";
 import { labelCountForMatch, printOrderLabel } from "../db/labelPrintParams.js";
+import { verifyLabelApply, listPrintedLabels, labelingApplyGate } from "../db/labelApply.js";
 import { createAutoLabelingJob, latestAutoLabelingJobForOrder } from "../db/autoLabeling.js";
 import { actorFrom, visibilityUsername } from "../auth/middleware.js";
 import { getUserScope } from "../db/user-scope.js";
@@ -138,7 +139,7 @@ pickingRoute.get("/picking-orders/:id/label-print-rules", async (c) => {
 // converts the order to printingParams (per-templateId converter registry,
 // default superset builder), and proxies to the print service.
 pickingRoute.post("/picking-orders/:id/label-print", async (c) => {
-  const body = await readJson<{ ruleId?: string; serviceId?: string; deviceKey?: string }>(c);
+  const body = await readJson<{ ruleId?: string; serviceId?: string; deviceKey?: string; inlinePackageId?: string }>(c);
   if (!body.ruleId) throw new HTTPException(400, { message: "rule_id_required" });
   if (Boolean(body.serviceId) !== Boolean(body.deviceKey)) {
     throw new HTTPException(400, { message: "printer_incomplete" });
@@ -150,6 +151,9 @@ pickingRoute.post("/picking-orders/:id/label-print", async (c) => {
     actorId: actorFrom(c).id,
     scope,
     printer: body.serviceId ? { serviceId: body.serviceId, deviceKey: body.deviceKey! } : undefined,
+    // Inline apply mode (spec 2026-11-28-labeling-apply-verify): print ONE
+    // label of that package + record its apply (flow config applyMode=inline).
+    inlinePackageId: body.inlinePackageId,
   });
   return c.json(result, 200);
 });
@@ -337,6 +341,33 @@ pickingRoute.post("/picking-orders/:id/labeling-finish", async (c) => {
 pickingRoute.post("/picking-orders/:id/label-printing-finish", async (c) => {
   const result = await finishLabelPrinting(db, { pickingOrderId: c.req.param("id"), actorId: actorFrom(c).id });
   return c.json(result, 200);
+});
+
+// Label apply + verify (spec 2026-11-28-labeling-apply-verify-design.md):
+// 貼標 pairing — the printed label QR must exact-match an un-applied payload
+// row; the optional productRaw pairs the reel (normalized part keys). Sets
+// label_verified when the package's labels are all applied.
+pickingRoute.post("/labeling/verify-label", async (c) => {
+  const body = await readJson<{ raw?: string; productRaw?: string }>(c);
+  if (!body.raw?.trim()) throw new HTTPException(400, { message: "raw_required" });
+  const raw = (body.raw ?? "").trim();
+  const result = await verifyLabelApply(db, {
+    orderId: c.req.param("id")!,
+    raw,
+    productRaw: body.productRaw ?? null,
+    actorId: actorFrom(c).id,
+  });
+  return c.json(result, 200);
+});
+
+// The labeling stage's apply list + pack gate state (applied/unapplied per
+// label; gate = unapplied count).
+pickingRoute.get("/labeling/:id/apply-list", async (c) => {
+  const [labels, unapplied] = await Promise.all([
+    listPrintedLabels(db, c.req.param("id")),
+    labelingApplyGate(db, c.req.param("id")),
+  ]);
+  return c.json({ labels, unapplied }, 200);
 });
 
 // Labeling queue: picking-finished orders still pending labeling, scoped like

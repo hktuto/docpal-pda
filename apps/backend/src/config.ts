@@ -415,6 +415,10 @@ export interface FlowConfig {
   steps: Record<FlowStep, { enabled: boolean }>;
   pickingAllocation: PickingAllocationConfig;
   putAway: PutAwayConfig;
+  /** Label apply+verify mode (spec 2026-11-28-labeling-apply-verify): "labeling"
+   *  default — apply+verify pairing at the labeling stage; "inline" — at the
+   *  label-PRINTING stage: scan a reel → print ONE label → verify → next. */
+  labelingApplyMode: "labeling" | "inline";
   goodsVerify: GoodsVerifyConfig;
   /** Per-box packaging entries (spec 2026-11-23-packaging-per-box-entries):
    *  packaging confirm gains a per-box mode (size / net / gross / COO per
@@ -615,6 +619,7 @@ function defaultFlowConfig(): FlowConfig {
     steps,
     pickingAllocation: { allowDockStock: true },
     putAway: { autoCreateTasks: false, suggestShelf: "existing-stock", skipScan: false },
+    labelingApplyMode: "labeling" as const,
     goodsVerify: { mode: "confirm" },
     packagingBoxEntries: false,
     allowedOrgIds: [],
@@ -1053,6 +1058,11 @@ export function mergeFlowConfigJson(parsed: unknown): FlowConfig {
             throw new Error('[config] flow config.steps["put-away"].skipScan must be a boolean');
           }
           cfg.putAway.skipScan = stepValue;
+        } else if (stepKey === "applyMode" && step === "labeling") {
+          if (stepValue !== "labeling" && stepValue !== "inline") {
+            throw new Error('[config] flow config.steps["labeling"].applyMode must be "labeling" or "inline"');
+          }
+          cfg.labelingApplyMode = stepValue;
         } else if (stepKey === "boxEntries" && step === "packaging") {
           if (typeof stepValue !== "boolean") {
             throw new Error('[config] flow config.steps["packaging"].boxEntries must be a boolean');
@@ -1132,6 +1142,11 @@ export function allowDockStock(): boolean {
 /** Put-away config (spec 2026-08-10-put-away-tasks-design.md). */
 export function putAwayConfig(): PutAwayConfig {
   return flowConfig.putAway;
+}
+
+/** Label apply+verify mode (spec 2026-11-28-labeling-apply-verify). */
+export function labelingApplyMode(): "labeling" | "inline" {
+  return flowConfig.labelingApplyMode;
 }
 
 /** Goods-verify mode (spec 2026-11-18-goods-verify-count-mode-design.md). */
