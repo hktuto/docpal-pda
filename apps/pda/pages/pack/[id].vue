@@ -757,6 +757,15 @@ function packErrorMessage(e: unknown): string {
         .join(", ");
       return t("pack.errors.label_item_mismatch", { fields });
     }
+    if (e.body.error === "product_scan_scan_label") {
+      const moq = typeof e.body.moq === "number" ? e.body.moq : 0;
+      const qty = typeof e.body.qty === "number" ? e.body.qty : 0;
+      const base = t("pack.errors.product_scan_scan_label", { moq });
+      if (e.body.moqWarning) {
+        return `${base}\n${t("pack.errors.product_scan_moq_warning", { qty, moq })}`;
+      }
+      return base;
+    }
     if (e.body.error === "lock_held") {
       const name = typeof e.body.holderName === "string" ? e.body.holderName : "—";
       return t("pack.errors.lock_held", { name });

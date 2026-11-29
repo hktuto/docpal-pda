@@ -224,6 +224,8 @@ export default {
       pack_order_not_ready: "此订单尚未完成拣货，不能装箱",
       pack_order_labels_pending: "此订单仍在等待标签",
       pack_lock_required: "装箱会话已过期——请重新打开订单以获取工作锁",
+      product_scan_scan_label: "该物料需验标签：请扫描打印出的内标 QR（每张 {moq} 件）",
+      product_scan_moq_warning: "警告：产品数量 {qty} 不是 MOQ {moq} 的倍数",
       pack_scan_duplicate: "这个条码已经扫描过了",
       pack_not_ready: "还有未装箱的数量",
       lock_held: "此订单正由 {name} 装箱",

@@ -485,24 +485,29 @@ test("label mode: one inner-label scan verifies + packs the linked package; dedu
   const target = fx.packageIds[1];
   await insertPrint(fx.orderId, ruleId, target, "RAW-INNER-1");
 
-  // a raw matching NO print row falls back to plain aggregate (no label stamp)
+  // MOQ gate (spec 2026-11-28-pack-moq-label-verify): a product scan (raw
+  // matching no print row) against a part with printed labels does NOT
+  // credit — it 409s with product_scan_scan_label guiding the operator to
+  // the inner-label QR.
   const p1 = await queryGet<{ partNo: string; qty: number }>(
     client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${target}`);
-  const fallback = await scanPack(client.db, {
-    orderId: fx.orderId, raw: "RAW-NOT-PRINTED", boxId: fx.boxId,
-    identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId,
-  });
-  assert.equal(fallback.credited.length, 1);
-  assert.equal((await pkgOf(fallback.credited[0].packageId)).labelVerified, false);
-
-  // roll back that credit so the labeled scan can pin the package
-  await client.db.execute(sql`UPDATE picking_packages SET rescanned_qty = 0, shipping_box_id = NULL WHERE id = ${fallback.credited[0].packageId}`);
+  const fallback = await catchHttp(
+    scanPack(client.db, {
+      orderId: fx.orderId, raw: "RAW-NOT-PRINTED", boxId: fx.boxId,
+      identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId,
+    })
+  );
+  assert.equal(fallback.status, 409);
+  const fallbackBody = (await fallback.getResponse().json()) as { error: string; partNo: string; moq: number; qty: number; moqWarning: boolean };
+  assert.equal(fallbackBody.error, "product_scan_scan_label");
+  assert.equal(fallbackBody.partNo, p1!.partNo);
 
   // the printed inner label: one scan does label-verify + batch hard-compare + pack
   const labeled = await scanPack(client.db, {
     orderId: fx.orderId, raw: "RAW-INNER-1", boxId: fx.boxId,
     identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId,
   });
+  // credited = the full package qty (MOQ chunk(s) + unlabelled remainder sweep)
   assert.deepEqual(labeled.credited, [{ packageId: target, qty: p1!.qty }]);
   const stamped = await pkgOf(target);
   assert.equal(stamped.labelVerified, true);

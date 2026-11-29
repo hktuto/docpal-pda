@@ -268,6 +268,8 @@ export default {
       pack_order_not_ready: "This order is not ready for packing (not pick-finished)",
       pack_order_labels_pending: "This order is still waiting for its labels",
       pack_lock_required: "The pack session expired — reopen the order to re-acquire the lock",
+      product_scan_scan_label: "This part requires label verification: scan the printed inner-label QR (MOQ {moq} pcs each)",
+      product_scan_moq_warning: "Warning: reel qty {qty} is not a multiple of MOQ {moq}",
       pack_scan_duplicate: "This barcode was already scanned for this order",
       pack_not_ready: "Not everything is packed yet",
       lock_held: "This order is being packed by {name}",
