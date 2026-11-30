@@ -230,3 +230,34 @@ export async function completePutAwayTaskTx(
     data: { taskId: rows[0].id, receivingOrderId: input.receivingOrderId },
   });
 }
+
+/**
+ * Complete the order's pending put-away task only when the receiving order is
+ * already 'clear' AND nothing is left in a staging box. Since 2026-12 the
+ * auto-clear no longer completes the task unconditionally (product decision:
+ * picking-driven clear must not strand stock that is staged but not yet on a
+ * shelf) — staged-but-unassigned scans keep the task open until the operator
+ * commits them onto shelves (or deletes them).
+ */
+export async function completePutAwayTaskIfClearTx(
+  tx: DbOrTx,
+  input: { receivingOrderId: string; actorId: string | null }
+): Promise<void> {
+  const order = await queryGet<{ status: string }>(
+    tx,
+    sql`SELECT status FROM receiving_orders WHERE id = ${input.receivingOrderId}`
+  );
+  if (!order || order.status !== "clear") return;
+  const staged = await queryGet<{ e: boolean }>(
+    tx,
+    sql`SELECT EXISTS (
+          SELECT 1 FROM shelf_box_items sbi
+          JOIN shelf_boxes sb ON sb.id = sbi.shelf_box_id
+          JOIN receiving_invoice_items rii ON rii.id = sbi.receiving_invoice_item_id
+          JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+          WHERE sb.shelf_code IS NULL AND ri.receiving_order_id = ${input.receivingOrderId}
+        ) AS e`
+  );
+  if (staged?.e) return;
+  await completePutAwayTaskTx(tx, input);
+}

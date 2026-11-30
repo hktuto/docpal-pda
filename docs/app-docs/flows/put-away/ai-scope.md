@@ -8,7 +8,11 @@
   row `"flow"`): the list
   page shows the `put_away_tasks` queue instead (`GET /put-away-tasks`) — one
   pending task per receiving order, auto-created in the arrival-confirm tx,
-  completed by the auto-clear. The task detail (`GET /put-away-tasks/:id`) is
+  completed when the order is `clear` AND nothing is left in a staging box
+  (2026-12: a picking-driven clear does NOT complete the task while
+  staged-but-unassigned scans remain — the operator can still put the goods
+  on shelves; the task completes when the scans are committed/deleted). The
+  task detail (`GET /put-away-tasks/:id`) is
   the same per-order aggregate plus the task row.
 - Optional task assignee (spec
   `docs/superpowers/specs/2026-11-01-task-assignee-design.md`):
@@ -211,8 +215,8 @@
   carries `outdatedWarning: {supplierCode, dateCode, limitMonths}` — the
   detail page shows the dismissible `components/OutdatedWarningDialog.vue`
   alert and scanning continues. The put-away commit is NOT blocked; instead
-  the auto-clear (`tryMarkReceivingOrderClear`, which also completes the
-  put-away task) is held while the order has unresolved warnings — the order
+  the auto-clear (`tryMarkReceivingOrderClear`, which completes the put-away
+  task only when nothing is left in a staging box) is held while the order has unresolved warnings — the order
   stays `in_hand`. `GET /put-away/candidates`, `GET /put-away-tasks` and the
   `GET /receiving-orders/:id/put-away` aggregate carry
   `outdatedWarningCount` (unresolved) → warning chip when > 0. An admin

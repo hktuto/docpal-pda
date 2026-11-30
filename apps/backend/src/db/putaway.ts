@@ -6,7 +6,7 @@ import { queryAll, queryGet, queryRun, type DbOrTx } from "./query.js";
 import { transactionLogs, inventoryTransactions } from "./schema/index.js";
 import { nextBoxId } from "./boxes.js";
 import { now } from "./now.js";
-import { completePutAwayTaskTx } from "./putawaytasks.js";
+import { completePutAwayTaskIfClearTx } from "./putawaytasks.js";
 import { putAwayConfig, receivingOrderNameTemplate, dateCodeFormat } from "../config.js";
 import { toCanonicalDateCode } from "./dateCode.js";
 import { formatReceivingOrderName } from "../receivingOrderName.js";
@@ -302,9 +302,11 @@ export async function tryMarkReceivingOrderClear(
     actorId: input.actorId,
     createdDate: at,
   });
-  // Complete the put-away task (if one exists) in the same tx — nothing left
-  // to put away means the task is done, however the stock was consumed.
-  await completePutAwayTaskTx(tx, { receivingOrderId: order.id, actorId: input.actorId });
+  // Complete the put-away task (if one exists) in the same tx — but ONLY when
+  // nothing sits in a staging box (2026-12: picking-driven clears must not
+  // strand staged-but-unassigned stock; the task stays open until the
+  // operator puts it on shelves or deletes the scans).
+  await completePutAwayTaskIfClearTx(tx, { receivingOrderId: order.id, actorId: input.actorId });
 }
 
 /**
@@ -401,6 +403,16 @@ export async function listPutAwayCandidates(db: AppDb, username?: string): Promi
         GROUP BY sbi.receiving_invoice_item_id
       ) staged ON staged.receiving_invoice_item_id = rii.id
       WHERE ro.status IN ('in_hand', 'provisional_received')
+      -- 2026-12: a picking-driven clear no longer completes the put-away
+      -- task — a 'clear' order that still has staged (staging-box) scans
+      -- stays on the list until those scans are committed or deleted.
+      OR (ro.status = 'clear' AND EXISTS (
+        SELECT 1 FROM shelf_box_items sbi3
+        JOIN shelf_boxes sb3 ON sb3.id = sbi3.shelf_box_id
+        JOIN receiving_invoice_items rii3 ON rii3.id = sbi3.receiving_invoice_item_id
+        JOIN receiving_invoices ri3 ON ri3.id = rii3.receiving_invoice_id
+        WHERE sb3.shelf_code IS NULL AND ri3.receiving_order_id = ro.id
+      ))
       ${allowedOrgFilter(sql`ro.org_id`)}
       ${assigneeFilter(sql`task.assignee`, username)}
       GROUP BY ro.id, s.id, pair."orgId", pair."subInventoryCode", task.assignee
@@ -1202,6 +1214,10 @@ async function assignScanToBoxTx(
 
   await markBoxStockChanged(tx, box.id);
   await tryMarkReceivingOrderClear(tx, { receivingOrderId: item.receivingOrderId, actorId: input.actorId });
+  // Staged → boxed: if the order was already cleared (e.g. by a picking
+  // finish) and this was the last staging scan, the put-away task completes
+  // now instead of at clear time.
+  await completePutAwayTaskIfClearTx(tx, { receivingOrderId: item.receivingOrderId, actorId: input.actorId });
 }
 
 /**
@@ -1435,6 +1451,12 @@ export async function deleteStagedPutAwayScan(
     const box = await loadShelfBox(tx, scan.shelfBoxId);
     if (box.shelfCode !== null) throw new HTTPException(409, { message: "scan_not_in_staging_box" });
     await queryRun(tx, sql`DELETE FROM shelf_box_items WHERE id = ${scan.id}`);
+    // Deleting the scan may empty the order's staging box — on an already-
+    // cleared order that is the last put-away work, so the task completes.
+    const orderId = await boxOrderId(tx, box.id);
+    if (orderId) {
+      await completePutAwayTaskIfClearTx(tx, { receivingOrderId: orderId, actorId: input.actorId });
+    }
   });
 }
 

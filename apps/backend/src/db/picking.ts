@@ -2936,9 +2936,11 @@ export async function finishPickingOrder(
     // Finishing picking is enough to close the receiving order (HK product
     // decision 2026-12): every receiving order this pick drew dock stock from
     // runs the same auto-clear check the put-away flow uses — fully consumed
-    // (picked / put away / staged, nothing left) → 'clear' + put-away task
-    // completed. Dynamic import: putaway.ts imports logTransition from here,
-    // a static import would be a module cycle at load time.
+    // (picked / put away / staged, nothing left) → 'clear'. The put-away task
+    // is NOT auto-completed here: it stays open while staged-but-unassigned
+    // scans remain (completePutAwayTaskIfClearTx) so the goods can still be
+    // put on shelves. Dynamic import: putaway.ts imports logTransition from
+    // here, a static import would be a module cycle at load time.
     const receivingOrderIds = await queryAll<{ id: string }>(
       tx,
       sql`SELECT id FROM receiving_orders WHERE id IN (

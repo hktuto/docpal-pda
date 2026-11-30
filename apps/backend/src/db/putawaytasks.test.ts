@@ -5,7 +5,7 @@ import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
 import { queryAll, queryGet, queryRun } from "./query.js";
 import { confirmReceivingArrival } from "./receiving.js";
 import { insertReceivingOrder } from "./test-fixtures.js";
-import { addAllUnboxedToBox, createShelfBox, getPutAwayAggregate, recordPutAwayScan } from "./putaway.js";
+import { addAllUnboxedToBox, createShelfBox, getPutAwayAggregate, listPutAwayCandidates, recordPutAwayScan } from "./putaway.js";
 import { createPutAwayTaskTx, getPutAwayTaskDetail, listPutAwayTasks, reconcilePutAwayTasks } from "./putawaytasks.js";
 import { _setPutAwayConfigForTests } from "../config.js";
 
@@ -188,6 +188,35 @@ test("full put-away clears the order and completes the task", async () => {
     const order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders WHERE id = ${orderId}`);
     assert.equal(order!.status, "clear");
     assert.equal((await listPutAwayTasks(client.db, "pending")).length, 0);
+  } finally {
+    _setPutAwayConfigForTests({ autoCreateTasks: false });
+  }
+});
+
+test("picking-driven clear with staged scans: task stays pending until the scans are committed", async () => {
+  await reseed(client);
+  _setPutAwayConfigForTests({ autoCreateTasks: true });
+  try {
+    const { orderId, actorId } = await daitoInHand();
+    // Stage both lines fully (scans sit in the staging box, not on a shelf
+    // yet), then simulate the picking-finish auto-clear (status → 'clear'
+    // without any put-away completion).
+    await recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: await itemIdOf(orderId, "RK73B1JTTD181G"), qty: 5000 });
+    await recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: await itemIdOf(orderId, "RK73H1JTTD4702F"), qty: 3000 });
+    await queryRun(client.db, sql`UPDATE receiving_orders SET status = 'clear' WHERE id = ${orderId}`);
+    assert.equal((await taskOf(orderId))!.status, "pending");
+
+    // The cleared order stays reachable: candidates list includes it while
+    // staged scans remain.
+    const cands = await listPutAwayCandidates(client.db);
+    assert.ok(cands.some((c) => c.id === orderId));
+
+    // Committing the staging scans onto a shelf finishes the physical work —
+    // the task completes now (not at clear time).
+    const box = await createShelfBox(client.db, { receivingOrderId: orderId, shelfCode: "A0103", actorId });
+    await addAllUnboxedToBox(client.db, { shelfBoxId: box.id, actorId });
+    assert.equal((await taskOf(orderId))!.status, "completed");
+    assert.equal((await listPutAwayCandidates(client.db)).some((c) => c.id === orderId), false);
   } finally {
     _setPutAwayConfigForTests({ autoCreateTasks: false });
   }
