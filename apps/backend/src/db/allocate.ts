@@ -12,6 +12,7 @@ import { logTransition, recomputeLot, recomputePickingItem } from "./picking.js"
 import { locationMatches } from "./locationMatch.js";
 import { StepTimer } from "./stepTimer.js";
 import { syncTransferPutAwayTask, syncTransferPutAwayTasksForPickingItems } from "./internalTransferPutAway.js";
+import { transferConsumedPackageQtySql, lockInternalTransferOrderForItem, lockInternalTransferOrderRow } from "./internalTransferAvailability.js";
 
 // ---------------------------------------------------------------------------
 // Allocation engine (concepts 5-6 in docs/backend/concepts.md).
@@ -464,6 +465,23 @@ export function transferSupplyPairMatches(
   );
 }
 
+/** Lock every transfer order whose downstream promise rows are about to be
+ * wiped/rebuilt. New source rows are also locked by loadTransferSupplySources. */
+async function lockTransferOrdersForExistingAllocations(
+  dbOrTx: DbOrTx,
+  rows: { internalTransferItemId: string | null }[]
+): Promise<void> {
+  const itemIds = [...new Set(rows.map((row) => row.internalTransferItemId).filter((id): id is string => Boolean(id)))];
+  if (itemIds.length === 0) return;
+  const orders = await queryAll<{ id: string }>(
+    dbOrTx,
+    sql`SELECT DISTINCT transfer_order_id AS id FROM internal_transfer_items WHERE ${inArray(sql`id`, itemIds)}`
+  );
+  for (const orderId of orders.map((row) => row.id).sort()) {
+    await lockInternalTransferOrderRow(dbOrTx, orderId);
+  }
+}
+
 /**
  * Confirmed internal transfer items as picking supply (spec
  * 2026-11-17-internal-transfer-allocation-supply-design.md). Only orders in
@@ -489,7 +507,7 @@ async function loadTransferSupplySources(
                ito.id AS "transferOrderId", ito.order_no AS "transferOrderNo",
                iti.po_no AS "poNo",
                ito.to_org_id AS "toOrgId", ito.to_sub_inventory_code AS "toSubInventoryCode",
-               (iti.qty - COALESCE(promised.qty, 0)) AS "available"
+               (iti.qty - ${transferConsumedPackageQtySql(sql`iti.id`)} - COALESCE(promised.qty, 0)) AS "available"
         FROM internal_transfer_items iti
         JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
         LEFT JOIN (
@@ -505,7 +523,7 @@ async function loadTransferSupplySources(
         ) promised ON promised.iti_id = iti.id
         WHERE (iti.part_no = ${d.partNo} OR iti.wcl_item_no = ${d.partNo})
           AND ito.status IN ('allocated', 'picking', 'issue')
-          AND iti.qty - COALESCE(promised.qty, 0) > 0
+          AND iti.qty - ${transferConsumedPackageQtySql(sql`iti.id`)} - COALESCE(promised.qty, 0) > 0
         ORDER BY ito.priority_seq, ito.created_date, iti.id`
   );
   if (rows.length === 0) return [];
@@ -525,6 +543,9 @@ async function loadTransferSupplySources(
       subInventoryCode: pair.subInventoryCode,
       available: r.available,
     });
+  }
+  for (const transferOrderId of [...new Set(result.map((row) => row.transferOrderId))].sort()) {
+    await lockInternalTransferOrderRow(dbOrTx, transferOrderId);
   }
   return result;
 }
@@ -681,6 +702,7 @@ export async function allocateAll(db: AppDb): Promise<AllocateSummary> {
         txnAt: now(),
       });
     }
+    await lockTransferOrdersForExistingAllocations(tx, existing);
     await tx.execute(
       sql`DELETE FROM allocations WHERE ${inArray(sql`picking_item_id`, itemIds)} AND NOT manual`
     );
@@ -1083,6 +1105,9 @@ export async function removePickingAllocation(
     );
     if (!existing) throw new HTTPException(404, { message: "allocation_not_found" });
 
+    if (existing.internalTransferItemId) {
+      await lockInternalTransferOrderForItem(tx, existing.internalTransferItemId);
+    }
     await tx.execute(sql`DELETE FROM allocations WHERE id = ${allocationId}`);
 
     if (existing.inventoryLotId) {
@@ -1442,8 +1467,10 @@ export async function addManualPickingAllocation(
     } else {
       // Internal transfer item supply pin (spec
       // 2026-11-17-internal-transfer-allocation-supply-design.md): item-level
-      // promise — availability = item.qty − Σ picking promises (all rows,
-      // manual pins are persistent). Only confirmed orders are pinnable.
+      // promise. Lock the transfer before checking supply so direct shelving
+      // cannot consume the same units between the check and insert.
+      const lockedOrderId = await lockInternalTransferOrderForItem(tx, input.internalTransferItemId!);
+      if (!lockedOrderId) throw new HTTPException(404, { message: "internal_transfer_item_not_found" });
       const supply = await queryGet<{
         transferOrderId: string;
         partNo: string;
@@ -1454,7 +1481,7 @@ export async function addManualPickingAllocation(
         sql`SELECT ito.id AS "transferOrderId",
                    COALESCE(iti.wcl_item_no, iti.part_no) AS "partNo",
                    ito.status,
-                   (iti.qty - COALESCE(promised.qty, 0)) AS "available"
+                   (iti.qty - ${transferConsumedPackageQtySql(sql`iti.id`)} - COALESCE(promised.qty, 0)) AS "available"
             FROM internal_transfer_items iti
             JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
             LEFT JOIN (
@@ -2046,6 +2073,7 @@ async function runScopedAllocation(
         txnAt: now(),
       });
     }
+    await lockTransferOrdersForExistingAllocations(tx, existing);
     await timer.measure("wipeDelete", () => tx.execute(sql`DELETE FROM allocations WHERE ${inArray(sql`picking_item_id`, itemIds)} AND NOT manual`));
     // Apply the wipe to lot allocated_qty up front so the per-demand source
     // queries see availability net of the removed reservations.

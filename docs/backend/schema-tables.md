@@ -933,11 +933,32 @@ Physical pick records — mirror of `picking_packages` minus shipping.
 | source_id | text NOT NULL | Source row id |
 | qty | integer NOT NULL | Picked qty |
 | date_code / lot_code / coo / cow | text | Lot snapshot at pick time |
-| shelf_code | text FK → shelves(code) | Destination shelf — stamped at put-away |
+| shelf_code | text FK → shelves(code) | Destination shelf — stamped at direct batch commit or legacy put-away |
+| picking_package_id | text FK → picking_packages(id) | Diverted/adopted downstream picking package; excluded from finish/shelving. Adoption candidates also require shelf_code NULL. |
 | created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
 | last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
 
 Note: indexes on `transfer_item_id` and `transfer_order_id`.
+
+## internal_transfer_batch_receipts (`schema/internalTransferBatch.ts`, migration 0087)
+
+App-owned durable receipt for the grouped PDA direct pick-and-shelve commit.
+Preview never persists a row. A successful stock transaction inserts the
+receipt atomically; replaying the same batch ID/request returns the stored
+physical result without new packages, lots, or ledger rows.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | text PK | Client-generated batch ID |
+| transfer_order_id | text NOT NULL FK → internal_transfer_orders(id) ON DELETE CASCADE | Transfer order |
+| actor_id | text NOT NULL FK → users(id) | JWT-derived commit actor |
+| request_hash | text NOT NULL | SHA-256 of actor/order/frozen request + reviewed plan hash |
+| response | jsonb NOT NULL | Stored physical commit result returned on identical replay |
+| promised_order_ids | jsonb NOT NULL DEFAULT [] | Picking orders whose post-commit scoped re-allocation may be retried |
+| created_date / last_update_date | timestamp NOT NULL DEFAULT now() | Audit timestamps |
+
+A reused ID with another actor/order/request fails `batch_id_reused`. No columns
+are added to upstream-managed internal-transfer tables.
 
 # Allocation (`schema/allocation.ts`)
 

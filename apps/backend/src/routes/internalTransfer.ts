@@ -3,6 +3,12 @@ import { HTTPException } from "hono/http-exception";
 import { db } from "../db.js";
 import { actorFrom } from "../auth/middleware.js";
 import {
+  previewInternalTransferBatch,
+  commitInternalTransferBatch,
+  type InternalTransferBatchRequest,
+  type InternalTransferBatchCommitRequest,
+} from "../db/internalTransferBatch.js";
+import {
   listInternalTransferQueue,
   getInternalTransferPickingDetail,
   acquireInternalTransferWorkLock,
@@ -112,6 +118,22 @@ internalTransferRoute.post("/internal-transfer-items/:id/scan-label", async (c) 
 internalTransferRoute.delete("/internal-transfer-packages/:id", async (c) => {
   await removeInternalTransferPackage(db, { packageId: c.req.param("id"), actorId: actorFrom(c).id });
   return c.json({ removed: true }, 200);
+});
+
+// Direct grouped pick-and-shelve batches. Preview resolves exact package and
+// allocation portions without writing; commit replans under the order lock and
+// applies the reviewed hash atomically, with durable batch-ID retry receipts.
+internalTransferRoute.post("/internal-transfer-orders/:id/batch/preview", async (c) => {
+  const body = await c.req.json<InternalTransferBatchRequest>();
+  return c.json(await previewInternalTransferBatch(db, c.req.param("id"), body), 200);
+});
+
+internalTransferRoute.post("/internal-transfer-orders/:id/batch/commit", async (c) => {
+  const body = await c.req.json<InternalTransferBatchCommitRequest>();
+  return c.json(
+    await commitInternalTransferBatch(db, c.req.param("id"), actorFrom(c).id, body),
+    200
+  );
 });
 
 // Record a shortage (issue_* columns, status → issue; informational —

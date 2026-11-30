@@ -19,6 +19,7 @@ import {
   transferSupplyPairMatches,
   type DemandRow,
 } from "./allocate.js";
+import { transferConsumedPackageQtySql } from "./internalTransferAvailability.js";
 
 // ---------------------------------------------------------------------------
 // Internal transfer allocation engine (spec
@@ -1201,14 +1202,15 @@ export async function addManualTransferPromise(
     if (order.workingBy && order.workingAt && order.workingAt >= expiry) {
       throw new HTTPException(409, { message: "lock_held" });
     }
-    const item = await queryGet<{ partNo: string; wclItemNo: string | null; qty: number; promised: number }>(
+    const item = await queryGet<{ partNo: string; wclItemNo: string | null; qty: number; promised: number; consumed: number }>(
       tx,
       sql`SELECT iti.part_no AS "partNo", iti.wcl_item_no AS "wclItemNo", iti.qty,
-                 COALESCE((SELECT SUM(a.qty)::int FROM allocations a WHERE a.internal_transfer_item_id = ${transferItemId}), 0) AS "promised"
+                 COALESCE((SELECT SUM(a.qty)::int FROM allocations a WHERE a.internal_transfer_item_id = ${transferItemId}), 0) AS "promised",
+                 ${transferConsumedPackageQtySql(sql`iti.id`)} AS "consumed"
           FROM internal_transfer_items iti WHERE iti.id = ${transferItemId} AND iti.transfer_order_id = ${transferOrderId}`
     );
     if (!item) throw new HTTPException(404, { message: "transfer_item_not_found" });
-    if (item.promised + qty > item.qty) throw new HTTPException(409, { message: "over_promise" });
+    if (item.promised + qty > item.qty - item.consumed) throw new HTTPException(409, { message: "over_promise" });
 
     const picking = await queryGet<{
       pickingOrderId: string;

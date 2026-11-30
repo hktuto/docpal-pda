@@ -751,12 +751,12 @@
     "id": "PDA-029",
     "app": "PDA",
     "module": "Internal transfer",
-    "name": "Internal transfers — PDA queue (confirmed orders + put-away pending), allocation-guided picking with package removal and issue reporting, finish (feed the delegated picking order / create put-away task), native shelving onto a scanned shelf",
+    "name": "Internal transfers — PDA queue + one continuous WCL-grouped pick-and-shelve batch (trusted whole-remainder checkbox, real QR label qty/batch, QR-to-manual/custom qty with blank-date FIFO, destination review, atomic commit, auto-finish, safe retry); advanced allocation picking/package removal/issue/finish and native remainder shelving remain for exceptions",
     "tester": "",
     "testDate": "",
     "result": "",
     "bugIds": "",
-    "remarks": "Spec docs/superpowers/specs/2026-11-10-internal-transfer-pda-picking-design.md; admin Confirm/Unconfirm gate on ADM-040"
+    "remarks": "Batch redesign spec docs/superpowers/specs/2026-12-01-internal-transfer-pda-batch-shelving-design.md; original stage-2 spec 2026-11-10-internal-transfer-pda-picking-design.md; admin Confirm/Unconfirm gate on ADM-040"
   },
   {
     "id": "PDA-030",

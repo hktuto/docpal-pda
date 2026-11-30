@@ -1016,6 +1016,10 @@ export interface InternalTransferPickingItem {
   promisedQty: number;
   /** Promised picking order numbers (comma-joined, from the detail payload). */
   promisedOrders: string | null;
+  /** Server-issued WCL-first grouping identity for direct batch shelving. */
+  groupKey: string;
+  /** Supply-backed, unpromised quantity available to the direct batch flow. */
+  shelfableQty: number;
   allocations: InternalTransferPickingAllocation[];
 }
 
@@ -1032,6 +1036,8 @@ export interface InternalTransferPackageRow {
    *  (spec 2026-11-24). Null when the part isn't in the local master. */
   brand?: string | null;
   shelfCode: string | null;
+  /** Non-null when a downstream picking package adopted/diverted this row. */
+  pickingPackageId: string | null;
   sourceType: string;
   createdDate: string;
 }
@@ -1056,6 +1062,79 @@ export interface InternalTransferPickingDetail {
   };
   items: InternalTransferPickingItem[];
   packages: InternalTransferPackageRow[];
+}
+
+export type InternalTransferBatchMode = "all" | "qr" | "manual";
+
+export interface InternalTransferBatchEntryInput {
+  entryId: string;
+  groupKey: string;
+  mode: InternalTransferBatchMode;
+  qty: number;
+  partNo?: string | null;
+  wclItemNo?: string | null;
+  sourceShelfCode?: string | null;
+  sourceBoxId?: string | null;
+  dateCode?: string | null;
+  lotCode?: string | null;
+  coo?: string | null;
+  cow?: string | null;
+}
+
+export interface InternalTransferBatchRequest {
+  batchId: string;
+  destinationShelfCode: string;
+  entries: InternalTransferBatchEntryInput[];
+}
+
+export interface InternalTransferBatchSplit {
+  entryId: string;
+  mode: InternalTransferBatchMode;
+  groupKey: string;
+  transferItemId: string;
+  lineNumber: number | null;
+  qty: number;
+  sourceKind: "package" | "allocation";
+  packageId: string | null;
+  allocationId: string | null;
+  reservationLotId: string | null;
+  sourceType: string;
+  sourceId: string;
+  sourcePortionId: string | null;
+  sourceShelfCode: string | null;
+  sourceBoxId: string | null;
+  dateCode: string | null;
+  lotCode: string | null;
+  coo: string | null;
+  cow: string | null;
+  brand: string | null;
+}
+
+export interface InternalTransferBatchPreview {
+  orderId: string;
+  batchId: string;
+  planHash: string;
+  destinationShelfCode: string;
+  totalQty: number;
+  willAutoFinish: boolean;
+  splits: InternalTransferBatchSplit[];
+}
+
+export interface InternalTransferBatchCommitResult {
+  orderId: string;
+  batchId: string;
+  planHash: string;
+  destinationShelfCode: string;
+  totalQty: number;
+  newlyPickedQty: number;
+  orderStatus: string;
+  autoFinished: boolean;
+  remainingUnshelvedQty: number;
+  packageIdsByEntry: Record<string, string[]>;
+}
+
+export interface InternalTransferBatchCommitRequest extends InternalTransferBatchRequest {
+  planHash: string;
 }
 
 /** Expected (receivable) invoice item; remainingQty = received − picked −

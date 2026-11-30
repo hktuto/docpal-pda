@@ -1,4 +1,5 @@
 import { sql, inArray } from "drizzle-orm";
+import { lockInternalTransferOrderRow } from "./internalTransferAvailability.js";
 import { HTTPException } from "hono/http-exception";
 import type { AppDb } from "../db.js";
 import { queryAll, queryGet, queryRun, type DbOrTx } from "./query.js";
@@ -319,6 +320,10 @@ async function applyCancel(tx: DbOrTx, source: CancelSource, row: CancelSourceRo
       message = message ?? t.message;
     }
     transferOrderId = t.transferOrderId;
+    if (orders.length === 0 && t.message) message = t.message;
+    // A transfer-only TN is still a match. The transfer branch owns its
+    // cancelled/ignored result; a missing picking order is not no_match.
+    if (orders.length === 0 && t.transferOrderId) sawTerminal = true;
     for (const id of t.promisedOrderIds) promisedOrderIds.add(id);
   }
 
@@ -375,7 +380,7 @@ async function applyTransferLineCancel(
 ): Promise<TransferCancelResult> {
   const orders = await queryAll<{ id: string; orderNo: string; status: string }>(
     tx,
-    sql`SELECT id, order_no AS "orderNo", status FROM internal_transfer_orders WHERE order_no = ${key}`
+    sql`SELECT id, order_no AS "orderNo", status FROM internal_transfer_orders WHERE order_no = ${key} ORDER BY id`
   );
   let applied = false;
   let hadPutback = false;
@@ -384,6 +389,12 @@ async function applyTransferLineCancel(
   const promisedOrderIds = new Set<string>();
 
   for (const order of orders) {
+    await lockInternalTransferOrderRow(tx, order.id);
+    const current = await queryGet<{ status: string }>(
+      tx,
+      sql`SELECT status FROM internal_transfer_orders WHERE id = ${order.id}`
+    );
+    if (current) order.status = current.status;
     transferOrderId = transferOrderId ?? order.id;
     if (order.status === "cancelled") {
       message = message ?? `transfer order ${order.orderNo} already cancelled`;

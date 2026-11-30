@@ -1281,3 +1281,82 @@ describe('backendWarehouse CN put-away flow', () => {
     expect(result).toEqual({ taskCompleted: true });
   });
 });
+
+describe('backendWarehouse internal-transfer batch flow', () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  function service() {
+    return createBackendWarehouseService({ apiBaseUrl: BASE_URL });
+  }
+
+  function lastCall() {
+    const [url, init] = fetchMock.mock.calls[fetchMock.mock.calls.length - 1];
+    return { url: url as string, init: init as RequestInit };
+  }
+
+  it('previews and commits the identical batch with distinct source and destination fields', async () => {
+    const entries = [{
+      entryId: 'entry-1',
+      groupKey: 'wcl:WCL-A',
+      mode: 'manual' as const,
+      qty: 320,
+      partNo: 'ABC-123',
+      sourceShelfCode: 'A0101',
+      dateCode: '2525',
+      lotCode: 'LOT-1',
+    }];
+    const preview = {
+      orderId: 'transfer-1',
+      batchId: 'batch-1',
+      planHash: 'plan-hash',
+      destinationShelfCode: 'A0102',
+      totalQty: 320,
+      willAutoFinish: false,
+      splits: [],
+    };
+    fetchMock.mockResolvedValueOnce(jsonResponse(preview));
+    const first = await service().previewInternalTransferBatch('transfer-1', {
+      batchId: 'batch-1',
+      destinationShelfCode: 'A0102',
+      entries,
+    });
+    expect(first).toEqual(preview);
+    expect(lastCall().url).toBe(`${BASE_URL}/internal-transfer-orders/transfer-1/batch/preview`);
+    expect(JSON.parse(lastCall().init.body as string)).toEqual({
+      batchId: 'batch-1',
+      destinationShelfCode: 'A0102',
+      entries,
+    });
+
+    const committed = {
+      orderId: 'transfer-1',
+      batchId: 'batch-1',
+      planHash: 'plan-hash',
+      destinationShelfCode: 'A0102',
+      totalQty: 320,
+      newlyPickedQty: 320,
+      orderStatus: 'picking',
+      autoFinished: false,
+      remainingUnshelvedQty: 0,
+      packageIdsByEntry: { 'entry-1': ['pkg-1'] },
+    };
+    fetchMock.mockResolvedValueOnce(jsonResponse(committed));
+    const result = await service().commitInternalTransferBatch('transfer-1', {
+      batchId: 'batch-1',
+      destinationShelfCode: 'A0102',
+      entries,
+      planHash: 'plan-hash',
+    });
+    expect(result).toEqual(committed);
+    expect(lastCall().url).toBe(`${BASE_URL}/internal-transfer-orders/transfer-1/batch/commit`);
+    const body = JSON.parse(lastCall().init.body as string);
+    expect(body.planHash).toBe('plan-hash');
+    expect(body.destinationShelfCode).toBe('A0102');
+    expect(body.entries[0].sourceShelfCode).toBe('A0101');
+  });
+});

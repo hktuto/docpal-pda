@@ -1,0 +1,213 @@
+<template>
+  <Teleport to="body">
+    <div v-if="modelValue" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="transfer-entry-title">
+      <form class="modal" @submit.prevent="save">
+        <div class="modal__header">
+          <h3 id="transfer-entry-title">
+            {{ draft?.mode === 'qr' ? $t('internalTransfer.batch.changeQuantity') : $t('internalTransfer.batch.customQuantity') }}
+          </h3>
+        </div>
+        <div class="modal__body">
+          <label class="field">
+            <span>{{ $t('internalTransfer.colPartNo') }}</span>
+            <select v-if="!lockGroup" v-model="groupKey" required>
+              <option value="" disabled>{{ $t('internalTransfer.batch.chooseItem') }}</option>
+              <option v-for="group in groups" :key="group.key" :value="group.key">
+                {{ group.wclItemNo ?? group.partNo }} · {{ group.partNo }}
+              </option>
+            </select>
+            <strong v-else>{{ selectedGroup?.wclItemNo ?? selectedGroup?.partNo }}</strong>
+          </label>
+          <p v-if="selectedGroup" class="hint">{{ $t('internalTransfer.batch.maxQuantity', { qty: maxQty }) }}</p>
+
+          <label class="field">
+            <span>{{ $t('internalTransfer.batch.quantity') }}</span>
+            <input v-model.number="qty" type="number" inputmode="numeric" min="1" step="1" :max="maxQty" required autofocus />
+          </label>
+          <label class="field">
+            <span>{{ $t('manualEntry.dateCode') }}</span>
+            <input v-model="dateCode" type="text" :placeholder="$t('internalTransfer.batch.dateFifoPlaceholder')" />
+          </label>
+          <p class="hint">{{ $t('internalTransfer.batch.dateFifoHint') }}</p>
+
+          <details class="advanced-fields" :open="!!(lotCode || coo || cow)">
+            <summary>{{ $t('internalTransfer.batch.batchDetails') }}</summary>
+            <label class="field">
+              <span>{{ $t('manualEntry.lotCode') }}</span>
+              <input v-model="lotCode" type="text" />
+            </label>
+            <label class="field">
+              <span>{{ $t('manualEntry.coo') }}</span>
+              <CountrySelect v-model="coo" :placeholder="$t('manualEntry.coo')" />
+            </label>
+            <label class="field">
+              <span>{{ $t('manualEntry.cow') }}</span>
+              <CountrySelect v-model="cow" :placeholder="$t('manualEntry.cow')" />
+            </label>
+          </details>
+          <p v-if="draft?.sourceShelfCode" class="source-note">
+            {{ $t('internalTransfer.batch.sourceShelf') }}: {{ draft.sourceShelfCode }}
+          </p>
+          <p v-if="formError" class="form-error">{{ formError }}</p>
+          <div class="actions">
+            <button type="button" class="btn" @click="close">{{ $t('common.cancel') }}</button>
+            <button type="submit" class="btn btn-primary" :disabled="!selectedGroup">{{ $t('actions.confirm') }}</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </Teleport>
+</template>
+
+<script setup lang="ts">
+import type { InternalTransferBatchEntryInput } from "~/services/types";
+import { internalTransferEntryCapacity, type InternalTransferItemGroup } from "~/utils/internalTransferBatch";
+
+const props = defineProps<{
+  modelValue: boolean;
+  groups: InternalTransferItemGroup[];
+  entries: InternalTransferBatchEntryInput[];
+  /** New manual draft, decoded QR missing qty, or an existing entry to edit. */
+  draft: InternalTransferBatchEntryInput | null;
+  lockGroup: boolean;
+}>();
+
+const emit = defineEmits<{
+  "update:modelValue": [value: boolean];
+  save: [entry: InternalTransferBatchEntryInput];
+}>();
+
+const { t } = useI18n();
+const groupKey = ref("");
+const qty = ref<number | null>(null);
+const dateCode = ref("");
+const lotCode = ref("");
+const coo = ref("");
+const cow = ref("");
+const formError = ref("");
+
+const selectedGroup = computed(() => props.groups.find((group) => group.key === groupKey.value) ?? null);
+const maxQty = computed(() =>
+  selectedGroup.value
+    ? internalTransferEntryCapacity(selectedGroup.value, props.entries, props.draft?.entryId)
+    : 0
+);
+
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (!open) return;
+    groupKey.value = props.draft?.groupKey ?? "";
+    qty.value = props.draft && props.draft.qty > 0 ? props.draft.qty : null;
+    dateCode.value = props.draft?.dateCode ?? "";
+    lotCode.value = props.draft?.lotCode ?? "";
+    coo.value = props.draft?.coo ?? "";
+    cow.value = props.draft?.cow ?? "";
+    formError.value = "";
+  }
+);
+
+function close() {
+  emit("update:modelValue", false);
+}
+
+function save() {
+  const group = selectedGroup.value;
+  if (!group || !props.draft) return;
+  if (!Number.isInteger(qty.value) || (qty.value ?? 0) <= 0) {
+    formError.value = t("manualEntry.qtyRequired");
+    return;
+  }
+  if (qty.value! > maxQty.value) {
+    formError.value = t("internalTransfer.batch.overQuantity", { qty: maxQty.value });
+    return;
+  }
+  emit("save", {
+    ...props.draft,
+    entryId: props.draft.entryId,
+    groupKey: group.key,
+    // Saving from this dialog is always manual/custom semantics, including a
+    // real label whose quantity was explicitly changed or was missing.
+    mode: "manual",
+    qty: qty.value!,
+    dateCode: dateCode.value.trim() || null,
+    lotCode: lotCode.value.trim() || null,
+    coo: coo.value.trim() || null,
+    cow: cow.value.trim() || null,
+  });
+  close();
+}
+</script>
+
+<style scoped>
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(0, 0, 0, 0.5);
+}
+.modal {
+  width: 100%;
+  max-width: 32rem;
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.modal__header,
+.modal__body {
+  padding: 1rem;
+}
+.modal__header {
+  border-bottom: 1px solid var(--border);
+}
+.modal__header h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.field {
+  display: grid;
+  gap: 0.35rem;
+  margin-bottom: 0.75rem;
+}
+.field > span {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+.field input,
+.field select {
+  width: 100%;
+  padding: 0.65rem;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.hint,
+.source-note {
+  margin: -0.35rem 0 0.75rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.advanced-fields {
+  margin-bottom: 0.75rem;
+}
+.advanced-fields summary {
+  margin-bottom: 0.75rem;
+  cursor: pointer;
+}
+.form-error {
+  color: var(--danger);
+}
+.actions {
+  display: flex;
+  gap: 0.5rem;
+}
+.actions .btn {
+  flex: 1;
+}
+</style>

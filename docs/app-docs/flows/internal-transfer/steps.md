@@ -1,46 +1,52 @@
-# Internal Transfer Steps (Admin)
+# Internal Transfer Steps
 
-1. **Find the order** — Internal Transfers list; filter by status
-   (`pending` when new), search order no / customer. The 🔗 marker shows a
-   delegated picking order is linked.
-2. **Open the detail** — header shows from_/to_ partitions, status,
-   allocation coverage (`unallocated / partial / allocated`), item lines with
-   allocated qty.
-3. **Re-allocate** (status pending/allocated/picking) — wipes and rebuilds
-   the order's allocations from the `from_` partition. Manual pins survive.
-   Repeatable; idempotent when nothing changed.
-4. **Link a delegated picking order** (status pending/allocated) — search
-   open picking orders; suggestions are already filtered to the `to_` org
-   (server rejects mismatches with 409 `org_mismatch`). Unlink returns the
-   transfer to the put-away branch.
-5. **Adjust allocations manually** — 🔍 on an item line opens the
-   availability dialog (stock + dock rows at the `from_` partition) to pin
-   qty against a specific lot/receiving line; ✗ removes a row (transient —
-   the next Re-allocate may re-create it).
-6. **Confirm** (pending → allocated) — the PDA queue gate. Unconfirm returns
+## Admin
+
+1. **Find the order** — Internal Transfers list; filter by status and search
+   order no / customer.
+2. **Open the detail** — review from_/to_ partitions, allocation coverage,
+   item lines, and per-item promised picking orders.
+3. **Re-allocate** — wipe/rebuild the order's `from_`-partition reservations;
+   manual pins survive. Repeatable and idempotent when unchanged.
+4. **Adjust sources manually** — use the availability dialog to pin or remove
+   specific stock/receiving rows.
+5. **Confirm** — `pending → allocated` is the PDA queue gate. Unconfirm returns
    the order to admin-only.
 
-## PDA steps (stage 2)
+## PDA — normal grouped batch flow
 
-1. **Queue** — Internal Transfer tile; confirmed orders (allocated/picking/
-   issue) plus finished unlinked orders that still need shelving.
-2. **Pick** — open an order; each item shows its remaining reservations as
-   pick guidance (shelf / box / date-code, or receiving batch/ctn). Scan the
-   item's QR label (hardware scanner or the camera FAB — decoded through the
-   backend scan authority): **the label's qty is the pick qty, no prompt**
-   — multiple labels of the same part accumulate, spanning reservations when
-   one label crosses two lots (toast confirms each pick). Tapping a
-   guidance row's Pick button (or a bare part scan with no qty on the label)
-   picks the whole row in one press — capped at the item's remaining qty, no
-   prompt. A shelf scan first
-   sets the pending shelf (pickingShelfScan require-match). Remove (✗)
-   un-picks a package.
-3. **Report issue** — record a shortage (reason + actual qty + note);
-   picking continues and a recorded issue satisfies the finish guard.
-4. **Finish** — linked: the picked stock lands unshelved at the delegated
-   order's location and its allocation re-runs immediately (cross-dock; the
-   page links to the delegated order). Unlinked: the stock waits as packages.
-5. **Shelve** (unlinked, after finish) — the finished order re-enters the
-   queue as put-away pending; scan a shelf, then Shelve each part group —
-   packages merge onto the destination shelf lot-by-lot until the task
-   completes.
+1. **Open the order** — the queue includes confirmed active orders and finished
+   orders with an actual unshelved remainder.
+2. **Choose quantities** in any combination:
+   - tick a group for its entire remaining shelfable quantity;
+   - scan a real item QR to stage its label quantity and batch;
+   - use **Manual / custom qty** to choose an item and quantity.
+3. **Resolve label exceptions** — missing QR quantity opens a prefilled editor;
+   Change quantity converts a scanned entry to manual semantics. Manual blank
+   date = FIFO; nonblank date = exact source batch.
+4. **Use source scans only when required** — whole-remainder checkboxes are the
+   trusted bypass. QR/manual picks retain the configured source-shelf policy;
+   use **Set source shelf** before those scans when needed.
+5. **Scan the destination shelf** — the review shows the exact order-line,
+   source, quantity, and date/lot splits. No stock moves during preview.
+6. **Confirm once** — one atomic commit performs all source and destination
+   movements. The success message says whether the order auto-finished.
+7. **Repeat for another shelf** — one destination per batch; selection clears
+   after success.
+
+Search and Hide completed only affect the display; pending entries stay
+visible. Entries can be edited/removed before commit. If stock or promises
+change after review, commit rejects the stale plan and the operator reviews
+again. After a network-unknown commit, retry the identical batch before
+editing or leaving.
+
+## PDA — advanced / exceptions
+
+- **Allocation-row Pick** performs the original allocation-capped source scan.
+- **Remove package** reverses an unshelved, undiverted pick.
+- **Report issue** records a shortage while allowing work to continue.
+- **Finish** explicitly closes the order; it remains necessary for issue-short
+  close and other non-happy-path states. Promised packages materialize at each
+  promised picking order's pair and trigger its scoped re-allocation.
+- Native finished-order shelving remains available server-side for legacy
+  in-flight orders, while the new batch UI can shelve the same remainder.

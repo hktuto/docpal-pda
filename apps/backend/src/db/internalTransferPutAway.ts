@@ -46,43 +46,43 @@ export async function syncTransferPutAwayTask(
   );
   if (!order) return;
 
-  const totals = (await queryGet<{ total: number; promised: number }>(
-    tx,
-    sql`SELECT (SELECT COALESCE(SUM(qty), 0)::int FROM internal_transfer_items WHERE transfer_order_id = ${orderId}) AS total,
-               (SELECT COALESCE(SUM(a.qty), 0)::int
-                FROM allocations a
-                JOIN internal_transfer_items iti ON iti.id = a.internal_transfer_item_id
-                WHERE iti.transfer_order_id = ${orderId}) AS promised`
-  )) ?? { total: 0, promised: 0 };
   const task = (await queryGet<{ id: string; status: string }>(
     tx,
     sql`SELECT id, status FROM put_away_tasks WHERE internal_transfer_order_id = ${orderId}`
   )) ?? null;
+  const packages = (await queryGet<{ unshelved: number; shelved: number }>(
+    tx,
+    sql`SELECT COALESCE(SUM(qty) FILTER (
+                  WHERE picking_package_id IS NULL AND shelf_code IS NULL
+                ), 0)::int AS unshelved,
+               COALESCE(SUM(qty) FILTER (
+                  WHERE picking_package_id IS NULL AND shelf_code IS NOT NULL
+                ), 0)::int AS shelved
+        FROM internal_transfer_packages WHERE transfer_order_id = ${orderId}`
+  )) ?? { unshelved: 0, shelved: 0 };
 
   const at = now();
-  if (totals.total > 0 && totals.promised >= totals.total) {
-    if (!task) return;
-    const shelved = (await queryGet<{ qty: number }>(
-      tx,
-      sql`SELECT COALESCE(SUM(qty), 0)::int AS qty FROM internal_transfer_packages
-          WHERE transfer_order_id = ${orderId} AND shelf_code IS NOT NULL`
-    )) ?? { qty: 0 };
-    if (shelved.qty === 0) {
-      await tx.execute(sql`DELETE FROM put_away_tasks WHERE id = ${task.id}`);
-    } else if (task.status !== "completed") {
-      await tx.execute(
-        sql`UPDATE put_away_tasks SET status = 'completed', last_update_date = ${at} WHERE id = ${task.id}`
-      );
-    }
+  if (packages.unshelved > 0) {
+    // Active direct batches deliberately have no put-away task yet. Once the
+    // order finishes, actual unshelved remainder—not total-vs-promise math—
+    // determines whether work exists.
+    if (order.status !== "finished") return;
+    await tx.execute(
+      sql`INSERT INTO put_away_tasks
+            (id, internal_transfer_order_id, org_id, sub_inventory_code, status, created_date, last_update_date)
+          VALUES (${newId()}, ${orderId}, ${order.toOrgId}, ${order.toSubInventoryCode}, 'pending', ${at}, ${at})
+          ON CONFLICT (internal_transfer_order_id) DO UPDATE
+          SET status = 'pending', last_update_date = ${at}`
+    );
     return;
   }
 
-  // Remainder exists: only a finished order can be missing its task (finish
-  // skips creation when fully promised; a later promise removal reopens it).
-  if (!task && order.status === "finished") {
+  if (!task) return;
+  if (packages.shelved === 0) {
+    await tx.execute(sql`DELETE FROM put_away_tasks WHERE id = ${task.id}`);
+  } else if (task.status !== "completed") {
     await tx.execute(
-      sql`INSERT INTO put_away_tasks (id, internal_transfer_order_id, org_id, sub_inventory_code, status, created_date, last_update_date)
-          VALUES (${newId()}, ${orderId}, ${order.toOrgId}, ${order.toSubInventoryCode}, 'pending', ${at}, ${at})`
+      sql`UPDATE put_away_tasks SET status = 'completed', last_update_date = ${at} WHERE id = ${task.id}`
     );
   }
 }

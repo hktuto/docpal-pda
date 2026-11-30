@@ -38,6 +38,10 @@ import type {
   PutBackTaskListRow,
   InternalTransferQueueRow,
   InternalTransferPickingDetail,
+  InternalTransferBatchRequest,
+  InternalTransferBatchPreview,
+  InternalTransferBatchCommitRequest,
+  InternalTransferBatchCommitResult,
   PutAwayScanResult,
   CnPutAwayCompleteItem,
   CnManualReceiptOrder,
@@ -200,9 +204,11 @@ export interface WarehouseService {
     itemId: string,
     input: { qty: number; dateCode?: string | null; lotCode?: string | null; coo?: string | null; cow?: string | null; shelfCode?: string | null; boxId?: string | null }
   ): Promise<{ packageIds: string[] }>;
-  removeInternalTransferPackage(packageId: string): void;
-  reportInternalTransferIssue(id: string, input: { reason: string; qty?: number; note?: string | null }): void;
-  finishInternalTransferOrder(id: string): Promise<{ id: string; status: string; allocation: { fullyAllocated: number; demands: number } | null }>;
+  removeInternalTransferPackage(packageId: string): Promise<void>;
+  reportInternalTransferIssue(id: string, input: { reason: string; qty?: number; note?: string | null }): Promise<void>;
+  finishInternalTransferOrder(id: string): Promise<{ id: string; status: string; allocations: Record<string, { fullyAllocated: number; demands: number } | null> }>;
+  previewInternalTransferBatch(id: string, input: InternalTransferBatchRequest): Promise<InternalTransferBatchPreview>;
+  commitInternalTransferBatch(id: string, input: InternalTransferBatchCommitRequest): Promise<InternalTransferBatchCommitResult>;
   shelveInternalTransferPackages(
     id: string,
     input: { partNo: string; qty?: number; dateCode?: string | null; shelfCode: string }

@@ -1,0 +1,14 @@
+{
+ "id": "CR-074",
+ "dateRaised": "2026-12-01",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-029",
+ "feature": "Internal transfer UX redesign: one continuous WCL-item-grouped list replaces pick-all → Finish → per-part shelving. Operators mix trusted whole-remainder checkboxes, real QR label quantity/batch entries, QR-to-manual edits, and custom manual quantities (blank date FIFO / exact date) in one pending batch, then scan a destination shelf, review exact source/date/lot splits, and commit atomically. Includes search/hide-completed, promised-stock protection, existing-package splits, auto-finish, actual-remainder task lifecycle, and durable batch-ID replay after a lost response. Legacy allocation picking, package removal, issue reporting, explicit finish, and native shelving remain for exceptions.",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "Long transfer orders made it impractical to pick every allocation row before visiting destination shelves one by one; repeated date codes forced unnecessary one-by-one actions. The new flow works per item group and destination shelf while retaining lot-level stock truth.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-01-internal-transfer-pda-batch-shelving-design.md. Backend planner/atomic commit/receipt migration 0087; PDA components + pure helpers + 3 locales; adoption and active-supply safeguards included. Verified: backend 645/645, PDA 498/498, backend tsc, Nuxt prepare + production build. Browser/device UAT left to the requester."
+}

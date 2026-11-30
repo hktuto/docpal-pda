@@ -537,14 +537,20 @@ test("cancel_invoice_tn on a transfer order: promises released, downstream re-al
     client.db,
     sql`SELECT allocated_qty AS "allocatedQty" FROM picking_items WHERE id = ${downstreamItemId}`
   );
-  assert.equal(downstream!.allocatedQty, 0);
-  // The TN's own reservation released too — the lot's allocated_qty is back to 0.
+  assert.equal(downstream!.allocatedQty, 100);
+  const replacement = await queryGet<{ qty: number; lotId: string | null }>(
+    client.db,
+    sql`SELECT qty, inventory_lot_id AS "lotId" FROM allocations WHERE picking_item_id = ${downstreamItemId}`
+  );
+  assert.deepEqual(replacement, { qty: 100, lotId }); // released real lot now feeds the open order
+  // The transfer reservation is gone; the replacement downstream reservation
+  // on the same freed lot keeps allocated_qty at 100.
   const lot = await queryGet<{ total: number; alloc: number }>(
     client.db,
     sql`SELECT total_qty AS total, allocated_qty AS alloc FROM inventory_lots WHERE id = ${lotId}`
   );
   assert.equal(lot!.total, 500);
-  assert.equal(lot!.alloc, 0);
+  assert.equal(lot!.alloc, 100);
 
   const item = await queryGet<{ status: string; allocatedQty: number }>(
     client.db,

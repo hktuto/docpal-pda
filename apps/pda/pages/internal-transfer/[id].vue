@@ -1,128 +1,148 @@
 <template>
-  <div>
+  <div class="transfer-page" :class="{ 'has-batch': batchEntries.length > 0 }">
     <p v-if="pending" class="empty">{{ $t('common.loading') }}</p>
-    <p v-else-if="error" class="empty" style="color: var(--danger);">{{ $t('common.errorPrefix', { message: error }) }}</p>
+    <p v-else-if="loadError && !detail" class="empty error-text">{{ $t('common.errorPrefix', { message: loadError }) }}</p>
 
     <template v-else-if="detail">
-      <div class="card" style="margin-bottom: 1rem;">
+      <div class="card order-card">
         <DetailRow :label="$t('internalTransfer.colFrom')" :value="fmtLoc(order.fromOrgId, order.fromSubInventoryCode)" />
         <DetailRow :label="$t('internalTransfer.colTo')" :value="fmtLoc(order.toOrgId, order.toSubInventoryCode)" />
         <DetailRow :label="$t('internalTransfer.colStatus')" :value="$t(`internalTransfer.status.${order.status}`)" />
-        <DetailRow v-if="isPickMode" :label="$t('internalTransfer.colAllocation')" :value="$t(`status.allocation.${order.allocationStatus}`)" />
+        <DetailRow :label="$t('internalTransfer.colAllocation')" :value="$t(`status.allocation.${order.allocationStatus}`)" />
         <DetailRow v-if="order.pickingOrderId" :label="$t('internalTransfer.assignTitle')">
           <NuxtLink :to="`/picking/${order.pickingOrderId}`">{{ $t('internalTransfer.pda.openDelegated') }}</NuxtLink>
         </DetailRow>
       </div>
 
       <p v-if="heldByOther" class="banner banner--warn">{{ $t('internalTransfer.pda.lockHeld', { name: heldByOther }) }}</p>
-      <p v-if="pickShelf && isPickMode" class="banner banner--ok">{{ $t('internalTransfer.pda.shelfBanner', { shelf: pickShelf }) }}</p>
       <p v-if="order.issueReason" class="banner banner--warn">
         {{ $t('internalTransfer.pda.issueBanner', { reason: $t(`internalTransfer.pda.issueReason.${order.issueReason}`), qty: order.issueQty ?? '—', note: order.issueNote ?? '' }) }}
       </p>
+      <p v-if="actionError" class="banner banner--warn">{{ actionError }}</p>
 
-      <!-- Pick mode: items with allocation guidance + packages + finish -->
-      <template v-if="isPickMode">
-        <h2 class="section-title">{{ $t('internalTransfer.items') }}</h2>
-        <p v-if="detail.items.length === 0" class="empty">{{ $t('internalTransfer.noneItems') }}</p>
-        <div v-for="item in detail.items" :key="item.id" class="card item-card">
-          <DetailRow :label="$t('internalTransfer.colPartNo')">
-            <span>{{ item.wclItemNo ?? item.partNo }}</span>
-          </DetailRow>
-          <DetailRow :label="$t('internalTransfer.colQty')" :value="`${item.pickedQty} / ${item.qty}`" />
-          <p v-if="item.promisedQty > 0 && item.promisedOrders" class="promised-line">{{ $t('internalTransfer.pda.promisedOrders', { orders: item.promisedOrders }) }}</p>
-          <p v-if="item.allocations.length > 0" class="guide-title">{{ $t('internalTransfer.pda.pickFrom') }}</p>
-          <div v-for="a in item.allocations" :key="a.id" class="guide-row">
-            <span class="guide-source">{{ allocSource(a) }} × {{ a.qty }}</span>
-            <button
-              class="btn btn-small"
-              :disabled="busy || heldByOther !== null"
-              @click="pick(item, a)"
-            >
-              {{ $t('internalTransfer.pda.pick') }}
-            </button>
-          </div>
+      <div class="card source-card">
+        <div>
+          <span class="source-label">{{ $t('internalTransfer.batch.sourceShelf') }}</span>
+          <strong>{{ sourceShelf || $t('internalTransfer.batch.sourceOptional') }}</strong>
         </div>
+        <div class="source-actions">
+          <button type="button" class="btn btn-small" :disabled="batchDisabled" @click="sourceScanArmed = true">
+            {{ sourceScanArmed ? $t('internalTransfer.batch.scanSourceNow') : $t('internalTransfer.batch.setSource') }}
+          </button>
+          <button v-if="sourceShelf" type="button" class="btn btn-small" :disabled="batchDisabled" @click="sourceShelf = null">×</button>
+        </div>
+      </div>
 
-        <h2 class="section-title">{{ $t('internalTransfer.pda.packages') }}</h2>
+      <div class="toolbar">
+        <input v-model="search" class="search-input" type="search" :placeholder="$t('internalTransfer.batch.searchPlaceholder')" />
+        <label class="hide-done"><input v-model="hideCompleted" type="checkbox" />{{ $t('internalTransfer.batch.hideCompleted') }}</label>
+        <button type="button" class="btn" :disabled="batchDisabled || groups.length === 0" @click="openManual()">
+          {{ $t('internalTransfer.batch.customQuantity') }}
+        </button>
+      </div>
+
+      <p class="page-hint">{{ $t('internalTransfer.batch.hint') }}</p>
+      <TransferGroupList
+        :groups="visibleGroups"
+        :entries="batchEntries"
+        :stale-ids="staleIds"
+        :disabled="batchDisabled"
+        @toggle="toggleGroup"
+        @edit="editEntry"
+        @remove="removeEntry"
+        @manual="openManual"
+      />
+      <EmptyState v-if="visibleGroups.length === 0">{{ $t('internalTransfer.batch.empty') }}</EmptyState>
+      <p v-if="order.status === 'finished' && unshelvedPackages.length === 0" class="banner banner--ok">
+        {{ $t('internalTransfer.pda.finishedNothing') }}
+      </p>
+
+      <details class="advanced card">
+        <summary>{{ $t('internalTransfer.batch.advanced') }}</summary>
+        <p class="page-hint">{{ $t('internalTransfer.batch.advancedHint') }}</p>
+        <template v-if="isActive">
+          <div v-for="item in detail.items" :key="item.id" class="advanced-item">
+            <DetailRow :label="$t('internalTransfer.colPartNo')" :value="item.wclItemNo ?? item.partNo" />
+            <DetailRow :label="$t('internalTransfer.colQty')" :value="`${item.pickedQty} / ${item.qty}`" />
+            <div v-for="allocation in item.allocations" :key="allocation.id" class="guide-row">
+              <span>{{ allocSource(allocation) }} × {{ allocation.qty }}</span>
+              <button class="btn btn-small" :disabled="busy || heldByOther !== null" @click="pick(item, allocation)">
+                {{ $t('internalTransfer.pda.pick') }}
+              </button>
+            </div>
+          </div>
+        </template>
+
+        <h3 class="section-subtitle">{{ $t('internalTransfer.pda.packages') }}</h3>
         <p v-if="detail.packages.length === 0" class="empty">{{ $t('internalTransfer.pda.noPackages') }}</p>
-        <div v-for="p in detail.packages" :key="p.id" class="card item-card package-card">
-          <DetailRow :label="$t('internalTransfer.colPartNo')">
-            <span>{{ p.partNo }}</span>
-          </DetailRow>
-          <DetailRow :label="$t('internalTransfer.colQty')" :value="String(p.qty)" />
-          <DetailRow v-if="p.dateCode || p.lotCode" :label="$t('internalTransfer.pda.batch')"
-                     :value="[brandDateCode(p.dateCode, p.brand), p.lotCode, p.coo, p.cow].filter(Boolean).join(' · ')" />
-          <button class="btn btn-small btn-danger" :disabled="busy" @click="removePackage(p)">
+        <div v-for="pkg in detail.packages" :key="pkg.id" class="advanced-item">
+          <DetailRow :label="$t('internalTransfer.colPartNo')" :value="pkg.partNo" />
+          <DetailRow :label="$t('internalTransfer.colQty')" :value="String(pkg.qty)" />
+          <DetailRow :label="$t('internalTransfer.pda.batch')" :value="packageBatch(pkg)" />
+          <DetailRow v-if="pkg.shelfCode" :label="$t('internalTransfer.batch.destinationShelf')" :value="pkg.shelfCode" />
+          <button
+            v-if="isActive && !pkg.shelfCode && !pkg.pickingPackageId"
+            class="btn btn-small btn-danger"
+            :disabled="busy"
+            @click="removePackage(pkg)"
+          >
             {{ $t('internalTransfer.pda.removePackage') }}
           </button>
         </div>
 
-        <div v-if="!issueOpen" class="card actions-card">
-          <button class="btn btn-primary" :disabled="busy || finishing" @click="issueOpen = true">
-            {{ $t('internalTransfer.pda.reportIssue') }}
-          </button>
-          <button class="btn btn-primary" :disabled="busy || finishing || heldByOther !== null" @click="finish">
-            {{ finishing ? $t('internalTransfer.pda.finishing') : $t('internalTransfer.pda.finish') }}
-          </button>
-        </div>
-        <div v-else class="card actions-card">
-          <select v-model="issueReason" class="issue-select">
-            <option value="insufficient_stock">{{ $t('internalTransfer.pda.issueReason.insufficient_stock') }}</option>
-            <option value="cannot_divide">{{ $t('internalTransfer.pda.issueReason.cannot_divide') }}</option>
-            <option value="other">{{ $t('internalTransfer.pda.issueReason.other') }}</option>
-          </select>
-          <input
-            v-if="issueReason === 'insufficient_stock'"
-            v-model="issueQty"
-            class="issue-input"
-            type="number"
-            min="0"
-            :placeholder="$t('internalTransfer.pda.issueQty')"
-          />
-          <input v-model="issueNote" class="issue-input" type="text" :placeholder="$t('internalTransfer.pda.issueNote')" />
-          <div class="actions-card">
-            <button class="btn" :disabled="busy" @click="issueOpen = false">{{ $t('common.cancel') }}</button>
-            <button class="btn btn-primary" :disabled="busy" @click="submitIssue">
+        <template v-if="isActive">
+          <div v-if="!issueOpen" class="actions-card">
+            <button class="btn" :disabled="busy || finishing" @click="issueOpen = true">
               {{ $t('internalTransfer.pda.reportIssue') }}
             </button>
+            <button class="btn btn-primary" :disabled="busy || finishing || heldByOther !== null" @click="finish">
+              {{ finishing ? $t('internalTransfer.pda.finishing') : $t('internalTransfer.pda.finish') }}
+            </button>
           </div>
-        </div>
-      </template>
+          <div v-else class="issue-form">
+            <select v-model="issueReason" class="issue-input">
+              <option value="insufficient_stock">{{ $t('internalTransfer.pda.issueReason.insufficient_stock') }}</option>
+              <option value="cannot_divide">{{ $t('internalTransfer.pda.issueReason.cannot_divide') }}</option>
+              <option value="other">{{ $t('internalTransfer.pda.issueReason.other') }}</option>
+            </select>
+            <input v-if="issueReason === 'insufficient_stock'" v-model="issueQty" class="issue-input" type="number" min="0" :placeholder="$t('internalTransfer.pda.issueQty')" />
+            <input v-model="issueNote" class="issue-input" type="text" :placeholder="$t('internalTransfer.pda.issueNote')" />
+            <div class="actions-card">
+              <button class="btn" :disabled="busy" @click="issueOpen = false">{{ $t('common.cancel') }}</button>
+              <button class="btn btn-primary" :disabled="busy" @click="submitIssue">{{ $t('internalTransfer.pda.reportIssue') }}</button>
+            </div>
+          </div>
+        </template>
+      </details>
 
-      <!-- Put-away mode (finished + unlinked + unshelved packages) -->
-      <template v-else-if="isPutAwayMode">
-        <h2 class="section-title">{{ $t('internalTransfer.pda.toShelveTitle') }}</h2>
-        <div class="card" style="margin-bottom: 1rem;">
-          <DetailRow :label="$t('internalTransfer.pda.targetShelf')">
-            <span :class="targetShelf ? 'shelf-set' : 'shelf-missing'">
-              {{ targetShelf || $t('internalTransfer.pda.scanShelfHint') }}
-            </span>
-          </DetailRow>
-        </div>
-        <div v-for="g in unshelvedGroups" :key="g.key" class="card item-card">
-          <DetailRow :label="$t('internalTransfer.colPartNo')">
-            <span>{{ g.partNo }}</span>
-          </DetailRow>
-          <DetailRow :label="$t('internalTransfer.colQty')" :value="String(g.qty)" />
-          <DetailRow v-if="g.dateCode" :label="$t('internalTransfer.pda.batch')" :value="brandDateCode(g.dateCode, g.brand)" />
-          <button
-            class="btn btn-primary btn-small"
-            :disabled="busy || shelving || !targetShelf"
-            @click="shelve(g)"
-          >
-            {{ $t('internalTransfer.pda.shelve') }}
-          </button>
-        </div>
-        <p v-if="taskCompleted" class="banner banner--ok">{{ $t('internalTransfer.pda.taskCompleted') }}</p>
-      </template>
-
-      <!-- Done: finished with nothing left to do here -->
-      <p v-else class="empty">{{ $t('internalTransfer.pda.finishedNothing') }}</p>
-
-      <ScanFab v-if="isPickMode || isPutAwayMode" :loading="cameraScanning" @click="scanByCamera" />
+      <ScanFab :loading="cameraScanning || previewing || committing" @click="scanByCamera" />
     </template>
 
     <p v-else class="empty">{{ $t('internalTransfer.pda.notFound') }}</p>
+
+    <div v-if="batchEntries.length" class="batch-summary">
+      <div>
+        <strong>{{ $t('internalTransfer.batch.summary', { parts: batchGroupCount, qty: batchTotal }) }}</strong>
+        <span>{{ $t('internalTransfer.batch.scanDestination') }}</span>
+      </div>
+    </div>
+
+    <TransferEntryDialog
+      v-model="entryDialogOpen"
+      :groups="groups"
+      :entries="batchEntries"
+      :draft="entryDraft"
+      :lock-group="entryDialogLockGroup"
+      @save="saveEntry"
+    />
+    <TransferBatchConfirmModal
+      :review="batchReview"
+      :groups="groups"
+      :committing="committing"
+      :error="reviewError"
+      @confirm="confirmBatch"
+      @cancel="cancelReview"
+    />
   </div>
 </template>
 
@@ -131,260 +151,462 @@ import { useErrorMessage } from "~/composables/errorMessage";
 import { useToast } from "~/composables/useToast";
 import { useWarehouse } from "~/composables/useWarehouse";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
+import { useBrandSymbologyScope } from "~/composables/useScannerConfig";
 import { captureLabel, captureRawLabelValue, ocrResultToInput, useLabelScan } from "~/composables/useLabelScan";
 import { badgeClass } from "~/composables/useStatusBadge";
+import { I18nError } from "~/composables/i18nError";
+import { ApiError } from "~/services/apiClient";
 import { toBrandDateCode } from "~/utils/dateCode";
-import type { InternalTransferPackageRow, InternalTransferPickingAllocation, InternalTransferPickingDetail, InternalTransferPickingItem } from "~/services/types";
-
-const { dateCodeFormatFor } = useFlowSteps();
-
-// Transfer packages/goods store canonical YYWW — render the per-brand display
-// format (spec 2026-11-24).
-function brandDateCode(code: string | null, brand?: string | null): string | null {
-  return toBrandDateCode(code, dateCodeFormatFor(brand));
-}
-
-definePageMeta({ title: "meta.internalTransferDetail" });
+import { filterScannedPartMatches } from "~/utils/text";
+import {
+  filterInternalTransferGroups,
+  groupInternalTransferItems,
+  internalTransferBatchTotal,
+  internalTransferEntryCapacity,
+  removeInternalTransferEntry,
+  rebalanceInternalTransferAllSelections,
+  setInternalTransferAllSelection,
+  staleInternalTransferEntryIds,
+  upsertInternalTransferEntry,
+  type InternalTransferItemGroup,
+} from "~/utils/internalTransferBatch";
+import { playScanError, playScanSuccess } from "~/utils/scanBeep";
+import TransferGroupList from "~/components/internal-transfer/TransferGroupList.vue";
+import TransferEntryDialog from "~/components/internal-transfer/TransferEntryDialog.vue";
+import TransferBatchConfirmModal, {
+  type InternalTransferBatchReview,
+} from "~/components/internal-transfer/TransferBatchConfirmModal.vue";
+import type {
+  InternalTransferBatchEntryInput,
+  InternalTransferBatchRequest,
+  InternalTransferPackageRow,
+  InternalTransferPickingAllocation,
+  InternalTransferPickingDetail,
+  InternalTransferPickingItem,
+} from "~/services/types";
 
 const { t } = useI18n();
-useHead({ title: t('internalTransfer.pda.detailTitle') });
+const { dateCodeFormatFor, pickingShelfScan } = useFlowSteps();
+
+definePageMeta({ title: "meta.internalTransferDetail" });
+useHead({ title: t("internalTransfer.pda.detailTitle") });
 
 const route = useRoute();
 const orderId = route.params.id as string;
-
-const errorMessage = useErrorMessage();
 const warehouse = useWarehouse();
+const errorMessage = useErrorMessage();
 const { showToast } = useToast();
 
-const pending = ref(true);
-const error = ref<string | null>(null);
 const detail = ref<InternalTransferPickingDetail | null>(null);
+const pending = ref(true);
+const loadError = ref<string | null>(null);
+const actionError = ref<string | null>(null);
 const busy = ref(false);
 const finishing = ref(false);
-const shelving = ref(false);
-const taskCompleted = ref(false);
-const targetShelf = ref<string | null>(null);
 const heldByOther = ref<string | null>(null);
 const issueOpen = ref(false);
 const issueReason = ref("insufficient_stock");
 const issueQty = ref("");
 const issueNote = ref("");
 
+const search = ref("");
+const hideCompleted = ref(false);
+const sourceShelf = ref<string | null>(null);
+const sourceScanArmed = ref(false);
+const shelves = ref<{ code: string }[]>([]);
+
+const batchEntries = ref<InternalTransferBatchEntryInput[]>([]);
+const batchId = ref<string | null>(null);
+const entryDialogOpen = ref(false);
+const entryDialogLockGroup = ref(false);
+const entryDraft = ref<InternalTransferBatchEntryInput | null>(null);
+const previewing = ref(false);
+const committing = ref(false);
+const batchReview = ref<InternalTransferBatchReview | null>(null);
+const reviewError = ref<string | null>(null);
+const cameraScanning = ref(false);
+
 const order = computed(() => detail.value!.order);
-const isPickMode = computed(() => ["allocated", "picking", "issue"].includes(order.value.status));
-const isPutAwayMode = computed(
-  () => order.value.status === "finished" && !order.value.pickingOrderId && unshelvedPackages.value.length > 0
+const isActive = computed(() => ["allocated", "picking", "issue"].includes(order.value.status));
+const unshelvedPackages = computed(() =>
+  detail.value?.packages.filter((pkg) => pkg.shelfCode === null && pkg.pickingPackageId === null) ?? []
 );
-const unshelvedPackages = computed(() => detail.value?.packages.filter((p) => p.shelfCode === null) ?? []);
-const unshelvedGroups = computed(() => {
-  const map = new Map<string, { key: string; partNo: string; dateCode: string | null; brand: string | null; qty: number }>();
-  for (const p of unshelvedPackages.value) {
-    const dateCode = p.dateCode ?? "";
-    const key = `${p.partNo}|${dateCode}`;
-    const g = map.get(key) ?? { key, partNo: p.partNo, dateCode: p.dateCode, brand: p.brand ?? null, qty: 0 };
-    g.qty += p.qty;
-    map.set(key, g);
-  }
-  return [...map.values()];
-});
+const groups = computed(() => groupInternalTransferItems(detail.value?.items ?? []));
+const visibleGroups = computed(() =>
+  filterInternalTransferGroups(groups.value, search.value, hideCompleted.value, batchEntries.value)
+);
+const staleIds = computed(() => staleInternalTransferEntryIds(groups.value, batchEntries.value));
+const batchTotal = computed(() => internalTransferBatchTotal(batchEntries.value));
+const batchGroupCount = computed(() => new Set(batchEntries.value.map((entry) => entry.groupKey)).size);
+const batchDisabled = computed(
+  () => busy.value || previewing.value || committing.value || !!batchReview.value || entryDialogOpen.value || heldByOther.value !== null
+);
+const scanTargets = computed(() =>
+  [...new Set((detail.value?.items ?? []).flatMap((item) => [item.partNo, item.wclItemNo]).filter((value): value is string => Boolean(value)))]
+);
+const scanBrands = computed(() => [
+  ...new Set(
+    [
+      ...(detail.value?.items.flatMap((item) => item.allocations.map((allocation) => allocation.brand)) ?? []),
+      ...(detail.value?.packages.map((pkg) => pkg.brand) ?? []),
+    ].filter((value): value is string => Boolean(value))
+  ),
+]);
 
 usePageHeader({
-  title: () => (detail.value ? detail.value.order.orderNo : undefined),
+  title: () => detail.value?.order.orderNo,
   badgeText: () => (detail.value ? t(`internalTransfer.status.${detail.value.order.status}`) : undefined),
   badgeClass: () => badgeClass(detail.value?.order.status),
 });
-
-async function load() {
-  try {
-    detail.value = await warehouse.getInternalTransferPickingDetail(orderId);
-    error.value = null;
-  } catch (e: unknown) {
-    error.value = errorMessage(e);
-  } finally {
-    pending.value = false;
-  }
-}
 
 function fmtLoc(orgId: number | null, code: string | null): string {
   return orgId === null && !code ? "—" : `${orgId ?? "?"} / ${code ?? "?"}`;
 }
 
-function allocSource(a: InternalTransferPickingAllocation): string {
-  if (a.sourceType === "lot")
-    return [a.shelfCode, a.boxId, brandDateCode(a.dateCode, a.brand)].filter(Boolean).join(" · ") || "—";
-  return [a.receivingBatchNo, a.ctnNo, a.dateCode].filter(Boolean).join(" · ") || "—";
+function brandDateCode(code: string | null, brand?: string | null): string | null {
+  return toBrandDateCode(code, dateCodeFormatFor(brand));
 }
 
-// --- work lock (inline mirror of usePickingWorkLock, transfer endpoints) ---
+function allocSource(allocation: InternalTransferPickingAllocation): string {
+  if (allocation.sourceType === "lot") {
+    return [allocation.shelfCode, allocation.boxId, brandDateCode(allocation.dateCode, allocation.brand), allocation.lotCode]
+      .filter(Boolean)
+      .join(" · ") || "—";
+  }
+  return [allocation.receivingBatchNo, allocation.ctnNo, allocation.dateCode].filter(Boolean).join(" · ") || "—";
+}
 
-const LOCK_REFRESH_MS = 3 * 60 * 1000; // backend expires after 10 min
+function packageBatch(pkg: InternalTransferPackageRow): string {
+  return [brandDateCode(pkg.dateCode, pkg.brand), pkg.lotCode, pkg.coo, pkg.cow].filter(Boolean).join(" · ") || "—";
+}
+
+const LOCK_REFRESH_MS = 3 * 60 * 1000;
 let lockTimer: ReturnType<typeof setInterval> | null = null;
 
 async function acquireLock(): Promise<void> {
-  if (!isPickMode.value) return;
+  if (!detail.value || !isActive.value) {
+    heldByOther.value = null;
+    return;
+  }
   try {
     await warehouse.acquireInternalTransferWorkLock(orderId);
     heldByOther.value = null;
-  } catch (e: unknown) {
-    const body = (e as { body?: { error?: string; holderName?: string } })?.body;
+  } catch (error: unknown) {
+    const body = (error as { body?: { error?: string; holderName?: string } }).body;
     if (body?.error === "lock_held") heldByOther.value = body.holderName ?? "—";
-    // offline / 5xx: keep the page usable, the next refresh retries
   }
 }
 
-onMounted(async () => {
-  await load();
-  await acquireLock();
+async function load() {
+  try {
+    detail.value = await warehouse.getInternalTransferPickingDetail(orderId);
+    loadError.value = null;
+    await acquireLock();
+  } catch (error: unknown) {
+    loadError.value = errorMessage(error);
+  } finally {
+    pending.value = false;
+  }
+}
+
+useVisibleReload(load, ["/internal-transfer-orders"]);
+
+onMounted(() => {
   lockTimer = setInterval(acquireLock, LOCK_REFRESH_MS);
+  window.addEventListener("beforeunload", beforeUnload);
 });
 
-function releaseLock(): void {
+onUnmounted(() => {
   if (lockTimer) clearInterval(lockTimer);
   warehouse.releaseInternalTransferWorkLock(orderId).catch(() => {});
+  window.removeEventListener("beforeunload", beforeUnload);
+});
+
+function beforeUnload(event: BeforeUnloadEvent) {
+  if (batchEntries.value.length > 0) event.preventDefault();
 }
 
-onUnmounted(releaseLock);
+onBeforeRouteLeave(() => {
+  if (batchEntries.value.length > 0) return window.confirm(t("internalTransfer.batch.leaveWarning"));
+});
 
-// --- picking ---
+// --- local pending batch ----------------------------------------------------
 
-/** Label fields from a decoded QR scan (backend /scan/decode authority with
- *  the local-OCR fallback) — qty becomes the pick prompt's default, the
- *  batch fields ride into the package snapshot. */
-interface LabelFields {
-  qty?: number;
-  dateCode?: string;
-  lotCode?: string;
-  coo?: string;
-  cow?: string;
+function localId(): string {
+  return crypto.randomUUID();
 }
 
-/** Guidance-row tap: pick the WHOLE reservation row (capped at the item's
- *  remaining qty) — one press, no qty prompt. Label scans never came here
- *  either (their qty is the pick qty). */
-async function pick(item: InternalTransferPickingItem, a: InternalTransferPickingAllocation): Promise<void> {
-  const remaining = item.qty - item.pickedQty;
-  const qty = Math.min(a.qty, remaining);
-  if (qty <= 0) return;
-  busy.value = true;
-  error.value = null;
+function setBatchEntries(next: InternalTransferBatchEntryInput[]) {
+  batchEntries.value = rebalanceInternalTransferAllSelections(groups.value, next);
+  if (next.length === 0) batchId.value = null;
+  else if (!batchId.value) batchId.value = localId();
+  actionError.value = null;
+}
+
+function toggleGroup(group: InternalTransferItemGroup, checked: boolean) {
+  setBatchEntries(setInternalTransferAllSelection(batchEntries.value, group, checked, localId()));
+}
+
+function openManual(group?: InternalTransferItemGroup) {
+  entryDraft.value = {
+    entryId: localId(),
+    groupKey: group?.key ?? "",
+    mode: "manual",
+    qty: 0,
+    sourceShelfCode: sourceShelf.value,
+  };
+  entryDialogLockGroup.value = !!group;
+  entryDialogOpen.value = true;
+}
+
+function editEntry(entry: InternalTransferBatchEntryInput) {
+  entryDraft.value = { ...entry };
+  entryDialogLockGroup.value = true;
+  entryDialogOpen.value = true;
+}
+
+function saveEntry(entry: InternalTransferBatchEntryInput) {
+  const group = groups.value.find((candidate) => candidate.key === entry.groupKey);
+  if (!group) return;
+  if (entry.qty > internalTransferEntryCapacity(group, batchEntries.value, entry.entryId)) {
+    showToast(t("internalTransfer.batch.overQuantity", { qty: internalTransferEntryCapacity(group, batchEntries.value, entry.entryId) }));
+    return;
+  }
+  setBatchEntries(upsertInternalTransferEntry(batchEntries.value, entry));
+}
+
+function removeEntry(entryId: string) {
+  setBatchEntries(removeInternalTransferEntry(batchEntries.value, entryId));
+}
+
+async function stageItemScan(raw: string): Promise<boolean> {
   try {
-    await warehouse.scanInternalTransferItem(item.id, { allocationId: a.id, qty, shelfCode: pickShelf.value });
-    await load();
-  } catch (e: unknown) {
-    error.value = errorMessage(e);
-  } finally {
-    busy.value = false;
-  }
-}
-
-/** One raw scan value (hardware wedge/broadcast or camera capture), pick
- *  mode: a shelf scan stashes the pending target (pickingShelfScan
- *  require-match — the backend 409 is the safety net, no client pre-check);
- *  an item QR label (backend decode; bare part numbers pass through) picks
- *  from the matched item's first remaining allocation with the label's qty +
- *  batch fields. */
-const pickShelf = ref<string | null>(null);
-
-async function handlePickScan(raw: string): Promise<boolean> {
-  if (heldByOther.value !== null) return false;
-  // Shelf QR first: it becomes the pending shelf for the next item scans.
-  const value = raw.trim().toUpperCase();
-  if (shelves.value.length === 0) {
-    try {
-      shelves.value = await warehouse.getShelves();
-    } catch {
-      // Shelf list unavailable — shelf QRs can't be recognized this round.
-      // Warn instead of silently falling through to the item match (a shelf
-      // scan then looks like "no match" and the Pick 409s on shelf_scan_required).
-      showToast(t("internalTransfer.pda.shelfListUnavailable"));
-    }
-  }
-  const shelfHit = shelves.value.find((s) => s.code.toUpperCase() === value);
-  if (shelfHit) {
-    pickShelf.value = shelfHit.code;
-    showToast(t("internalTransfer.pda.shelfSet", { shelf: shelfHit.code }));
-    return true;
-  }
-  let label: LabelFields | undefined;
-  let keys = [value];
-  try {
-    const parsedResult = await labelScan.parseRawValue(raw);
+    const parsedResult = await labelScan.parseRawValue(raw, undefined, scanBrands.value, scanTargets.value);
     const parsed = ocrResultToInput(parsedResult.parsed);
-    const partKey = (parsed.wclItemNo || parsed.partNo || "").trim().toUpperCase();
-    if (partKey) keys = [partKey, ...keys];
-    const qty = Number(parsed.qty);
-    if (parsed.qty !== "" && Number.isInteger(qty) && qty > 0) {
-      label = {
-        qty,
-        dateCode: parsed.dateCode || undefined,
-        lotCode: parsed.lotCode || undefined,
-        coo: parsed.coo || undefined,
-        cow: parsed.cow || undefined,
-      };
+    const matches = filterScannedPartMatches(
+      detail.value?.items ?? [],
+      (item) => [item.partNo, item.wclItemNo],
+      { partNo: parsed.partNo, wclItemNo: parsed.wclItemNo }
+    );
+    const groupKeys = [...new Set(matches.map((item) => item.groupKey))];
+    if (groupKeys.length !== 1) {
+      showToast(t(groupKeys.length > 1 ? "internalTransfer.batch.ambiguousItem" : "internalTransfer.pda.noMatch"));
+      return false;
     }
-  } catch (e: unknown) {
-    // decode network failure: the bare-value match below is the last resort
-    error.value = errorMessage(e);
-  }
-  const item = detail.value?.items.find(
-    (i) => i.qty > i.pickedQty && keys.includes((i.wclItemNo ?? i.partNo).toUpperCase())
-  );
-  if (!item) {
-    showToast(t("internalTransfer.pda.noMatch"));
+    const group = groups.value.find((candidate) => candidate.key === groupKeys[0]);
+    if (!group || group.shelfableQty <= 0) {
+      showToast(t("internalTransfer.batch.notShelfable"));
+      return false;
+    }
+    const parsedQty = Number(parsed.qty);
+    const validQty = parsed.qty !== "" && Number.isInteger(parsedQty) && parsedQty > 0;
+    const entry: InternalTransferBatchEntryInput = {
+      entryId: localId(),
+      groupKey: group.key,
+      mode: "qr",
+      qty: validQty ? parsedQty : 0,
+      partNo: parsed.partNo || null,
+      wclItemNo: parsed.wclItemNo || null,
+      dateCode: parsed.dateCode || null,
+      lotCode: parsed.lotCode || null,
+      coo: parsed.coo || null,
+      cow: parsed.cow || null,
+      sourceShelfCode: sourceShelf.value,
+    };
+    if (!validQty) {
+      entryDraft.value = entry;
+      entryDialogLockGroup.value = true;
+      entryDialogOpen.value = true;
+      return true;
+    }
+    const capacity = internalTransferEntryCapacity(group, batchEntries.value);
+    if (parsedQty > capacity) {
+      showToast(t("internalTransfer.batch.overQuantity", { qty: capacity }));
+      return false;
+    }
+    setBatchEntries(upsertInternalTransferEntry(batchEntries.value, entry));
+    showToast(t("internalTransfer.batch.staged", { part: group.wclItemNo ?? group.partNo, qty: parsedQty }));
+    return true;
+  } catch (error: unknown) {
+    actionError.value = errorMessage(error);
     return false;
   }
-  // Label carries its qty — that IS the pick qty (no prompt). Multiple
-  // labels of the same part accumulate server-side (FIFO across the item's
-  // remaining reservations, spanning rows when a label crosses two lots).
-  if (label) {
-    busy.value = true;
-    error.value = null;
-    try {
-      await warehouse.scanInternalTransferLabel(item.id, {
-        qty: label.qty!,
-        dateCode: label.dateCode ?? null,
-        lotCode: label.lotCode ?? null,
-        coo: label.coo ?? null,
-        cow: label.cow ?? null,
-        shelfCode: pickShelf.value,
-      });
-      showToast(t("internalTransfer.pda.pickedToast", { qty: label.qty!, part: item.wclItemNo ?? item.partNo }));
-      await load();
-      return true;
-    } catch (e: unknown) {
-      error.value = errorMessage(e);
-      return true;
-    } finally {
-      busy.value = false;
-    }
-  }
-  // No label qty (bare part scan / decode without qty) — one-press pick of
-  // the first remaining allocation row, same as tapping its Pick button.
-  if (item.allocations.length > 0) {
-    await pick(item, item.allocations[0]);
-    return true;
-  }
-  showToast(t("internalTransfer.pda.noMatch"));
-  return false;
 }
 
-async function removePackage(p: InternalTransferPackageRow): Promise<void> {
-  if (!window.confirm(t("internalTransfer.pda.removePackageConfirm", { qty: p.qty }))) return;
-  busy.value = true;
-  error.value = null;
+async function handleRawScan(raw: string): Promise<boolean> {
+  const value = raw.trim().toUpperCase();
+  if (!value) return false;
   try {
-    await warehouse.removeInternalTransferPackage(p.id);
+    if (shelves.value.length === 0) shelves.value = await warehouse.getShelves();
+  } catch {
+    showToast(t("internalTransfer.pda.shelfListUnavailable"));
+    return false;
+  }
+  const shelf = shelves.value.find((candidate) => candidate.code.toUpperCase() === value);
+  if (sourceScanArmed.value) {
+    if (!shelf) {
+      showToast(t("internalTransfer.pda.noShelfMatch"));
+      return false;
+    }
+    sourceShelf.value = shelf.code;
+    sourceScanArmed.value = false;
+    showToast(t("internalTransfer.pda.shelfSet", { shelf: shelf.code }));
+    return true;
+  }
+  if (shelf) {
+    if (batchEntries.value.length > 0) return previewBatch(shelf.code);
+    if (isActive.value && pickingShelfScan.value !== "off") {
+      sourceShelf.value = shelf.code;
+      showToast(t("internalTransfer.pda.shelfSet", { shelf: shelf.code }));
+      return true;
+    }
+    showToast(t("internalTransfer.batch.selectFirst"));
+    return false;
+  }
+  return stageItemScan(raw);
+}
+
+async function scanByCamera() {
+  if (cameraScanning.value || batchDisabled.value) return;
+  cameraScanning.value = true;
+  try {
+    const capture = await captureLabel();
+    if (!capture) return;
+    const ok = await handleRawScan(captureRawLabelValue(capture));
+    if (ok) playScanSuccess();
+    else playScanError();
+  } catch (error: unknown) {
+    playScanError();
+    actionError.value = errorMessage(error);
+  } finally {
+    cameraScanning.value = false;
+  }
+}
+
+const labelScan = useLabelScan();
+useHardwareScanner({
+  enabled: () => !!detail.value && !cameraScanning.value && !batchDisabled.value,
+  onScan: handleRawScan,
+});
+useBrandSymbologyScope(scanBrands, { withShelfCodes: true });
+
+// --- preview + atomic commit ------------------------------------------------
+
+async function previewBatch(destinationShelfCode: string): Promise<boolean> {
+  if (previewing.value || committing.value || batchEntries.value.length === 0) return false;
+  if (!batchId.value) batchId.value = localId();
+  const request: InternalTransferBatchRequest = {
+    batchId: batchId.value,
+    destinationShelfCode,
+    entries: batchEntries.value.map((entry) => ({ ...entry })),
+  };
+  previewing.value = true;
+  actionError.value = null;
+  reviewError.value = null;
+  try {
+    const preview = await warehouse.previewInternalTransferBatch(orderId, request);
+    batchReview.value = { request, preview, outcomeUnknown: false };
+    return true;
+  } catch (error: unknown) {
+    actionError.value = errorMessage(error);
+    return false;
+  } finally {
+    previewing.value = false;
+  }
+}
+
+function isUnknownCommitOutcome(error: unknown): boolean {
+  return (
+    (error instanceof I18nError && error.code === "network_error") ||
+    (error instanceof ApiError && error.status >= 200 && error.status < 300)
+  );
+}
+
+async function confirmBatch() {
+  const review = batchReview.value;
+  if (!review || committing.value) return;
+  committing.value = true;
+  reviewError.value = null;
+  try {
+    const result = await warehouse.commitInternalTransferBatch(orderId, {
+      ...review.request,
+      entries: review.request.entries.map((entry) => ({ ...entry })),
+      planHash: review.preview.planHash,
+    });
+    setBatchEntries([]);
+    batchReview.value = null;
+    showToast(
+      t(result.autoFinished ? "internalTransfer.batch.committedFinished" : "internalTransfer.batch.committed", {
+        qty: result.totalQty,
+        shelf: result.destinationShelfCode,
+      })
+    );
     await load();
-  } catch (e: unknown) {
-    error.value = errorMessage(e);
+  } catch (error: unknown) {
+    const message = errorMessage(error);
+    if (isUnknownCommitOutcome(error)) {
+      // Keep the exact request/hash frozen. Retry uses the durable batch receipt
+      // if the original stock transaction actually committed.
+      review.outcomeUnknown = true;
+      reviewError.value = t("internalTransfer.batch.outcomeUnknown");
+    } else {
+      batchReview.value = null;
+      actionError.value = message;
+      await load();
+    }
+  } finally {
+    committing.value = false;
+  }
+}
+
+function cancelReview() {
+  if (batchReview.value?.outcomeUnknown) {
+    reviewError.value = t("internalTransfer.batch.retryRequired");
+    return;
+  }
+  batchReview.value = null;
+  reviewError.value = null;
+}
+
+// --- advanced legacy actions -------------------------------------------------
+
+async function pick(item: InternalTransferPickingItem, allocation: InternalTransferPickingAllocation) {
+  const remaining = item.qty - item.pickedQty;
+  const qty = Math.min(allocation.qty, remaining);
+  if (qty <= 0) return;
+  busy.value = true;
+  actionError.value = null;
+  try {
+    await warehouse.scanInternalTransferItem(item.id, {
+      allocationId: allocation.id,
+      qty,
+      shelfCode: sourceShelf.value,
+    });
+    await load();
+  } catch (error: unknown) {
+    actionError.value = errorMessage(error);
   } finally {
     busy.value = false;
   }
 }
 
-async function submitIssue(): Promise<void> {
+async function removePackage(pkg: InternalTransferPackageRow) {
+  if (!window.confirm(t("internalTransfer.pda.removePackageConfirm", { qty: pkg.qty }))) return;
   busy.value = true;
-  error.value = null;
+  actionError.value = null;
+  try {
+    await warehouse.removeInternalTransferPackage(pkg.id);
+    await load();
+  } catch (error: unknown) {
+    actionError.value = errorMessage(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function submitIssue() {
+  busy.value = true;
+  actionError.value = null;
   try {
     await warehouse.reportInternalTransferIssue(orderId, {
       reason: issueReason.value,
@@ -393,165 +615,86 @@ async function submitIssue(): Promise<void> {
     });
     issueOpen.value = false;
     await load();
-  } catch (e: unknown) {
-    error.value = errorMessage(e);
+  } catch (error: unknown) {
+    actionError.value = errorMessage(error);
   } finally {
     busy.value = false;
   }
 }
 
-async function finish(): Promise<void> {
+async function finish() {
   if (!window.confirm(t("internalTransfer.pda.finishConfirm"))) return;
   finishing.value = true;
-  error.value = null;
+  actionError.value = null;
   try {
-    const res = await warehouse.finishInternalTransferOrder(orderId);
-    const notified = Object.keys(res.allocations).length;
-    if (notified > 0) {
-      showToast(t("internalTransfer.pda.finishPromised", { count: notified }));
-    } else {
-      showToast(t("internalTransfer.pda.finishDone"));
-    }
+    const result = await warehouse.finishInternalTransferOrder(orderId);
+    const notified = Object.keys(result.allocations).length;
+    showToast(t(notified > 0 ? "internalTransfer.pda.finishPromised" : "internalTransfer.pda.finishDone", { count: notified }));
     await load();
-  } catch (e: unknown) {
-    error.value = errorMessage(e);
+  } catch (error: unknown) {
+    actionError.value = errorMessage(error);
   } finally {
     finishing.value = false;
   }
 }
-
-// --- put-away mode ---
-
-async function shelve(g: { partNo: string; dateCode: string | null }): Promise<void> {
-  if (!targetShelf.value) return;
-  shelving.value = true;
-  error.value = null;
-  try {
-    const res = await warehouse.shelveInternalTransferPackages(orderId, {
-      partNo: g.partNo,
-      dateCode: g.dateCode,
-      shelfCode: targetShelf.value,
-    });
-    taskCompleted.value = res.taskCompleted;
-    showToast(t("internalTransfer.pda.shelved", { qty: res.shelved }));
-    await load();
-  } catch (e: unknown) {
-    error.value = errorMessage(e);
-  } finally {
-    shelving.value = false;
-  }
-}
-
-// Hardware scanner: in put-away mode a shelf scan sets the target shelf; in
-// pick mode an item QR label (or bare part number) picks from the matched
-// item's first remaining allocation.
-const shelves = ref<{ code: string }[]>([]);
-const labelScan = useLabelScan();
-const cameraScanning = ref(false);
-
-useHardwareScanner({
-  enabled: () => !!detail.value,
-  onScan: async (raw) => {
-    if (isPutAwayMode.value) {
-      const value = raw.trim().toUpperCase();
-      if (shelves.value.length === 0) shelves.value = await warehouse.getShelves();
-      const hit = shelves.value.find((s) => s.code.toUpperCase() === value);
-      if (hit) {
-        targetShelf.value = hit.code;
-        return true;
-      }
-      return false;
-    }
-    if (!isPickMode.value) return false;
-    return handlePickScan(raw);
-  },
-});
-
-// Camera capture (ScanFab): the same decode+match path as the hardware scan.
-async function scanByCamera(): Promise<void> {
-  if (cameraScanning.value) return;
-  cameraScanning.value = true;
-  try {
-    const capture = await captureLabel();
-    if (!capture) return;
-    if (isPutAwayMode.value) {
-      await handleShelfScanRaw(captureRawLabelValue(capture));
-    } else if (isPickMode.value) {
-      await handlePickScan(captureRawLabelValue(capture));
-    }
-  } catch (e: unknown) {
-    error.value = errorMessage(e);
-  } finally {
-    cameraScanning.value = false;
-  }
-}
-
-async function handleShelfScanRaw(raw: string): Promise<boolean> {
-  const value = raw.trim().toUpperCase();
-  if (shelves.value.length === 0) shelves.value = await warehouse.getShelves();
-  const hit = shelves.value.find((s) => s.code.toUpperCase() === value);
-  if (hit) {
-    targetShelf.value = hit.code;
-    return true;
-  }
-  showToast(t("internalTransfer.pda.noShelfMatch"));
-  return false;
-}
-
-useVisibleReload(load);
 </script>
 
 <style scoped>
-.section-title {
-  margin: 0 0 1rem;
-  font-size: 1rem;
+.transfer-page {
+  padding-bottom: 1rem;
 }
-.item-card {
-  margin-bottom: 0.75rem;
+.transfer-page.has-batch {
+  padding-bottom: 6rem;
 }
-.promised-line {
-  margin: 0.25rem 0 0;
-  color: var(--muted);
-  font-size: 0.8125rem;
+.order-card,
+.source-card,
+.advanced {
+  margin-bottom: 1rem;
 }
-.guide-title {
-  margin: 0.25rem 0 0.125rem;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-.guide-row {
+.source-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.125rem 0;
+  gap: 0.75rem;
 }
-.guide-source {
-  font-size: 0.875rem;
+.source-card > div:first-child {
+  display: grid;
+  gap: 0.2rem;
 }
-.package-card .btn {
-  margin-top: 0.375rem;
+.source-label,
+.page-hint {
+  color: var(--muted);
+  font-size: 0.8125rem;
 }
-.actions-card {
+.source-actions {
   display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin-top: 1.5rem;
+  gap: 0.375rem;
 }
-.issue-select,
-.issue-input {
+.toolbar {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.625rem;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+.search-input {
+  min-width: 0;
+  padding: 0.65rem;
   font: inherit;
-  padding: 0.4375rem 0.5625rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  width: 100%;
 }
-.shelf-set {
-  color: var(--success, #16a34a);
-  font-weight: 600;
+.hide-done {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8125rem;
 }
-.shelf-missing {
-  color: var(--muted);
+.toolbar .btn {
+  grid-column: 1 / -1;
+}
+.page-hint {
+  line-height: 1.45;
 }
 .banner {
   margin: 0 0 1rem;
@@ -562,20 +705,76 @@ useVisibleReload(load);
 .banner--warn {
   background: rgba(240, 220, 160, 0.18);
   border: 1px solid rgba(240, 220, 160, 0.45);
-  color: #b08d2a;
+  color: var(--warning, #b08d2a);
 }
 .banner--ok {
   background: rgba(22, 163, 74, 0.12);
   border: 1px solid rgba(22, 163, 74, 0.35);
-  color: #16a34a;
+  color: var(--success);
 }
-.btn-primary {
-  width: 100%;
-  padding: 0.75rem;
-  font-size: 1rem;
+.error-text,
+.btn-danger {
+  color: var(--danger);
+}
+.batch-summary {
+  position: fixed;
+  z-index: 50;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 0.75rem 5rem 0.75rem 1rem;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+.batch-summary > div {
+  display: grid;
+  gap: 0.2rem;
+  max-width: 42rem;
+  margin: 0 auto;
+}
+.batch-summary span {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.has-batch :deep(.scan-fab) {
+  bottom: 5rem;
+}
+.advanced summary {
+  cursor: pointer;
   font-weight: 600;
 }
-.btn-danger {
-  color: var(--danger, #dc2626);
+.advanced-item {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border);
+}
+.section-subtitle {
+  margin-top: 1rem;
+  font-size: 0.9rem;
+}
+.guide-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+  font-size: 0.875rem;
+}
+.actions-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+.issue-form {
+  display: grid;
+  gap: 0.5rem;
+}
+.issue-input {
+  width: 100%;
+  padding: 0.55rem;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
 }
 </style>

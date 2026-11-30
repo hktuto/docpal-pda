@@ -11,6 +11,7 @@ import { toCanonicalDateCode } from "./dateCode.js";
 import { logTransition, recomputeLot } from "./picking.js";
 import { workLockExpiry, allocateForPickingOrder } from "./allocate.js";
 import { recomputeTransferItem, transferFromScope } from "./internalTransferAllocate.js";
+import { loadInternalTransferItemAvailability } from "./internalTransferAvailability.js";
 
 // ---------------------------------------------------------------------------
 // Internal transfer PDA flow (spec
@@ -25,7 +26,7 @@ import { recomputeTransferItem, transferFromScope } from "./internalTransferAllo
 // boxes/verify/shipping (transfers never ship), no scan-into-box.
 // ---------------------------------------------------------------------------
 
-async function assertActor(tx: DbOrTx, actorId: string): Promise<void> {
+export async function assertActor(tx: DbOrTx, actorId: string): Promise<void> {
   const actor = await queryGet<{ id: string }>(tx, sql`SELECT id FROM users WHERE id = ${actorId}`);
   if (!actor) throw new HTTPException(400, { message: "actor_not_found" });
 }
@@ -40,7 +41,7 @@ function lockHeldResponse(holderId: string, holderName: string | null): HTTPExce
   });
 }
 
-interface TransferOrderState {
+export interface TransferOrderState {
   id: string;
   status: string;
   orderNo: string;
@@ -51,17 +52,20 @@ interface TransferOrderState {
   toSubInventoryCode: string | null;
   pickingOrderId: string | null;
   issueReason: string | null;
+  workingBy: string | null;
+  workingAt: Date | null;
 }
 
-async function loadTransferForWrite(tx: DbOrTx, transferOrderId: string): Promise<TransferOrderState> {
+export async function loadTransferForWrite(tx: DbOrTx, transferOrderId: string): Promise<TransferOrderState> {
   const order = await queryGet<TransferOrderState>(
     tx,
     sql`SELECT ito.id, ito.status, ito.order_no AS "orderNo",
                ito.from_org_id AS "fromOrgId", ito.from_sub_inventory_code AS "fromSubInventoryCode",
                ito.additional_data ->> 'po_no' AS "poNo",
                ito.to_org_id AS "toOrgId", ito.to_sub_inventory_code AS "toSubInventoryCode",
-               ito.picking_order_id AS "pickingOrderId", ito.issue_reason AS "issueReason"
-        FROM internal_transfer_orders ito WHERE ito.id = ${transferOrderId}`
+               ito.picking_order_id AS "pickingOrderId", ito.issue_reason AS "issueReason",
+               ito.working_by AS "workingBy", ito.working_at AS "workingAt"
+        FROM internal_transfer_orders ito WHERE ito.id = ${transferOrderId} FOR UPDATE`
   );
   if (!order) throw new HTTPException(404, { message: "transfer_order_not_found" });
   return order;
@@ -168,6 +172,13 @@ export async function getInternalTransferPickingDetail(
         WHERE iti.transfer_order_id = ${transferOrderId}
         ORDER BY iti.line_number NULLS LAST, iti.part_no`
   );
+  const availability = await loadInternalTransferItemAvailability(db, transferOrderId);
+  const availabilityById = new Map(availability.map((row) => [row.id, row]));
+  for (const item of items) {
+    const available = availabilityById.get(item.id as string);
+    item.groupKey = available?.groupKey ?? null;
+    item.shelfableQty = available?.shelfableQty ?? 0;
+  }
   const allocations = await queryAll<Record<string, unknown>>(
     db,
     sql`SELECT ita.id, ita.transfer_item_id AS "transferItemId", ita.qty,
@@ -204,6 +215,7 @@ export async function getInternalTransferPickingDetail(
     sql`SELECT itp.id, itp.transfer_item_id AS "transferItemId", iti.part_no AS "partNo",
                itp.qty, itp.date_code AS "dateCode", itp.lot_code AS "lotCode",
                itp.coo, itp.cow, itp.shelf_code AS "shelfCode",
+               itp.picking_package_id AS "pickingPackageId",
                itp.source_type AS "sourceType", itp.created_date AS "createdDate",
                (SELECT pt.brand FROM parts pt
                 WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(iti.wcl_item_no, iti.part_no), ' ', ''))
@@ -275,7 +287,7 @@ export async function releaseInternalTransferWorkLock(
 
 // --- pick scan ---------------------------------------------------------------
 
-interface ScanPortion {
+export interface ScanPortion {
   sourceType: "inventory_lot" | "receiving_invoice_item" | "receiving_order";
   sourceId: string;
   qty: number;
@@ -318,7 +330,7 @@ function scannedLocationMatches(input: { shelfCode?: string | null; boxId?: stri
   return false;
 }
 
-interface ScanAllocRow {
+export interface ScanAllocRow {
   id: string;
   transferItemId: string;
   qty: number;
@@ -350,18 +362,29 @@ async function loadScanItem(
   return item;
 }
 
-/** Consume `take` qty from ONE allocation row's source (lot / invoice item /
- *  order-level dock FIFO) into scan portions. Shared by the guidance-row
- *  scan and the label scan. */
-async function consumeAllocationRowSource(
+export interface ResolveTransferSourceOptions {
+  shelfCode?: string | null;
+  boxId?: string | null;
+  /** Trusted whole-remainder checkbox entries intentionally bypass source
+   * shelf verification. QR/manual entries never set this. */
+  trustedSkipSourceScan?: boolean;
+  /** Batch constraints applied by the direct-batch planner. Existing legacy
+   * scans omit this and retain their historical behavior. */
+  portionMatches?: (portion: ScanPortion) => boolean;
+}
+
+/** Resolve an allocation's real source portions without writing. Shared by
+ * legacy scan execution and direct-batch preview/commit planning. */
+export async function resolveAllocationRowSource(
   tx: DbOrTx,
   item: { partNo: string },
   order: TransferOrderState,
   alloc: Pick<ScanAllocRow, "inventoryLotId" | "receivingInvoiceItemId" | "receivingOrderId">,
   take: number,
-  input: { shelfCode?: string | null; boxId?: string | null }
+  input: ResolveTransferSourceOptions
 ): Promise<ScanPortion[]> {
   const shelfScanMode = pickingShelfScan();
+  const verifySourceShelf = shelfScanMode !== "off" && !input.trustedSkipSourceScan;
   const portions: ScanPortion[] = [];
   if (alloc.inventoryLotId) {
     let lot = await queryGet<LotSourceRow>(
@@ -371,14 +394,12 @@ async function consumeAllocationRowSource(
           FROM inventory_lots WHERE id = ${alloc.inventoryLotId}`
     );
     if (!lot) throw new HTTPException(404, { message: "inventory_lot_not_found" });
-    if (shelfScanMode !== "off" && !input.shelfCode && !input.boxId) {
+    if (verifySourceShelf && !input.shelfCode && !input.boxId) {
       throw new HTTPException(409, { message: "shelf_scan_required" });
     }
-    if (shelfScanMode !== "off" && !scannedLocationMatches(input, lot)) {
-      // Physical truth wins: the operator scanned a different shelf —
-      // resolve the part's lot there, scoped to the transfer's tn-converted
-      // source partition (transferFromScope — same scope the allocator used,
-      // so a foreign from_org_id still finds the local stock).
+    if (verifySourceShelf && !scannedLocationMatches(input, lot)) {
+      // Physical truth wins: resolve the part's lot at the scanned source,
+      // scoped exactly like the transfer allocator's from-side partition.
       const reservedShelf = lot.shelfCode;
       const fromScope = await transferFromScope(tx, order);
       lot = await queryGet<LotSourceRow>(
@@ -401,8 +422,6 @@ async function consumeAllocationRowSource(
             LIMIT 1`
       );
       if (!lot) {
-        // Tell the operator where the system thought the reserved stock was
-        // (2026-11-27: raw 409 left them guessing which shelf to scan).
         throw new HTTPException(409, {
           message: "no_stock_at_scanned_shelf",
           res: new Response(
@@ -413,15 +432,7 @@ async function consumeAllocationRowSource(
       }
     }
     if (lot.totalQty < take) throw new HTTPException(409, { message: "insufficient_lot_qty" });
-    // Conditional decrement (audit 2026-11-03 #2): 0 rows = a concurrent
-    // scan drained the lot between the read and this UPDATE.
-    const lotUpd = await queryRun(
-      tx,
-      sql`UPDATE inventory_lots SET total_qty = total_qty - ${take}
-          WHERE id = ${lot.id} AND total_qty >= ${take}`
-    );
-    if (lotUpd.changes === 0) throw new HTTPException(409, { message: "insufficient_lot_qty" });
-    portions.push({
+    const portion: ScanPortion = {
       sourceType: "inventory_lot",
       sourceId: lot.id,
       qty: take,
@@ -433,7 +444,9 @@ async function consumeAllocationRowSource(
       shelfCode: lot.shelfCode ?? null,
       boxId: lot.boxId ?? null,
       receivingInvoiceItemId: null,
-    });
+    };
+    if (input.portionMatches && !input.portionMatches(portion)) return [];
+    portions.push(portion);
   } else if (alloc.receivingInvoiceItemId) {
     const rii = await queryGet<{ id: string; boxId: string | null; dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null }>(
       tx,
@@ -441,11 +454,7 @@ async function consumeAllocationRowSource(
           FROM receiving_invoice_items WHERE id = ${alloc.receivingInvoiceItemId}`
     );
     if (!rii) throw new HTTPException(404, { message: "receiving_invoice_item_not_found" });
-    await queryRun(
-      tx,
-      sql`UPDATE receiving_invoice_items SET picked_qty = picked_qty + ${take} WHERE id = ${rii.id}`
-    );
-    portions.push({
+    const portion: ScanPortion = {
       sourceType: "receiving_invoice_item",
       sourceId: rii.id,
       qty: take,
@@ -457,10 +466,12 @@ async function consumeAllocationRowSource(
       shelfCode: null,
       boxId: rii.boxId ?? null,
       receivingInvoiceItemId: rii.id,
-    });
+    };
+    if (input.portionMatches && !input.portionMatches(portion)) return [];
+    portions.push(portion);
   } else if (alloc.receivingOrderId) {
-    // Order-level dock source: distribute FIFO across the receiving
-    // order's lines for the part (mirror of scanPickingItem).
+    // Order-level dock source: distribute FIFO across the receiving order's
+    // lines for the part, skipping portions incompatible with the label/filter.
     const lines = await queryAll<{ id: string; boxId: string | null; dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null; remaining: number }>(
       tx,
       sql`SELECT rii.id, rii.ctn_no AS "boxId", rii.date_code AS "dateCode", rii.lot_code AS "lotCode",
@@ -477,11 +488,7 @@ async function consumeAllocationRowSource(
     for (const line of lines) {
       if (left <= 0) break;
       const lineTake = Math.min(line.remaining, left);
-      await queryRun(
-        tx,
-        sql`UPDATE receiving_invoice_items SET picked_qty = picked_qty + ${lineTake} WHERE id = ${line.id}`
-      );
-      portions.push({
+      const portion: ScanPortion = {
         sourceType: "receiving_order",
         sourceId: alloc.receivingOrderId,
         qty: lineTake,
@@ -493,26 +500,74 @@ async function consumeAllocationRowSource(
         shelfCode: null,
         boxId: line.boxId ?? null,
         receivingInvoiceItemId: line.id,
-      });
+      };
+      if (input.portionMatches && !input.portionMatches(portion)) continue;
+      portions.push(portion);
       left -= lineTake;
     }
-    if (left > 0) throw new HTTPException(409, { message: "receiving_source_qty_not_available" });
+    if (left > 0) {
+      throw new HTTPException(409, {
+        message: input.portionMatches ? "label_batch_mismatch" : "receiving_source_qty_not_available",
+      });
+    }
   } else {
     throw new HTTPException(409, { message: "allocation_has_no_source" });
   }
   return portions;
 }
 
+/** Apply a previously resolved source portion. Exported for the batch planner,
+ * which previews the exact portions and revalidates their hash before writing. */
+export async function debitResolvedTransferSource(tx: DbOrTx, portion: ScanPortion): Promise<void> {
+  if (portion.inventoryLotId) {
+    const lotUpd = await queryRun(
+      tx,
+      sql`UPDATE inventory_lots SET total_qty = total_qty - ${portion.qty}
+          WHERE id = ${portion.inventoryLotId} AND total_qty >= ${portion.qty}`
+    );
+    if (lotUpd.changes === 0) throw new HTTPException(409, { message: "insufficient_lot_qty" });
+  } else if (portion.receivingInvoiceItemId) {
+    const received = await queryRun(
+      tx,
+      sql`UPDATE receiving_invoice_items SET picked_qty = picked_qty + ${portion.qty}
+          WHERE id = ${portion.receivingInvoiceItemId}
+            ${portion.sourceType === "receiving_order"
+              ? sql`AND received_qty - picked_qty - put_away_qty >= ${portion.qty}`
+              : sql``}`
+    );
+    if (received.changes === 0) {
+      throw new HTTPException(409, { message: "receiving_source_qty_not_available" });
+    }
+  }
+}
+
+/** Consume `take` qty from ONE allocation row's source after resolving it.
+ * Any failed guarded write aborts the caller's transaction. */
+export async function consumeAllocationRowSource(
+  tx: DbOrTx,
+  item: { partNo: string },
+  order: TransferOrderState,
+  alloc: Pick<ScanAllocRow, "inventoryLotId" | "receivingInvoiceItemId" | "receivingOrderId">,
+  take: number,
+  input: ResolveTransferSourceOptions
+): Promise<ScanPortion[]> {
+  const portions = await resolveAllocationRowSource(tx, item, order, alloc, take, input);
+  for (const portion of portions) await debitResolvedTransferSource(tx, portion);
+  return portions;
+}
+
+
 /** Packages + PICK ledger pair + status transition + audit + recomputes —
  *  the shared tail of both scan entry points. */
-async function commitTransferScan(
+export async function commitTransferScan(
   tx: DbOrTx,
   item: { id: string; transferOrderId: string; partNo: string },
   order: TransferOrderState,
   portions: ScanPortion[],
   input: { actorId: string; dateCode?: string | null; lotCode?: string | null; coo?: string | null; cow?: string | null },
   allocationIds: string[],
-  scanQty: number
+  scanQty: number,
+  auditMetadata: Record<string, unknown> = {}
 ): Promise<{ packageIds: string[] }> {
   const at = now();
   const packageIds: string[] = [];
@@ -547,6 +602,7 @@ async function commitTransferScan(
       actorId: input.actorId,
       txnReason: "internal transfer: pick",
       txnAt: at,
+      metadata: auditMetadata,
     };
     txnRows.push(
       { ...base, id: newId(), qtyType: "reserved", qtyDelta: -p.qty },
@@ -574,7 +630,7 @@ async function commitTransferScan(
     fromState: "picking",
     toState: "scanned",
     actorId: input.actorId,
-    metadata: { qty: scanQty, allocations: allocationIds, partNo: item.partNo },
+    metadata: { qty: scanQty, allocations: allocationIds, partNo: item.partNo, ...auditMetadata },
   });
   await recomputeTransferItem(tx, item.id);
   return { packageIds };
@@ -1061,12 +1117,11 @@ export interface FinishInternalTransferResult {
  * unpromised packages → one put_away_tasks row for the native shelve flow;
  * fully promised transfers create no task at all.
  */
-export async function finishInternalTransferOrder(
-  db: AppDb,
+export async function finishInternalTransferOrderTx(
+  tx: DbOrTx,
   transferOrderId: string,
   actorId: string
-): Promise<FinishInternalTransferResult> {
-  const orderState = await db.transaction(async (tx) => {
+): Promise<TransferOrderState & { promisedOrderIds: string[] }> {
     const order = await loadTransferForWrite(tx, transferOrderId);
     if (order.status !== "allocated" && order.status !== "picking" && order.status !== "issue") {
       throw new HTTPException(409, { message: "transfer_order_could_not_be_finished" });
@@ -1198,7 +1253,14 @@ export async function finishInternalTransferOrder(
       data: { transferOrderId: order.id, status: "finished" },
     });
     return { ...order, promisedOrderIds: distinctOrderIds };
-  });
+}
+
+export async function finishInternalTransferOrder(
+  db: AppDb,
+  transferOrderId: string,
+  actorId: string
+): Promise<FinishInternalTransferResult> {
+  const orderState = await db.transaction((tx) => finishInternalTransferOrderTx(tx, transferOrderId, actorId));
 
   // Promised orders: re-run each one's allocation AFTER the finish tx
   // commits (confirm-arrival sequencing — the scoped core opens its own tx).
@@ -1213,6 +1275,135 @@ export async function finishInternalTransferOrder(
     }
   }
   return { id: orderState.id, status: "finished", allocations };
+}
+
+// --- shared package shelving --------------------------------------------------
+
+export interface TransferShelvablePackage {
+  id: string;
+  transferItemId: string;
+  transferOrderId: string;
+  partNo: string;
+  wclItemNo: string | null;
+  sourceType: string;
+  sourceId: string;
+  qty: number;
+  dateCode: string | null;
+  lotCode: string | null;
+  coo: string | null;
+  cow: string | null;
+  createdDate: Date | string;
+}
+
+/**
+ * Shelve all or part of one unshelved, undiverted package. Partial takes keep
+ * the original row as the unshelved remainder and clone the selected portion.
+ * Destination merge follows inventory_lots_unique_lot (lot_code is history,
+ * not part of that index). The advisory lock serializes find-or-create per key.
+ */
+export async function shelveTransferPackagePortionTx(
+  tx: DbOrTx,
+  order: TransferOrderState,
+  pkg: TransferShelvablePackage,
+  qty: number,
+  input: { actorId: string; destinationShelfCode: string; auditMetadata?: Record<string, unknown> }
+): Promise<{ packageId: string; destinationLotId: string; qty: number }> {
+  if (!Number.isInteger(qty) || qty <= 0 || qty > pkg.qty) {
+    throw new HTTPException(409, { message: "transfer_package_state_changed" });
+  }
+  const at = now();
+  let packageId = pkg.id;
+  if (qty < pkg.qty) {
+    const split = await queryRun(
+      tx,
+      sql`UPDATE internal_transfer_packages SET qty = qty - ${qty}, last_update_date = ${at}
+          WHERE id = ${pkg.id} AND qty = ${pkg.qty}
+            AND shelf_code IS NULL AND picking_package_id IS NULL`
+    );
+    if (split.changes === 0) throw new HTTPException(409, { message: "transfer_package_state_changed" });
+    packageId = newId();
+    await queryRun(
+      tx,
+      sql`INSERT INTO internal_transfer_packages
+            (id, transfer_item_id, transfer_order_id, source_type, source_id, qty,
+             date_code, lot_code, coo, cow, shelf_code, picking_package_id,
+             created_date, last_update_date)
+          VALUES (${packageId}, ${pkg.transferItemId}, ${pkg.transferOrderId}, ${pkg.sourceType}, ${pkg.sourceId}, ${qty},
+                  ${pkg.dateCode}, ${pkg.lotCode}, ${pkg.coo}, ${pkg.cow}, ${input.destinationShelfCode}, NULL,
+                  ${pkg.createdDate}, ${at})`
+    );
+  } else {
+    const stamped = await queryRun(
+      tx,
+      sql`UPDATE internal_transfer_packages SET shelf_code = ${input.destinationShelfCode}, last_update_date = ${at}
+          WHERE id = ${pkg.id} AND qty = ${pkg.qty}
+            AND shelf_code IS NULL AND picking_package_id IS NULL`
+    );
+    if (stamped.changes === 0) throw new HTTPException(409, { message: "transfer_package_state_changed" });
+  }
+
+  const mergeKey = JSON.stringify([
+    pkg.partNo,
+    pkg.dateCode,
+    pkg.coo,
+    pkg.cow,
+    input.destinationShelfCode,
+    order.toOrgId,
+    order.toSubInventoryCode,
+  ]);
+  await queryRun(tx, sql`SELECT pg_advisory_xact_lock(hashtextextended(${mergeKey}, 0))`);
+  const existing = await queryGet<{ id: string }>(
+    tx,
+    sql`SELECT id FROM inventory_lots
+        WHERE part_no = ${pkg.partNo}
+          AND org_id IS NOT DISTINCT FROM ${order.toOrgId}
+          AND sub_inventory_code IS NOT DISTINCT FROM ${order.toSubInventoryCode}
+          AND shelf_code = ${input.destinationShelfCode}
+          AND box_id IS NULL
+          AND date_code IS NOT DISTINCT FROM ${pkg.dateCode}
+          AND coo IS NOT DISTINCT FROM ${pkg.coo}
+          AND cow IS NOT DISTINCT FROM ${pkg.cow}
+        ORDER BY created_date, id
+        LIMIT 1
+        FOR UPDATE`
+  );
+  const destinationLotId = existing?.id ?? newId();
+  if (existing) {
+    await queryRun(
+      tx,
+      sql`UPDATE inventory_lots SET total_qty = total_qty + ${qty}, last_update_date = ${at} WHERE id = ${existing.id}`
+    );
+  } else {
+    await queryRun(
+      tx,
+      sql`INSERT INTO inventory_lots
+            (id, part_no, wcl_item_no, org_id, sub_inventory_code, shelf_code, box_id,
+             date_code, lot_code, coo, cow, total_qty, allocated_qty, created_date, last_update_date)
+          VALUES (${destinationLotId}, ${pkg.partNo}, ${pkg.wclItemNo}, ${order.toOrgId}, ${order.toSubInventoryCode},
+                  ${input.destinationShelfCode}, NULL, ${pkg.dateCode}, ${pkg.lotCode}, ${pkg.coo}, ${pkg.cow},
+                  ${qty}, 0, ${at}, ${at})`
+    );
+  }
+  await tx.insert(inventoryTransactions).values({
+    id: newId(),
+    inventoryLotId: destinationLotId,
+    partNo: pkg.partNo,
+    shelfCode: input.destinationShelfCode,
+    txnType: "PUT_AWAY",
+    qtyType: "on_hand",
+    qtyDelta: qty,
+    dateCode: pkg.dateCode,
+    lotCode: pkg.lotCode,
+    coo: pkg.coo,
+    cow: pkg.cow,
+    referenceType: "internal_transfer_order",
+    referenceId: order.id,
+    actorId: input.actorId,
+    txnReason: "internal transfer: shelve",
+    txnAt: at,
+    metadata: input.auditMetadata ?? {},
+  });
+  return { packageId, destinationLotId, qty };
 }
 
 // --- native shelving (unlinked put-away branch) -------------------------------
@@ -1239,19 +1430,13 @@ export async function shelveInternalTransferPackages(
     );
     if (!shelf) throw new HTTPException(404, { message: "shelf_not_found" });
 
-    const candidates = await queryAll<{
-      id: string;
-      partNo: string;
-      wclItemNo: string | null;
-      qty: number;
-      dateCode: string | null;
-      lotCode: string | null;
-      coo: string | null;
-      cow: string | null;
-    }>(
+    const candidates = await queryAll<TransferShelvablePackage>(
       tx,
-      sql`SELECT itp.id, iti.part_no AS "partNo", iti.wcl_item_no AS "wclItemNo", itp.qty,
-                 itp.date_code AS "dateCode", itp.lot_code AS "lotCode", itp.coo, itp.cow
+      sql`SELECT itp.id, itp.transfer_item_id AS "transferItemId", itp.transfer_order_id AS "transferOrderId",
+                 iti.part_no AS "partNo", iti.wcl_item_no AS "wclItemNo",
+                 itp.source_type AS "sourceType", itp.source_id AS "sourceId", itp.qty,
+                 itp.date_code AS "dateCode", itp.lot_code AS "lotCode", itp.coo, itp.cow,
+                 itp.created_date AS "createdDate"
           FROM internal_transfer_packages itp
           JOIN internal_transfer_items iti ON iti.id = itp.transfer_item_id
           WHERE itp.transfer_order_id = ${order.id}
@@ -1274,69 +1459,18 @@ export async function shelveInternalTransferPackages(
     }
 
     const at = now();
-    const txnRows: (typeof inventoryTransactions.$inferInsert)[] = [];
     let shelved = 0;
     for (const p of candidates) {
       if (remaining <= 0) break;
-      // A package shelves whole or not at all — partial shelving of one
-      // package would need a split row (never requested).
-      if (p.qty > remaining) continue;
-      const lot = await queryGet<{ id: string }>(
-        tx,
-        sql`SELECT id FROM inventory_lots
-            WHERE part_no = ${p.partNo}
-              AND org_id = ${order.toOrgId}
-              AND sub_inventory_code IS NOT DISTINCT FROM ${order.toSubInventoryCode}
-              AND shelf_code = ${input.shelfCode}
-              AND date_code IS NOT DISTINCT FROM ${p.dateCode}
-              AND lot_code IS NOT DISTINCT FROM ${p.lotCode}
-              AND coo IS NOT DISTINCT FROM ${p.coo}
-              AND cow IS NOT DISTINCT FROM ${p.cow}
-            LIMIT 1`
-      );
-      let lotId = lot?.id;
-      if (!lotId) {
-        lotId = newId();
-        await queryRun(
-          tx,
-          sql`INSERT INTO inventory_lots (id, part_no, wcl_item_no, org_id, sub_inventory_code, shelf_code, box_id,
-                                          date_code, lot_code, coo, cow, total_qty, allocated_qty, created_date, last_update_date)
-              VALUES (${lotId}, ${p.partNo}, ${p.wclItemNo}, ${order.toOrgId}, ${order.toSubInventoryCode}, ${input.shelfCode}, NULL,
-                      ${p.dateCode}, ${p.lotCode}, ${p.coo}, ${p.cow}, ${p.qty}, 0, ${at}, ${at})`
-        );
-      } else {
-        await queryRun(
-          tx,
-          sql`UPDATE inventory_lots SET total_qty = total_qty + ${p.qty}, last_update_date = ${at} WHERE id = ${lotId}`
-        );
-      }
-      await queryRun(
-        tx,
-        sql`UPDATE internal_transfer_packages SET shelf_code = ${input.shelfCode}, last_update_date = ${at} WHERE id = ${p.id}`
-      );
-      txnRows.push({
-        id: newId(),
-        inventoryLotId: lotId,
-        partNo: p.partNo,
-        shelfCode: input.shelfCode,
-        txnType: "PUT_AWAY",
-        qtyType: "on_hand",
-        qtyDelta: p.qty,
-        dateCode: p.dateCode,
-        lotCode: p.lotCode,
-        coo: p.coo,
-        cow: p.cow,
-        referenceType: "internal_transfer_order",
-        referenceId: order.id,
+      const take = Math.min(p.qty, remaining);
+      await shelveTransferPackagePortionTx(tx, order, p, take, {
         actorId: input.actorId,
-        txnReason: "internal transfer: shelve",
-        txnAt: at,
+        destinationShelfCode: input.shelfCode,
       });
-      shelved += p.qty;
-      remaining -= p.qty;
+      shelved += take;
+      remaining -= take;
     }
     if (shelved === 0) throw new HTTPException(409, { message: "no_package_fits_qty" });
-    if (txnRows.length > 0) await tx.insert(inventoryTransactions).values(txnRows);
 
     const unshelved = await queryGet<{ n: number }>(
       tx,

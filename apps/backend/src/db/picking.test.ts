@@ -1225,6 +1225,34 @@ test("scan: transfer promise adopts the transfer's already-picked package (trans
   assert.equal(order!.status, "finished");
 });
 
+test("scan: directly shelved transfer packages are never adopted by a picking order", async () => {
+  await reseed(client);
+  const orderId = await insertPickingOrder("SO-ADOPT-SHELVED", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  const transfer = await insertTransferOrder("ITO-ADOPT-SHELVED", "RK73H1JTTD1002F", 500);
+  await insertTransferPromise(itemId, transfer.itemId, 500);
+  await allocateForPickingOrder(client.db, orderId);
+  const actorId = await actorIdOf();
+  await simulateTransferPick(transfer.itemId, { qty: 500 });
+  // New direct batching can leave shelf-stamped packages while the transfer is
+  // active. They already credit the destination and must not become pick stock.
+  await client.db.execute(sql`
+    UPDATE internal_transfer_packages SET shelf_code = 'A0102'
+    WHERE transfer_item_id = ${transfer.itemId}`);
+
+  const failure = await catchHttp(
+    scanPickingOrderReel(client.db, orderId, { actorId, qty: 500, partNo: "RK73H1JTTD1002F" })
+  );
+  assert.equal(failure.status, 409);
+  assert.ok((await failure.res!.text()).includes("transfer_source_pending"));
+  const pkg = await queryGet<{ shelfCode: string | null; pickingPackageId: string | null }>(
+    client.db,
+    sql`SELECT shelf_code AS "shelfCode", picking_package_id AS "pickingPackageId"
+        FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.deepEqual(pkg, { shelfCode: "A0102", pickingPackageId: null });
+});
+
 test("scan: partial promise adoption splits the transfer's picked package; remainder still shelves", async () => {
   await reseed(client);
   const orderId = await insertPickingOrder("SO-ADOPT-2", "pending");
@@ -2704,7 +2732,16 @@ test("scan shelf-scan mode require-any: deducts the scanned shelf's lot; 409s", 
       shelfCode: "A0104",
       lotCode: "ANY-LABEL-LOT",
     });
-    assert.equal((await allocationOf(itemId)).qty, 605);
+    const originalAfterBlank = await queryGet<{ qty: number }>(
+      client.db,
+      sql`SELECT qty FROM allocations WHERE id = ${alloc.id}`
+    );
+    assert.equal(originalAfterBlank!.qty, 605);
+    const blankAllocation = await queryGet<{ qty: number }>(
+      client.db,
+      sql`SELECT qty FROM allocations WHERE picking_item_id = ${itemId} AND inventory_lot_id = ${blankLotId}`
+    );
+    assert.equal(blankAllocation!.qty, 25);
   } finally {
     _setPickingShelfScanForTests("off");
   }

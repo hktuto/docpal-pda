@@ -303,3 +303,10 @@ awaited delegated re-allocation emits its usual `allocation.computed` /
 and the admin Confirm/Unconfirm emits it with the new status. Pick scans and
 package removals emit nothing (the PDA detail refetches from the scan
 response, same as picking).
+
+Direct batch commit (`2026-12-01-internal-transfer-pda-batch-shelving-design.md`)
+emits the same `internal-transfer.updated` on `/internal-transfer-orders` with
+`action: "batch_shelve"`, the batch/plan/destination quantities, order status,
+and auto-finish result. Its optional finish also emits the usual finish event
+and post-commit promised-order allocation events. The receipt itself emits no
+additional event on replay.

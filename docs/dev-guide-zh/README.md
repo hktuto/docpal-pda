@@ -111,6 +111,7 @@ Postgres:业务表 + transaction_logs/inventory_transactions(账本,必须同事
 
 | 流程 | 文档 | PDA 入口 | Admin 入口 |
 |------|------|----------|------------|
+| 內部調撥 Internal transfer | ✅ [flows/internal-transfer.md](./flows/internal-transfer.md) | `/internal-transfer` | `pages/internal-transfer-orders` |
 | 拣货 Picking | ✅ [flows/picking.md](./flows/picking.md)(结构样板) | `/picking` | `pages/picking-orders` |
 | 收货 Receiving | ✅ [flows/receiving.md](./flows/receiving.md) | `/receiving` | `pages/receiving` |
 | CN 收货 | ✅ [flows/receiving-cn.md](./flows/receiving-cn.md) | `/receiving-cn-scan` | `pages/receiving-cn` |

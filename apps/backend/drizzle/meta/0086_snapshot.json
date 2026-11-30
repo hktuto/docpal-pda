@@ -9071,56 +9071,96 @@
           "name": "applied_at",
           "type": "timestamp",
           "primaryKey": false,
-          "notNull": true
+          "notNull": true,
+          "default": "now()"
         },
         "created_date": {
           "name": "created_date",
           "type": "timestamp",
           "primaryKey": false,
-          "notNull": true
+          "notNull": true,
+          "default": "now()"
         },
         "last_update_date": {
           "name": "last_update_date",
           "type": "timestamp",
           "primaryKey": false,
-          "notNull": true
+          "notNull": true,
+          "default": "now()"
         }
       },
-      "indexes": {},
-      "foreignKeys": {
-        "label_apply_fk_print": {
-          "name": "label_apply_fk_print",
-          "tableFrom": "label_apply_records",
+      "indexes": {
+        "idx_label_apply_print_row": {
+          "name": "idx_label_apply_print_row",
           "columns": [
+            {
+              "expression": "label_print_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "row_index",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_label_apply_package": {
+          "name": "idx_label_apply_package",
+          "columns": [
+            {
+              "expression": "package_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "label_apply_records_label_print_id_label_prints_id_fk": {
+          "name": "label_apply_records_label_print_id_label_prints_id_fk",
+          "tableFrom": "label_apply_records",
+          "tableTo": "label_prints",
+          "columnsFrom": [
             "label_print_id"
           ],
-          "foreignTable": "label_prints",
           "columnsTo": [
-            "label_print_id"
+            "id"
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "label_apply_fk_package": {
-          "name": "label_apply_fk_package",
+        "label_apply_records_package_id_picking_packages_id_fk": {
+          "name": "label_apply_records_package_id_picking_packages_id_fk",
           "tableFrom": "label_apply_records",
-          "columns": [
+          "tableTo": "picking_packages",
+          "columnsFrom": [
             "package_id"
           ],
-          "foreignTable": "picking_packages",
           "columnsTo": [
             "id"
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "label_apply_fk_user": {
-          "name": "label_apply_fk_user",
+        "label_apply_records_applied_by_users_id_fk": {
+          "name": "label_apply_records_applied_by_users_id_fk",
           "tableFrom": "label_apply_records",
-          "columns": [
+          "tableTo": "users",
+          "columnsFrom": [
             "applied_by"
           ],
-          "foreignTable": "users",
           "columnsTo": [
             "id"
           ],
@@ -9128,19 +9168,11 @@
           "onUpdate": "no action"
         }
       },
-      "uniqueConstraints": [
-        {
-          "name": "label_apply_row_unique",
-          "columns": [
-            "label_print_id",
-            "row_index"
-          ]
-        }
-      ],
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
-      "compositePk": [],
-      "isRls": false
+      "isRLSEnabled": false
     }
   },
   "enums": {},

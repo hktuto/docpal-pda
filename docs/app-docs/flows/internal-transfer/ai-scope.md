@@ -1,62 +1,87 @@
-# Internal Transfer (admin, stage 1) — AI Scope and Remarks
+# Internal Transfer — AI Scope and Remarks
 
 ## In scope
 
-- Read-only list + server paging over the upstream-synced
-  `internal_transfer_orders` / `internal_transfer_items` tables.
+- Read-only admin list/server paging over upstream-synced
+  `internal_transfer_orders` / `internal_transfer_items`.
 - Per-order Re-allocate (`allocateForInternalTransferOrder`): order-scoped
   wipe/rebuild of `internal_transfer_allocations`, sources restricted to the
   `from_` pair, shelf FIFO then dock FIFO, manual pins survive.
-- Delegated picking order assign/clear with org validation
-  (`picking_orders.org_id == to_org_id`, open orders only).
-- Manual allocation add (availability dialog, any location — admin override)
-  and remove, with ledger + counter maintenance.
-- Transfer rows visible in `GET /admin/part-allocations` (`demandType`).
+- Manual source add/remove with ledger + counter maintenance.
+- Per-item picking promises through `allocations.internal_transfer_item_id`;
+  availability and stock-search views net those promises plus packages already
+  diverted or directly shelved.
 - Admin Confirm/Unconfirm (`pending ↔ allocated`) — the PDA queue gate.
-- PDA queue + detail, work lock, allocation-capped pick scans, package
-  removal, issue reporting (informational), finish branches (linked:
-  unshelved lots at the delegated order's pair + awaited delegated
-  re-allocation; unlinked: `put_away_tasks` row + native shelving onto a
-  scanned shelf).
+- PDA queue/detail, work lock, allocation-capped legacy scans, package removal,
+  issue reporting, explicit finish, and native finished-order shelving.
+- Direct grouped batch preview/commit: WCL-item grouping, checkbox remainder,
+  real-label quantity/batch input, custom manual quantity, optional manual
+  date, destination review, one atomic pick-and-shelve transaction, automatic
+  finish when fully picked, and durable retry receipts.
+- Promise protection across unshelved packages and remaining allocations;
+  package splits at custom/promise boundaries. Adoption excludes packages with
+  a destination shelf.
 
 ## Out of scope
 
 - Dock pre-passes (PO/perfect-match pinning) in transfer runs.
 - Cross-table steal: a picking override-steal never reclaims transfer rows.
 - `part-demand` does not list transfer demand.
-- No boxes / measuring / verify / shipping for transfer packages (transfers
-  never ship).
-- No assignee routing on the transfer queue.
-- Unlinked lots keep the `to_` pair verbatim — a NULL `to_sub` makes them
-  visible only to org-agnostic / share-matched demand.
+- Boxes / measuring / verify / shipping for transfer packages (transfers never
+  ship).
+- Assignee routing on the transfer queue.
+- Persistent local batch drafts across app restart, multiple destinations in
+  one batch, and a new wrong-destination reversal endpoint.
+- No new on/off setting: the grouped UI is the normal flow everywhere, with the
+  legacy flow retained under Advanced / exceptions.
 
 ## Key files
 
-- `apps/backend/src/db/internalTransferAllocate.ts` — engine + manual actions.
-- `apps/backend/src/db/internalTransfer.ts` — reads, assignment mutation.
-- `apps/backend/src/db/internalTransferPicking.ts` — PDA flow (queue, scans,
-  finish branches, shelving, confirm/unconfirm).
-- `apps/backend/src/routes/internalTransfer.ts` — PDA routes.
-- `apps/backend/src/routes/admin/internalTransferOrders.ts` — admin routes.
-- `apps/admin/pages/internal-transfer-orders/index.vue` / `[id].vue` — admin pages.
-- `apps/admin/components/internal-transfer-orders/TransferAllocateModal.vue` — availability pin dialog.
-- `apps/pda/pages/internal-transfer/index.vue` / `[id].vue` — PDA queue + detail.
+- `apps/backend/src/db/internalTransferAllocate.ts` — source engine + manual
+  actions/promise helpers.
+- `apps/backend/src/db/internalTransferAvailability.ts` — WCL group identity,
+  authoritative per-item shelfable quantities, consumed-package supply SQL,
+  and transfer-order lock helpers.
+- `apps/backend/src/db/internalTransferPicking.ts` — queue/detail, shared source
+  resolution/debit, package scan/split/shelve primitives, finish core, legacy
+  endpoints.
+- `apps/backend/src/db/internalTransferBatch.ts` — batch planner, preview/hash,
+  atomic commit, auto-finish, receipt replay.
+- `apps/backend/src/db/internalTransferPutAway.ts` — task lifecycle from actual
+  unshelved, undiverted packages.
+- `apps/backend/src/routes/internalTransfer.ts` — PDA legacy + batch routes.
+- `apps/backend/src/db/schema/internalTransferBatch.ts` — app-owned commit
+  receipts (migration 0087).
+- `apps/pda/pages/internal-transfer/[id].vue` — continuous batch page + advanced
+  fallback.
+- `apps/pda/components/internal-transfer/` — grouped list, quantity editor,
+  multi-entry review.
+- `apps/pda/utils/internalTransferBatch.ts` — pure grouping/filter/pending logic.
 
 ## Remarks
 
-- Shared-pool invariant: every availability path nets BOTH `allocations` and
-  `internal_transfer_allocations` (`loadReceivingSources`, `recomputeLot`,
-  part-availability dock numbers, picking manual-add cap).
-- The orders/items rows are upstream-synced; our writes
-  (`picking_order_id`, `allocation_status`, `allocated_qty`, `status`,
-  `picked_qty`, `issue_*`) must never be clobbered by the sync writer
-  (insert-only).
-- `to_sub_inventory_code` is NULL on ~99.7% of synced orders — the org is the
-  enforced gate for the picking-order link; the linked finish materializes
-  at the delegated order's own pair for that reason.
-- Finish clears manual picking pins on the transfer's items
-  (`allocations` rows with `manual` + `internal_transfer_item_id`) with
-  RESERVE-release ledger rows before the post-finish per-order re-allocation —
-  manual pins survive the engine wipe and would otherwise point at the
-  already-consumed transfer item forever (spec
-  `docs/superpowers/specs/2026-11-21-transfer-allocation-source-display-design.md`).
+- Active per-item shelfable quantity is `max(0, A + U - R)`: remaining source
+  allocations + unshelved/undiverted packages − outstanding picking promises.
+  Finished remainder is exactly `U`. Never substitute `qty - picked_qty` and
+  never net promises across grouped lines.
+- Finish protects/consumes unshelved packages FIFO. The batch planner protects
+  the same prefix before offering a remainder. Existing package shelving writes
+  only PUT_AWAY; new allocation picks also write the source PICK pair.
+- `picked_qty` includes unshelved, shelved, and diverted packages and remains
+  historical after finish consumes promised packages. Do not recompute it as a
+  post-finish shelving quantity.
+- Active transfer supply for new promises subtracts packages where
+  `picking_package_id IS NOT NULL OR shelf_code IS NOT NULL`, then outstanding
+  promises. Otherwise destination stock would also be offered as future supply.
+- Checkbox `all` is the only trusted source-scan bypass. QR/manual source fields
+  are `sourceShelfCode`/`sourceBoxId`; destination is always the separate
+  `destinationShelfCode`.
+- Batch previews write nothing. Commit replans under the order-row lock and
+  rejects a changed hash with `plan_changed`. Stable batch IDs and
+  `internal_transfer_batch_receipts` make a lost-response retry safe.
+- `put_away_tasks` is created only for actual finished `U > 0`; direct active
+  shelving creates no task and the last remainder completes it.
+- Destination shelf-lot merge follows `inventory_lots_unique_lot` (which does
+  not include `lot_code`); package/ledger history retains the source lot code.
+- Sync is insert-only on upstream-owned columns; all app state/receipts stay in
+  app-owned tables.

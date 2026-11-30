@@ -37,6 +37,10 @@ import type {
   PutBackTaskListRow,
   InternalTransferQueueRow,
   InternalTransferPickingDetail,
+  InternalTransferBatchRequest,
+  InternalTransferBatchPreview,
+  InternalTransferBatchCommitRequest,
+  InternalTransferBatchCommitResult,
   Shelf,
   PackOrderListRow,
   PackOrderDetail,
@@ -488,6 +492,12 @@ export function createBackendWarehouseService(
     },
     async finishInternalTransferOrder(id: string): Promise<{ id: string; status: string; allocations: Record<string, { fullyAllocated: number; demands: number } | null> }> {
       return client.post(`/internal-transfer-orders/${id}/finish`, {});
+    },
+    async previewInternalTransferBatch(id: string, input: InternalTransferBatchRequest): Promise<InternalTransferBatchPreview> {
+      return client.post(`/internal-transfer-orders/${id}/batch/preview`, input);
+    },
+    async commitInternalTransferBatch(id: string, input: InternalTransferBatchCommitRequest): Promise<InternalTransferBatchCommitResult> {
+      return client.post(`/internal-transfer-orders/${id}/batch/commit`, input);
     },
     async shelveInternalTransferPackages(
       id: string,

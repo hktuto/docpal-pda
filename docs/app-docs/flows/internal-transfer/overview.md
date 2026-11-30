@@ -9,28 +9,67 @@ another warehouse's stock.)
 
 Admin console, **Internal Transfers** (nav gated by the `internal-transfer`
 flow step). Use it when a synced transfer order arrives and an admin must
-decide how it gets its stock and where the stock goes.
+decide how it gets its stock. Operators then use the PDA **Internal Transfer**
+queue to move the reserved stock.
 
 ## Concept
 
 An internal transfer is both a **demand** and a **supply**:
 
-- **Demand:** like a picking order — the admin presses per-order
-  **Re-allocate** and the engine reserves shelved stock / in-hand receiving
-  stock restricted to the order's `from_` partition (shelf lots FIFO, then
-  dock FIFO; manual pins survive). Manual add/remove per item via the 🔍
-  availability dialog.
-- **Supply:** the admin may link a **delegated picking order** (org must match
-  the transfer's `to_` org). When the transfer finishes (PDA stage, not built
-  yet), its picked stock lands at the `to_` partition and feeds that picking
-  order's allocation. Unlinked → finish creates a put-away task instead.
+- **Demand:** the admin presses per-order **Re-allocate** and the engine
+  reserves shelved stock / in-hand receiving stock restricted to the order's
+  `from_` partition (shelf lots FIFO, then dock FIFO; manual pins survive).
+  Manual add/remove per item is available through the availability dialog.
+- **Supply:** a confirmed transfer item can be allocated to one or more picking
+  orders through `allocations.internal_transfer_item_id`. These per-item
+  promises determine which quantities must feed picking instead of being
+  shelved. Fully promised items create no put-away remainder.
 
-Stage 1 (admin): list, detail, Re-allocate, delegated-order assignment,
-manual allocation add/remove. Stage 2 (PDA): the queue + picking + the
-finish branches — a confirmed transfer is picked off the `from_` shelves
-(allocation-capped scans), and on finish its stock lands at the destination:
-feeding the delegated picking order's allocation (cross-dock) or going
-through native shelving onto a shelf there.
+## PDA flow
 
-See `docs/superpowers/specs/2026-11-10-internal-transfer-admin-allocate-design.md`
-and `.../2026-11-10-internal-transfer-pda-picking-design.md`.
+The normal PDA flow is one continuous **grouped pick-and-shelve batch**, not
+separate pick-all / finish / put-away screens:
+
+1. Items are grouped by WCL item identity (part number fallback), collapsing
+   repeated order lines and date codes into an expandable card.
+2. The operator ticks whole remaining groups, scans real item QR labels, or
+   enters custom manual quantities. These all feed one pending batch.
+3. A real QR uses its label quantity and batch fields; missing quantity opens a
+   prefilled editor, and explicitly changing quantity converts the entry to
+   manual semantics. Blank manual date means FIFO; a supplied date restricts
+   the source.
+4. The operator scans the destination shelf, reviews the exact
+   item/source/date/lot splits, and confirms once. The backend consumes source
+   allocations and/or existing unshelved packages, preserves every lot
+   snapshot, credits the destination, and writes both ledgers atomically.
+5. When every item is fully picked and promises are covered, the same batch
+   finishes the order automatically. Otherwise the operator can build another
+   batch immediately.
+
+Checkbox whole-remainder selection is the trusted path and needs no source
+scan. QR/manual entries that consume new shelf stock retain the configured
+`pickingShelfScan` source verification. Source and destination shelf fields
+are deliberately separate.
+
+Promised quantities are excluded from checkbox selection and cannot be taken
+by QR/manual over-selection. Fully promised groups are read-only. Picking
+orders can directly consume/adopt eligible transfer supply, but can never
+adopt packages already shelved by the direct batch flow.
+
+The original allocation-row picking, package removal, issue reporting, and
+explicit Finish remain under **Advanced / exceptions**. Issue-based short-close
+is never triggered automatically by a batch.
+
+## Retry and task behavior
+
+Each batch has a durable commit receipt. If the HTTP response is lost after a
+successful commit, retrying the identical batch returns its original result
+without moving stock twice. A reviewed plan that becomes stale is rejected
+without writes.
+
+Finished orders with actual unshelved, undiverted packages retain one put-away
+task; the final remainder completes it. Direct shelving of everything creates
+no empty task.
+
+Authoritative design:
+`docs/superpowers/specs/2026-12-01-internal-transfer-pda-batch-shelving-design.md`.

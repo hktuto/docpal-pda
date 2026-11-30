@@ -445,6 +445,30 @@ test("picking re-allocate: supply netting — two orders share one transfer item
   assert.equal(Number((total[0] as any).q), 100); // never over-promised
 });
 
+test("picking re-allocate: directly shelved transfer packages no longer count as future supply", async () => {
+  const transferId = await insertTransfer("ITO-SUPPLY-SHELVED", { toOrgId: 5, toSub: "CHECKING" });
+  const item = await insertTransferItem(transferId, "RK73H1JTTD1002F", 100);
+  await client.db.execute(sql`UPDATE internal_transfer_orders SET status = 'picking' WHERE id = ${transferId}`);
+  await client.db.execute(sql`
+    INSERT INTO internal_transfer_packages
+      (id, transfer_item_id, transfer_order_id, source_type, source_id, qty, shelf_code, created_date, last_update_date)
+    VALUES (${randomUUID()}, ${item}, ${transferId}, 'inventory_lot', ${LOT_18}, 40, 'A0102', now(), now())`);
+  const p = await insertPickingOrder("SO-SUPPLY-SHELVED", 5, "RK73H1JTTD1002F", 100, "pending", "CHECKING");
+
+  const { searchStock } = await import("./stocksearch.js");
+  const stock = await searchStock(client.db, { partNo: "RK73H1JTTD1002F" });
+  assert.equal(stock.internalTransfers.length, 1);
+  assert.equal(stock.internalTransfers[0]!.available, 60);
+
+  const summary = await allocateForPickingOrder(client.db, p.orderId);
+  assert.equal(summary.partiallyAllocated, 1);
+  const rows = await client.db.execute(sql`
+    SELECT qty FROM allocations WHERE picking_item_id = ${p.itemId}`);
+  assert.equal(Number((rows[0] as any).qty), 60);
+  const after = await searchStock(client.db, { partNo: "RK73H1JTTD1002F" });
+  assert.equal(after.internalTransfers.length, 0);
+});
+
 async function insertPromise(pickingItemId: string, transferItemId: string, qty: number): Promise<string> {
   const id = randomUUID();
   await client.db.execute(sql`
@@ -461,26 +485,39 @@ async function insertPutAwayTask(transferOrderId: string): Promise<string> {
   return id;
 }
 
-test("put-away task lifecycle: allocation actions drive the task", async () => {
+test("put-away task lifecycle follows actual unshelved packages, not stale promises", async () => {
   const transferId = await insertTransfer("ITO-TASK", { toOrgId: 5 });
   const item = await insertTransferItem(transferId, "RK73H1JTTD1002F", 100);
   await client.db.execute(sql`UPDATE internal_transfer_orders SET status = 'finished' WHERE id = ${transferId}`);
   const p = await insertPickingOrder("SO-TASK", 5, "RK73H1JTTD1002F", 100, "pending", "CHECKING");
 
-  // finished with a task (the remainder branch) — fully promising deletes it
-  const taskId = await insertPutAwayTask(transferId);
+  // No actual remainder: a stale pending task is removed and is not recreated
+  // merely by adding/removing a post-finish promise.
+  await insertPutAwayTask(transferId);
   const promiseId = await insertPromise(p.itemId, item, 100);
   await syncTransferPutAwayTask(client.db, { transferOrderId: transferId });
   let task = await client.db.execute(sql`SELECT id FROM put_away_tasks WHERE internal_transfer_order_id = ${transferId}`);
   assert.equal(task.length, 0);
-
-  // removing the promise re-opens the remainder → the task returns
   await client.db.execute(sql`DELETE FROM allocations WHERE id = ${promiseId}`);
+  await syncTransferPutAwayTask(client.db, { transferOrderId: transferId });
+  task = await client.db.execute(sql`SELECT id FROM put_away_tasks WHERE internal_transfer_order_id = ${transferId}`);
+  assert.equal(task.length, 0);
+
+  // A real unshelved remainder creates pending work. Shelving it while leaving
+  // no unshelved rows completes the task rather than deleting its history.
+  await client.db.execute(sql`
+    INSERT INTO internal_transfer_packages
+      (id, transfer_item_id, transfer_order_id, source_type, source_id, qty, created_date, last_update_date)
+    VALUES (${randomUUID()}, ${item}, ${transferId}, 'inventory_lot', ${LOT_18}, 40, now(), now())`);
   await syncTransferPutAwayTask(client.db, { transferOrderId: transferId });
   task = await client.db.execute(sql`SELECT id, status FROM put_away_tasks WHERE internal_transfer_order_id = ${transferId}`);
   assert.equal(task.length, 1);
   assert.equal((task[0] as any).status, "pending");
-  void taskId;
+  await client.db.execute(sql`
+    UPDATE internal_transfer_packages SET shelf_code = 'A0102' WHERE transfer_order_id = ${transferId}`);
+  await syncTransferPutAwayTask(client.db, { transferOrderId: transferId });
+  task = await client.db.execute(sql`SELECT status FROM put_away_tasks WHERE internal_transfer_order_id = ${transferId}`);
+  assert.equal((task[0] as any).status, "completed");
 });
 
 test("manual pin: picking supply pin on a transfer item, guards + lifecycle sync", async () => {

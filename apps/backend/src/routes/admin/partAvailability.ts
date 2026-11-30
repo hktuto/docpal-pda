@@ -14,6 +14,7 @@ import {
 import { transferFromScope } from "../../db/internalTransferAllocate.js";
 import { dateCodeRank, isOutdatedRank, outdatedThresholdRank, toCanonicalDateCode } from "../../db/dateCode.js";
 import { locationMatches, type LocationMatchContext } from "../../db/locationMatch.js";
+import { transferConsumedPackageQtySql } from "../../db/internalTransferAvailability.js";
 
 // Admin part-availability lookup: every stock location (inventory_lots) and
 // every receiving line (any status) holding a part, matched exactly by
@@ -361,7 +362,7 @@ adminPartAvailabilityRoute.get("/part-availability", async (c) => {
         iti.po_no AS "poNo",
         ito.to_org_id AS "toOrgId",
         ito.to_sub_inventory_code AS "toSubInventoryCode",
-        (iti.qty - COALESCE(promised.qty, 0))::int AS "available"
+        (iti.qty - ${transferConsumedPackageQtySql(sql`iti.id`)} - COALESCE(promised.qty, 0))::int AS "available"
       FROM internal_transfer_items iti
       JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
       LEFT JOIN (
@@ -371,7 +372,7 @@ adminPartAvailabilityRoute.get("/part-availability", async (c) => {
         GROUP BY internal_transfer_item_id
       ) promised ON promised.iti_id = iti.id
       WHERE ito.status IN ('allocated', 'picking', 'issue')
-        AND iti.qty - COALESCE(promised.qty, 0) > 0
+        AND iti.qty - ${transferConsumedPackageQtySql(sql`iti.id`)} - COALESCE(promised.qty, 0) > 0
         AND (iti.part_no = ${partNo}
              OR (${wclItemNo} <> '' AND (iti.part_no = ${wclItemNo} OR iti.wcl_item_no = ${wclItemNo}))
              OR iti.wcl_item_no = ${partNo})

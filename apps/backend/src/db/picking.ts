@@ -11,6 +11,7 @@ import { emitEvent } from "./events.js";
 import { workLockExpiry } from "./allocate.js";
 import { recomputeTransferItem } from "./internalTransferAllocate.js";
 import { autoFinishFullyPickedTransferByPackages } from "./internalTransferPicking.js";
+import { lockInternalTransferOrderRow } from "./internalTransferAvailability.js";
 import { isStepEnabled, outdatedStockYears, pickingFromSubinventoryOrgs, pickingShelfScan, receivingSubInventoryRules, dateCodeFormat } from "../config.js";
 import { dateCodeRank, outdatedThresholdRank, toCanonicalDateCode } from "./dateCode.js";
 import { allowedOrgCondition, allowedOrgFilter } from "./org-filter.js";
@@ -1460,6 +1461,23 @@ async function throwTransferSourcePending(
  *  No transfer work-lock check (steal allowed — the transfer's own session
  *  sees the remaining qty shrink on its next load; every counter is
  *  guarded/recomputed). */
+/** Link a fresh or adopted transfer package to its picking package. Shelved
+ * rows are never eligible: they already credit the destination lot. */
+async function linkDivertedTransferPackage(
+  tx: DbOrTx,
+  transferPackageId: string,
+  pickingPackageId: string,
+  at: Date
+): Promise<void> {
+  const linked = await queryRun(
+    tx,
+    sql`UPDATE internal_transfer_packages
+        SET picking_package_id = ${pickingPackageId}, last_update_date = ${at}
+        WHERE id = ${transferPackageId} AND picking_package_id IS NULL AND shelf_code IS NULL`
+  );
+  if (linked.changes === 0) throw new HTTPException(409, { message: "transfer_package_state_changed" });
+}
+
 async function divertTransferPromiseSource(
   tx: DbOrTx,
   internalTransferItemId: string,
@@ -1489,7 +1507,7 @@ async function divertTransferPromiseSource(
     status: string;
   }>(
     tx,
-    sql`SELECT id, status FROM internal_transfer_orders WHERE id = ${item.transferOrderId}`
+    sql`SELECT id, status FROM internal_transfer_orders WHERE id = ${item.transferOrderId} FOR UPDATE`
   );
   if (!order || !(order.status === "allocated" || order.status === "picking" || order.status === "issue")) {
     return throwTransferSourcePending(tx, internalTransferItemId);
@@ -1765,7 +1783,7 @@ async function divertTransferPromiseSource(
                 date_code AS "dateCode", lot_code AS "lotCode", coo, cow
           FROM internal_transfer_packages
           WHERE transfer_item_id = ${internalTransferItemId}
-            AND picking_package_id IS NULL AND qty > 0
+            AND picking_package_id IS NULL AND shelf_code IS NULL AND qty > 0
           ORDER BY created_date, id`
     );
     for (const row of adoptable) {
@@ -1778,7 +1796,7 @@ async function divertTransferPromiseSource(
         const shrink = await queryRun(
           tx,
           sql`UPDATE internal_transfer_packages SET qty = qty - ${take}, last_update_date = ${at}
-              WHERE id = ${row.id} AND picking_package_id IS NULL AND qty >= ${take}`
+              WHERE id = ${row.id} AND picking_package_id IS NULL AND shelf_code IS NULL AND qty >= ${take}`
         );
         if (shrink.changes === 0) continue;
         itpId = newId();
@@ -2286,7 +2304,7 @@ export async function scanPickingItem(
       // A diverted transfer-promise portion records the consuming package on
       // the transfer side (the reversal hook + finish exclusion marker).
       if (p.divertItpId) {
-        await queryRun(tx, sql`UPDATE internal_transfer_packages SET picking_package_id = ${pid}, last_update_date = ${at} WHERE id = ${p.divertItpId}`);
+        await linkDivertedTransferPackage(tx, p.divertItpId, pid, at);
       }
       packageIds.push(pid);
       const base = {
@@ -2636,7 +2654,7 @@ export async function scanPickingOrderReel(
                     ${fields.scannedDateCode}, ${fields.scannedLotCode}, ${fields.scannedCoo}, ${fields.scannedCow}, ${at}, ${at})`
       );
       if (p.divertItpId) {
-        await queryRun(tx, sql`UPDATE internal_transfer_packages SET picking_package_id = ${pid}, last_update_date = ${at} WHERE id = ${p.divertItpId}`);
+        await linkDivertedTransferPackage(tx, p.divertItpId, pid, at);
       }
     }
 
@@ -2775,11 +2793,17 @@ async function reverseScannedPackageTx(
   // and the PROMISE allocation is bumped instead of a plain source allocation
   // (the goods return to the transfer's pending pick). Each branch below then
   // only reverses the non-diverted residual.
-  const diverted = await queryAll<{ id: string; transferItemId: string; sourceType: string; sourceId: string; qty: number }>(
+  const diverted = await queryAll<{ id: string; transferItemId: string; transferOrderId: string; sourceType: string; sourceId: string; qty: number }>(
     tx,
-    sql`SELECT id, transfer_item_id AS "transferItemId", source_type AS "sourceType", source_id AS "sourceId", qty
-        FROM internal_transfer_packages WHERE picking_package_id = ${pkg.id}`
+    sql`SELECT itp.id, itp.transfer_item_id AS "transferItemId", itp.transfer_order_id AS "transferOrderId",
+               itp.source_type AS "sourceType", itp.source_id AS "sourceId", itp.qty
+        FROM internal_transfer_packages itp WHERE itp.picking_package_id = ${pkg.id}`
   );
+  // Restore the transfer under the same order mutex used by its own PDA and
+  // batch writers. Deterministic order avoids deadlocks on multi-order rows.
+  for (const transferOrderId of [...new Set(diverted.map((d) => d.transferOrderId))].sort()) {
+    await lockInternalTransferOrderRow(tx, transferOrderId);
+  }
   let divertedQty = 0;
   for (const d of diverted) {
     if (d.sourceType === "inventory_lot") {

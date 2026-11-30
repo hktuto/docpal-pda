@@ -8,6 +8,7 @@ import { resolveTransferSupplyPair } from "./allocate.js";
 import { userScopeFilter, type UserScopeEntry } from "./user-scope.js";
 import { outdatedStockYears } from "../config.js";
 import { dateCodeRank, outdatedThresholdRank } from "./dateCode.js";
+import { transferConsumedPackageQtySql } from "./internalTransferAvailability.js";
 
 // Canonical YYWW date-code helpers (dateCodeRank / dateToDateCode / threshold
 // ranks) live in ./dateCode.ts — shared with the supplier outdated-scan check.
@@ -394,7 +395,7 @@ async function internalTransferSupplyRows(db: AppDb, filters: StockSearchFilters
         ito.to_sub_inventory_code AS "toSubInventoryCode",
         ito.status,
         ito.created_date AS "createdDate",
-        (iti.qty - COALESCE(promised.qty, 0))::int AS "available"
+        (iti.qty - ${transferConsumedPackageQtySql(sql`iti.id`)} - COALESCE(promised.qty, 0))::int AS "available"
       FROM internal_transfer_items iti
       JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
       LEFT JOIN (
@@ -404,7 +405,7 @@ async function internalTransferSupplyRows(db: AppDb, filters: StockSearchFilters
         GROUP BY internal_transfer_item_id
       ) promised ON promised.iti_id = iti.id
       WHERE ito.status IN ('allocated', 'picking', 'issue')
-        AND iti.qty - COALESCE(promised.qty, 0) > 0
+        AND iti.qty - ${transferConsumedPackageQtySql(sql`iti.id`)} - COALESCE(promised.qty, 0) > 0
         AND (strpos(regexp_replace(upper(iti.part_no), '\\s', '', 'g'), ${partNoNorm}) > 0
              OR strpos(regexp_replace(upper(iti.wcl_item_no), '\\s', '', 'g'), ${partNoNorm}) > 0)
         ${allowedOrgFilter(sql`ito.to_org_id`)}
