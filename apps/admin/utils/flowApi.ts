@@ -1759,6 +1759,23 @@ export function useFlowApi() {
       fields: Partial<Record<"dateCode" | "coo" | "cow" | "drawingNo", string | null>>
     ) => api.patch(`/admin/inventory-lots/${lotId}`, fields),
 
+    // Stock-search whole-lot shelf move: the lot (including its allocated
+    // qty) moves to the target shelf on the same org/sub-inventory; when the
+    // target shelf already holds a lot with the same identity they merge.
+    moveLotShelf: (lotId: string, targetShelfCode: string) =>
+      api.post<{ sourceLotId: string; targetLotId: string; targetShelfCode: string; merged: boolean }>(
+        `/admin/inventory-lots/${lotId}/move-shelf`,
+        { targetShelfCode }
+      ),
+
+    // Stock-search split-shelf: move a partial (unallocated) qty of one lot
+    // to another shelf (reuses the PDA shelf-exchange commit server-side).
+    splitLotShelf: (lotId: string, targetShelfCode: string, qty: number) =>
+      api.post<{ targetLotId: string; targetTotal: number }>(
+        `/admin/inventory-lots/${lotId}/split-shelf`,
+        { targetShelfCode, qty }
+      ),
+
     // Customer receiving (CN) workflow upload tracking (admin only).
     listCnWorkflows: (params: CnWorkflowListParams = {}) =>
       api.get<{ rows: CnWorkflowRow[]; total: number }>(`/admin/receiving-cn${cnWorkflowQuery(params)}`),

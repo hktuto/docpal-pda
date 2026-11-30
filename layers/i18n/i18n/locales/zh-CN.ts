@@ -1366,7 +1366,19 @@ export default {
     wipeConfirmMessage: "此操作会删除所有库存批次、分配、出入流水及日志，且无法复原。只可用于 UAT 环境。",
     wipeConfirmPrompt: "请输入「{word}」以确认。",
     wipeConfirmButton: "永久删除",
-    wipeDone: "已删除 {count} 个库存批次。"
+    wipeDone: "已删除 {count} 个库存批次。",
+    moveShelf: "转架位",
+    moveShelfTitle: "转架位（整批搬移）",
+    moveShelfDesc: "所选 {count} 个批次的全部库存（包括已分配）会搬到新架位；如新架位已有同规格批次，两者会合并。",
+    moveShelfTarget: "新架位",
+    moveShelfDone: "已搬移 {count} 个批次到新架位。",
+    splitShelf: "分架",
+    splitShelfTitle: "分架（搬移部份数量）",
+    splitShelfQty: "搬移数量",
+    splitShelfMax: "最多可搬 {max}（已分配 {allocated} 件不可搬）",
+    splitShelfCurrentShelf: "现时架位",
+    splitShelfTarget: "目标架位",
+    splitShelfDone: "已搬移 {qty} 件到 {shelf}。"
   },
   lotHistory: {
     title: "批次历史",

@@ -1366,7 +1366,19 @@ export default {
     wipeConfirmMessage: "此操作會刪除所有庫存批次、分配、出入流水及日誌，且無法復原。只可用於 UAT 環境。",
     wipeConfirmPrompt: "請輸入「{word}」以確認。",
     wipeConfirmButton: "永久刪除",
-    wipeDone: "已刪除 {count} 個庫存批次。"
+    wipeDone: "已刪除 {count} 個庫存批次。",
+    moveShelf: "轉架位",
+    moveShelfTitle: "轉架位（整批搬移）",
+    moveShelfDesc: "所選 {count} 個批次的全部庫存（包括已分配）會搬到新架位；如新架位已有同規格批次，兩者會合併。",
+    moveShelfTarget: "新架位",
+    moveShelfDone: "已搬移 {count} 個批次到新架位。",
+    splitShelf: "分架",
+    splitShelfTitle: "分架（搬移部份數量）",
+    splitShelfQty: "搬移數量",
+    splitShelfMax: "最多可搬 {max}（已分配 {allocated} 件不可搬）",
+    splitShelfCurrentShelf: "現時架位",
+    splitShelfTarget: "目標架位",
+    splitShelfDone: "已搬移 {qty} 件到 {shelf}。"
   },
   lotHistory: {
     title: "批次歷史",

@@ -2,10 +2,14 @@ import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { Context } from "hono";
 import { db } from "../../db.js";
+import { queryGet } from "../../db/query.js";
+import { sql } from "drizzle-orm";
 import { updatePickingDeliveryDate, updatePickingOrderFields, updateReceivingDeliveryDate, updateReceivingItemFields, updateInventoryLotFields } from "../../db/adminedits.js";
 import { overridePickingOrderStatus, resetPickingOrderProgress } from "../../db/picking.js";
 import { overrideReceivingOrderStatus } from "../../db/receiving.js";
 import { allocateForReceivingOrder, awaitAllocationTask } from "../../db/allocate.js";
+import { commitShelfExchange } from "../../db/shelfExchange.js";
+import { moveLotShelf } from "../../db/adminShelfMove.js";
 import { actorFrom } from "../../auth/middleware.js";
 
 // Thin routes over db/adminedits.ts — admin console edits to flow data.
@@ -203,6 +207,55 @@ adminFlowEditsRoute.patch("/inventory-lots/:id", async (c) => {
     await updateInventoryLotFields(db, {
       lotId: c.req.param("id"),
       fields,
+      actorId: actorFrom(c).id,
+    }),
+    200
+  );
+});
+
+// Stock-search whole-lot shelf move: the selected lot (including its
+// allocated qty — reservations follow the lot) moves to the target shelf on
+// the same org + sub-inventory; when the target shelf already holds a lot
+// with the same identity the two merge. Body { targetShelfCode }.
+adminFlowEditsRoute.post("/inventory-lots/:id/move-shelf", async (c) => {
+  const body = await readJson(c);
+  const targetShelfCode = body.targetShelfCode;
+  if (typeof targetShelfCode !== "string" || targetShelfCode.trim() === "")
+    throw new HTTPException(400, { message: "targetShelfCode is required" });
+  return c.json(
+    await moveLotShelf(db, {
+      lotId: c.req.param("id"),
+      targetShelfCode: targetShelfCode.trim(),
+      actorId: actorFrom(c).id,
+    }),
+    200
+  );
+});
+
+// Stock-search split-shelf: move a partial (unallocated) qty of one lot to
+// another shelf — a thin wrapper over the PDA shelf-exchange commit (the
+// find-or-create target lot + MOVE ledger rows live there). Body
+// { targetShelfCode, qty }; the source shelf is read from the lot.
+adminFlowEditsRoute.post("/inventory-lots/:id/split-shelf", async (c) => {
+  const body = await readJson(c);
+  const targetShelfCode = body.targetShelfCode;
+  const qty = body.qty;
+  if (typeof targetShelfCode !== "string" || targetShelfCode.trim() === "")
+    throw new HTTPException(400, { message: "targetShelfCode is required" });
+  if (!Number.isInteger(qty) || (qty as number) <= 0)
+    throw new HTTPException(400, { message: "qty must be a positive integer" });
+  const lot = await queryGet<{ shelfCode: string | null }>(
+    db,
+    sql`SELECT shelf_code AS "shelfCode" FROM inventory_lots WHERE id = ${c.req.param("id")}`
+  );
+  if (!lot) throw new HTTPException(404, { message: "inventory_lot_not_found" });
+  if (!lot.shelfCode) throw new HTTPException(400, { message: "lot_not_on_a_shelf" });
+  return c.json(
+    await commitShelfExchange(db, {
+      sourceShelfCode: lot.shelfCode,
+      targetShelfCode: targetShelfCode.trim(),
+      lotId: c.req.param("id"),
+      qty: qty as number,
       actorId: actorFrom(c).id,
     }),
     200

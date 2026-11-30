@@ -812,5 +812,16 @@
     "result": "",
     "bugIds": "",
     "remarks": "BUG-059: the flow-config page saved without merging the stored row, wiping the display/view config keys back to defaults"
+  },
+  {
+    "id": "ADM-045",
+    "app": "Admin",
+    "module": "Inventory",
+    "name": "Stock-search shelf move + split (轉架位/分架) — batch bar 轉架位 moves every selected lot (incl. allocated qty) to a new shelf on the same org/sub-inventory, merging into an existing same-identity lot; per-row ✂️ 分架 moves a partial unallocated qty to another shelf",
+    "tester": "",
+    "testDate": "",
+    "result": "",
+    "bugIds": "",
+    "remarks": "Spec docs/superpowers/specs/2026-12-08-admin-stock-shelf-move-design.md; backend POST /admin/inventory-lots/:id/move-shelf and /split-shelf (split reuses the PDA shelf-exchange commit); shelf_exchanges audit + MOVE ledger rows on both paths"
   }
 ]

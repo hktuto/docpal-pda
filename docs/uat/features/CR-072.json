@@ -1,0 +1,14 @@
+{
+ "id": "CR-072",
+ "dateRaised": "2026-12-08",
+ "raisedBy": "Sean",
+ "app": "Admin",
+ "functionId": "ADM-045",
+ "feature": "Stock-search shelf move + split: (1) batch-bar 轉架位 — every selected lot (including its allocated qty, reservations follow the lot) moves to a target shelf on the same org + sub-inventory; when the target shelf already holds a lot with the same batch identity the two lots merge (allocations + inventory_lot_sources remap, source lot deleted after ledger detach). (2) per-row ✂️ 分架 — opens a form to move a partial UNALLOCATED qty of one lot to another shelf (input capped at the row's available qty; allocated stock cannot move)",
+ "owner": "dev",
+ "priority": "Should have",
+ "reason": "Inventory corrections previously required the PDA scan-driven shelf-exchange flow one label at a time; admins needed batch and partial moves from the stock-search table",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Backend: POST /admin/inventory-lots/:id/move-shelf (db/adminShelfMove.ts) and POST /admin/inventory-lots/:id/split-shelf (wraps db/shelfExchange.ts commitShelfExchange). Both write a shelf_exchanges audit row + two MOVE ledger rows. Admin UI: stock-search.vue batch bar button + per-row ✂️ with target-shelf SearchableSelect; i18n keys stockSearch.move*/split* in en-US/zh-CN/zh-HK."
+}

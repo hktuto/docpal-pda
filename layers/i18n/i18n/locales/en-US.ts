@@ -1367,7 +1367,19 @@ export default {
     wipeConfirmMessage: "This deletes every inventory lot, allocation, ledger row and log. It cannot be undone. UAT environments only.",
     wipeConfirmPrompt: "Type \"{word}\" to confirm.",
     wipeConfirmButton: "Delete permanently",
-    wipeDone: "Deleted {count} inventory lots."
+    wipeDone: "Deleted {count} inventory lots.",
+    moveShelf: "Move shelf",
+    moveShelfTitle: "Move shelf (whole lots)",
+    moveShelfDesc: "All stock of the selected {count} lots (including allocated qty) moves to the new shelf; if that shelf already holds a lot with the same batch identity, the lots merge.",
+    moveShelfTarget: "New shelf",
+    moveShelfDone: "Moved {count} lots to the new shelf.",
+    splitShelf: "Split shelf",
+    splitShelfTitle: "Split shelf (move partial qty)",
+    splitShelfQty: "Qty to move",
+    splitShelfMax: "Up to {max} (allocated {allocated} cannot move)",
+    splitShelfCurrentShelf: "Current shelf",
+    splitShelfTarget: "Target shelf",
+    splitShelfDone: "Moved {qty} to {shelf}."
   },
   lotHistory: {
     title: "Lot History",

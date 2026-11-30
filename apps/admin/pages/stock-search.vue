@@ -102,6 +102,71 @@ function openBatchLotEdit() {
   if (selectedLots.value.length > 0) editLots.value = selectedLots.value.map(asLotEditTarget);
 }
 
+// --- whole-lot shelf move (batch bar) + split-shelf (per-row) ---------------
+// Whole-lot move: every selected lot (including its allocated qty) moves to
+// the target shelf on the same org/sub-inventory; lots merging into an
+// existing same-identity lot on the target surface as per-lot errors only.
+// Split: move a partial UNALLOCATED qty of one lot (the server caps it; the
+// form pre-limits to the row's available qty).
+const moveOpen = ref(false);
+const moveTargetShelf = ref("");
+const moveWorking = ref(false);
+
+function openBatchMoveShelf() {
+  if (selectedLots.value.length === 0) return;
+  moveTargetShelf.value = "";
+  moveOpen.value = true;
+}
+
+async function confirmMoveShelf() {
+  const lots = selectedLots.value;
+  if (!moveTargetShelf.value || lots.length === 0) return;
+  moveWorking.value = true;
+  error.value = "";
+  const failed: string[] = [];
+  for (const lot of lots) {
+    try {
+      await flow.moveLotShelf(lot.lotId, moveTargetShelf.value);
+    } catch (e: any) {
+      failed.push(`${lot.wclItemNo ?? lot.partNo}: ${e?.message ?? String(e)}`);
+    }
+  }
+  moveWorking.value = false;
+  moveOpen.value = false;
+  if (failed.length > 0) error.value = failed.join("; ");
+  else wipeMessage.value = t("stockSearch.moveShelfDone", { count: lots.length });
+  await search();
+}
+
+const splitLot = ref<StockSearchLot | null>(null);
+const splitTargetShelf = ref("");
+const splitQty = ref<number | null>(null);
+const splitWorking = ref(false);
+
+function openSplitShelf(lot: StockSearchLot) {
+  splitLot.value = lot;
+  splitTargetShelf.value = "";
+  splitQty.value = null;
+}
+
+async function confirmSplitShelf() {
+  const lot = splitLot.value;
+  const qty = splitQty.value;
+  if (!lot || !splitTargetShelf.value || !qty || qty <= 0) return;
+  splitWorking.value = true;
+  error.value = "";
+  try {
+    await flow.splitLotShelf(lot.lotId, splitTargetShelf.value, qty);
+    splitWorking.value = false;
+    splitLot.value = null;
+    wipeMessage.value = t("stockSearch.splitShelfDone", { qty, shelf: splitTargetShelf.value });
+    await search();
+  } catch (e: any) {
+    splitWorking.value = false;
+    error.value = e?.message ?? String(e);
+  }
+}
+
 async function saveLotEdit(fields: Partial<Record<"dateCode" | "coo" | "cow" | "drawingNo", string | null>>) {
   const lots = editLots.value;
   if (!lots || Object.keys(fields).length === 0) {
@@ -655,6 +720,9 @@ const {
         <button class="btn btn-small btn-primary" @click="openBatchLotEdit">
           {{ $t("admin.pages.receiving.batchEdit") }}
         </button>
+        <button class="btn btn-small btn-primary" @click="openBatchMoveShelf">
+          {{ $t("stockSearch.moveShelf") }}
+        </button>
         <button class="btn btn-small" @click="selected = new Set()">
           {{ $t("admin.pages.receiving.clearSelection") }}
         </button>
@@ -672,6 +740,7 @@ const {
               {{ row.wclItemNo ?? row.partNo }}
               <button class="btn-icon" :title="$t('lotHistory.open')" @click="openLotHistory(row)">🕒</button>
               <button class="btn-icon" :title="$t('admin.pages.receiving.editDetail')" @click="openLotEdit(row)">✏️</button>
+              <button class="btn-icon" :title="$t('stockSearch.splitShelf')" @click="openSplitShelf(row)">✂️</button>
             </span>
           </template>
           <template #cell-description="{ row }">
@@ -702,6 +771,7 @@ const {
                 {{ row.wclItemNo ?? row.partNo }}
                 <button class="btn-icon" :title="$t('lotHistory.open')" @click="openLotHistory(row)">🕒</button>
                 <button class="btn-icon" :title="$t('admin.pages.receiving.editDetail')" @click="openLotEdit(row)">✏️</button>
+                <button class="btn-icon" :title="$t('stockSearch.splitShelf')" @click="openSplitShelf(row)">✂️</button>
               </span>
             </template>
             <template #cell-description="{ row }">
@@ -728,6 +798,75 @@ const {
       @save="saveLotEdit"
       @close="editLots = null"
     />
+
+    <!-- Whole-lot shelf move (batch selection) -->
+    <div v-if="moveOpen" class="overlay" @click.self="moveOpen = false">
+      <div class="dialog" role="dialog" :aria-label="$t('stockSearch.moveShelfTitle')">
+        <h2>{{ $t("stockSearch.moveShelfTitle") }}</h2>
+        <p class="muted">{{ $t("stockSearch.moveShelfDesc", { count: selected.size }) }}</p>
+        <label class="form-row">
+          <span>{{ $t("stockSearch.moveShelfTarget") }}</span>
+          <SearchableSelect
+            v-model="moveTargetShelf"
+            :options="shelfOptions"
+            :aria-label="$t('stockSearch.moveShelfTarget')"
+            :multiple="false"
+            :show-all="false"
+          />
+        </label>
+        <div class="dialog-actions">
+          <button class="btn" :disabled="moveWorking" @click="moveOpen = false">
+            {{ $t("admin.common.cancel") }}
+          </button>
+          <button class="btn btn-primary" :disabled="moveWorking || !moveTargetShelf" @click="confirmMoveShelf">
+            {{ moveWorking ? $t("admin.common.loading") : $t("stockSearch.moveShelf") }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Split-shelf: move a partial unallocated qty of one lot -->
+    <div v-if="splitLot" class="overlay" @click.self="splitLot = null">
+      <div class="dialog" role="dialog" :aria-label="$t('stockSearch.splitShelfTitle')">
+        <h2>{{ $t("stockSearch.splitShelfTitle") }}</h2>
+        <div class="split-summary">
+          <div>{{ splitLot.wclItemNo ?? splitLot.partNo }}</div>
+          <div class="muted">
+            {{ $t("stockSearch.splitShelfCurrentShelf") }}:
+            {{ formatShelf(splitLot.shelfCode, splitLot.shelfDisplayName) || "—" }}
+          </div>
+        </div>
+        <label class="form-row">
+          <span>{{ $t("stockSearch.splitShelfQty") }}</span>
+          <input v-model.number="splitQty" type="number" min="1" :max="splitLot.availableQty" />
+        </label>
+        <p class="muted">
+          {{ $t("stockSearch.splitShelfMax", { max: splitLot.availableQty, allocated: splitLot.allocatedQty }) }}
+        </p>
+        <label class="form-row">
+          <span>{{ $t("stockSearch.splitShelfTarget") }}</span>
+          <SearchableSelect
+            v-model="splitTargetShelf"
+            :options="shelfOptions"
+            :aria-label="$t('stockSearch.splitShelfTarget')"
+            :multiple="false"
+            :show-all="false"
+          />
+        </label>
+        <div class="dialog-actions">
+          <button class="btn" :disabled="splitWorking" @click="splitLot = null">
+            {{ $t("admin.common.cancel") }}
+          </button>
+          <button
+            class="btn btn-primary"
+            :disabled="splitWorking || !splitTargetShelf || !splitQty || splitQty < 1 || splitQty > splitLot.availableQty"
+            @click="confirmSplitShelf"
+          >
+            {{ splitWorking ? $t("admin.common.loading") : $t("stockSearch.splitShelf") }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -839,5 +978,34 @@ const {
 }
 .btn-icon:hover {
   opacity: 1;
+}
+.split-summary {
+  margin-bottom: 0.75rem;
+  font-weight: 600;
+}
+.split-summary .muted {
+  font-weight: 400;
+  font-size: 0.8125rem;
+}
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+  font-size: 0.875rem;
+  color: #37424e;
+}
+.form-row input[type="number"] {
+  padding: 0.375rem 0.5rem;
+  border: 1px solid #b6c2cd;
+  border-radius: 0.25rem;
+  max-width: 10rem;
+}
+.dialog h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+.dialog p {
+  margin: 0 0 0.75rem;
 }
 </style>
