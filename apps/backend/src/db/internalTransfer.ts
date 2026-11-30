@@ -147,6 +147,7 @@ export async function getInternalTransferOrder(
     recvPoNo: string | null;
     recvReceivedQty: number | null;
     recvDateCode: string | null;
+    recvCoo: string | null;
     orderLevelBatchNo: string | null;
   }
   const allocations = await queryAll<AllocQueryRow>(
@@ -171,6 +172,7 @@ export async function getInternalTransferOrder(
                ro.id AS "recvOrderId", ro.batch_no AS "recvBatchNo", ri.invoice_no AS "recvInvoiceNo",
                rii.part_no AS "recvPartNo", rii.po_no AS "recvPoNo",
                rii.received_qty AS "recvReceivedQty", rii.date_code AS "recvDateCode",
+               rii.coo AS "recvCoo",
                ro2.batch_no AS "orderLevelBatchNo"
         FROM internal_transfer_allocations ita
         JOIN internal_transfer_items iti ON iti.id = ita.transfer_item_id
@@ -223,6 +225,7 @@ export async function getInternalTransferOrder(
             poNo: a.recvPoNo,
             receivedQty: a.recvReceivedQty,
             dateCode: a.recvDateCode,
+            coo: a.recvCoo,
           }
         : null,
       // Order-level dock rows carry no invoice line — surface the batch no

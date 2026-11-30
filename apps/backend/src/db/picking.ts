@@ -956,6 +956,7 @@ interface AllocationQueryRow {
   recvPoNo: string | null;
   recvReceivedQty: number | null;
   recvDateCode: string | null;
+  recvCoo: string | null;
   internalTransferItemId: string | null;
   transferOrderId: string | null;
   transferOrderNo: string | null;
@@ -1062,6 +1063,7 @@ export async function getPickingOrderDetail(
             ri.receiving_order_id AS "recvOrderId",
             rii.part_no AS "recvPartNo", rii.po_no AS "recvPoNo",
             rii.received_qty AS "recvReceivedQty", rii.date_code AS "recvDateCode",
+            rii.coo AS "recvCoo",
             a.internal_transfer_item_id AS "internalTransferItemId",
             ito.id AS "transferOrderId", ito.order_no AS "transferOrderNo",
             ito.status AS "transferStatus"
@@ -1095,10 +1097,12 @@ export async function getPickingOrderDetail(
       poNo: string | null;
       receivedQty: number | null;
       dateCode: string | null;
+      coo: string | null;
     }>(
       db,
       sql`SELECT ri.invoice_no AS "invoiceNo", rii.part_no AS "partNo", rii.po_no AS "poNo",
-                 rii.received_qty AS "receivedQty", rii.date_code AS "dateCode"
+                 rii.received_qty AS "receivedQty", rii.date_code AS "dateCode",
+                 rii.coo AS "coo"
           FROM receiving_invoice_items rii
           JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
           WHERE ri.receiving_order_id = ${a.receivingOrderId}
@@ -1112,6 +1116,7 @@ export async function getPickingOrderDetail(
     a.recvPoNo = lines.map((r) => r.poNo).filter(Boolean).join(", ") || null;
     a.recvReceivedQty = lines.reduce((s, r) => s + (r.receivedQty ?? 0), 0);
     a.recvDateCode = lines.map((r) => r.dateCode).filter(Boolean).join(", ") || null;
+    a.recvCoo = [...new Set(lines.map((r) => r.coo).filter(Boolean))].join(", ") || null;
   }
 
   // Transfer promises: surface where the goods physically sit — the transfer
@@ -1295,6 +1300,7 @@ export async function getPickingOrderDetail(
                 poNo: a.recvPoNo,
                 receivedQty: a.recvReceivedQty,
                 dateCode: a.recvDateCode,
+                coo: a.recvCoo,
               }
             : null,
           transfer: a.internalTransferItemId

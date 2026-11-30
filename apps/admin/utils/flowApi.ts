@@ -91,6 +91,7 @@ export interface PickingItemRow {
       poNo: string | null;
       receivedQty: number | null;
       dateCode: string | null;
+      coo: string | null;
     } | null;
     /** Internal-transfer promise (spec 2026-11-17): the stock is physically
      *  still on the transfer until its finish materializes the lots. */
@@ -850,6 +851,7 @@ export interface InternalTransferAllocationRow {
     poNo: string | null;
     receivedQty: number | null;
     dateCode: string | null;
+    coo: string | null;
   } | null;
   /** Batch no for order-level dock rows (no invoice line to embed). */
   orderLevelBatchNo: string | null;

@@ -85,6 +85,10 @@ const { format: formatDc, formatLabel: formatDcLabel } = useDateCodeDisplay();
       <span>{{ formatDc(a.receiving) || "—" }}</span>
       <span v-if="a.outdated" style="cursor: help;" :title="$t('stockAgeWarning.tooltip')">⚠️</span>
     </div>
+    <div v-if="a.receiving.coo" class="alloc-tip-row">
+      <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.coo") }}</span>
+      <span>{{ a.receiving.coo }}</span>
+    </div>
     <div v-if="a.boxId" class="alloc-tip-row">
       <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.ctnNo") }}</span>
       <span>{{ a.boxId }}</span>
