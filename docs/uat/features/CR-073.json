@@ -1,0 +1,14 @@
+{
+ "id": "CR-073",
+ "dateRaised": "2026-11-30",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-014",
+ "feature": "Transfer-promise pick adoption: when a picking order's allocation promises an internal transfer whose items were already picked on the transfer's own PDA flow, the picking-order scan now adopts the transfer's already-picked (unshelved, unlinked) packages instead of failing — whole packages flip their internal_transfer_packages link to the picking package; partial takes split the row so the remainder still arrives/shelves at transfer finish. Removal of an adopted package returns the goods to the transfer's reservation state. Also: the transfer item's packaged-qty cap is now checked over the final state, so a blocked promise scan reports transfer_source_pending (naming the transfer order) instead of the misleading scan_qty_exceeds_required",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "Real case HK2612-0148 / SZ-26110244 (240k pcs): the transfer's own picking scanned first, drained the reservation, and the picking-order scan then 409ed scan_qty_exceeds_required — the promise was stuck until the transfer was finished, defeating the no-finish-needed direct-pick design (2026-11-23)",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Backend: divertTransferPromiseSource adoption branch + end-of-tx packaged-qty cap (apps/backend/src/db/picking.ts). Tests: 3 new cases in picking.test.ts (full adoption, split + remainder shelving, reversal). Spec: docs/superpowers/specs/2026-11-30-transfer-promise-adopt-picked-packages-design.md. Also removed a leftover DEBUG console.log in the reel-scan promise branch."
+}

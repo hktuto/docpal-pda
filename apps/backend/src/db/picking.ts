@@ -1488,11 +1488,10 @@ async function divertTransferPromiseSource(
   if (!order || !(order.status === "allocated" || order.status === "picking" || order.status === "issue")) {
     return throwTransferSourcePending(tx, internalTransferItemId);
   }
-  // The transfer item's own packages (its PDA picks + other diverted scans)
-  // cap the item just like its own scan flow does.
-  if (item.packagedQty + qty > item.qty) {
-    throw new HTTPException(409, { message: "scan_qty_exceeds_required" });
-  }
+  // NOTE: the transfer item's packaged-qty cap is checked at the END of this
+  // function, over the final package sum — adoption (below) is net-zero for
+  // the transfer item, so an upfront check would wrongly block the designed
+  // pick-order scan whenever the transfer's own picking ran first.
 
   const lots = await queryAll<{
     itaId: string;
@@ -1736,6 +1735,110 @@ async function divertTransferPromiseSource(
     }
   }
   if (left > 0) {
+    // Adoption (2026-11-30): the transfer's own picking may already have
+    // consumed the goods — its UNSHELVED, UNLINKED internal_transfer_packages
+    // rows (picking_package_id IS NULL) are exactly the physical stock the
+    // promise points at. Take them over instead of failing: the rows keep
+    // their qty (net-zero for the transfer item), only picking_package_id
+    // flips via the caller's divertItpId update; a partial take splits the
+    // row so the remainder stays with the transfer's own pick. Reversal
+    // needs no special case — the shared itp-reversal branches restore the
+    // source + reservation exactly like a fresh divert's row.
+    const adoptable = await queryAll<{
+      id: string;
+      sourceType: string;
+      sourceId: string;
+      qty: number;
+      dateCode: string | null;
+      lotCode: string | null;
+      coo: string | null;
+      cow: string | null;
+    }>(
+      tx,
+      sql`SELECT id, source_type AS "sourceType", source_id AS "sourceId", qty,
+                date_code AS "dateCode", lot_code AS "lotCode", coo, cow
+          FROM internal_transfer_packages
+          WHERE transfer_item_id = ${internalTransferItemId}
+            AND picking_package_id IS NULL AND qty > 0
+          ORDER BY created_date, id`
+    );
+    for (const row of adoptable) {
+      if (left <= 0) break;
+      const take = Math.min(row.qty, left);
+      if (take <= 0) continue;
+      let itpId = row.id;
+      if (take < row.qty) {
+        // Split: shrink the original (guarded) and clone the taken part.
+        const shrink = await queryRun(
+          tx,
+          sql`UPDATE internal_transfer_packages SET qty = qty - ${take}, last_update_date = ${at}
+              WHERE id = ${row.id} AND picking_package_id IS NULL AND qty >= ${take}`
+        );
+        if (shrink.changes === 0) continue;
+        itpId = newId();
+        await queryRun(
+          tx,
+          sql`INSERT INTO internal_transfer_packages (id, transfer_item_id, transfer_order_id, source_type, source_id, qty,
+                                                      date_code, lot_code, coo, cow, picking_package_id,
+                                                      created_date, last_update_date)
+              VALUES (${itpId}, ${item.id}, ${order.id}, ${row.sourceType}, ${row.sourceId}, ${take},
+                      ${row.dateCode}, ${row.lotCode}, ${row.coo}, ${row.cow}, NULL, ${at}, ${at})`
+        );
+      }
+      if (row.sourceType === "inventory_lot") {
+        const lot = await queryGet<{
+          shelfCode: string | null;
+          boxId: string | null;
+          dateCode: string | null;
+          lotCode: string | null;
+          coo: string | null;
+          cow: string | null;
+        }>(
+          tx,
+          sql`SELECT shelf_code AS "shelfCode", box_id AS "boxId", date_code AS "dateCode",
+                    lot_code AS "lotCode", coo, cow FROM inventory_lots WHERE id = ${row.sourceId}`
+        );
+        portions.push({
+          sourceType: "inventory_lot",
+          sourceId: row.sourceId,
+          qty: take,
+          dateCode: lot?.dateCode ?? row.dateCode,
+          lotCode: lot?.lotCode ?? row.lotCode,
+          coo: lot?.coo ?? row.coo,
+          cow: lot?.cow ?? row.cow,
+          inventoryLotId: lot ? row.sourceId : null,
+          shelfCode: lot?.shelfCode ?? null,
+          boxId: lot?.boxId ?? null,
+          receivingInvoiceItemId: null,
+          divertItpId: itpId,
+        });
+      } else {
+        const rii = await queryGet<{ id: string; ctnNo: string | null; roId: string | null }>(
+          tx,
+          sql`SELECT rii.id, rii.ctn_no AS "ctnNo", ri.receiving_order_id AS "roId"
+              FROM receiving_invoice_items rii
+              JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+              WHERE rii.id = ${row.sourceId}`
+        );
+        portions.push({
+          sourceType: rii?.ctnNo ? "receiving_invoice_item" : "receiving_order",
+          sourceId: rii?.ctnNo ? rii.id : (rii?.roId ?? row.sourceId),
+          qty: take,
+          dateCode: row.dateCode,
+          lotCode: row.lotCode,
+          coo: row.coo,
+          cow: row.cow,
+          inventoryLotId: null,
+          shelfCode: null,
+          boxId: rii?.ctnNo ?? null,
+          receivingInvoiceItemId: rii?.id ?? row.sourceId,
+          divertItpId: itpId,
+        });
+      }
+      left -= take;
+    }
+  }
+  if (left > 0) {
     if (!hasLots && portions.length === 0) {
       // Nothing divertable at all — the goods are still on the transfer; name
       // it so the operator can finish it.
@@ -1743,6 +1846,17 @@ async function divertTransferPromiseSource(
     }
     // Partial coverage (desync — the transfer was re-allocated mid-flight).
     await throwTransferSourcePending(tx, internalTransferItemId);
+  }
+  // Packaged cap, checked over the final state (moved from the upfront check
+  // above — see the NOTE there): the transfer item's package sum must never
+  // exceed its qty. Throwing here rolls the whole tx back.
+  const packaged = await queryGet<{ s: number }>(
+    tx,
+    sql`SELECT COALESCE(SUM(qty), 0)::int AS s FROM internal_transfer_packages
+        WHERE transfer_item_id = ${internalTransferItemId}`
+  );
+  if ((packaged?.s ?? 0) > item.qty) {
+    throw new HTTPException(409, { message: "scan_qty_exceeds_required" });
   }
 
   if (order.status === "allocated") {
@@ -2419,7 +2533,6 @@ export async function scanPickingOrderReel(
     for (const alloc of allocs) {
       if (left <= 0) break;
       if (alloc.internalTransferItemId) {
-        console.log("DEBUG promise branch, take=", Math.min(alloc.qty, left));
         // Direct pick (spec 2026-11-23): try to consume the promise from the
         // transfer's from-side lots. A dock-sourced promise (or one whose lots
         // matched nothing) throws transfer_source_pending BEFORE any write —

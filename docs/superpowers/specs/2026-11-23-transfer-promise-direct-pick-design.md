@@ -1,7 +1,10 @@
 # Transfer promise direct pick — scan the transfer's shelf without finishing the transfer (design)
 
 Date: 2026-11-23
-Status: implemented
+Status: implemented (superseded in part by
+`2026-11-30-transfer-promise-adopt-picked-packages-design.md` — dock-sourced
+promises CAN divert, and promises whose transfer was already picked adopt its
+packages)
 Related: `2026-11-17-internal-transfer-allocation-supply-design.md` (supply pool),
 `2026-11-21-transfer-allocation-source-display-design.md` (display + 409 gating)
 
@@ -93,6 +96,8 @@ through the divert path.
 ## Non-goals
 
 - No divert for dock-sourced (receiving) transfer supplies — the transfer's
-  own picking handles those; the 409 naming the transfer stays.
+  own picking handles those; the 409 naming the transfer stays. (2026-11-30:
+  dock-sourced divert landed via the recvRows branch, and the
+  transfer-already-picked case adopts its packages — see the follow-up spec.)
 - The picking order's finish / pack flows are untouched (a diverted package
   is a normal lot-sourced package).

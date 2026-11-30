@@ -80,7 +80,16 @@
   from-side lots) still 409 `transfer_source_pending` naming the transfer
   order, and the reel FIFO falls through a promise it cannot divert so real
   sources still scan. Removing a diverted package restores the transfer's
-  reservation and promise.
+  reservation and promise. **Adoption (spec
+  `docs/superpowers/specs/2026-11-30-transfer-promise-adopt-picked-packages-design.md`):
+  when the transfer's OWN picking already consumed the reservation (its
+  unshelved `internal_transfer_packages` row exists), the promise scan adopts
+  those packages — whole-package takes flip the row's picking_package_id,
+  partial takes split it (the remainder still arrives/shelves at finish); the
+  transfer item's packaged-qty cap is checked over the final state, so a
+  promise that cannot be covered reports `transfer_source_pending` instead of
+  a misleading qty error. Removing an adopted package returns the goods to
+  the transfer's reservation (pending-pick) state, same as a divert reversal.
 - Shelf warnings: an allocation lot carries `shelfWarning` (`shelves.warning`
   of the lot's shelf — admin-editable free text, e.g. outdated-stock shelves;
   spec `docs/superpowers/specs/2026-09-17-shelf-warning-design.md`). Display

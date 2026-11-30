@@ -1133,6 +1133,182 @@ test("scan: diverted package removal restores the transfer's reservation + promi
   assert.ok(lotAfter);
 });
 
+/** Simulate the transfer's OWN PDA pick having already run: dock-sourced
+ *  (receiving-line) reservation consumed, one unshelved internal_transfer_packages
+ *  row, item fully/partially picked. Spec 2026-11-30 adoption tests. */
+async function simulateTransferPick(
+  transferItemId: string,
+  opts: { qty: number }
+): Promise<{ id: string; ctnNo: string | null }> {
+  // own receiving fixture (in-hand dock stock) — the demo seed has no
+  // receiving line for the transfer-fixture part
+  const roId = randomUUID();
+  const invId = randomUUID();
+  const riiId = randomUUID();
+  const suffix = randomUUID().slice(0, 8);
+  await client.db.execute(sql`
+    INSERT INTO receiving_orders (id, batch_no, org_id, status, created_date, last_update_date)
+    VALUES (${roId}, ${"BATCH-ADOPT-" + suffix}, 2, 'in_hand', now(), now())`);
+  await client.db.execute(sql`
+    INSERT INTO receiving_invoices (id, receiving_order_id, invoice_no, org_id, created_date, last_update_date)
+    VALUES (${invId}, ${roId}, ${"INV-ADOPT-" + suffix}, 2, now(), now())`);
+  await client.db.execute(sql`
+    INSERT INTO receiving_invoice_items (id, receiving_invoice_id, part_no, line_qty, received_qty, ctn_no,
+                                         date_code, coo, org_id, sub_inventory_code, created_date, last_update_date)
+    VALUES (${riiId}, ${invId}, 'RK73H1JTTD1002F', ${opts.qty}, ${opts.qty}, ${"CTN-" + suffix},
+            '2649', 'TH', 2, 'STORE1', now(), now())`);
+  const at = new Date().toISOString();
+  await client.db.execute(sql`
+    INSERT INTO internal_transfer_packages (id, transfer_item_id, transfer_order_id, source_type, source_id, qty,
+                                            date_code, coo, picking_package_id, created_date, last_update_date)
+    SELECT ${randomUUID()}, ${transferItemId}, iti.transfer_order_id, 'receiving_invoice_item', ${riiId}, ${opts.qty},
+           '2649', 'TH', NULL, ${at}, ${at}
+    FROM internal_transfer_items iti WHERE iti.id = ${transferItemId}`);
+  await client.db.execute(sql`
+    DELETE FROM internal_transfer_allocations WHERE transfer_item_id = ${transferItemId}`);
+  await client.db.execute(sql`
+    UPDATE internal_transfer_items SET picked_qty = picked_qty + ${opts.qty},
+           status = CASE WHEN picked_qty + ${opts.qty} >= qty THEN 'picked' ELSE 'pending' END
+    WHERE id = ${transferItemId}`);
+  await client.db.execute(sql`
+    UPDATE receiving_invoice_items SET picked_qty = picked_qty + ${opts.qty} WHERE id = ${riiId}`);
+  return { id: riiId, ctnNo: "CTN-" + suffix };
+}
+
+test("scan: transfer promise adopts the transfer's already-picked package (transfer picked first)", async () => {
+  await reseed(client);
+  const orderId = await insertPickingOrder("SO-ADOPT-1", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  const transfer = await insertTransferOrder("ITO-ADOPT-1", "RK73H1JTTD1002F", 500);
+  await insertTransferPromise(itemId, transfer.itemId, 500);
+  await allocateForPickingOrder(client.db, orderId); // pin covers full demand → no lot rows
+  const actorId = await actorIdOf();
+  // the transfer's own picking ran first: dock reservation consumed into one
+  // unshelved package, reservation rows drained
+  const pickedRii = await simulateTransferPick(transfer.itemId, { qty: 500 });
+  const riiBefore = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM receiving_invoice_items
+        WHERE id = (SELECT source_id FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId})`
+  );
+
+  // before the fix this 409ed scan_qty_exceeds_required — now it adopts
+  const scan = await scanPickingOrderReel(client.db, orderId, { actorId, qty: 500, partNo: "RK73H1JTTD1002F" });
+  assert.equal(scan.packageIds.length, 1);
+  const pkg = await queryGet<{ sourceType: string; qty: number; riiId: string | null }>(
+    client.db,
+    sql`SELECT source_type AS "sourceType", qty, receiving_invoice_item_id AS "riiId"
+        FROM picking_packages WHERE id = ${scan.packageIds[0]}`
+  );
+  assert.equal(pkg!.sourceType, pickedRii.ctnNo ? "receiving_invoice_item" : "receiving_order");
+  assert.equal(pkg!.qty, 500);
+  assert.equal(pkg!.riiId, pickedRii.id);
+  // the transfer's own package row is now linked (adopted, not duplicated)
+  const itp = await queryAll<{ qty: number; pickingPackageId: string | null }>(
+    client.db,
+    sql`SELECT qty, picking_package_id AS "pickingPackageId" FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.equal(itp.length, 1);
+  assert.equal(itp[0].qty, 500);
+  assert.equal(itp[0].pickingPackageId, scan.packageIds[0]);
+  // the receiving line's picked_qty is untouched by the adoption (net-zero)
+  const riiAfter = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM receiving_invoice_items WHERE id = ${pkg!.riiId}`
+  );
+  assert.equal(riiAfter!.pickedQty, riiBefore!.pickedQty);
+  // fully picked + fully promised → auto-finish consumed the promise, nothing materializes
+  const order = await queryGet<{ status: string }>(
+    client.db,
+    sql`SELECT status FROM internal_transfer_orders WHERE id = ${transfer.orderId}`
+  );
+  assert.equal(order!.status, "finished");
+});
+
+test("scan: partial promise adoption splits the transfer's picked package; remainder still shelves", async () => {
+  await reseed(client);
+  const orderId = await insertPickingOrder("SO-ADOPT-2", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 300);
+  const transfer = await insertTransferOrder("ITO-ADOPT-2", "RK73H1JTTD1002F", 500);
+  await insertTransferPromise(itemId, transfer.itemId, 300);
+  await allocateForPickingOrder(client.db, orderId);
+  const actorId = await actorIdOf();
+  await simulateTransferPick(transfer.itemId, { qty: 500 });
+
+  const scan = await scanPickingOrderReel(client.db, orderId, { actorId, qty: 300, partNo: "RK73H1JTTD1002F" });
+  assert.equal(scan.packageIds.length, 1);
+  const itp = (await queryAll<{ qty: number; pickingPackageId: string | null }>(
+    client.db,
+    sql`SELECT qty, picking_package_id AS "pickingPackageId" FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  )).sort((a, b) => a.qty - b.qty);
+  assert.equal(itp.length, 2);
+  assert.equal(itp[0].qty, 200);
+  assert.equal(itp[0].pickingPackageId, null); // remainder stays with the transfer
+  assert.equal(itp[1].qty, 300);
+  assert.equal(itp[1].pickingPackageId, scan.packageIds[0]); // adopted split
+  // the picked 500 stays fully picked (split is net-zero) and the transfer
+  // auto-finishes — the unlinked 200 remainder goes to shelving
+  const order = await queryGet<{ status: string }>(
+    client.db,
+    sql`SELECT status FROM internal_transfer_orders WHERE id = ${transfer.orderId}`
+  );
+  assert.equal(order!.status, "finished");
+  const tasks = await queryAll<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM put_away_tasks WHERE internal_transfer_order_id = ${transfer.orderId}`
+  );
+  assert.equal(tasks.length, 1);
+});
+
+test("scan: adopted package removal restores the transfer's pre-pick state", async () => {
+  await reseed(client);
+  const orderId = await insertPickingOrder("SO-ADOPT-3", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  const transfer = await insertTransferOrder("ITO-ADOPT-3", "RK73H1JTTD1002F", 1000);
+  await insertTransferPromise(itemId, transfer.itemId, 500);
+  await allocateForPickingOrder(client.db, orderId);
+  const actorId = await actorIdOf();
+  const pickedRii = await simulateTransferPick(transfer.itemId, { qty: 500 });
+  const riiId = { id: pickedRii.id };
+  const riiBefore = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM receiving_invoice_items WHERE id = ${riiId!.id}`
+  );
+
+  const scan = await scanPickingOrderReel(client.db, orderId, { actorId, qty: 500, partNo: "RK73H1JTTD1002F" });
+  assert.equal(scan.packageIds.length, 1);
+
+  await removeScannedPackage(client.db, { packageId: scan.packageIds[0], actorId });
+
+  // the adoption is undone the same way a divert reversal is: the goods go
+  // back to the transfer's reservation (pending pick), not its picked package
+  const itp = await queryAll<{ qty: number; pickingPackageId: string | null }>(
+    client.db,
+    sql`SELECT qty, picking_package_id AS "pickingPackageId" FROM internal_transfer_packages WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.equal(itp.length, 0);
+  const itaAfter = await queryGet<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM internal_transfer_allocations WHERE transfer_item_id = ${transfer.itemId}`
+  );
+  assert.equal(itaAfter!.qty, 500);
+  const item = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM internal_transfer_items WHERE id = ${transfer.itemId}`
+  );
+  assert.equal(item!.pickedQty, 0);
+  const riiAfter = await queryGet<{ pickedQty: number }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty" FROM receiving_invoice_items WHERE id = ${riiId!.id}`
+  );
+  assert.equal(riiAfter!.pickedQty, riiBefore!.pickedQty - 500);
+  const promise = await queryGet<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM allocations WHERE internal_transfer_item_id = ${transfer.itemId} AND picking_item_id = ${itemId}`
+  );
+  assert.equal(promise!.qty, 500);
+});
+
 test("scan-reel: promise divert via reel scan — the transfer's lot feeds the order", async () => {
   await reseed(client);
   const orderId = await insertPickingOrder("SO-DIVERT-4", "pending");
