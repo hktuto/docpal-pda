@@ -246,6 +246,39 @@ test("ad-hoc put-away", async () => {
     assert.equal(await lookupAdHocPutAwayPart(db, "NOPE-UNKNOWN"), null);
   });
 
+  await test("commit resolves a normalized wcl_item_no key", async () => {
+    const result = await commitAdHocPutAway(db, {
+      brand: TEST_BRAND,
+      shelfCode: TEST_SHELF_CODE,
+      items: [{
+        partNo: " wcl-test-001 ",
+        wclItemNo: null,
+        qty: 10,
+        dateCode: null,
+        lotCode: null,
+        coo: null,
+        cow: null,
+        serialNo: null,
+        orgId: TEST_ORG_ID,
+        subInventoryCode: TEST_SUB_INVENTORY,
+      }],
+      actorId: await actorId(),
+    });
+
+    assert.equal(result.itemCount, 1);
+    const audits = await db.select().from(adHocPutAways).where(eq(adHocPutAways.id, result.id));
+    assert.deepEqual(audits[0].items[0], {
+      partNo: TEST_PART_NO,
+      wclItemNo: "WCL-TEST-001",
+      qty: 10,
+      dateCode: null,
+      lotCode: null,
+      coo: null,
+      cow: null,
+      serialNo: null,
+    });
+  });
+
   await test("throws on unknown part", async () => {
     await assert.rejects(
       commitAdHocPutAway(db, {

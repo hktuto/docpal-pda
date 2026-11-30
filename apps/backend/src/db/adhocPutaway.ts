@@ -199,11 +199,16 @@ export async function commitAdHocPutAway(
     // (strip spaces, uppercase) and match against both part_no and
     // wcl_item_no. QR labels often print part numbers without the spaces
     // the master carries, or only carry one of the two keys.
-    const allParts = await tx
+    const partKeys = [...new Set(items.map((item) => normalizePartNo(item.partNo)).filter(Boolean))];
+    const matchedParts = await tx
       .select({ partNo: parts.partNo, wclItemNo: parts.wclItemNo })
-      .from(parts);
+      .from(parts)
+      .where(or(
+        inArray(normPartExpr(parts.partNo), partKeys),
+        inArray(normPartExpr(parts.wclItemNo), partKeys)
+      ));
     const normalizedMap = new Map<string, { partNo: string; wclItemNo: string }>();
-    for (const p of allParts) {
+    for (const p of matchedParts) {
       normalizedMap.set(normalizePartNo(p.partNo), { partNo: p.partNo, wclItemNo: p.wclItemNo });
       normalizedMap.set(normalizePartNo(p.wclItemNo), { partNo: p.partNo, wclItemNo: p.wclItemNo });
     }
