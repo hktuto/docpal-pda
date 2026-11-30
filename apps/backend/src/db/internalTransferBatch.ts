@@ -421,9 +421,9 @@ async function buildBatchPlan(
             allocationState.allocation,
             take,
             {
-              shelfCode: entry.sourceShelfCode,
-              boxId: entry.sourceBoxId,
-              trustedSkipSourceScan: entry.mode === "all",
+              // Normal batches resolve the allocated source automatically;
+              // physical source verification belongs to Advanced legacy picks.
+              trustedSkipSourceScan: true,
               portionMatches: (portion) => portionMatches(entry, canonicalDate, portion),
             }
           );

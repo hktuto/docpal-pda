@@ -15,9 +15,10 @@
 - PDA queue/detail, work lock, allocation-capped legacy scans, package removal,
   issue reporting, explicit finish, and native finished-order shelving.
 - Direct grouped batch preview/commit: WCL-item grouping, checkbox remainder,
-  real-label quantity/batch input, custom manual quantity, optional manual
-  date, destination review, one atomic pick-and-shelve transaction, automatic
-  finish when fully picked, and durable retry receipts.
+  real-label quantity/batch input, per-date-code Split quantity rows (including
+  package-only remainders), automatic allocated-source resolution for all
+  normal modes, destination review, one atomic pick-and-shelve transaction,
+  automatic finish when fully picked, and durable retry receipts.
 - Promise protection across unshelved packages and remaining allocations;
   package splits at custom/promise boundaries. Adoption excludes packages with
   a destination shelf.
@@ -56,7 +57,7 @@
   fallback.
 - `apps/pda/components/internal-transfer/` — grouped list, quantity editor,
   multi-entry review.
-- `apps/pda/utils/internalTransferBatch.ts` — pure grouping/filter/pending logic.
+- `apps/pda/utils/internalTransferBatch.ts` — pure grouping/date-row/filter/pending logic.
 
 ## Remarks
 
@@ -73,9 +74,14 @@
 - Active transfer supply for new promises subtracts packages where
   `picking_package_id IS NOT NULL OR shelf_code IS NOT NULL`, then outstanding
   promises. Otherwise destination stock would also be offered as future supply.
-- Checkbox `all` is the only trusted source-scan bypass. QR/manual source fields
-  are `sourceShelfCode`/`sourceBoxId`; destination is always the separate
-  `destinationShelfCode`.
+- Normal `all`/`manual`/`qr` batches all use server-resolved allocated sources;
+  the server-derived bypass is not a request field. Only destination is scanned
+  in the normal flow. Legacy source fields remain accepted/hashed for receipt
+  compatibility, while Advanced allocation picks retain `pickingShelfScan`.
+- Split dates are canonical in detail/date-row helpers, converted to warehouse
+  label/manual format for the request, and rendered with brand formats only for
+  display. Raw allocation/package quantities are not exact per-date eligible
+  limits; backend preview rejects insufficient compatible stock without clamping.
 - Batch previews write nothing. Commit replans under the order-row lock and
   rejects a changed hash with `plan_changed`. Stable batch IDs and
   `internal_transfer_batch_receipts` make a lost-response retry safe.

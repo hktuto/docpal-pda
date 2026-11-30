@@ -187,7 +187,7 @@ export async function getInternalTransferPickingDetail(
                     ELSE 'receiving-order' END AS "sourceType",
                ita.inventory_lot_id AS "inventoryLotId",
                il.shelf_code AS "shelfCode", il.box_id AS "boxId",
-               il.date_code AS "dateCode", il.lot_code AS "lotCode",
+               COALESCE(il.date_code, rii.date_code) AS "dateCode", il.lot_code AS "lotCode",
                (SELECT pt.brand FROM parts pt
                 WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(il.wcl_item_no, il.part_no), ' ', ''))
                 LIMIT 1) AS "brand",
@@ -365,8 +365,8 @@ async function loadScanItem(
 export interface ResolveTransferSourceOptions {
   shelfCode?: string | null;
   boxId?: string | null;
-  /** Trusted whole-remainder checkbox entries intentionally bypass source
-   * shelf verification. QR/manual entries never set this. */
+  /** Direct batches resolve the allocated source automatically. Legacy scans
+   * leave this false and retain their configured physical-source verification. */
   trustedSkipSourceScan?: boolean;
   /** Batch constraints applied by the direct-batch planner. Existing legacy
    * scans omit this and retain their historical behavior. */

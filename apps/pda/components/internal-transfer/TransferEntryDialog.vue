@@ -4,7 +4,7 @@
       <form class="modal" @submit.prevent="save">
         <div class="modal__header">
           <h3 id="transfer-entry-title">
-            {{ draft?.mode === 'qr' ? $t('internalTransfer.batch.changeQuantity') : $t('internalTransfer.batch.customQuantity') }}
+            {{ lockDate ? $t('internalTransfer.batch.splitQuantity') : draft?.mode === 'qr' ? $t('internalTransfer.batch.changeQuantity') : $t('internalTransfer.batch.customQuantity') }}
           </h3>
         </div>
         <div class="modal__body">
@@ -26,9 +26,10 @@
           </label>
           <label class="field">
             <span>{{ $t('manualEntry.dateCode') }}</span>
-            <input v-model="dateCode" type="text" :placeholder="$t('internalTransfer.batch.dateFifoPlaceholder')" />
+            <strong v-if="lockDate">{{ dateDisplay || dateCode || $t('internalTransfer.batch.dateFifo') }}</strong>
+            <input v-else v-model="dateCode" type="text" :placeholder="$t('internalTransfer.batch.dateFifoPlaceholder')" />
           </label>
-          <p class="hint">{{ $t('internalTransfer.batch.dateFifoHint') }}</p>
+          <p v-if="!lockDate" class="hint">{{ $t('internalTransfer.batch.dateFifoHint') }}</p>
 
           <details class="advanced-fields" :open="!!(lotCode || coo || cow)">
             <summary>{{ $t('internalTransfer.batch.batchDetails') }}</summary>
@@ -45,12 +46,9 @@
               <CountrySelect v-model="cow" :placeholder="$t('manualEntry.cow')" />
             </label>
           </details>
-          <p v-if="draft?.sourceShelfCode" class="source-note">
-            {{ $t('internalTransfer.batch.sourceShelf') }}: {{ draft.sourceShelfCode }}
-          </p>
           <p v-if="formError" class="form-error">{{ formError }}</p>
           <div class="actions">
-            <button type="button" class="btn" @click="close">{{ $t('common.cancel') }}</button>
+            <button type="button" class="btn" @click="close">{{ $t('actions.cancel') }}</button>
             <button type="submit" class="btn btn-primary" :disabled="!selectedGroup">{{ $t('actions.confirm') }}</button>
           </div>
         </div>
@@ -70,6 +68,8 @@ const props = defineProps<{
   /** New manual draft, decoded QR missing qty, or an existing entry to edit. */
   draft: InternalTransferBatchEntryInput | null;
   lockGroup: boolean;
+  lockDate: boolean;
+  dateDisplay?: string;
 }>();
 
 const emit = defineEmits<{
@@ -187,8 +187,7 @@ function save() {
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
-.hint,
-.source-note {
+.hint {
   margin: -0.35rem 0 0.75rem;
   color: var(--muted);
   font-size: 0.8125rem;

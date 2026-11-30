@@ -1299,23 +1299,32 @@ describe('backendWarehouse internal-transfer batch flow', () => {
     return { url: url as string, init: init as RequestInit };
   }
 
-  it('previews and commits the identical batch with distinct source and destination fields', async () => {
-    const entries = [{
-      entryId: 'entry-1',
-      groupKey: 'wcl:WCL-A',
-      mode: 'manual' as const,
-      qty: 320,
-      partNo: 'ABC-123',
-      sourceShelfCode: 'A0101',
-      dateCode: '2525',
-      lotCode: 'LOT-1',
-    }];
+  it('previews and commits identical manual/QR entries with destination only', async () => {
+    const entries = [
+      {
+        entryId: 'entry-1',
+        groupKey: 'wcl:WCL-A',
+        mode: 'manual' as const,
+        qty: 320,
+        partNo: 'ABC-123',
+        dateCode: '2525',
+        lotCode: 'LOT-1',
+      },
+      {
+        entryId: 'entry-2',
+        groupKey: 'wcl:WCL-A',
+        mode: 'qr' as const,
+        qty: 50,
+        partNo: 'ABC-123',
+        wclItemNo: 'WCL-A',
+      },
+    ];
     const preview = {
       orderId: 'transfer-1',
       batchId: 'batch-1',
       planHash: 'plan-hash',
       destinationShelfCode: 'A0102',
-      totalQty: 320,
+      totalQty: 370,
       willAutoFinish: false,
       splits: [],
     };
@@ -1338,12 +1347,12 @@ describe('backendWarehouse internal-transfer batch flow', () => {
       batchId: 'batch-1',
       planHash: 'plan-hash',
       destinationShelfCode: 'A0102',
-      totalQty: 320,
-      newlyPickedQty: 320,
+      totalQty: 370,
+      newlyPickedQty: 370,
       orderStatus: 'picking',
       autoFinished: false,
       remainingUnshelvedQty: 0,
-      packageIdsByEntry: { 'entry-1': ['pkg-1'] },
+      packageIdsByEntry: { 'entry-1': ['pkg-1'], 'entry-2': ['pkg-2'] },
     };
     fetchMock.mockResolvedValueOnce(jsonResponse(committed));
     const result = await service().commitInternalTransferBatch('transfer-1', {
@@ -1357,6 +1366,10 @@ describe('backendWarehouse internal-transfer batch flow', () => {
     const body = JSON.parse(lastCall().init.body as string);
     expect(body.planHash).toBe('plan-hash');
     expect(body.destinationShelfCode).toBe('A0102');
-    expect(body.entries[0].sourceShelfCode).toBe('A0101');
+    expect(body.entries).toEqual(entries);
+    for (const entry of body.entries) {
+      expect(entry).not.toHaveProperty('sourceShelfCode');
+      expect(entry).not.toHaveProperty('sourceBoxId');
+    }
   });
 });

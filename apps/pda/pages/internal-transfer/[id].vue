@@ -20,30 +20,15 @@
       </p>
       <p v-if="actionError" class="banner banner--warn">{{ actionError }}</p>
 
-      <div class="card source-card">
-        <div>
-          <span class="source-label">{{ $t('internalTransfer.batch.sourceShelf') }}</span>
-          <strong>{{ sourceShelf || $t('internalTransfer.batch.sourceOptional') }}</strong>
-        </div>
-        <div class="source-actions">
-          <button type="button" class="btn btn-small" :disabled="batchDisabled" @click="sourceScanArmed = true">
-            {{ sourceScanArmed ? $t('internalTransfer.batch.scanSourceNow') : $t('internalTransfer.batch.setSource') }}
-          </button>
-          <button v-if="sourceShelf" type="button" class="btn btn-small" :disabled="batchDisabled" @click="sourceShelf = null">×</button>
-        </div>
-      </div>
-
       <div class="toolbar">
         <input v-model="search" class="search-input" type="search" :placeholder="$t('internalTransfer.batch.searchPlaceholder')" />
         <label class="hide-done"><input v-model="hideCompleted" type="checkbox" />{{ $t('internalTransfer.batch.hideCompleted') }}</label>
-        <button type="button" class="btn" :disabled="batchDisabled || groups.length === 0" @click="openManual()">
-          {{ $t('internalTransfer.batch.customQuantity') }}
-        </button>
       </div>
 
       <p class="page-hint">{{ $t('internalTransfer.batch.hint') }}</p>
       <TransferGroupList
         :groups="visibleGroups"
+        :packages="detail.packages"
         :entries="batchEntries"
         :stale-ids="staleIds"
         :disabled="batchDisabled"
@@ -57,10 +42,22 @@
         {{ $t('internalTransfer.pda.finishedNothing') }}
       </p>
 
-      <details class="advanced card">
+      <details class="advanced card" @toggle="onAdvancedToggle">
         <summary>{{ $t('internalTransfer.batch.advanced') }}</summary>
         <p class="page-hint">{{ $t('internalTransfer.batch.advancedHint') }}</p>
         <template v-if="isActive">
+          <div v-if="pickingShelfScan !== 'off'" class="card source-card">
+            <div>
+              <span class="source-label">{{ $t('internalTransfer.batch.sourceShelf') }}</span>
+              <strong>{{ sourceShelf || $t('internalTransfer.batch.sourceOptional') }}</strong>
+            </div>
+            <div class="source-actions">
+              <button type="button" class="btn btn-small" :disabled="batchDisabled" @click="sourceScanArmed = true">
+                {{ sourceScanArmed ? $t('internalTransfer.batch.scanSourceNow') : $t('internalTransfer.batch.setSource') }}
+              </button>
+              <button v-if="sourceShelf" type="button" class="btn btn-small" :disabled="batchDisabled" @click="sourceShelf = null">×</button>
+            </div>
+          </div>
           <div v-for="item in detail.items" :key="item.id" class="advanced-item">
             <DetailRow :label="$t('internalTransfer.colPartNo')" :value="item.wclItemNo ?? item.partNo" />
             <DetailRow :label="$t('internalTransfer.colQty')" :value="`${item.pickedQty} / ${item.qty}`" />
@@ -108,7 +105,7 @@
             <input v-if="issueReason === 'insufficient_stock'" v-model="issueQty" class="issue-input" type="number" min="0" :placeholder="$t('internalTransfer.pda.issueQty')" />
             <input v-model="issueNote" class="issue-input" type="text" :placeholder="$t('internalTransfer.pda.issueNote')" />
             <div class="actions-card">
-              <button class="btn" :disabled="busy" @click="issueOpen = false">{{ $t('common.cancel') }}</button>
+              <button class="btn" :disabled="busy" @click="issueOpen = false">{{ $t('actions.cancel') }}</button>
               <button class="btn btn-primary" :disabled="busy" @click="submitIssue">{{ $t('internalTransfer.pda.reportIssue') }}</button>
             </div>
           </div>
@@ -133,6 +130,8 @@
       :entries="batchEntries"
       :draft="entryDraft"
       :lock-group="entryDialogLockGroup"
+      :lock-date="entryDialogLockDate"
+      :date-display="entryDialogDateDisplay"
       @save="saveEntry"
     />
     <TransferBatchConfirmModal
@@ -156,7 +155,7 @@ import { captureLabel, captureRawLabelValue, ocrResultToInput, useLabelScan } fr
 import { badgeClass } from "~/composables/useStatusBadge";
 import { I18nError } from "~/composables/i18nError";
 import { ApiError } from "~/services/apiClient";
-import { toBrandDateCode } from "~/utils/dateCode";
+import { toBrandDateCode, toLabelDateCode } from "~/utils/dateCode";
 import { filterScannedPartMatches } from "~/utils/text";
 import {
   filterInternalTransferGroups,
@@ -168,6 +167,7 @@ import {
   setInternalTransferAllSelection,
   staleInternalTransferEntryIds,
   upsertInternalTransferEntry,
+  type InternalTransferDateRow,
   type InternalTransferItemGroup,
 } from "~/utils/internalTransferBatch";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
@@ -186,7 +186,7 @@ import type {
 } from "~/services/types";
 
 const { t } = useI18n();
-const { dateCodeFormatFor, pickingShelfScan } = useFlowSteps();
+const { dateCodeFormat, dateCodeFormatFor, pickingShelfScan } = useFlowSteps();
 
 definePageMeta({ title: "meta.internalTransferDetail" });
 useHead({ title: t("internalTransfer.pda.detailTitle") });
@@ -219,6 +219,8 @@ const batchEntries = ref<InternalTransferBatchEntryInput[]>([]);
 const batchId = ref<string | null>(null);
 const entryDialogOpen = ref(false);
 const entryDialogLockGroup = ref(false);
+const entryDialogLockDate = ref(false);
+const entryDialogDateDisplay = ref("");
 const entryDraft = ref<InternalTransferBatchEntryInput | null>(null);
 const previewing = ref(false);
 const committing = ref(false);
@@ -347,21 +349,27 @@ function toggleGroup(group: InternalTransferItemGroup, checked: boolean) {
   setBatchEntries(setInternalTransferAllSelection(batchEntries.value, group, checked, localId()));
 }
 
-function openManual(group?: InternalTransferItemGroup) {
+function openManual(group: InternalTransferItemGroup, row: InternalTransferDateRow) {
   entryDraft.value = {
     entryId: localId(),
-    groupKey: group?.key ?? "",
+    groupKey: group.key,
     mode: "manual",
     qty: 0,
-    sourceShelfCode: sourceShelf.value,
+    // Detail dates are canonical; the batch boundary expects the warehouse's
+    // label/manual format. Brand-specific month/day rendering is display-only.
+    dateCode: toLabelDateCode(row.dateCode, dateCodeFormat.value),
   };
-  entryDialogLockGroup.value = !!group;
+  entryDialogLockGroup.value = true;
+  entryDialogLockDate.value = true;
+  entryDialogDateDisplay.value = toBrandDateCode(row.dateCode, dateCodeFormatFor(row.brand)) ?? "";
   entryDialogOpen.value = true;
 }
 
 function editEntry(entry: InternalTransferBatchEntryInput) {
   entryDraft.value = { ...entry };
   entryDialogLockGroup.value = true;
+  entryDialogLockDate.value = false;
+  entryDialogDateDisplay.value = "";
   entryDialogOpen.value = true;
 }
 
@@ -411,11 +419,12 @@ async function stageItemScan(raw: string): Promise<boolean> {
       lotCode: parsed.lotCode || null,
       coo: parsed.coo || null,
       cow: parsed.cow || null,
-      sourceShelfCode: sourceShelf.value,
     };
     if (!validQty) {
       entryDraft.value = entry;
       entryDialogLockGroup.value = true;
+      entryDialogLockDate.value = false;
+      entryDialogDateDisplay.value = "";
       entryDialogOpen.value = true;
       return true;
     }
@@ -455,11 +464,6 @@ async function handleRawScan(raw: string): Promise<boolean> {
   }
   if (shelf) {
     if (batchEntries.value.length > 0) return previewBatch(shelf.code);
-    if (isActive.value && pickingShelfScan.value !== "off") {
-      sourceShelf.value = shelf.code;
-      showToast(t("internalTransfer.pda.shelfSet", { shelf: shelf.code }));
-      return true;
-    }
     showToast(t("internalTransfer.batch.selectFirst"));
     return false;
   }
@@ -569,6 +573,10 @@ function cancelReview() {
 }
 
 // --- advanced legacy actions -------------------------------------------------
+
+function onAdvancedToggle(event: Event) {
+  if (!(event.target as HTMLDetailsElement).open) sourceScanArmed.value = false;
+}
 
 async function pick(item: InternalTransferPickingItem, allocation: InternalTransferPickingAllocation) {
   const remaining = item.qty - item.pickedQty;

@@ -19,7 +19,7 @@ flowchart TD
   QUEUE --> DETAIL[/PDA /internal-transfer/:id/]
   DETAIL -->|勾選全部餘量| BATCH[本機待調撥批次]
   DETAIL -->|掃真實 QR| BATCH
-  DETAIL -->|手動輸入自訂數量| BATCH
+  DETAIL -->|按日期選擇分批數量| BATCH
   BATCH -->|掃目標貨架| PREVIEW[POST .../batch/preview]
   PREVIEW -->|逐行/批次/來源拆分明細| REVIEW[TransferBatchConfirmModal]
   REVIEW -->|確認| COMMIT[POST .../batch/commit]
@@ -36,18 +36,20 @@ flowchart TD
 |---|---|
 | `apps/pda/pages/internal-transfer/index.vue` | 隊列：已確認作業 + 已完成但有實際未上架餘量的單 |
 | `pages/internal-transfer/[id].vue` | 頁面狀態、掃描路由、work lock、preview/commit、legacy fallback |
-| `components/internal-transfer/TransferGroupList.vue` | WCL 群組卡片、全選、展開明細、待提交項目 |
-| `TransferEntryDialog.vue` | 手動數量、QR 缺數量補填、QR → manual 明確轉換 |
+| `components/internal-transfer/TransferGroupList.vue` | WCL 群組卡片、全選、每個日期的分批按鈕、待提交項目 |
+| `TransferEntryDialog.vue` | 鎖定料號/日期的分批數量、QR 缺數量補填、QR → manual 明確轉換 |
 | `TransferBatchConfirmModal.vue` | 目標貨架與實際來源/日期/批號拆分明細 |
-| `utils/internalTransferBatch.ts` | 純函式：群組、搜尋、剩餘量、重複選取保護、stale 標記 |
+| `utils/internalTransferBatch.ts` | 純函式：群組、日期行（含既有 package）、搜尋、剩餘量、重複選取保護、stale 標記 |
 
 三種輸入只建立**同一個本機 pending batch**，送出前不改庫存：
 
-- **Checkbox / `all`**：該群組尚未被其他 pending entry 佔用的全部可上架餘量；這是受信任的整項操作，免掃來源貨架。
+- **Checkbox / `all`**：該群組尚未被其他 pending entry 佔用的全部可上架餘量。
 - **Real QR / `qr`**：標籤數量就是數量，不可自動縮小；日期/批號/COO/COW 會約束來源。缺數量必須補填；主動改數量後改記 `manual`。
-- **Manual / `manual`**：自訂正整數；日期留空 = FIFO，填寫 = 精確限制該 canonical 日期。
+- **Manual / Split / `manual`**：展開群組後，每個 canonical 日期有一個「分批數量」按鈕；料號/日期已鎖定，只需輸入本次目的貨架的數量。未指定日期列保留 FIFO。
 
-有 pending batch 時，下一個貨架碼是**目標貨架**。QR/manual 若需來源驗證，先按「設定來源貨架」；`sourceShelfCode` 與 `destinationShelfCode` 永遠是不同欄位。
+正常批次的三種模式都由後端自動使用符合條件的已分配來源，**不需掃描來源貨架**。有 pending batch 時，下一個貨架碼一定是**目標貨架**。同一料號/日期要分到多個貨架時，先確認第一批，再輸入下一批數量並掃描另一個目標貨架；每批只有一個目的地。
+
+原始 allocation/package 數量包含承諾保護，不可當成該日期的精確可上架上限；preview 會拒絕超出相容庫存的數量，不自動縮小。原有實體來源掃描只保留在 Advanced 的 allocation-row 取貨。
 
 ## 後端模組與數量口徑
 
@@ -85,7 +87,7 @@ E = max(0, A + U - R)
 ## 常見坑
 
 - `part_no` 不唯一：群組鍵必須 WCL 優先，不可只用 part_no。
-- `pickingShelfScan` 預設要求來源掃描；只有 `all` 可豁免，QR/manual 不可假裝目標掃描就是來源掃描。
+- 正常批次的 `all`/`manual`/`qr` 都由 server 決定已分配來源；不要從 request 接受 trusted bypass，也不要把目標掃描當成來源。`pickingShelfScan` 只影響 Advanced legacy 取貨。
 - 既有未上架 package 已扣過來源，只能再寫 PUT_AWAY，不能重複寫 PICK。
 - finish 消耗承諾 package 後不要再把 `picked_qty` 當剩餘上架量。
 - 目的 lot 合併遵循 `inventory_lots_unique_lot`（不含 lot_code）；來源 lot_code 仍保留在 package/ledger 歷史。

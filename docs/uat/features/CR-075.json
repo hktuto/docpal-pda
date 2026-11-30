@@ -1,0 +1,14 @@
+{
+ "id": "CR-075",
+ "dateRaised": "2026-12-01",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-029",
+ "feature": "Simplify internal-transfer manual picking for destination capacity limits. Remove the normal source-shelf button and generic custom-quantity actions; each item date-code row now has Split quantity, with item/date prefilled and locked. Checkbox, QR, and manual entries all use eligible allocated source stock automatically, so normal operators scan only the destination shelf. Confirming one quantity and repeating it with another destination splits the same item/date across shelves. Existing package dates, exact-date validation, exact source review, atomic commit, and safe retry remain; Advanced retains source-verified legacy allocation picking.",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "The global source-shelf control was hard to understand and did not match the real manual-picking purpose: an item/date code can be too large for one destination shelf. Date-row Split actions make the operator workflow direct: choose date, enter quantity, scan destination, confirm, repeat.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Refines CR-074; spec docs/superpowers/specs/2026-12-01-internal-transfer-pda-batch-shelving-design.md. No database change. Verified: focused backend batch tests 4/4, PDA 499/499, backend tsc, Nuxt prepare + production build. User manually tested the current implementation on 2026-12-01 and confirmed it works."
+}

@@ -44,12 +44,7 @@
       </section>
 
       <section class="detail-section">
-        <div class="detail-heading">
-          <h4>{{ $t('internalTransfer.batch.linesTitle') }}</h4>
-          <button type="button" class="btn btn-small" :disabled="disabled || internalTransferEntryCapacity(group, entries) <= 0" @click="emit('manual', group)">
-            {{ $t('internalTransfer.batch.customQuantity') }}
-          </button>
-        </div>
+        <h4>{{ $t('internalTransfer.batch.linesTitle') }}</h4>
         <div v-for="line in group.items" :key="line.id" class="member-line">
           <strong>#{{ line.lineNumber ?? '—' }}</strong>
           <span>{{ $t('internalTransfer.batch.lineQuantities', { shelfable: line.shelfableQty, picked: line.pickedQty, total: line.qty }) }}</span>
@@ -58,11 +53,21 @@
         </div>
       </section>
 
-      <section v-if="group.items.some((line) => line.allocations.length)" class="detail-section">
-        <h4>{{ $t('internalTransfer.pda.pickFrom') }}</h4>
-        <div v-for="allocation in groupAllocations(group)" :key="allocation.id" class="source-line">
-          <span>{{ allocationSource(allocation) }}</span>
-          <strong>× {{ allocation.qty.toLocaleString() }}</strong>
+      <section v-if="dateRows(group).length" class="detail-section">
+        <h4>{{ $t('internalTransfer.batch.splitByDate') }}</h4>
+        <div v-for="row in dateRows(group)" :key="row.key" class="source-line">
+          <div class="date-source">
+            <strong>{{ dateRowLabel(row) }}</strong>
+            <span v-if="row.sources.length" class="muted">{{ row.sources.join(' / ') }}</span>
+          </div>
+          <button
+            type="button"
+            class="btn btn-small"
+            :disabled="disabled || internalTransferEntryCapacity(group, entries) <= 0"
+            @click="emit('manual', group, row)"
+          >
+            {{ $t('internalTransfer.batch.splitQuantity') }}
+          </button>
         </div>
       </section>
     </AppListRow>
@@ -72,18 +77,22 @@
 <script setup lang="ts">
 import type {
   InternalTransferBatchEntryInput,
+  InternalTransferPackageRow,
   InternalTransferPickingAllocation,
 } from "~/services/types";
 import { toBrandDateCode } from "~/utils/dateCode";
 import {
+  internalTransferDateRows,
   internalTransferEntryCapacity,
   internalTransferEntryIsChecked,
   internalTransferPendingQty,
+  type InternalTransferDateRow,
   type InternalTransferItemGroup,
 } from "~/utils/internalTransferBatch";
 
 const props = defineProps<{
   groups: InternalTransferItemGroup[];
+  packages: InternalTransferPackageRow[];
   entries: InternalTransferBatchEntryInput[];
   staleIds: Set<string>;
   disabled: boolean;
@@ -93,7 +102,7 @@ const emit = defineEmits<{
   toggle: [group: InternalTransferItemGroup, checked: boolean];
   edit: [entry: InternalTransferBatchEntryInput];
   remove: [entryId: string];
-  manual: [group: InternalTransferItemGroup];
+  manual: [group: InternalTransferItemGroup, row: InternalTransferDateRow];
 }>();
 
 const { dateCodeFormatFor } = useFlowSteps();
@@ -161,15 +170,16 @@ function groupSources(group: InternalTransferItemGroup): string {
   return sources.join(" / ");
 }
 
-function allocationSource(allocation: InternalTransferPickingAllocation): string {
-  const date = toBrandDateCode(allocation.dateCode, dateCodeFormatFor(allocation.brand));
-  return [allocation.shelfCode, allocation.boxId, allocation.receivingBatchNo, allocation.ctnNo, date, allocation.lotCode]
-    .filter(Boolean)
-    .join(" · ");
+function dateRows(group: InternalTransferItemGroup): InternalTransferDateRow[] {
+  return internalTransferDateRows(group, props.packages);
+}
+
+function dateRowLabel(row: InternalTransferDateRow): string {
+  return toBrandDateCode(row.dateCode, dateCodeFormatFor(row.brand)) || t("internalTransfer.batch.dateFifo");
 }
 
 function entryBatch(entry: InternalTransferBatchEntryInput): string {
-  return [entry.dateCode, entry.lotCode, entry.coo, entry.cow, entry.sourceShelfCode].filter(Boolean).join(" · ");
+  return [entry.dateCode, entry.lotCode, entry.coo, entry.cow].filter(Boolean).join(" · ");
 }
 </script>
 
@@ -230,6 +240,10 @@ function entryBatch(entry: InternalTransferBatchEntryInput): string {
 .source-line {
   padding: 0.3rem 0;
   font-size: 0.8125rem;
+}
+.date-source {
+  display: grid;
+  gap: 0.2rem;
 }
 .promised,
 .muted {

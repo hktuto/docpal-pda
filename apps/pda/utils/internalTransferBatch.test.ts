@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
-import type { InternalTransferBatchEntryInput, InternalTransferPickingItem } from "~/services/types";
+import type {
+  InternalTransferBatchEntryInput,
+  InternalTransferPackageRow,
+  InternalTransferPickingItem,
+} from "~/services/types";
 import {
   filterInternalTransferGroups,
   groupInternalTransferItems,
   internalTransferBatchTotal,
+  internalTransferDateRows,
   internalTransferEntryCapacity,
   removeInternalTransferEntry,
   rebalanceInternalTransferAllSelections,
@@ -44,6 +49,66 @@ describe("internal transfer batch helpers", () => {
     expect(groups[0]!.shelfableQty).toBe(100);
     expect(groups[0]!.promisedOrders).toEqual(["SO-1"]);
     expect(groups[1]!.key).toBe("wcl:WCL-B");
+  });
+
+  it("provides one Split row per date across allocations and unshelved packages", () => {
+    const allocation = (
+      id: string,
+      dateCode: string | null,
+      shelfCode: string | null,
+      receivingBatchNo: string | null = null
+    ): InternalTransferPickingItem["allocations"][number] => ({
+      id,
+      transferItemId: "i1",
+      qty: 10,
+      sourceType: shelfCode ? "lot" : "receiving-order",
+      inventoryLotId: shelfCode ? `lot-${id}` : null,
+      shelfCode,
+      boxId: null,
+      dateCode,
+      lotCode: null,
+      brand: "KOA",
+      receivingInvoiceItemId: null,
+      ctnNo: null,
+      receivingBatchNo,
+    });
+    const packageRow = (over: Partial<InternalTransferPackageRow>): InternalTransferPackageRow => ({
+      id: "p1",
+      transferItemId: "i1",
+      partNo: "ABC-123",
+      qty: 10,
+      dateCode: "0111",
+      lotCode: "LOT-1",
+      coo: null,
+      cow: null,
+      brand: "KOA",
+      shelfCode: null,
+      pickingPackageId: null,
+      sourceType: "inventory_lot",
+      createdDate: "2026-12-01",
+      ...over,
+    });
+    const group = groupInternalTransferItems([
+      item({
+        allocations: [
+          allocation("a1", "0326", "A0101"),
+          allocation("a2", "0326", "A0102"),
+          allocation("a3", null, null, "DOCK-1"),
+        ],
+      }),
+    ])[0]!;
+    const rows = internalTransferDateRows(group, [
+      packageRow({}),
+      packageRow({ id: "p2", lotCode: "LOT-2" }),
+      packageRow({ id: "shelved", dateCode: "9999", shelfCode: "A9999" }),
+      packageRow({ id: "diverted", dateCode: "8888", pickingPackageId: "pp-1" }),
+      packageRow({ id: "other", transferItemId: "other", dateCode: "7777" }),
+    ]);
+    expect(rows.map((row) => [row.dateCode, row.sources])).toEqual([
+      ["0111", ["LOT-1", "LOT-2"]],
+      ["0326", ["A0101", "A0102"]],
+      [null, ["DOCK-1"]],
+    ]);
   });
 
   it("checkbox selects only the residual after manual/QR entries and never duplicates on toggles", () => {

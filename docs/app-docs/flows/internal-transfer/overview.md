@@ -31,34 +31,37 @@ The normal PDA flow is one continuous **grouped pick-and-shelve batch**, not
 separate pick-all / finish / put-away screens:
 
 1. Items are grouped by WCL item identity (part number fallback), collapsing
-   repeated order lines and date codes into an expandable card.
-2. The operator ticks whole remaining groups, scans real item QR labels, or
-   enters custom manual quantities. These all feed one pending batch.
+   repeated order lines into an expandable card with one **Split quantity**
+   action per date code. Existing unshelved packages contribute date rows too.
+2. The operator ticks whole remaining groups, scans real item QR labels, or uses
+   a date row's Split action to enter the quantity for the current destination.
 3. A real QR uses its label quantity and batch fields; missing quantity opens a
    prefilled editor, and explicitly changing quantity converts the entry to
-   manual semantics. Blank manual date means FIFO; a supplied date restricts
-   the source.
-4. The operator scans the destination shelf, reviews the exact
+   manual semantics. Split fixes the selected item/date; an unspecified-date row
+   retains FIFO behavior.
+4. The backend automatically resolves eligible allocated sources for checkbox,
+   QR, and manual entries. No source-shelf scan is needed in the normal flow.
+5. The operator scans the destination shelf, reviews the exact
    item/source/date/lot splits, and confirms once. The backend consumes source
    allocations and/or existing unshelved packages, preserves every lot
    snapshot, credits the destination, and writes both ledgers atomically.
-5. When every item is fully picked and promises are covered, the same batch
-   finishes the order automatically. Otherwise the operator can build another
-   batch immediately.
+6. When every item is fully picked and promises are covered, the same batch
+   finishes the order automatically. Otherwise the operator can immediately
+   split another quantity to another destination shelf.
 
-Checkbox whole-remainder selection is the trusted path and needs no source
-scan. QR/manual entries that consume new shelf stock retain the configured
-`pickingShelfScan` source verification. Source and destination shelf fields
-are deliberately separate.
+Raw source quantities are not exact per-date availability after promises. The
+aggregate shelfable limit catches obvious over-entry; preview authoritatively
+rejects an insufficient compatible date/batch quantity without clamping.
 
 Promised quantities are excluded from checkbox selection and cannot be taken
 by QR/manual over-selection. Fully promised groups are read-only. Picking
 orders can directly consume/adopt eligible transfer supply, but can never
 adopt packages already shelved by the direct batch flow.
 
-The original allocation-row picking, package removal, issue reporting, and
-explicit Finish remain under **Advanced / exceptions**. Issue-based short-close
-is never triggered automatically by a batch.
+The original allocation-row picking (including its configured source-shelf
+verification), package removal, issue reporting, and explicit Finish remain
+under **Advanced / exceptions**. Issue-based short-close is never triggered
+automatically by a batch.
 
 ## Retry and task behavior
 

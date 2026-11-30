@@ -1,5 +1,6 @@
 import type {
   InternalTransferBatchEntryInput,
+  InternalTransferPackageRow,
   InternalTransferPickingItem,
 } from "~/services/types";
 import { normalizePartNo } from "~/utils/text";
@@ -52,6 +53,55 @@ export function groupInternalTransferItems(items: InternalTransferPickingItem[])
     ];
   }
   return [...byKey.values()];
+}
+
+export interface InternalTransferDateRow {
+  key: string;
+  /** Canonical YYWW used for request prefill; null means FIFO/unspecified. */
+  dateCode: string | null;
+  brand: string | null;
+  /** Display guidance only; never treat raw source quantities as eligible qty. */
+  sources: string[];
+}
+
+/** One Split action per date, including package-only remainders. Exact eligible
+ * per-date quantity is deliberately left to the backend preview. */
+export function internalTransferDateRows(
+  group: InternalTransferItemGroup,
+  packages: InternalTransferPackageRow[]
+): InternalTransferDateRow[] {
+  const rows = new Map<string, InternalTransferDateRow>();
+  const add = (dateCode: string | null, brand: string | null, source?: string | null) => {
+    const date = dateCode || null;
+    const key = date ?? "__fifo__";
+    let row = rows.get(key);
+    if (!row) {
+      row = { key, dateCode: date, brand, sources: [] };
+      rows.set(key, row);
+    }
+    row.brand = row.brand ?? brand;
+    if (source && !row.sources.includes(source)) row.sources.push(source);
+  };
+  for (const line of group.items) {
+    for (const allocation of line.allocations) {
+      if (allocation.qty <= 0) continue;
+      add(
+        allocation.dateCode,
+        allocation.brand ?? null,
+        allocation.shelfCode ?? allocation.boxId ?? allocation.receivingBatchNo ?? allocation.ctnNo
+      );
+    }
+  }
+  const itemIds = new Set(group.items.map((line) => line.id));
+  for (const pkg of packages) {
+    if (!itemIds.has(pkg.transferItemId) || pkg.qty <= 0 || pkg.shelfCode || pkg.pickingPackageId) continue;
+    add(pkg.dateCode, pkg.brand ?? null, pkg.lotCode);
+  }
+  return [...rows.values()].sort((a, b) => {
+    if (a.dateCode === null) return 1;
+    if (b.dateCode === null) return -1;
+    return a.dateCode.localeCompare(b.dateCode);
+  });
 }
 
 export function internalTransferPendingQty(

@@ -45,3 +45,11 @@ Align shelf-located destination-lot merge with the effective inventory unique ke
 - Run backend tests/typecheck and PDA tests/Nuxt prepare.
 - Commit only this feature's files, leaving unrelated working-tree changes untouched.
 - Stakeholder performs browser/device UAT after development.
+
+## 7. Simplified per-date destination splitting (same-day revision)
+
+- Remove the normal source-shelf card and generic custom-quantity actions. Expand each WCL group to one Split action per canonical date, including unshelved package-only remainders.
+- Reuse the entry dialog with locked item/date; convert canonical detail dates back to warehouse label/manual format before preview. Exact per-date compatibility remains backend-authoritative.
+- Auto-resolve allocated sources for all normal `all`/`manual`/`qr` entries. Keep physical source verification scoped to Advanced legacy allocation picks.
+- Keep one destination per atomic commit; repeated Split → destination → confirm cycles split an item/date across shelves without a multi-destination API.
+- Add date-row and no-source manual/QR regressions, update operator/developer references, add CR-075 under `PDA-029`, and regenerate the UAT workbook.

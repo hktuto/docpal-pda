@@ -11,22 +11,25 @@ The internal-transfer PDA flow currently requires operators to pick every alloca
 
 Replace the normal operator flow with one continuous, WCL-item-grouped list. Operators build a local pending batch using any mix of:
 
-1. **Checkbox (`all`)** — select the exact remaining shelfable quantity not already pending for that group. This is a trusted whole-remainder action and bypasses source-shelf scanning.
+1. **Checkbox (`all`)** — select the exact remaining shelfable quantity not already pending for that group.
 2. **Real QR (`qr`)** — the decoded label quantity is authoritative; its identity and batch fields constrain source resolution. Never clamp an excessive label quantity. Missing quantity opens a prefilled manual editor. Explicitly changing the quantity converts the entry to `manual` semantics while retaining the scanned fields.
-3. **Manual (`manual`)** — a custom positive integer quantity for an item on the transfer. Blank date means FIFO; nonblank date is an exact canonical-date constraint. QR/manual entries that consume new shelf stock retain `pickingShelfScan` source verification.
+3. **Manual / Split (`manual`)** — each canonical date-code row has a Split action. The operator enters only the quantity for the current destination; the selected item/date is fixed and the date is matched exactly. An unspecified-date row retains blank-date FIFO behavior.
+
+All normal modes resolve eligible allocated source stock automatically. There is no normal-flow source-shelf scan: the only shelf scan is the destination. Physical source verification remains available with the original allocation-row picking under Advanced / exceptions.
 
 The feature is enabled everywhere; no new flow-config on/off knob is added. Existing allocation-row/label picking, package removal, issue reporting, explicit finish, and native shelving remain available for exceptions.
 
 ## Operator flow
 
-- One card per server-issued WCL-item group (fallback normalized part key), with repeated order lines and date codes collapsed into an expandable breakdown.
+- One card per server-issued WCL-item group (fallback normalized part key), with repeated order lines collapsed and one Split action per canonical date code. Existing unshelved packages contribute their dates too, including package-only remainders.
 - Search, hide-completed, pending-entry edit/remove, and a sticky selection summary support long lists.
 - A checkbox adds one remainder entry after accounting for that group's QR/manual entries. Unchecking removes only that remainder entry; individual QR/manual entries remain independently removable.
-- With pending entries, the next shelf scan is the destination. Source shelf/box context for QR/manual entries is captured separately and snapshotted per entry.
+- Split opens the quantity editor with item and date locked. Canonical detail dates are converted back to the warehouse label/manual format before the request; lossy per-brand month/day display values are never posted.
+- With pending entries, the next shelf scan is the destination. No source context is captured or required for normal all/QR/manual entries.
 - Camera and hardware scans share the same router. Page scanning is disabled while entry/review dialogs are open.
-- Destination scan sends the entire batch to a read-only preview. The review shows the exact source/item/date/lot portions and destination.
+- Destination scan sends the entire batch to a read-only preview. The review shows the exact automatically resolved source/item/date/lot portions and destination. Raw allocation/package quantities are not presented as exact per-date eligible limits; the server rejects an insufficient compatible quantity without clamping.
 - Confirm commits once. A known failure retains the batch. Success or receipt replay clears only the committed batch. A network-unknown outcome freezes the exact request and retries with the same batch ID.
-- One destination shelf per batch; operators create another batch for another shelf.
+- One destination shelf per batch. To split one item/date across shelves, confirm the first quantity, then enter another quantity and scan the next shelf.
 - Auto-finish occurs only when every item is fully picked and outstanding promises are covered. Issue-based short-close remains explicit.
 
 ## Authoritative shelfable quantities
@@ -103,6 +106,8 @@ interface TransferBatchPreviewRequest {
 
 `all` carries the exact remainder captured when checked. `qr` requires decoded identity and a valid positive label quantity. QR-to-manual edits retain the scanned batch constraints but no longer claim label quantity semantics. Duplicate entry IDs, off-order groups, cancelled/nonpositive items, invalid quantities, and excess quantities are rejected.
 
+Legacy `sourceShelfCode`/`sourceBoxId` request fields remain accepted and hashed for receipt compatibility, but normal batch source resolution ignores them. The server always resolves eligible allocated sources itself; the fields on returned splits are the actual resolved sources.
+
 Preview returns a versioned SHA-256 `planHash`, total quantity, `willAutoFinish`, and ordered splits containing:
 
 - entry ID/mode/group and transfer item/line;
@@ -126,11 +131,11 @@ Extract transaction-local primitives from `internalTransferPicking.ts`; do not c
 Within one transaction:
 
 1. Lock the transfer order and check the batch receipt again after locking.
-2. Validate actor, status/work context, destination shelf, and feature-specific source policy.
+2. Validate actor, status/work context, destination shelf, and the server-derived normal batch source policy.
 3. Replan and compare the hash.
 4. For each existing-package portion, conditionally require null shelf/null picking link and sufficient expected quantity. Stamp a whole eligible package or shrink the original and insert a shelved clone. Write only PUT_AWAY destination on-hand credit.
 5. For each allocation portion, resolve/debit the actual source, conditionally shrink the reservation, create package rows and the normal source PICK reserved/on-hand pair, then immediately credit the same destination-shelf helper. Recompute affected source lots and transfer items.
-6. Add batch ID, entry ID, and entry mode to ledger metadata and write a batch transaction-log entry with exact splits. This distinguishes QR, trusted remainder, and manual/custom quantities in audit without upstream-schema changes.
+6. Add batch ID, entry ID, and entry mode to ledger metadata and write a batch transaction-log entry with exact splits. This distinguishes QR, whole remainder, and manual destination splits in audit without upstream-schema changes.
 7. If all active items are fully picked and remaining promises are covered by remaining `U`, run the extracted finish core in the same transaction. Protected promised packages materialize once; shelved/diverted packages do not arrive again. Partial and issue-short orders remain active unless explicitly finished through the legacy action.
 8. Synchronize put-away state from final actual `U`, write the receipt, and emit the existing `internal-transfer.updated` event.
 9. After commit, run the existing per-promised-order `allocateForPickingOrder` refresh. This remains outside the physical-stock transaction and preserves the existing best-effort result contract.
@@ -163,11 +168,11 @@ Only successful stock commits write receipts. The same batch ID and request hash
 
 ## PDA structure
 
-- `utils/internalTransferBatch.ts`: pure WCL-aware grouping, normalized search/filtering, pending remainder/totals, entry conversion, and stale detection.
-- `components/internal-transfer/TransferGroupList.vue`: `AppListRow` leading checkboxes, expandable details, and pending-entry edit/remove.
-- `components/internal-transfer/TransferEntryDialog.vue`: dedicated prefill/edit dialog with locked group, custom quantity, optional date/FIFO, and retained scanned fields. The shared `ManualEntryModal` is deliberately unchanged.
+- `utils/internalTransferBatch.ts`: pure WCL-aware grouping, canonical date-row derivation across allocations/packages, normalized search/filtering, pending remainder/totals, entry conversion, and stale detection.
+- `components/internal-transfer/TransferGroupList.vue`: `AppListRow` leading checkboxes, expandable date rows with Split actions, source guidance, and pending-entry edit/remove.
+- `components/internal-transfer/TransferEntryDialog.vue`: dedicated prefill/edit dialog with locked group/date for Split, custom quantity, QR date/FIFO editing, and retained scanned fields. The shared `ManualEntryModal` is deliberately unchanged.
 - `components/internal-transfer/TransferBatchConfirmModal.vue`: multi-entry review modeled on shelf exchange.
-- `pages/internal-transfer/[id].vue`: owns batch state, source/destination scan routing, camera parity, work lock, advanced fallback, issue handling, and service orchestration.
+- `pages/internal-transfer/[id].vue`: owns batch state, destination-only normal scan routing, camera parity, work lock, advanced-only source verification, issue handling, and service orchestration.
 
 Service types/adapter expose the new detail fields and preview/commit calls. `useVisibleReload` subscribes to `/internal-transfer-orders`; reload refreshes server state without silently clamping/replanning local entries. Pending entries are marked stale when they no longer fit. Route-leave/refresh warnings protect uncommitted work.
 
@@ -182,8 +187,8 @@ Service types/adapter expose the new detail fields and preview/commit calls. `us
 
 ## Verification
 
-Backend tests cover grouping eligibility, per-item promise protection, package splits, QR/manual source constraints, mixed atomic batches, exact ledgers, rollback, stale plans, replay/concurrent commits, auto-finish/task state, adoption exclusion, and corrected supply views. Existing transfer/picking/allocation suites must stay green.
+Backend tests cover grouping eligibility, per-item promise protection, package splits, QR/manual automatic allocated-source resolution without source scans, exact-date constraints, repeated splits into different destinations, mixed atomic batches, exact ledgers, rollback, stale plans, replay/concurrent commits, auto-finish/task state, adoption exclusion, and corrected supply views. Existing transfer/picking/allocation suites must stay green.
 
-PDA Vitest covers grouping/search, pending remainder/no double counting, QR missing/edit behavior, source/destination routing, stale reloads, frozen retry, and adapter bodies.
+PDA Vitest covers grouping/search, date rows across allocations and package-only remainders, pending remainder/no double counting, QR missing/edit behavior, stale reloads, frozen retry, and destination-only adapter bodies.
 
 Run backend tests/typecheck and PDA tests/Nuxt prepare. Browser/device end-to-end UAT is left to the stakeholder.

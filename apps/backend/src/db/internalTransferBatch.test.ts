@@ -116,16 +116,17 @@ async function insertPromise(pickingItemId: string, transferItemId: string, qty:
 async function previewAndCommit(
   transferOrderId: string,
   batchId: string,
-  entries: InternalTransferBatchEntryInput[]
+  entries: InternalTransferBatchEntryInput[],
+  destinationShelfCode = "A0102"
 ) {
   const preview = await previewInternalTransferBatch(client.db, transferOrderId, {
     batchId,
-    destinationShelfCode: "A0102",
+    destinationShelfCode,
     entries,
   });
   const result = await commitInternalTransferBatch(client.db, transferOrderId, ACTOR, {
     batchId,
-    destinationShelfCode: "A0102",
+    destinationShelfCode,
     entries,
     planHash: preview.planHash,
   });
@@ -235,7 +236,7 @@ test("partial promise protects the package FIFO prefix and finish materializes o
   assert.equal(Number((rebuilt[0] as any).qty), 40);
 });
 
-test("QR/manual custom quantities retain batch constraints and source-shelf verification", async () => {
+test("manual and QR splits auto-resolve allocated sources and can use different destinations", async () => {
   _setPickingShelfScanForTests("require-match");
   const oldLot = await insertOldLot(200);
   const transferId = await insertTransfer("ITO-BATCH-MANUAL");
@@ -249,20 +250,12 @@ test("QR/manual custom quantities retain batch constraints and source-shelf veri
     qty: 150,
     // Canonical 0111 is label 1101 under the default WWYY format.
     dateCode: "1101",
-    sourceShelfCode: "A0101",
   };
 
-  await rejects(
-    () => previewInternalTransferBatch(client.db, transferId, {
-      batchId: randomUUID(),
-      destinationShelfCode: "A0102",
-      entries: [{ ...manual, sourceShelfCode: null }],
-    }),
-    "shelf_scan_required"
-  );
   const first = await previewAndCommit(transferId, randomUUID(), [manual]);
   assert.equal(first.preview.splits.length, 1);
   assert.equal(first.preview.splits[0]!.dateCode, "0111");
+  assert.equal(first.preview.splits[0]!.sourceShelfCode, "A0101");
   assert.equal(first.result.autoFinished, false);
 
   const qr: InternalTransferBatchEntryInput = {
@@ -272,13 +265,22 @@ test("QR/manual custom quantities retain batch constraints and source-shelf veri
     qty: 50,
     partNo: "RK73H1JTTD1002F",
     wclItemNo: "WCL-1002F",
-    sourceShelfCode: "A0101",
   };
-  const second = await previewAndCommit(transferId, randomUUID(), [qr]);
+  const second = await previewAndCommit(transferId, randomUUID(), [qr], "A0103");
   assert.equal(second.preview.splits[0]!.dateCode, "0111");
+  assert.equal(second.preview.splits[0]!.sourceShelfCode, "A0101");
+  assert.equal(second.result.destinationShelfCode, "A0103");
   assert.equal(second.result.remainingUnshelvedQty, 0);
   const old = await client.db.execute(sql`SELECT total_qty FROM inventory_lots WHERE id = ${oldLot}`);
   assert.equal(Number((old[0] as any).total_qty), 0);
+  const destinations = await client.db.execute(sql`
+    SELECT shelf_code, total_qty FROM inventory_lots
+    WHERE org_id = 5 AND shelf_code IN ('A0102', 'A0103') AND part_no = 'RK73H1JTTD1002F'
+    ORDER BY shelf_code`);
+  assert.deepEqual(
+    destinations.map((row: any) => [row.shelf_code, Number(row.total_qty)]),
+    [["A0102", 150], ["A0103", 50]]
+  );
 
   await rejects(
     () => previewInternalTransferBatch(client.db, transferId, {

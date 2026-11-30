@@ -20,19 +20,21 @@
 2. **Choose quantities** in any combination:
    - tick a group for its entire remaining shelfable quantity;
    - scan a real item QR to stage its label quantity and batch;
-   - use **Manual / custom qty** to choose an item and quantity.
-3. **Resolve label exceptions** — missing QR quantity opens a prefilled editor;
-   Change quantity converts a scanned entry to manual semantics. Manual blank
-   date = FIFO; nonblank date = exact source batch.
-4. **Use source scans only when required** — whole-remainder checkboxes are the
-   trusted bypass. QR/manual picks retain the configured source-shelf policy;
-   use **Set source shelf** before those scans when needed.
+   - expand a group and press **Split quantity** on a date-code row.
+3. **Enter the split quantity** — item and date are already selected and locked.
+   The backend automatically uses eligible allocated source stock; no
+   source-shelf scan is needed for checkbox, QR, or Split entries.
+4. **Resolve label exceptions** — missing QR quantity opens a prefilled editor;
+   Change quantity converts a scanned entry to manual semantics. An
+   unspecified-date Split row retains FIFO behavior.
 5. **Scan the destination shelf** — the review shows the exact order-line,
-   source, quantity, and date/lot splits. No stock moves during preview.
+   automatically resolved source, quantity, and date/lot splits. No stock moves
+   during preview. An excessive quantity for the selected date is rejected,
+   never silently reduced.
 6. **Confirm once** — one atomic commit performs all source and destination
    movements. The success message says whether the order auto-finished.
-7. **Repeat for another shelf** — one destination per batch; selection clears
-   after success.
+7. **Repeat for another shelf** — one destination per batch; after success,
+   choose another quantity from the same date row and scan the next shelf.
 
 Search and Hide completed only affect the display; pending entries stay
 visible. Entries can be edited/removed before commit. If stock or promises
@@ -42,7 +44,9 @@ editing or leaving.
 
 ## PDA — advanced / exceptions
 
-- **Allocation-row Pick** performs the original allocation-capped source scan.
+- **Allocation-row Pick** performs the original allocation-capped source scan;
+  when source verification is enabled, its **Set source shelf** control is here
+  rather than on the normal batch screen.
 - **Remove package** reverses an unshelved, undiverted pick.
 - **Report issue** records a shortage while allowing work to continue.
 - **Finish** explicitly closes the order; it remains necessary for issue-short
