@@ -364,12 +364,12 @@ describe('usePickingScanSession — carton picker dialog', () => {
     expect(session.cartonList.value[0]).toMatchObject({ ctn: 'CTN-9', remaining: 500, total: 500 });
   });
 
-  it('dialog scan: carton barcode queues it and closes the dialog', async () => {
+  it('dialog scan: carton barcode queues it and keeps the dialog open', async () => {
     const { session } = setup('off', undefined, makeDockItems());
     session.openCartonPicker();
     const r = await session.handleCartonPickerScan('CTN-9');
     expect(r).toMatchObject({ ok: true, kind: 'carton', count: 1, qty: 500 });
-    expect(session.cartonPickerOpen.value).toBe(false);
+    expect(session.cartonPickerOpen.value).toBe(true);
     expect(session.rows.value[0]).toMatchObject({ allocationId: 'alloc-9', qty: 500 });
   });
 
@@ -382,12 +382,12 @@ describe('usePickingScanSession — carton picker dialog', () => {
     expect(session.cartonPickerOpen.value).toBe(true);
   });
 
-  it('row tap queues the carton and closes the dialog (barcode-less fallback)', () => {
+  it('row tap queues the carton and keeps the dialog open (barcode-less fallback)', () => {
     const { session } = setup('off', undefined, makeDockItems());
     session.openCartonPicker();
     const r = session.queueCartonByRow('CTN-9');
     expect(r).toMatchObject({ ok: true, kind: 'carton', qty: 500 });
-    expect(session.cartonPickerOpen.value).toBe(false);
+    expect(session.cartonPickerOpen.value).toBe(true);
   });
 
   it('row tap on a non-carton value fails without closing', () => {
