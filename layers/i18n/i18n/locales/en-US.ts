@@ -587,6 +587,12 @@ export default {
       itemQrUseScanMode: "Item label — use the Scan button to pick items",
       heldBy: "This order is being picked by {name} — read-only"
     },
+    cartonPicker: {
+      title: "Cartons",
+      scanHint: "While this dialog is open, scan any barcode type to select a carton",
+      parts: "{n} parts",
+      noBarcodeHint: "Cartons without a barcode can be selected by tapping their row",
+    },
     scanSession: {
           title: "Scan — {orderNo}",
           back: "Back",
@@ -598,12 +604,6 @@ export default {
           colSource: "Source",
           removeRow: "Remove",
           ocrCapture: "OCR capture",
-          cartonPicker: {
-            title: "Cartons",
-            scanHint: "While this dialog is open, scan any barcode type to select a carton",
-            parts: "{n} parts",
-            noBarcodeHint: "Cartons without a barcode can be selected by tapping their row",
-          },
           confirm: "Confirm ({count})",
           confirming: "Applying…",
           allApplied: "All scans applied",

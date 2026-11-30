@@ -586,6 +586,12 @@ export default {
       itemQrUseScanMode: "这是物料标签——请使用扫码按钮拣货",
       heldBy: "此订单正由 {name} 拣货——只读"
     },
+    cartonPicker: {
+      title: "选箱",
+      scanHint: "此窗口打开时，扫描任何类型的条码即可直接选箱",
+      parts: "{n} 个物料",
+      noBarcodeHint: "没有条码的箱可直接点击该行选箱",
+    },
     scanSession: {
           title: "扫码 — {orderNo}",
           back: "返回",
@@ -597,12 +603,6 @@ export default {
           colSource: "来源",
           removeRow: "移除",
           ocrCapture: "OCR 拍照",
-          cartonPicker: {
-            title: "选箱",
-            scanHint: "此窗口打开时，扫描任何类型的条码即可直接选箱",
-            parts: "{n} 个物料",
-            noBarcodeHint: "没有条码的箱可直接点击该行选箱",
-          },
           confirm: "确认 ({count})",
           confirming: "提交中…",
           allApplied: "全部扫描已生效",

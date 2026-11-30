@@ -586,6 +586,12 @@ export default {
       itemQrUseScanMode: "這是物料標籤——請使用掃碼按鈕揀貨",
       heldBy: "此訂單正由 {name} 揀貨——唯讀"
     },
+    cartonPicker: {
+      title: "揀箱",
+      scanHint: "開住呢個視窗時，掃任何類型嘅 barcode 都可以直接揀箱",
+      parts: "{n} 個物料",
+      noBarcodeHint: "冇 barcode 嘅箱可以直接撳該行揀箱",
+    },
     scanSession: {
           title: "掃碼 — {orderNo}",
           back: "返回",
@@ -597,12 +603,6 @@ export default {
           colSource: "來源",
           removeRow: "移除",
           ocrCapture: "OCR 拍攝",
-          cartonPicker: {
-            title: "揀箱",
-            scanHint: "開住呢個視窗時，掃任何類型嘅 barcode 都可以直接揀箱",
-            parts: "{n} 個物料",
-            noBarcodeHint: "冇 barcode 嘅箱可以直接撳該行揀箱",
-          },
           confirm: "確認 ({count})",
           confirming: "提交中…",
           allApplied: "全部掃描已生效",
