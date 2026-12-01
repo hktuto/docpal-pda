@@ -24,6 +24,10 @@ import { receivingOrdersCn, receivingInvoicesCn, receivingInvoiceItemsCn } from 
 // Scan-user/arrived-by columns are nulled on insert: the remote user ids
 // have no local users rows (FK safety).
 //
+// Blank item rows (part_no / wcl_item_no / po_no / ctn_no / line_qty all
+// NULL upstream) are skipped on pull — the upstream workflow occasionally
+// inserts an empty row that carries nothing to scan or match.
+//
 // Failures are log-only and return { pulled: false } — the caller falls
 // through to finalizeCnOrder, which keeps retrying until the upstream sync
 // delivers the rows (today's behavior).
@@ -52,7 +56,7 @@ interface RemoteCnInvoiceRow {
 interface RemoteCnItemRow {
   id: string;
   receivingInvoiceId: string;
-  partNo: string;
+  partNo: string | null;
   wclItemNo: string | null;
   poNo: string | null;
   poLine: string | null;
@@ -140,7 +144,7 @@ export async function pullCnOrderFromRemote(
         ` ORDER BY created_date, id`,
         [order.id]
       );
-      const items = invoices.length
+      const pulledItems = invoices.length
         ? await remote.unsafe<RemoteCnItemRow[]>(
             `SELECT id, receiving_invoice_id AS "receivingInvoiceId", part_no AS "partNo",` +
             ` wcl_item_no AS "wclItemNo", po_no AS "poNo", po_line AS "poLine",` +
@@ -160,6 +164,25 @@ export async function pullCnOrderFromRemote(
             [invoices.map((i: RemoteCnInvoiceRow) => i.id)]
           )
         : [];
+      // Upstream occasionally emits a blank row (all identifying columns
+      // NULL) into wms_receiving_invoice_items_cn — drop it before insert:
+      // it carries nothing to scan or match and pollutes the invoice.
+      const isBlank = (v: string | null | undefined) => v == null || v.trim() === "";
+      const items = pulledItems.filter(
+        (item: RemoteCnItemRow) =>
+          !(
+            isBlank(item.partNo) &&
+            isBlank(item.wclItemNo) &&
+            isBlank(item.poNo) &&
+            isBlank(item.ctnNo) &&
+            item.lineQty == null
+          )
+      );
+      if (pulledItems.length !== items.length) {
+        console.warn(
+          `receiving-cn remote pull: batch_no ${order.batchNo} skipped ${pulledItems.length - items.length} blank item row(s) from remote DB`
+        );
+      }
 
       const at = now();
       await db.transaction(async (tx) => {
