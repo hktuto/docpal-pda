@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
-import { buildCnScanGroups, type CnScanGroup } from "~/utils/cnScanGroups";
+import { buildCnScanGroups, cnScanGroupKey, type CnScanGroup } from "~/utils/cnScanGroups";
 import { newClientRequestId } from "~/utils/clientRequestId";
 import { commitErrorCode, isUnknownCommitOutcome } from "~/utils/commitOutcome";
-import { cnDetailHasRequest, shouldApplyCnScanDetail } from "~/utils/cnReceivingScan";
+import { cnDetailHasRequest, normalizePartKey, shouldApplyCnScanDetail } from "~/utils/cnReceivingScan";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
@@ -37,6 +37,30 @@ const detail = ref<CnScanTaskDetail | null>(null);
 const pending = ref(true);
 const error = ref<string | null>(null);
 const scanning = ref(false);
+// Group scroll-into-view after a successful scan: keep DOM nodes per group
+// key (cnScanGroupKey = normalized wclItemNo || partNo) and scroll the
+// matched group to viewport center so the operator sees the credited row.
+const groupEls = new Map<string, HTMLElement>();
+function setGroupEl(key: string, el: unknown) {
+  if (el) groupEls.set(key, el as HTMLElement);
+  else groupEls.delete(key);
+}
+async function scrollToGroup(key: string | null) {
+  if (!key) return;
+  await nextTick();
+  groupEls.get(key)?.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+/** Resolve the display group key from what the scan actually matched:
+ *  itemId → the credited item's group; otherwise the normalized part key. */
+function scanGroupKey(input: CnScanAggregateInput, items: CnScanTaskDetail["items"]): string | null {
+  if (input.itemId) {
+    const item = items.find((i) => i.id === input.itemId);
+    if (item) return cnScanGroupKey(item);
+  }
+  if (input.wclItemNo) return normalizePartKey(input.wclItemNo);
+  if (input.partNo) return normalizePartKey(input.partNo);
+  return null;
+}
 // Blocking scan-failure dialog (shared with picking's ScanBlockDialog): a
 // failed/wrong-label scan opens the modal and pauses hardware intake until
 // the operator confirms.
@@ -128,6 +152,7 @@ async function submitNormalScan(input: CnScanAggregateInput): Promise<boolean> {
     const updated = await warehouse.scanCnTaskAggregate(taskId, input);
     pendingScan.value = null;
     applyDetail(updated);
+    void scrollToGroup(scanGroupKey(input, updated.items));
     const overQty = updated.lastScan.overQty;
     if (overQty > 0) showToast(t("receivingScan.overReceived", { qty: formatCompactQtyUpper(overQty) }));
     return true;
@@ -631,7 +656,12 @@ const flagReasons: CnFlagItemInput["reason"][] = [
       <EmptyState v-if="groups.length === 0" :msg="$t('receivingScan.noItems')" />
 
       <ul v-else class="items">
-        <li v-for="group in groups" :key="group.key" class="group">
+        <li
+          v-for="group in groups"
+          :key="group.key"
+          :ref="(el) => setGroupEl(group.key, el)"
+          class="group"
+        >
           <div class="item">
             <div class="item__main">
               <span class="item__line1">
