@@ -12,8 +12,9 @@
   availability and stock-search views net those promises plus packages already
   diverted or directly shelved.
 - Admin Confirm/Unconfirm (`pending ↔ allocated`) — the PDA queue gate.
-- PDA queue/detail, work lock, allocation-capped legacy scans, package removal,
-  issue reporting, explicit finish, and native finished-order shelving.
+- PDA queue/detail and work lock. Legacy allocation-capped scans, package
+  removal, issue reporting, explicit finish, and native finished-order shelving
+  remain backend/service contracts only; their Advanced PDA controls are removed.
 - Direct grouped batch preview/commit: WCL-item grouping, checkbox remainder,
   real-label quantity/batch input, per-date-code Split quantity rows (including
   package-only remainders), automatic allocated-source resolution for all
@@ -33,8 +34,8 @@
 - Assignee routing on the transfer queue.
 - Persistent local batch drafts across app restart, multiple destinations in
   one batch, and a new wrong-destination reversal endpoint.
-- No new on/off setting: the grouped UI is the normal flow everywhere, with the
-  legacy flow retained under Advanced / exceptions.
+- No new on/off setting: the grouped UI is the complete operator flow everywhere;
+  no Advanced / exceptions section remains on the PDA detail.
 
 ## Key files
 
@@ -53,8 +54,8 @@
 - `apps/backend/src/routes/internalTransfer.ts` — PDA legacy + batch routes.
 - `apps/backend/src/db/schema/internalTransferBatch.ts` — app-owned commit
   receipts (migration 0087).
-- `apps/pda/pages/internal-transfer/[id].vue` — continuous batch page + advanced
-  fallback.
+- `apps/pda/pages/internal-transfer/[id].vue` — continuous batch page with no
+  Advanced/legacy operator controls.
 - `apps/pda/components/internal-transfer/` — grouped list, quantity editor,
   multi-entry review.
 - `apps/pda/utils/internalTransferBatch.ts` — pure grouping/date-row/filter/pending logic.
@@ -75,9 +76,9 @@
   `picking_package_id IS NOT NULL OR shelf_code IS NOT NULL`, then outstanding
   promises. Otherwise destination stock would also be offered as future supply.
 - Normal `all`/`manual`/`qr` batches all use server-resolved allocated sources;
-  the server-derived bypass is not a request field. Only destination is scanned
-  in the normal flow. Legacy source fields remain accepted/hashed for receipt
-  compatibility, while Advanced allocation picks retain `pickingShelfScan`.
+  the server-derived bypass is not a request field. Only destination is scanned.
+  Legacy source fields remain accepted/hashed for receipt compatibility. Legacy
+  `pickingShelfScan` endpoints are unchanged but no longer exposed on this PDA page.
 - Split dates are canonical in detail/date-row helpers, converted to warehouse
   label/manual format for the request, and rendered with brand formats only for
   display. Raw allocation/package quantities are not exact per-date eligible

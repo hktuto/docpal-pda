@@ -53,3 +53,10 @@ Align shelf-located destination-lot merge with the effective inventory unique ke
 - Auto-resolve allocated sources for all normal `all`/`manual`/`qr` entries. Keep physical source verification scoped to Advanced legacy allocation picks.
 - Keep one destination per atomic commit; repeated Split → destination → confirm cycles split an item/date across shelves without a multi-destination API.
 - Add date-row and no-source manual/QR regressions, update operator/developer references, add CR-075 under `PDA-029`, and regenerate the UAT workbook.
+
+## 8. Remove Advanced / exceptions UI (same-day revision)
+
+- Delete the entire Advanced details panel from `pages/internal-transfer/[id].vue`: source-shelf controls, allocation-row picks, package list/removal, issue form, and explicit Finish.
+- Remove the associated state, scanner source branch, actions, unused imports/types, CSS, and obsolete source/Advanced translation keys.
+- Keep backend routes and service contracts unchanged for compatibility; retain the read-only existing-issue banner.
+- Update the design/operator/developer references and add CR-077 under stable `PDA-029`; CR-076 belongs to the separate CN receiving work.

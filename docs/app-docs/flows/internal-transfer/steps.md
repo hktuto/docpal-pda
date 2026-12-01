@@ -42,15 +42,7 @@ change after review, commit rejects the stale plan and the operator reviews
 again. After a network-unknown commit, retry the identical batch before
 editing or leaving.
 
-## PDA — advanced / exceptions
-
-- **Allocation-row Pick** performs the original allocation-capped source scan;
-  when source verification is enabled, its **Set source shelf** control is here
-  rather than on the normal batch screen.
-- **Remove package** reverses an unshelved, undiverted pick.
-- **Report issue** records a shortage while allowing work to continue.
-- **Finish** explicitly closes the order; it remains necessary for issue-short
-  close and other non-happy-path states. Promised packages materialize at each
-  promised picking order's pair and trigger its scoped re-allocation.
-- Native finished-order shelving remains available server-side for legacy
-  in-flight orders, while the new batch UI can shelve the same remainder.
+The PDA detail has no Advanced / exceptions section. Legacy allocation-pick,
+package-removal, issue-reporting, explicit-Finish, and native-shelving endpoints
+remain server-side for compatibility, but are not exposed as operator controls
+on this page. Existing issue information is read-only.

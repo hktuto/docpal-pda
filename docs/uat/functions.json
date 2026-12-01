@@ -751,12 +751,12 @@
     "id": "PDA-029",
     "app": "PDA",
     "module": "Internal transfer",
-    "name": "Internal transfers — PDA queue + one continuous WCL-grouped pick-and-shelve batch (whole-remainder checkbox, real QR label qty/batch, QR-to-manual edits, per-date-code Split quantity with automatic allocated sources, destination-only normal scans, exact split review, atomic commit, auto-finish, safe retry); Advanced retains source-verified allocation picking/package removal/issue/finish and native remainder shelving",
+    "name": "Internal transfers — PDA queue + one continuous WCL-grouped pick-and-shelve batch (whole-remainder checkbox, real QR label qty/batch, QR-to-manual edits, per-date-code Split quantity with automatic allocated sources, destination-only scans, exact split review, atomic commit, auto-finish, safe retry); no Advanced/exceptions panel or legacy operator controls; existing issue data is read-only",
     "tester": "",
     "testDate": "",
     "result": "",
     "bugIds": "",
-    "remarks": "Batch + per-date split spec docs/superpowers/specs/2026-12-01-internal-transfer-pda-batch-shelving-design.md; CR-074 original delivery, CR-075 simplified source-free destination splitting; original stage-2 spec 2026-11-10-internal-transfer-pda-picking-design.md; admin Confirm/Unconfirm gate on ADM-040"
+    "remarks": "Batch + per-date split spec docs/superpowers/specs/2026-12-01-internal-transfer-pda-batch-shelving-design.md; CR-074 original delivery, CR-075 source-free destination splitting, CR-077 removes the entire Advanced/exceptions UI; backend legacy endpoints unchanged; original stage-2 spec 2026-11-10-internal-transfer-pda-picking-design.md; admin Confirm/Unconfirm gate on ADM-040"
   },
   {
     "id": "PDA-030",

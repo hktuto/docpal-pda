@@ -15,9 +15,9 @@ Replace the normal operator flow with one continuous, WCL-item-grouped list. Ope
 2. **Real QR (`qr`)** — the decoded label quantity is authoritative; its identity and batch fields constrain source resolution. Never clamp an excessive label quantity. Missing quantity opens a prefilled manual editor. Explicitly changing the quantity converts the entry to `manual` semantics while retaining the scanned fields.
 3. **Manual / Split (`manual`)** — each canonical date-code row has a Split action. The operator enters only the quantity for the current destination; the selected item/date is fixed and the date is matched exactly. An unspecified-date row retains blank-date FIFO behavior.
 
-All normal modes resolve eligible allocated source stock automatically. There is no normal-flow source-shelf scan: the only shelf scan is the destination. Physical source verification remains available with the original allocation-row picking under Advanced / exceptions.
+All modes resolve eligible allocated source stock automatically. There is no source-shelf scan: the only shelf scan is the destination.
 
-The feature is enabled everywhere; no new flow-config on/off knob is added. Existing allocation-row/label picking, package removal, issue reporting, explicit finish, and native shelving remain available for exceptions.
+The feature is enabled everywhere; no new flow-config on/off knob is added. The entire Advanced / exceptions section—including legacy allocation picking, package removal, issue reporting, and explicit Finish controls—is removed from the PDA detail page. Their backend endpoints and service contracts remain unchanged for compatibility; the PDA now exposes only the grouped batch workflow. Existing issue data can still appear as a read-only banner.
 
 ## Operator flow
 
@@ -30,7 +30,7 @@ The feature is enabled everywhere; no new flow-config on/off knob is added. Exis
 - Destination scan sends the entire batch to a read-only preview. The review shows the exact automatically resolved source/item/date/lot portions and destination. Raw allocation/package quantities are not presented as exact per-date eligible limits; the server rejects an insufficient compatible quantity without clamping.
 - Confirm commits once. A known failure retains the batch. Success or receipt replay clears only the committed batch. A network-unknown outcome freezes the exact request and retries with the same batch ID.
 - One destination shelf per batch. To split one item/date across shelves, confirm the first quantity, then enter another quantity and scan the next shelf.
-- Auto-finish occurs only when every item is fully picked and outstanding promises are covered. Issue-based short-close remains explicit.
+- Auto-finish occurs only when every item is fully picked and outstanding promises are covered. The PDA no longer exposes issue-based short-close or explicit Finish; the backend behavior remains for compatibility.
 
 ## Authoritative shelfable quantities
 
@@ -172,7 +172,7 @@ Only successful stock commits write receipts. The same batch ID and request hash
 - `components/internal-transfer/TransferGroupList.vue`: `AppListRow` leading checkboxes, expandable date rows with Split actions, source guidance, and pending-entry edit/remove.
 - `components/internal-transfer/TransferEntryDialog.vue`: dedicated prefill/edit dialog with locked group/date for Split, custom quantity, QR date/FIFO editing, and retained scanned fields. The shared `ManualEntryModal` is deliberately unchanged.
 - `components/internal-transfer/TransferBatchConfirmModal.vue`: multi-entry review modeled on shelf exchange.
-- `pages/internal-transfer/[id].vue`: owns batch state, destination-only normal scan routing, camera parity, work lock, advanced-only source verification, issue handling, and service orchestration.
+- `pages/internal-transfer/[id].vue`: owns batch state, destination-only scan routing, camera parity, work lock, read-only issue banner, and service orchestration. No Advanced/legacy controls remain.
 
 Service types/adapter expose the new detail fields and preview/commit calls. `useVisibleReload` subscribes to `/internal-transfer-orders`; reload refreshes server state without silently clamping/replanning local entries. Pending entries are marked stale when they no longer fit. Route-leave/refresh warnings protect uncommitted work.
 
@@ -180,7 +180,7 @@ Service types/adapter expose the new detail fields and preview/commit calls. `us
 
 - Persistent local drafts across app restart/device loss.
 - Multiple destination shelves in one commit.
-- Removal of legacy endpoints or the advanced flow.
+- Removal of legacy backend endpoints; their PDA Advanced controls are already removed.
 - A new wrong-destination reversal endpoint; existing correction processes remain.
 - Receipt pruning/admin UI and a general idempotency framework.
 - Shared `ManualModal` draft support and unrelated shared-flow refactors.

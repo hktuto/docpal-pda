@@ -1,0 +1,14 @@
+{
+ "id": "CR-077",
+ "dateRaised": "2026-12-01",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-029",
+ "feature": "Remove the entire Advanced / exceptions section from the internal-transfer PDA detail. This deletes the source-shelf control, allocation-row pick list, package list/removal, issue-reporting form, and explicit Finish controls. The page now exposes only the continuous checkbox/QR/per-date Split batch workflow with automatic allocated sources and destination scanning. Existing issue information remains a read-only banner; backend routes and service contracts remain unchanged for compatibility.",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "The new grouped batch flow replaces the legacy operator actions. Showing the old source and allocation controls was confusing and unnecessary, especially for fully picked items.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-01-internal-transfer-pda-batch-shelving-design.md. Refines CR-075. Verified: PDA 509/509, Nuxt prepare, production build. No backend or database change. Explicit Finish, issue reporting, package removal, and allocation-row picking are intentionally no longer exposed on this PDA page."
+}

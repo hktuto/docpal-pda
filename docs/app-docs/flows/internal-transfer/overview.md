@@ -58,10 +58,11 @@ by QR/manual over-selection. Fully promised groups are read-only. Picking
 orders can directly consume/adopt eligible transfer supply, but can never
 adopt packages already shelved by the direct batch flow.
 
-The original allocation-row picking (including its configured source-shelf
-verification), package removal, issue reporting, and explicit Finish remain
-under **Advanced / exceptions**. Issue-based short-close is never triggered
-automatically by a batch.
+There is no **Advanced / exceptions** section on the PDA detail. Legacy
+allocation-pick, package-removal, issue-reporting, and explicit-Finish endpoints
+remain server-side for compatibility, but their operator controls are removed.
+Existing issue data is shown only as a read-only banner; issue-based short-close
+is never triggered automatically by a batch.
 
 ## Retry and task behavior
 

@@ -27,7 +27,6 @@ flowchart TD
   COMMIT -->|全部已取且承諾已覆蓋| FINISH[Finish core]
   FINISH -->|承諾數量| PICKING[下游揀貨單重新分配]
   FINISH -->|實際未上架餘量| TASK[(put_away_tasks)]
-  DETAIL -->|Advanced / exceptions| LEGACY[原有取貨 / 移除 / 異常 / Finish]
 ```
 
 ## 前端入口與職責
@@ -35,7 +34,7 @@ flowchart TD
 | 元件 | 職責 |
 |---|---|
 | `apps/pda/pages/internal-transfer/index.vue` | 隊列：已確認作業 + 已完成但有實際未上架餘量的單 |
-| `pages/internal-transfer/[id].vue` | 頁面狀態、掃描路由、work lock、preview/commit、legacy fallback |
+| `pages/internal-transfer/[id].vue` | 頁面狀態、目標掃描路由、work lock、preview/commit；沒有 Advanced/legacy 操作 |
 | `components/internal-transfer/TransferGroupList.vue` | WCL 群組卡片、全選、每個日期的分批按鈕、待提交項目 |
 | `TransferEntryDialog.vue` | 鎖定料號/日期的分批數量、QR 缺數量補填、QR → manual 明確轉換 |
 | `TransferBatchConfirmModal.vue` | 目標貨架與實際來源/日期/批號拆分明細 |
@@ -49,7 +48,7 @@ flowchart TD
 
 正常批次的三種模式都由後端自動使用符合條件的已分配來源，**不需掃描來源貨架**。有 pending batch 時，下一個貨架碼一定是**目標貨架**。同一料號/日期要分到多個貨架時，先確認第一批，再輸入下一批數量並掃描另一個目標貨架；每批只有一個目的地。
 
-原始 allocation/package 數量包含承諾保護，不可當成該日期的精確可上架上限；preview 會拒絕超出相容庫存的數量，不自動縮小。原有實體來源掃描只保留在 Advanced 的 allocation-row 取貨。
+原始 allocation/package 數量包含承諾保護，不可當成該日期的精確可上架上限；preview 會拒絕超出相容庫存的數量，不自動縮小。PDA 已完全移除 Advanced／異常處理區塊及來源掃描控制；legacy backend endpoints 只保留兼容，不在此頁暴露。
 
 ## 後端模組與數量口徑
 
@@ -79,7 +78,7 @@ E = max(0, A + U - R)
 1. Preview 重新計算整批來源，不寫 DB，回傳 `planHash`。
 2. Commit 鎖定 transfer order、重算並比對 hash；變更則 `plan_changed`，零寫入。
 3. 同事務完成來源扣減、allocation shrink、package、目的 lot、PICK/PUT_AWAY ledger、audit、SSE。
-4. 只有全部行真正 fully picked 且承諾有 `U` 覆蓋時才 auto-finish；異常短收仍需 Advanced → Finish。
+4. 只有全部行真正 fully picked 且承諾有 `U` 覆蓋時才 auto-finish；PDA 不再提供異常短收或手動 Finish，相關 backend 行為保留兼容。
 5. `internal_transfer_batch_receipts`（migration 0087）與庫存寫入同事務。網絡未知結果必須以**同一 batch ID + 同一請求 + 同一 hash** 重試；重放只回傳原結果，不會重複移庫。
 
 下游 adoption 只能取 `picking_package_id IS NULL AND shelf_code IS NULL` 的 package。Active transfer supply 也要先扣除 diverted/已上架 package，再減承諾，避免同一批貨同時出現在目的庫存與 transfer supply。
@@ -87,7 +86,7 @@ E = max(0, A + U - R)
 ## 常見坑
 
 - `part_no` 不唯一：群組鍵必須 WCL 優先，不可只用 part_no。
-- 正常批次的 `all`/`manual`/`qr` 都由 server 決定已分配來源；不要從 request 接受 trusted bypass，也不要把目標掃描當成來源。`pickingShelfScan` 只影響 Advanced legacy 取貨。
+- 正常批次的 `all`/`manual`/`qr` 都由 server 決定已分配來源；不要從 request 接受 trusted bypass，也不要把目標掃描當成來源。`pickingShelfScan` 的 legacy endpoints 保留，但 PDA 不再提供這些操作。
 - 既有未上架 package 已扣過來源，只能再寫 PUT_AWAY，不能重複寫 PICK。
 - finish 消耗承諾 package 後不要再把 `picked_qty` 當剩餘上架量。
 - 目的 lot 合併遵循 `inventory_lots_unique_lot`（不含 lot_code）；來源 lot_code 仍保留在 package/ledger 歷史。
