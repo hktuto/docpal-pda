@@ -4,6 +4,8 @@ import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import type { ParsedFields } from "~/utils/parseOcrScan";
 import { normalizePartNo } from "~/utils/text";
+import { newClientRequestId } from "~/utils/clientRequestId";
+import { isUnknownCommitOutcome } from "~/utils/commitOutcome";
 
 // Manual label entry (手動輸入收貨, spec
 // docs/superpowers/specs/2026-11-25-manual-entry-receiving-design.md): for
@@ -24,14 +26,27 @@ import { normalizePartNo } from "~/utils/text";
 //   are never sent — the fields typed/scanned here are the source of truth.
 // simpleQty replaces both with a single 數量 field committed on 完成
 // (shelf-exchange / ad-hoc put-away: one qty, no box math).
+type ManualEntryPayload = { partNo: string; qty: number; dateCode: string; lotCode: string; coo: string; cow: string };
+type IdempotentManualPayload = ManualEntryPayload & { clientScanId: string };
+interface PendingManualRequest {
+  clientScanId: string;
+  payload: IdempotentManualPayload;
+  mode: "boxes" | "scan";
+  part: string;
+  qty: number;
+}
+
 const props = defineProps<{
   modelValue: boolean;
   /** Part candidates: {value: partNo, label: display, brand?}. Empty = free entry. */
   items: { value: string; label: string; brand?: string }[];
   /** Commit one entry (qty = total units). Throws on failure. */
-  commit: (payload: { partNo: string; qty: number; dateCode: string; lotCode: string; coo: string; cow: string }) => Promise<void>;
+  commit: (payload: ManualEntryPayload & { clientScanId?: string }) => Promise<void>;
   /** Single 數量 field instead of the box-count / per-box-scan modes. */
   simpleQty?: boolean;
+  /** CN scan only: freeze request IDs and enable uncertain-outcome retry. */
+  idempotent?: boolean;
+  reconcileRequest?: (clientScanId: string) => Promise<boolean>;
 }>();
 
 const emit = defineEmits<{
@@ -66,6 +81,8 @@ const qtyPerBox = ref<number | null>(null);
 const boxCount = ref<number | null>(null);
 const committing = ref(false);
 const scanning = ref(false);
+const checking = ref(false);
+const pendingRequest = ref<PendingManualRequest | null>(null);
 // Committed records in scan mode (local echo only — the server credited them).
 const records = ref<{ uid: number; part: string; qty: number }[]>([]);
 let nextUid = 1;
@@ -205,11 +222,17 @@ watch(
       remoteParts.value = [];
       clearTimeout(searchTimer);
       committing.value = false;
+      checking.value = false;
+      pendingRequest.value = null;
     }
   }
 );
 
 function close() {
+  if (pendingRequest.value) {
+    showToast(t("manualEntry.retryRequired"));
+    return;
+  }
   emit("update:modelValue", false);
 }
 
@@ -217,17 +240,55 @@ function payload(qty: number) {
   return { partNo: partNo.value.trim(), qty, dateCode: dateCode.value.trim(), lotCode: lotCode.value.trim(), coo: coo.value, cow: cow.value };
 }
 
+function createPendingRequest(qty: number): PendingManualRequest {
+  const clientScanId = newClientRequestId();
+  return {
+    clientScanId,
+    payload: { ...payload(qty), clientScanId },
+    mode: mode.value,
+    part: partLabel.value,
+    qty,
+  };
+}
+
+function completePendingRequest(request: PendingManualRequest): void {
+  if (pendingRequest.value?.clientScanId !== request.clientScanId) return;
+  pendingRequest.value = null;
+  if (request.mode === "scan") {
+    records.value.push({ uid: nextUid++, part: request.part, qty: request.qty });
+    emit("committed");
+  } else {
+    emit("committed");
+    close();
+  }
+}
+
+function handleCommitFailure(error: unknown, request: PendingManualRequest | null): void {
+  if (request && isUnknownCommitOutcome(error)) {
+    pendingRequest.value = request;
+    showToast(t("manualEntry.outcomeUnknown"));
+    return;
+  }
+  pendingRequest.value = null;
+  showToast(error instanceof Error ? error.message : String(error));
+}
+
 async function commitBoxes() {
   partTouched.value = true;
   const total = props.simpleQty ? Number(qtyPerBox.value) : boxesTotal.value;
-  if (!fieldsValid.value || !Number.isInteger(total) || (total as number) <= 0 || committing.value) return;
+  if (!fieldsValid.value || !Number.isInteger(total) || (total as number) <= 0 || committing.value || pendingRequest.value) return;
+  const request = props.idempotent ? createPendingRequest(total as number) : null;
+  pendingRequest.value = request;
   committing.value = true;
   try {
-    await props.commit(payload(total as number));
-    emit("committed");
-    close();
+    await props.commit(request?.payload ?? payload(total as number));
+    if (request) completePendingRequest(request);
+    else {
+      emit("committed");
+      close();
+    }
   } catch (e) {
-    showToast(e instanceof Error ? e.message : String(e));
+    handleCommitFailure(e, request);
   } finally {
     committing.value = false;
   }
@@ -237,20 +298,77 @@ async function commitBoxes() {
 async function commitOneBox(qty?: number): Promise<boolean> {
   const perBox = Number(qtyPerBox.value);
   const boxQty = qty ?? perBox;
-  if (!partFilled.value || !Number.isInteger(boxQty) || boxQty <= 0 || committing.value || scanning.value) {
+  if (!partFilled.value || !Number.isInteger(boxQty) || boxQty <= 0 || committing.value || scanning.value || pendingRequest.value) {
     return false;
   }
+  const request = props.idempotent ? createPendingRequest(boxQty) : null;
+  pendingRequest.value = request;
   scanning.value = true;
   try {
-    await props.commit(payload(boxQty));
-    records.value.push({ uid: nextUid++, part: partLabel.value, qty: boxQty });
-    emit("committed");
+    await props.commit(request?.payload ?? payload(boxQty));
+    if (request) completePendingRequest(request);
+    else {
+      records.value.push({ uid: nextUid++, part: partLabel.value, qty: boxQty });
+      emit("committed");
+    }
     return true;
   } catch (e) {
-    showToast(e instanceof Error ? e.message : String(e));
+    handleCommitFailure(e, request);
     return false;
   } finally {
     scanning.value = false;
+  }
+}
+
+async function retryPendingRequest(): Promise<void> {
+  const request = pendingRequest.value;
+  if (!request || checking.value || committing.value || scanning.value) return;
+  checking.value = true;
+  try {
+    let reconciled = false;
+    if (props.reconcileRequest) {
+      try {
+        reconciled = await props.reconcileRequest(request.clientScanId);
+      } catch {
+        // A failed refresh is still safe to follow with the same idempotent POST.
+      }
+    }
+    if (reconciled) {
+      completePendingRequest(request);
+      return;
+    }
+    if (request.mode === "boxes") committing.value = true;
+    else scanning.value = true;
+    try {
+      await props.commit(request.payload); // exact frozen body + request ID
+      completePendingRequest(request);
+    } catch (e) {
+      handleCommitFailure(e, request);
+    } finally {
+      committing.value = false;
+      scanning.value = false;
+    }
+  } finally {
+    checking.value = false;
+  }
+}
+
+async function discardPendingRequest(): Promise<void> {
+  const request = pendingRequest.value;
+  if (!request || checking.value) return;
+  checking.value = true;
+  try {
+    if (props.reconcileRequest && await props.reconcileRequest(request.clientScanId)) {
+      completePendingRequest(request);
+      return;
+    }
+    pendingRequest.value = null;
+    showToast(t("manualEntry.requestDiscarded"));
+  } catch (e) {
+    // A failed refresh cannot prove non-commit; keep the safe pending state.
+    showToast(e instanceof Error ? e.message : String(e));
+  } finally {
+    checking.value = false;
   }
 }
 
@@ -267,7 +385,7 @@ const focusedField = ref<"partNo" | "dateCode" | "lotCode" | null>(null);
 
 async function handleModalScan(raw: string): Promise<boolean> {
   const value = raw.trim();
-  if (!value || committing.value || scanning.value) return false;
+  if (!value || committing.value || scanning.value || checking.value || pendingRequest.value) return false;
   let parsed: ParsedFields | null = null;
   try {
     parsed = (await parseRawValue(value)).parsed;
@@ -340,7 +458,7 @@ async function handleModalScan(raw: string): Promise<boolean> {
 // Hardware scanner: active while the modal is open (both modes — in boxes
 // mode a product QR fills the part fields instead of crediting a box).
 useHardwareScanner({
-  enabled: () => props.modelValue && !committing.value,
+  enabled: () => props.modelValue && !committing.value && !scanning.value && !checking.value && !pendingRequest.value,
   onScan: handleModalScan,
 });
 
@@ -359,6 +477,19 @@ async function onCameraScan() {
         <button class="modal__close" :aria-label="$t('actions.cancel')" @click="close">✕</button>
       </div>
 
+      <div v-if="pendingRequest" class="pending-manual">
+        <p>{{ $t("manualEntry.outcomeUnknown") }}</p>
+        <div class="modal__actions">
+          <button class="btn" :disabled="checking || committing || scanning" @click="retryPendingRequest">
+            {{ checking || committing || scanning ? $t("actions.confirming") : $t("manualEntry.retryRequest") }}
+          </button>
+          <button class="btn btn--ghost" :disabled="checking || committing || scanning" @click="discardPendingRequest">
+            {{ $t("manualEntry.discardAfterRefresh") }}
+          </button>
+        </div>
+      </div>
+
+      <fieldset class="manual-fields" :disabled="!!pendingRequest || checking">
       <div v-if="!simpleQty" class="mode-tabs">
         <button
           class="filter-chip"
@@ -478,6 +609,7 @@ async function onCameraScan() {
       </div>
 
       <ScanFab v-if="mode === 'scan'" :loading="scanning" @click="onCameraScan" />
+      </fieldset>
     </div>
   </div>
 </template>
@@ -504,6 +636,24 @@ async function onCameraScan() {
   overflow-y: auto;
   display: grid;
   gap: 0.75rem;
+}
+.manual-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+.pending-manual {
+  display: grid;
+  gap: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+}
+.pending-manual p {
+  margin: 0;
 }
 .modal__head {
   display: flex;

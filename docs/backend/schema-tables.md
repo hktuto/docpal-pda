@@ -331,10 +331,11 @@ finalize cron matches on it).
 | delivery_date | timestamp | Delivery date |
 | org_id | integer NOT NULL DEFAULT 2 | Receiving office, 2 = HK |
 | date_code | text | Batch-level date code |
-| status | text NOT NULL DEFAULT 'pending' | `pending` \| `in_hand` \| `clear` |
+| status | text NOT NULL DEFAULT 'pending' | `pending` \| `scanning` \| `in_hand` \| `clear` |
 | arrived_at | timestamp | Arrival time (stamped by the finalize cron) |
 | arrived_by | text FK → users(id) | User who confirmed arrival |
 | assignee | text | Optional PDA task assignee (username, no FK; spec `docs/superpowers/specs/2026-11-01-task-assignee-design.md`) — NULL = visible to every user; set = only that user sees the order in the PDA receiving-scan list/detail; admin-managed via `PATCH /admin/task-assignment` |
+| scan_revision | integer NOT NULL DEFAULT 0 | Shared CN scan revision; increments once per state-changing scan/correction/finalize/reset and never decreases |
 | created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
 | last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
 
@@ -392,6 +393,36 @@ CN invoice line items.
 | last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
 
 Note: indexes on `receiving_invoice_id` and `part_no`.
+
+## receiving_cn_scan_events
+
+One row per CN aggregate scan/manual commit (CR-046 + shared scan phase 1). The
+line `scan_qty` remains the credit total; each event records how its FIFO takes
+contributed and serves as the idempotency receipt. Removal/reset leaves a
+tombstone rather than deleting the request identity.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | text PK | Scan event id |
+| order_id | text NOT NULL FK → receiving_orders_cn(id) ON DELETE CASCADE | CN order |
+| qty | integer NOT NULL | Total credited quantity, including over-receipt |
+| raw | text | Trimmed original label; NULL for manual entry |
+| takes | jsonb NOT NULL | `[{itemId, qty}]` FIFO credits |
+| client_scan_id | text | Client UUID; NULL on legacy rows; unique per order including tombstones |
+| request_hash | text | SHA-256 of the canonical request; detects ID reuse with different content |
+| serial_no | text | Decoded serial; its presence enables exact-raw dedup |
+| source | text NOT NULL | `scan` \| `manual` |
+| over_qty | integer NOT NULL DEFAULT 0 | Excess returned by idempotent replay |
+| removed_at | timestamp | Credit reversal time; NULL = active |
+| removed_by | text FK → users(id) | Operator/admin who reversed the event |
+| scanned_by | text FK → users(id) | Original actor |
+| scanned_at | timestamp | Original scan time |
+| created_date / last_update_date | timestamp NOT NULL | Standard audit timestamps |
+
+Indexes: `order_id`; partial unique `(order_id, client_scan_id)` where non-null;
+partial unique `(order_id, raw)` where raw + serial are present and the event is
+active. No-serial/manual repeats and different raw values sharing a serial are
+intentionally allowed.
 
 ## put_away_tasks_cn
 

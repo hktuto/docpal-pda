@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { pgTable, text, varchar, integer, boolean, timestamp, index, uniqueIndex, foreignKey, jsonb } from "drizzle-orm/pg-core";
 import { now } from "../now.js";
 import { users, subInventories } from "./master.js";
@@ -26,6 +27,9 @@ export const receivingOrdersCn = pgTable(
     // Optional assignee (username, no FK): NULL = visible to everyone; set =
     // only that user sees the CN scan task on PDA.
     assignee: text("assignee"),
+    // Shared CN scan ordering (2026-12-01): increments once per state-changing
+    // scan/correction/finalize/reset. Never decreases, including admin reset.
+    scanRevision: integer("scan_revision").notNull().default(0),
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
     lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
   },
@@ -120,6 +124,13 @@ export const receivingCnScanEvents = pgTable(
     qty: integer("qty").notNull(), // total credited (= sum of takes)
     raw: text("raw"),
     takes: jsonb("takes").$type<{ itemId: string; qty: number }[]>().notNull(), // per-line FIFO credit
+    clientScanId: text("client_scan_id"), // nullable for pre-shared-scan rows
+    requestHash: text("request_hash"),
+    serialNo: text("serial_no"),
+    source: text("source").notNull(), // scan | manual; migration backfills legacy rows
+    overQty: integer("over_qty").notNull().default(0),
+    removedAt: timestamp("removed_at", { mode: "date" }),
+    removedBy: text("removed_by").references(() => users.id),
     scannedBy: text("scanned_by").references(() => users.id),
     scannedAt: timestamp("scanned_at", { mode: "date" }),
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
@@ -127,6 +138,16 @@ export const receivingCnScanEvents = pgTable(
   },
   (t) => ({
     orderIdx: index("idx_receiving_cn_scan_events_order").on(t.orderId),
+    // Request IDs remain reserved after removal so a delayed retry cannot
+    // recreate a deliberately reversed scan.
+    orderClientScanUq: uniqueIndex("idx_receiving_cn_scan_events_order_client_scan")
+      .on(t.orderId, t.clientScanId)
+      .where(sql`${t.clientScanId} IS NOT NULL`),
+    // CN business rule (2026-12-01): no-serial/manual labels are repeatable.
+    // Only an active exact raw label with a decoded serial is deduplicated.
+    orderSerialRawUq: uniqueIndex("idx_receiving_cn_scan_events_order_serial_raw")
+      .on(t.orderId, t.raw)
+      .where(sql`${t.raw} IS NOT NULL AND ${t.serialNo} IS NOT NULL AND ${t.removedAt} IS NULL`),
   })
 );
 

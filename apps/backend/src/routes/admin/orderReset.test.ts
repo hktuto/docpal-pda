@@ -215,16 +215,16 @@ async function seedCnOrder(batchNo: string, status = "scanning"): Promise<string
   await client.db.execute(
     sql`INSERT INTO receiving_invoice_items_cn (id, receiving_invoice_id, part_no, wcl_item_no, po_no, line_qty,
                 received_qty, picked_qty, put_away_qty, date_code, org_id, sub_inventory_code,
-                scan_status, scan_qty, scanned_by, scanned_at)
+                scan_status, scan_qty, scanned_by, scanned_at, mismatch_text)
         VALUES (${`cn-rst-item-${batchNo}`}, ${`cn-rst-inv-${batchNo}`}, 'RK73B1JTTD181G', 'WCL/181G', 'PO-1', 100,
                 100, 10, 20, '2641', 2, 'STORE1',
-                'ok', 100, (SELECT id FROM users WHERE username = 'operator'), now())`
+                'ok', 100, (SELECT id FROM users WHERE username = 'operator'), now(), 'OLD-MISMATCH')`
   );
   await client.db.execute(
-    sql`INSERT INTO receiving_cn_scan_events (id, order_id, qty, takes, scanned_by, scanned_at)
+    sql`INSERT INTO receiving_cn_scan_events (id, order_id, qty, takes, scanned_by, scanned_at, source)
         VALUES (${`cn-rst-evt-${batchNo}`}, ${orderId}, 100,
                 ${JSON.stringify([{ itemId: `cn-rst-item-${batchNo}`, qty: 100 }])}::jsonb,
-                (SELECT id FROM users WHERE username = 'operator'), now())`
+                (SELECT id FROM users WHERE username = 'operator'), now(), 'scan')`
   );
   await client.db.execute(
     sql`INSERT INTO put_away_tasks_cn (id, receiving_order_cn_id, org_id, sub_inventory_code, status)
@@ -247,7 +247,7 @@ test("cn reset: 409 for a clear order", async () => {
   assert.match(await res.text(), /order_already_clear/);
 });
 
-test("cn reset: scanning order back to pending — scan columns cleared, events + put-away task deleted", async () => {
+test("cn reset: scanning order back to pending — state cleared, events tombstoned, put-away task deleted", async () => {
   const batchNo = "TE-RST-HAPPY";
   const orderId = await seedCnOrder(batchNo);
 
@@ -259,13 +259,14 @@ test("cn reset: scanning order back to pending — scan columns cleared, events 
     { id: orderId, batchNo, previousStatus: "scanning" }
   );
 
-  const order = (await queryGet<{ status: string; arrivedAt: Date | null; arrivedBy: string | null }>(
+  const order = (await queryGet<{ status: string; arrivedAt: Date | null; arrivedBy: string | null; scanRevision: number }>(
     client.db,
-    sql`SELECT status, arrived_at AS "arrivedAt", arrived_by AS "arrivedBy" FROM receiving_orders_cn WHERE id = ${orderId}`
+    sql`SELECT status, arrived_at AS "arrivedAt", arrived_by AS "arrivedBy", scan_revision AS "scanRevision" FROM receiving_orders_cn WHERE id = ${orderId}`
   ))!;
   assert.equal(order.status, "pending");
   assert.equal(order.arrivedAt, null);
   assert.equal(order.arrivedBy, null);
+  assert.equal(order.scanRevision, 1);
 
   const item = (await queryGet<{
     scanStatus: string | null;
@@ -274,10 +275,12 @@ test("cn reset: scanning order back to pending — scan columns cleared, events 
     receivedQty: number;
     pickedQty: number;
     putAwayQty: number;
+    mismatchText: string | null;
   }>(
     client.db,
     sql`SELECT scan_status AS "scanStatus", scan_qty AS "scanQty", scanned_by AS "scannedBy",
-               received_qty AS "receivedQty", picked_qty AS "pickedQty", put_away_qty AS "putAwayQty"
+               received_qty AS "receivedQty", picked_qty AS "pickedQty", put_away_qty AS "putAwayQty",
+               mismatch_text AS "mismatchText"
         FROM receiving_invoice_items_cn WHERE id = ${`cn-rst-item-${batchNo}`}`
   ))!;
   assert.equal(item.scanStatus, null);
@@ -286,12 +289,17 @@ test("cn reset: scanning order back to pending — scan columns cleared, events 
   assert.equal(item.receivedQty, 0);
   assert.equal(item.pickedQty, 0);
   assert.equal(item.putAwayQty, 0);
+  assert.equal(item.mismatchText, null);
 
-  const events = (await queryGet<{ n: number }>(
+  const events = (await queryGet<{ total: number; active: number; removedBy: string | null }>(
     client.db,
-    sql`SELECT COUNT(*)::int AS n FROM receiving_cn_scan_events WHERE order_id = ${orderId}`
-  ))!.n;
-  assert.equal(events, 0, "scan events deleted");
+    sql`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE removed_at IS NULL)::int AS active,
+               MAX(removed_by) AS "removedBy"
+        FROM receiving_cn_scan_events WHERE order_id = ${orderId}`
+  ))!;
+  assert.equal(events.total, 1);
+  assert.equal(events.active, 0, "scan events are inactive tombstones");
+  assert.ok(events.removedBy);
   const tasks = (await queryGet<{ n: number }>(
     client.db,
     sql`SELECT COUNT(*)::int AS n FROM put_away_tasks_cn WHERE receiving_order_cn_id = ${orderId}`

@@ -130,7 +130,8 @@
   does the same via `startCnReceivingScanTx`. The order then waits for the
   PDA **receiving scan** task (收貨掃描; specs
   `docs/superpowers/specs/2026-11-01-cn-receiving-scan-design.md` +
-  `docs/superpowers/specs/2026-11-04-cn-receiving-scan-grouping-design.md`): home
+  `docs/superpowers/specs/2026-11-04-cn-receiving-scan-grouping-design.md` +
+  `docs/superpowers/specs/2026-12-01-cn-receiving-shared-scan-design.md`): home
   tile (gated by the same `receiving-cn` flow-step flag) →
   `apps/pda/pages/receiving-cn-scan/index.vue` (task list with progress,
   `useVisibleReload` on `/receiving-cn-scan-tasks`) →
@@ -140,28 +141,46 @@
   `buildCnScanGroups` — one row per part with summed scanned/ordered
   quantities, status badge, member PO numbers and the distinct batch values
   (dateCode/COO/COW) joined for display; header progress is the
-  total scanned vs ordered quantity; duplicate raw label → rejected
-  session-side; group-level Flag dialog for missing/damaged/wrong
-  part/other + note, and group Reset — both loop the per-item endpoints
-  over the group's open/touched lines). Scan matching is server-side
+  total scanned vs ordered quantity; an unassigned order is a shared pool for
+  multiple PDAs. `applyDetail` ignores lower `scanRevision` snapshots, while SSE
+  reloads keep operators current. Normal scans and 手動輸入 both submit a UUID
+  `clientScanId`; uncertain network/5xx outcomes retry the exact frozen body.
+  Group Flag/Reset and event removal open revision-captured reviews—another
+  operator's newer work forces re-review). Scan matching is server-side
   (specs 2026-11-04/2026-11-05): `POST /receiving-cn/scan-tasks/:id/scan-aggregate`
-  (`{itemId?, wclItemNo?, partNo?, qty, dateCode?, lotCode?, coo?, cow?,
-  raw?}`) matches the task's open lines by normalized part key —
+  (`{clientScanId, source:scan|manual, itemId?, wclItemNo?, partNo?, qty,
+  dateCode?, lotCode?, coo?, cow?, serialNo?, raw?}`) locks the receiving order
+  (`cnScanConcurrency.ts`, `SELECT … FOR UPDATE`), rechecks scanning, then
+  matches the task's open lines by normalized part key —
   the label's batch fields never filter candidates — and credits FIFO
   across lines (`po_no,
   po_line, id`; a partial credit leaves the line open with an accumulated
   `scan_qty`), and returns the full refreshed detail plus
-  `lastScan.overQty` for the over-received toast; 404 `no_matching_item`
-  means "no open line for this part". Other endpoints: `GET
-  /receiving-cn/scan-tasks(/:id)`, `POST
-  /receiving-cn/scan-tasks/:id/items/:itemId/flag|reset`, `POST
-  /receiving-cn/scan-tasks/:id/scan-events/:eventId/remove` (CR-046
-  per-scan undo; each scan writes a `receiving_cn_scan_events` row with its
-  per-line FIFO `takes`), `POST
-  /receiving-cn/scan-tasks/:id/finalize` (`{unresolvedAs?: 'missing'}`;
-  409 `unresolved_items`) in
+  `lastScan {eventId, clientScanId, overQty}` for idempotent reconciliation and
+  the over-received toast. Same request ID/hash returns without another credit;
+  changed payload → `scan_request_conflict`; removed request →
+  `scan_request_removed`. Exact raw + decoded serial is unique per order across
+  PDAs (`label_already_scanned`); no-serial/manual repeats and different raw
+  strings sharing a serial are allowed. 404 `no_matching_item` means no order
+  line has the part; 409 `no_open_matching_item` means it is resolved/flagged.
+  Other endpoints: `GET /receiving-cn/scan-tasks(/:id)` (one read-only
+  `REPEATABLE READ` order/items/active-events snapshot), `POST
+  /receiving-cn/scan-tasks/:id/scan-groups/flag|reset` (`itemIds` +
+  `expectedRevision`, one locked group tx returning full detail), `POST
+  /receiving-cn/scan-tasks/:id/scan-events/:eventId/remove`
+  (`expectedRevision`; reverse one active event once), `POST
+  /receiving-cn/scan-tasks/:id/finalize` (`expectedRevision` +
+  optional `unresolvedAs:'short_ship'`; 409 `unresolved_items`) in
   `apps/backend/src/routes/receivingCn.ts` over
   `apps/backend/src/db/receivingCnScan.ts` (all `cnReceiving()`-gated).
+  `scan_revision` increments once per state-changing mutation, not per line.
+  `receiving_cn_scan_events` stores request ID/hash, source, serial, overQty,
+  actor and FIFO takes; removal/reset tombstones events instead of deleting
+  them, releases active serial dedup, and prevents an old retry/removal from
+  reversing newer credit. Batch-field history is still not reconstructed.
+  Admin reset shares the same order lock and keeps revisions monotonic; admin
+  part/WCL/PO/lineQty edits while scanning → `order_scanning_edit_locked`,
+  while non-structural edits bump revision + emit `receiving_cn.updated`.
   Scan state lives in new `receiving_invoice_items_cn` columns
   (`scan_status` NULL/ok/warning/error, `scan_qty`, `scan_reason`
   qty_mismatch/missing/damaged/wrong_part/other, `scan_note`,
@@ -172,9 +191,9 @@
   OCR values (the scanned label is the source of truth — spec
   2026-11-05). **Finalize is the receipt moment**: one tx sets
   `received_qty = min(scan_qty, line_qty)` on any non-error line with
-  `scan_qty > 0` (NULL `line_qty` → `scan_qty`; flagged and untouched
-  lines stay 0 so they can never enter put-away — CN put-away remaining
-  derives as received − picked − put_away), stamps the order `in_hand`,
+  `scan_qty > 0` (NULL `line_qty` → `scan_qty`; whole-line flagged/untouched
+  lines stay 0, while an error line with partial `flag_qty` preserves its
+  scanned credit so scanned + shortfall = expected), stamps the order `in_hand`,
   and creates the `put_away_tasks_cn` task (`ON CONFLICT DO NOTHING`)
   only when ≥1 credited line exists; SSE `receiving_cn.scan_started` /
   `receiving_cn_scan.item_updated` / `receiving_cn.completed` /

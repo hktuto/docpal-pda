@@ -79,11 +79,60 @@ async function seedScanningOrder(batchNo: string, items: SeedItem[]): Promise<{ 
   return { orderId, itemIds };
 }
 
+let testRequestSeq = 0;
+function nextTestRequestId(): string {
+  testRequestSeq += 1;
+  return `00000000-0000-4000-8000-${String(testRequestSeq).padStart(12, "0")}`;
+}
+
 async function call(token: string, method: string, url: string, body?: unknown) {
+  if (method === "POST" && url.endsWith("/scan-aggregate") && body && typeof body === "object") {
+    const input = body as Record<string, unknown>;
+    body = {
+      clientScanId: nextTestRequestId(),
+      source: input.raw === undefined ? "manual" : "scan",
+      ...input,
+    };
+  }
   return app.request(url, {
     method,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+async function currentRevision(token: string, orderId: string): Promise<number> {
+  const res = await call(token, "GET", `/receiving-cn/scan-tasks/${orderId}`);
+  if (res.status === 404) return 0; // terminal/missing routes still exercise the mutation's own status check
+  assert.equal(res.status, 200);
+  return ((await res.json()) as { order: { scanRevision: number } }).order.scanRevision;
+}
+
+async function flag(token: string, orderId: string, itemId: string, body: Record<string, unknown> = { reason: "short_ship" }) {
+  return call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-groups/flag`, {
+    ...body,
+    itemIds: [itemId],
+    expectedRevision: await currentRevision(token, orderId),
+  });
+}
+
+async function reset(token: string, orderId: string, itemId: string) {
+  return call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-groups/reset`, {
+    itemIds: [itemId],
+    expectedRevision: await currentRevision(token, orderId),
+  });
+}
+
+async function removeEvent(token: string, orderId: string, eventId: string) {
+  return call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-events/${eventId}/remove`, {
+    expectedRevision: await currentRevision(token, orderId),
+  });
+}
+
+async function finalize(token: string, orderId: string, body: Record<string, unknown> = {}) {
+  return call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, {
+    ...body,
+    expectedRevision: await currentRevision(token, orderId),
   });
 }
 
@@ -93,6 +142,7 @@ interface DetailItem {
   scanStatus: string | null;
   scanQty: number | null;
   scanReason: string | null;
+  scanNote: string | null;
   dateCode: string | null;
   lotCode: string | null;
   coo: string | null;
@@ -107,9 +157,9 @@ interface ScanEventRow {
 }
 
 interface AggregateResponse {
-  order: { id: string; batchNo: string; status: string };
+  order: { id: string; batchNo: string; status: string; scanRevision: number };
   items: DetailItem[];
-  lastScan: { overQty: number };
+  lastScan: { overQty: number; eventId: string; clientScanId: string };
   scanEvents: ScanEventRow[];
 }
 
@@ -224,7 +274,9 @@ test("aggregate scan: FIFO credit across same-part lines; partial credit stays o
   const body = (await res.json()) as AggregateResponse;
   assert.equal(body.order.id, orderId);
   assert.equal(body.items.length, 3);
-  assert.deepEqual(body.lastScan, { overQty: 0 });
+  assert.equal(body.lastScan.overQty, 0);
+  assert.ok(body.lastScan.eventId);
+  assert.ok(body.lastScan.clientScanId);
   const [l1, l2, l3] = body.items;
   assert.equal(l1.id, itemIds[0]);
   assert.deepEqual([l1.scanQty, l1.scanStatus], [100, "ok"]); // fully covered → ok
@@ -284,7 +336,9 @@ test("aggregate scan: over-scan dumps into the last credited line → warning/qt
   const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 170 });
   assert.equal(res.status, 200);
   const body = (await res.json()) as AggregateResponse;
-  assert.deepEqual(body.lastScan, { overQty: 20 });
+  assert.equal(body.lastScan.overQty, 20);
+  assert.ok(body.lastScan.eventId);
+  assert.ok(body.lastScan.clientScanId);
   const [l1, l2] = body.items;
   assert.equal(l1.id, itemIds[0]);
   assert.deepEqual([l1.scanQty, l1.scanStatus], [100, "ok"]);
@@ -345,18 +399,18 @@ test("aggregate scan: no matching part → 404 no_matching_item; flagged/resolve
   assert.match(await noPart.text(), /no_matching_item/);
 
   // Flag the first line — scans then skip it and credit only the open one.
-  await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "expired", mismatchText: "2432" });
+  await flag(token, orderId, itemIds[0], { reason: "expired", mismatchText: "2432" });
   const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 30 });
   assert.equal(res.status, 200);
   const body = (await res.json()) as AggregateResponse;
   assert.deepEqual([body.items[0].scanQty, body.items[0].scanStatus, body.items[0].scanReason], [null, "error", "expired"]);
   assert.deepEqual([body.items[1].scanQty, body.items[1].scanStatus], [30, null]);
 
-  // Once every matching line is resolved, further scans find nothing.
+  // Once every matching line is resolved, further scans report the shared state explicitly.
   await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 20 });
   const exhausted = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 1 });
-  assert.equal(exhausted.status, 404);
-  assert.match(await exhausted.text(), /no_matching_item/);
+  assert.equal(exhausted.status, 409);
+  assert.match(await exhausted.text(), /no_open_matching_item/);
 });
 
 test("aggregate scan: NULL line_qty lines credit last and absorb the remainder as warning/qty_mismatch", async () => {
@@ -369,7 +423,9 @@ test("aggregate scan: NULL line_qty lines credit last and absorb the remainder a
   const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 130 });
   assert.equal(res.status, 200);
   const body = (await res.json()) as AggregateResponse;
-  assert.deepEqual(body.lastScan, { overQty: 0 }); // absorbed, not over-received
+  assert.equal(body.lastScan.overQty, 0);
+  assert.ok(body.lastScan.eventId);
+  assert.ok(body.lastScan.clientScanId); // absorbed, not over-received
   const byId = new Map(body.items.map((i) => [i.id, i]));
   assert.deepEqual(
     [byId.get(itemIds[1])!.scanQty, byId.get(itemIds[1])!.scanStatus],
@@ -438,13 +494,13 @@ test("flag: reason → error + mirrored mismatch columns; wrong_part carries wro
     { partNo: "PART-B", lineQty: 50 },
   ]);
 
-  const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, {
+  const res = await flag(token, orderId, itemIds[0], {
     reason: "expired",
     mismatchText: "2432",
     note: "纸箱破损",
   });
   assert.equal(res.status, 200);
-  const item = (await res.json()) as { scanStatus: string; scanReason: string; scanNote: string };
+  const item = ((await res.json()) as AggregateResponse).items[0];
   assert.equal(item.scanStatus, "error");
   assert.equal(item.scanReason, "expired");
   assert.equal(item.scanNote, "纸箱破损");
@@ -459,7 +515,7 @@ test("flag: reason → error + mirrored mismatch columns; wrong_part carries wro
   assert.equal(mirror!.mismatchText, "2432");
   assert.equal(mirror!.mismatchNote, "纸箱破损");
 
-  const wrong = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[1]}/flag`, {
+  const wrong = await flag(token, orderId, itemIds[1], {
     reason: "wrong_part",
     wrongPartNo: "PART-X",
   });
@@ -470,7 +526,7 @@ test("flag: reason → error + mirrored mismatch columns; wrong_part carries wro
   );
   assert.equal(wrongRow!.wrongPartNo, "PART-X");
 
-  const bad = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "nope" });
+  const bad = await flag(token, orderId, itemIds[0], { reason: "nope" });
   assert.equal(bad.status, 400);
   assert.match(await bad.text(), /invalid_payload/);
 });
@@ -490,12 +546,12 @@ test("flag qty: a partial flag keeps the scanned credit through finalize; bad qt
     { itemId: itemIds[0], body: { reason: "short_ship", qty: 1.5 } },
     { itemId: itemIds[1], body: { reason: "short_ship", qty: 5 } }, // NULL line_qty
   ]) {
-    const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${bad.itemId}/flag`, bad.body);
+    const res = await flag(token, orderId, bad.itemId, bad.body);
     assert.equal(res.status, 400, JSON.stringify(bad));
     assert.match(await res.text(), /invalid_flag_qty/);
   }
 
-  const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, {
+  const res = await flag(token, orderId, itemIds[0], {
     reason: "short_ship",
     qty: 40,
   });
@@ -508,7 +564,7 @@ test("flag qty: a partial flag keeps the scanned credit through finalize; bad qt
   assert.deepEqual(flagged, { scanStatus: "error", flagQty: 40, scanQty: 60 });
 
   // PART-B (untouched, NULL line_qty) auto-flags whole (flag_qty stays NULL).
-  const fin = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, { unresolvedAs: "short_ship" });
+  const fin = await finalize(token, orderId, { unresolvedAs: "short_ship" });
   assert.equal(fin.status, 200);
   const rows = await queryAll<{ id: string; receivedQty: number; flagQty: number | null }>(
     client.db,
@@ -536,14 +592,14 @@ test("finalize tops up an under-accounted partial flag to the full shortfall (BU
     [itemIds[1], 20],
     [itemIds[2], 40],
   ] as const) {
-    const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemId}/flag`, {
+    const res = await flag(token, orderId, itemId, {
       reason: "short_ship",
       qty,
     });
     assert.equal(res.status, 200);
   }
 
-  const fin = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, {});
+  const fin = await finalize(token, orderId, {});
   assert.equal(fin.status, 200);
   const rows = await queryAll<{ id: string; receivedQty: number; flagQty: number | null }>(
     client.db,
@@ -579,25 +635,21 @@ test("reset: clears the scan state — including a partial scan_qty — and the 
   // Partial aggregate credit (scan_qty set, scan_status still NULL).
   await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 40 });
 
-  const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/reset`);
+  const res = await reset(token, orderId, itemIds[0]);
   assert.equal(res.status, 200);
-  const item = (await res.json()) as {
-    scanStatus: string | null;
-    scanQty: number | null;
-    scanReason: string | null;
-    scannedBy: string | null;
-  };
+  const item = ((await res.json()) as AggregateResponse).items[0];
   assert.equal(item.scanStatus, null);
   assert.equal(item.scanQty, null);
   assert.equal(item.scanReason, null);
   assert.equal(item.scannedBy, null);
-  const mirror = await queryGet<{ reportedMismatch: boolean; mismatchReason: string | null; mismatchNote: string | null }>(
+  const mirror = await queryGet<{ reportedMismatch: boolean; mismatchReason: string | null; mismatchText: string | null; mismatchNote: string | null }>(
     client.db,
     sql`SELECT reported_mismatch AS "reportedMismatch", mismatch_reason AS "mismatchReason", mismatch_text AS "mismatchText", mismatch_note AS "mismatchNote"
         FROM receiving_invoice_items_cn WHERE id = ${itemIds[0]}`
   );
   assert.equal(mirror!.reportedMismatch, false);
   assert.equal(mirror!.mismatchReason, null);
+  assert.equal(mirror!.mismatchText, null);
   assert.equal(mirror!.mismatchNote, null);
 });
 
@@ -622,13 +674,18 @@ test("scan events: one row per aggregate scan with per-line takes; remove subtra
   ]);
 
   // Remove the FIRST scan — both credited lines give its takes back.
-  const removed = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-events/${detail.scanEvents[1].id}/remove`);
+  const removed = await removeEvent(token, orderId, detail.scanEvents[1].id);
   assert.equal(removed.status, 200);
   const after = (await removed.json()) as AggregateResponse;
   const [l1, l2] = after.items;
   assert.deepEqual([l1.scanQty, l1.scanStatus], [null, null]); // 100 − 100 → back to open
   assert.deepEqual([l2.scanQty, l2.scanStatus], [30, null]); // 50 − 20 → ok flips back to partial
   assert.equal(after.scanEvents.length, 1);
+  const tombstone = await queryGet<{ removedAt: string | null }>(
+    client.db,
+    sql`SELECT removed_at AS "removedAt" FROM receiving_cn_scan_events WHERE id = ${detail.scanEvents[1].id}`
+  );
+  assert.ok(tombstone?.removedAt);
 
   const logs = await queryAll<{ toState: string; entityId: string }>(
     client.db,
@@ -638,7 +695,7 @@ test("scan events: one row per aggregate scan with per-line takes; remove subtra
   assert.deepEqual(logs.map((l) => l.entityId), [itemIds[0], itemIds[1]]);
 
   // Unknown / foreign event id → 404.
-  const missing = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-events/nope/remove`);
+  const missing = await removeEvent(token, orderId, "nope");
   assert.equal(missing.status, 404);
   assert.match(await missing.text(), /receiving_cn_scan_event_not_found/);
 });
@@ -651,8 +708,8 @@ test("remove scan event after finalize → 409 order_not_scanning", async () => 
     partNo: "PART-A",
     qty: 100,
   })).json()) as AggregateResponse;
-  await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, {});
-  const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-events/${scan.scanEvents[0].id}/remove`);
+  await finalize(token, orderId, {});
+  const res = await removeEvent(token, orderId, scan.scanEvents[0].id);
   assert.equal(res.status, 409);
   assert.match(await res.text(), /order_not_scanning/);
 });
@@ -670,14 +727,14 @@ test("finalize: unresolved items → 409 unresolved_items; unresolvedAs 'short_s
   await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 100, dateCode: "2645" });
   await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-B", qty: 60 });
   await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-C", qty: 25 });
-  await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[3]}/flag`, { reason: "expired", mismatchText: "2432" });
+  await flag(token, orderId, itemIds[3], { reason: "expired", mismatchText: "2432" });
 
   // The unresolved item blocks the finalize, with the count in the message.
-  const blocked = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, {});
+  const blocked = await finalize(token, orderId, {});
   assert.equal(blocked.status, 409);
   assert.match(await blocked.text(), /unresolved_items: 1/);
 
-  const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, { unresolvedAs: "short_ship" });
+  const res = await finalize(token, orderId, { unresolvedAs: "short_ship" });
   assert.equal(res.status, 200);
   const body = (await res.json()) as { id: string; batchNo: string; putAwayTaskId: string | null };
   assert.equal(body.batchNo, "CN-SCAN-Z1");
@@ -727,11 +784,11 @@ test("finalize: unresolved items → 409 unresolved_items; unresolvedAs 'short_s
   const scanAgain = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 100 });
   assert.equal(scanAgain.status, 409);
   assert.match(await scanAgain.text(), /order_not_scanning/);
-  const flagAgain = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "short_ship" });
+  const flagAgain = await flag(token, orderId, itemIds[0], { reason: "short_ship" });
   assert.equal(flagAgain.status, 409);
-  const resetAgain = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/reset`);
+  const resetAgain = await reset(token, orderId, itemIds[0]);
   assert.equal(resetAgain.status, 409);
-  const finalizeAgain = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, {});
+  const finalizeAgain = await finalize(token, orderId, {});
   assert.equal(finalizeAgain.status, 409);
   const detailGone = await call(token, "GET", `/receiving-cn/scan-tasks/${orderId}`);
   assert.equal(detailGone.status, 404);
@@ -742,7 +799,7 @@ test("finalize: a partially credited open line blocks the finalize as unresolved
   const token = await login("operator", "DocPal2026!");
   const { orderId } = await seedScanningOrder("CN-SCAN-Z2", [{ partNo: "PART-A", lineQty: 100 }]);
   await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 40 });
-  const blocked = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, {});
+  const blocked = await finalize(token, orderId, {});
   assert.equal(blocked.status, 409);
   assert.match(await blocked.text(), /unresolved_items: 1/);
 });
@@ -751,9 +808,9 @@ test("finalize: all-flagged order completes without a put-away task", async () =
   await reseed(client);
   const token = await login("operator", "DocPal2026!");
   const { orderId, itemIds } = await seedScanningOrder("CN-SCAN-Z3", [{ partNo: "PART-A", lineQty: 100 }]);
-  await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "short_ship" });
+  await flag(token, orderId, itemIds[0], { reason: "short_ship" });
 
-  const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, {});
+  const res = await finalize(token, orderId, {});
   assert.equal(res.status, 200);
   const body = (await res.json()) as { putAwayTaskId: string | null };
   assert.equal(body.putAwayTaskId, null);
@@ -772,10 +829,10 @@ test("finalize on a pending order → 409 order_not_scanning; unknown order → 
   await client.db.execute(
     sql`INSERT INTO receiving_orders_cn (id, batch_no, status, org_id) VALUES ('cn-order-p2', 'CN-PEND-2', 'pending', 2)`
   );
-  const res = await call(token, "POST", "/receiving-cn/scan-tasks/cn-order-p2/finalize", {});
+  const res = await finalize(token, "cn-order-p2", {});
   assert.equal(res.status, 409);
   assert.match(await res.text(), /order_not_scanning/);
-  const missing = await call(token, "POST", "/receiving-cn/scan-tasks/nope/finalize", {});
+  const missing = await finalize(token, "nope", {});
   assert.equal(missing.status, 404);
 });
 
@@ -784,9 +841,9 @@ test("flag/reset on a non-scanning order → 409 order_not_scanning", async () =
   const token = await login("operator", "DocPal2026!");
   const { orderId, itemIds } = await seedScanningOrder("CN-SCAN-G1", [{ partNo: "PART-A", lineQty: 100 }]);
   await client.db.execute(sql`UPDATE receiving_orders_cn SET status = 'in_hand' WHERE id = ${orderId}`);
-  const flag = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, { reason: "short_ship" });
-  assert.equal(flag.status, 409);
-  assert.match(await flag.text(), /order_not_scanning/);
+  const flagRes = await flag(token, orderId, itemIds[0], { reason: "short_ship" });
+  assert.equal(flagRes.status, 409);
+  assert.match(await flagRes.text(), /order_not_scanning/);
 });
 
 // BUG-055: the admin issues page unions CN mismatches; confirm/cancel reach the
@@ -798,11 +855,11 @@ test("admin issues: CN flagged item appears in the mismatch list (source=cn) and
   const { orderId, itemIds } = await seedScanningOrder("CN-SCAN-MM1", [
     { partNo: "PART-MM", lineQty: 100, wclItemNo: "WCL-MM" },
   ]);
-  const flag = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/items/${itemIds[0]}/flag`, {
+  const flagRes = await flag(token, orderId, itemIds[0], {
     reason: "no_product_date",
     note: "crushed carton",
   });
-  assert.equal(flag.status, 200);
+  assert.equal(flagRes.status, 200);
 
   const list = await call(adminToken, "GET", "/admin/receiving-mismatches");
   assert.equal(list.status, 200);
@@ -851,4 +908,373 @@ test("admin issues: CN flagged item appears in the mismatch list (source=cn) and
     sql`SELECT scan_status AS "scanStatus" FROM receiving_invoice_items_cn WHERE id = ${itemIds[0]}`
   );
   assert.equal(scanRow!.scanStatus, "error");
+});
+
+// 2026-12-01 shared multi-user scan: these tests assert database truth, not just
+// HTTP success. The order row lock must make concurrent writers deterministic.
+test("shared scan: ten concurrent same-line credits sum exactly and increment once each", async () => {
+  await reseed(client);
+  const operator = await login("operator", "DocPal2026!");
+  const admin = await login("admin", "DocPalAdmin2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-PARALLEL", [{ partNo: "PART-A", lineQty: 100 }]);
+  const responses = await Promise.all(
+    Array.from({ length: 10 }, (_, index) =>
+      call(index % 2 === 0 ? operator : admin, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+        partNo: "PART-A",
+        qty: 10,
+      })
+    )
+  );
+  assert.ok(responses.every((res) => res.status === 200));
+  const row = await queryGet<{ scanQty: number; scanStatus: string; scanRevision: number; events: number }>(
+    client.db,
+    sql`SELECT rii.scan_qty AS "scanQty", rii.scan_status AS "scanStatus", ro.scan_revision AS "scanRevision",
+               (SELECT COUNT(*)::int FROM receiving_cn_scan_events e WHERE e.order_id = ro.id) AS events
+        FROM receiving_orders_cn ro
+        JOIN receiving_invoices_cn ri ON ri.receiving_order_id = ro.id
+        JOIN receiving_invoice_items_cn rii ON rii.receiving_invoice_id = ri.id
+        WHERE ro.id = ${orderId} AND rii.id = ${itemIds[0]}`
+  );
+  assert.deepEqual(row, { scanQty: 100, scanStatus: "ok", scanRevision: 10, events: 10 });
+});
+
+test("shared scan: concurrent identical request IDs credit once and return the same event", async () => {
+  await reseed(client);
+  const operator = await login("operator", "DocPal2026!");
+  const admin = await login("admin", "DocPalAdmin2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-REPLAY", [{ partNo: "PART-A", lineQty: 100 }]);
+  const clientScanId = nextTestRequestId();
+  const body = { clientScanId, source: "manual", partNo: "PART-A", qty: 40 };
+  const [first, second] = await Promise.all([
+    call(operator, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, body),
+    call(admin, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, body),
+  ]);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  const a = (await first.json()) as AggregateResponse;
+  const b = (await second.json()) as AggregateResponse;
+  assert.equal(a.lastScan.eventId, b.lastScan.eventId);
+  assert.equal(a.lastScan.clientScanId, clientScanId);
+  assert.equal(b.lastScan.overQty, 0);
+  const state = await queryGet<{ scanQty: number; revision: number; events: number }>(
+    client.db,
+    sql`SELECT rii.scan_qty AS "scanQty", ro.scan_revision AS revision,
+               (SELECT COUNT(*)::int FROM receiving_cn_scan_events e WHERE e.order_id = ro.id) AS events
+        FROM receiving_orders_cn ro JOIN receiving_invoices_cn ri ON ri.receiving_order_id = ro.id
+        JOIN receiving_invoice_items_cn rii ON rii.receiving_invoice_id = ri.id
+        WHERE ro.id = ${orderId} AND rii.id = ${itemIds[0]}`
+  );
+  assert.deepEqual(state, { scanQty: 40, revision: 1, events: 1 });
+});
+
+test("shared scan: same request ID with a different payload conflicts without changing credit", async () => {
+  await reseed(client);
+  const token = await login("operator", "DocPal2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-CONFLICT", [{ partNo: "PART-A", lineQty: 100 }]);
+  const clientScanId = nextTestRequestId();
+  const first = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    clientScanId, source: "manual", partNo: "PART-A", qty: 40,
+  });
+  assert.equal(first.status, 200);
+  const conflict = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    clientScanId, source: "manual", partNo: "PART-A", qty: 10,
+  });
+  assert.equal(conflict.status, 409);
+  assert.match(await conflict.text(), /scan_request_conflict/);
+  const state = await queryGet<{ scanQty: number; revision: number }>(
+    client.db,
+    sql`SELECT rii.scan_qty AS "scanQty", ro.scan_revision AS revision
+        FROM receiving_orders_cn ro JOIN receiving_invoices_cn ri ON ri.receiving_order_id = ro.id
+        JOIN receiving_invoice_items_cn rii ON rii.receiving_invoice_id = ri.id
+        WHERE ro.id = ${orderId} AND rii.id = ${itemIds[0]}`
+  );
+  assert.deepEqual(state, { scanQty: 40, revision: 1 });
+});
+
+test("shared scan: serial-bearing exact raw dedups across users; no-serial and different raw remain repeatable", async () => {
+  await reseed(client);
+  const operator = await login("operator", "DocPal2026!");
+  const admin = await login("admin", "DocPalAdmin2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-SERIAL", [{ partNo: "PART-A", lineQty: 100 }]);
+  const url = `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`;
+  const first = await call(operator, "POST", url, { partNo: "PART-A", qty: 10, raw: "SERIAL-RAW", serialNo: "S1" });
+  assert.equal(first.status, 200);
+  const duplicate = await call(admin, "POST", url, { partNo: "PART-A", qty: 10, raw: "SERIAL-RAW", serialNo: "S1" });
+  assert.equal(duplicate.status, 409);
+  assert.match(await duplicate.text(), /label_already_scanned/);
+
+  // No serial: identical raw labels are legitimate independent boxes.
+  assert.equal((await call(operator, "POST", url, { partNo: "PART-A", qty: 5, raw: "NO-SERIAL" })).status, 200);
+  assert.equal((await call(admin, "POST", url, { partNo: "PART-A", qty: 5, raw: "NO-SERIAL" })).status, 200);
+  // KOA safeguard: serial alone is not treated as globally unique.
+  assert.equal((await call(admin, "POST", url, { partNo: "PART-A", qty: 10, raw: "SERIAL-RAW-2", serialNo: "S1" })).status, 200);
+
+  const state = await queryGet<{ scanQty: number; revision: number; events: number }>(
+    client.db,
+    sql`SELECT rii.scan_qty AS "scanQty", ro.scan_revision AS revision,
+               (SELECT COUNT(*)::int FROM receiving_cn_scan_events e WHERE e.order_id = ro.id) AS events
+        FROM receiving_orders_cn ro JOIN receiving_invoices_cn ri ON ri.receiving_order_id = ro.id
+        JOIN receiving_invoice_items_cn rii ON rii.receiving_invoice_id = ri.id
+        WHERE ro.id = ${orderId} AND rii.id = ${itemIds[0]}`
+  );
+  assert.deepEqual(state, { scanQty: 30, revision: 4, events: 4 });
+});
+
+test("shared scan: removed serial raw may be rescanned with a new ID, but its old request cannot replay", async () => {
+  await reseed(client);
+  const token = await login("operator", "DocPal2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-REMOVE-REPLAY", [{ partNo: "PART-A", lineQty: 100 }]);
+  const url = `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`;
+  const clientScanId = nextTestRequestId();
+  const body = { clientScanId, source: "scan", partNo: "PART-A", qty: 20, raw: "SERIAL-REMOVE", serialNo: "S1" };
+  const scanned = (await (await call(token, "POST", url, body)).json()) as AggregateResponse;
+  const removed = await removeEvent(token, orderId, scanned.lastScan.eventId);
+  assert.equal(removed.status, 200);
+
+  const replay = await call(token, "POST", url, body);
+  assert.equal(replay.status, 409);
+  assert.match(await replay.text(), /scan_request_removed/);
+  const rescanned = await call(token, "POST", url, { ...body, clientScanId: nextTestRequestId() });
+  assert.equal(rescanned.status, 200);
+  const detail = (await rescanned.json()) as AggregateResponse;
+  assert.equal(detail.items[0].scanQty, 20);
+  assert.equal(detail.order.scanRevision, 3);
+  assert.equal(detail.scanEvents.length, 1);
+  const counts = await queryGet<{ active: number; removed: number }>(
+    client.db,
+    sql`SELECT COUNT(*) FILTER (WHERE removed_at IS NULL)::int AS active,
+               COUNT(*) FILTER (WHERE removed_at IS NOT NULL)::int AS removed
+        FROM receiving_cn_scan_events WHERE order_id = ${orderId}`
+  );
+  assert.deepEqual(counts, { active: 1, removed: 1 });
+  void itemIds;
+});
+
+test("shared reset: scan A → reset → scan B → remove A cannot consume B", async () => {
+  await reseed(client);
+  const token = await login("operator", "DocPal2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-RESET-RACE", [{ partNo: "PART-A", lineQty: 100 }]);
+  const url = `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`;
+  const a = (await (await call(token, "POST", url, { partNo: "PART-A", qty: 40 })).json()) as AggregateResponse;
+  assert.equal((await reset(token, orderId, itemIds[0])).status, 200);
+  const b = (await (await call(token, "POST", url, { partNo: "PART-A", qty: 30 })).json()) as AggregateResponse;
+  assert.equal(b.items[0].scanQty, 30);
+
+  const oldRemoval = await removeEvent(token, orderId, a.lastScan.eventId);
+  assert.equal(oldRemoval.status, 409);
+  assert.match(await oldRemoval.text(), /scan_event_already_removed/);
+  const after = await queryGet<{ scanQty: number; revision: number; active: number }>(
+    client.db,
+    sql`SELECT rii.scan_qty AS "scanQty", ro.scan_revision AS revision,
+               (SELECT COUNT(*)::int FROM receiving_cn_scan_events e WHERE e.order_id = ro.id AND e.removed_at IS NULL) AS active
+        FROM receiving_orders_cn ro JOIN receiving_invoices_cn ri ON ri.receiving_order_id = ro.id
+        JOIN receiving_invoice_items_cn rii ON rii.receiving_invoice_id = ri.id
+        WHERE ro.id = ${orderId} AND rii.id = ${itemIds[0]}`
+  );
+  assert.deepEqual(after, { scanQty: 30, revision: 3, active: 1 });
+});
+
+test("shared revisions: stale flag/reset/remove/finalize all fail without writes", async () => {
+  await reseed(client);
+  const token = await login("operator", "DocPal2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-STALE", [
+    { partNo: "PART-A", lineQty: 100 },
+    { partNo: "PART-B", lineQty: 50 },
+  ]);
+  const scanned = (await (await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    partNo: "PART-A", qty: 40,
+  })).json()) as AggregateResponse;
+  assert.equal(scanned.order.scanRevision, 1);
+  const flagStale = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-groups/flag`, {
+    itemIds: [itemIds[1]], expectedRevision: 0, reason: "short_ship",
+  });
+  const resetStale = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-groups/reset`, {
+    itemIds: [itemIds[0]], expectedRevision: 0,
+  });
+  const removeStale = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-events/${scanned.lastScan.eventId}/remove`, {
+    expectedRevision: 0,
+  });
+  const finalizeStale = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, { expectedRevision: 0 });
+  for (const response of [flagStale, resetStale, removeStale, finalizeStale]) {
+    assert.equal(response.status, 409);
+    assert.match(await response.text(), /scan_state_changed/);
+  }
+  const state = await queryGet<{ scanQty: number; revision: number; status: string; otherStatus: string | null }>(
+    client.db,
+    sql`SELECT a.scan_qty AS "scanQty", ro.scan_revision AS revision, ro.status, b.scan_status AS "otherStatus"
+        FROM receiving_orders_cn ro
+        JOIN receiving_invoices_cn ri ON ri.receiving_order_id = ro.id
+        JOIN receiving_invoice_items_cn a ON a.receiving_invoice_id = ri.id AND a.id = ${itemIds[0]}
+        JOIN receiving_invoice_items_cn b ON b.receiving_invoice_id = ri.id AND b.id = ${itemIds[1]}
+        WHERE ro.id = ${orderId}`
+  );
+  assert.deepEqual(state, { scanQty: 40, revision: 1, status: "scanning", otherStatus: null });
+});
+
+test("shared group flag/reset: whole operation applies once; untouched reset is a no-op", async () => {
+  await reseed(client);
+  const token = await login("operator", "DocPal2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-GROUP", [
+    { partNo: "PART-A", lineQty: 100, poLine: "1" },
+    { partNo: "PART-A", lineQty: 50, poLine: "2" },
+  ]);
+  const untouched = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-groups/reset`, {
+    itemIds, expectedRevision: 0,
+  });
+  assert.equal(untouched.status, 200);
+  assert.equal(((await untouched.json()) as AggregateResponse).order.scanRevision, 0);
+
+  const flagged = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-groups/flag`, {
+    itemIds, expectedRevision: 0, reason: "short_ship", qty: 120,
+  });
+  assert.equal(flagged.status, 200);
+  const flaggedDetail = (await flagged.json()) as AggregateResponse;
+  assert.equal(flaggedDetail.order.scanRevision, 1);
+  assert.deepEqual(flaggedDetail.items.map((item) => [item.scanStatus, item.scanQty]), [["error", null], ["error", null]]);
+  const flags = await queryAll<{ flagQty: number }>(
+    client.db,
+    sql`SELECT flag_qty AS "flagQty" FROM receiving_invoice_items_cn WHERE id IN (${itemIds[0]}, ${itemIds[1]}) ORDER BY po_line, id`
+  );
+  assert.deepEqual(flags.map((flag) => flag.flagQty), [100, 20]);
+
+  const reset = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-groups/reset`, {
+    itemIds, expectedRevision: 1,
+  });
+  assert.equal(reset.status, 200);
+  const resetDetail = (await reset.json()) as AggregateResponse;
+  assert.equal(resetDetail.order.scanRevision, 2);
+  assert.ok(resetDetail.items.every((item) => item.scanStatus === null && item.scanQty === null));
+
+  // A declared shortfall stops after its FIFO allocation; later lines stay open.
+  const partial = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-groups/flag`, {
+    itemIds, expectedRevision: 2, reason: "short_ship", qty: 40,
+  });
+  assert.equal(partial.status, 200);
+  const partialDetail = (await partial.json()) as AggregateResponse;
+  assert.equal(partialDetail.order.scanRevision, 3);
+  assert.deepEqual(partialDetail.items.map((item) => item.scanStatus), ["error", null]);
+});
+
+test("shared finalize: two reviewed finalizers produce one receipt and one put-away task", async () => {
+  await reseed(client);
+  const operator = await login("operator", "DocPal2026!");
+  const admin = await login("admin", "DocPalAdmin2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-FINALIZERS", [{ partNo: "PART-A", lineQty: 100 }]);
+  assert.equal((await call(operator, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    partNo: "PART-A", qty: 100,
+  })).status, 200);
+  const reviewed = await currentRevision(operator, orderId);
+  const url = `/receiving-cn/scan-tasks/${orderId}/finalize`;
+  const responses = await Promise.all([
+    call(operator, "POST", url, { expectedRevision: reviewed }),
+    call(admin, "POST", url, { expectedRevision: reviewed }),
+  ]);
+  assert.deepEqual(responses.map((res) => res.status).sort(), [200, 409]);
+  const state = await queryGet<{ status: string; revision: number; tasks: number; completedEvents: number }>(
+    client.db,
+    sql`SELECT ro.status, ro.scan_revision AS revision,
+               (SELECT COUNT(*)::int FROM put_away_tasks_cn t WHERE t.receiving_order_cn_id = ro.id) AS tasks,
+               (SELECT COUNT(*)::int FROM app_events e WHERE e.type = 'receiving_cn.completed'
+                  AND e.data->>'receivingOrderCnId' = ro.id) AS "completedEvents"
+        FROM receiving_orders_cn ro WHERE ro.id = ${orderId}`
+  );
+  assert.deepEqual(state, { status: "in_hand", revision: 2, tasks: 1, completedEvents: 1 });
+  const received = await queryGet<{ receivedQty: number }>(
+    client.db,
+    sql`SELECT received_qty AS "receivedQty" FROM receiving_invoice_items_cn WHERE id = ${itemIds[0]}`
+  );
+  assert.equal(received!.receivedQty, 100);
+});
+
+test("shared scan/finalize race: lock winner is coherent and no scan commits after closure", async () => {
+  await reseed(client);
+  const operator = await login("operator", "DocPal2026!");
+  const admin = await login("admin", "DocPalAdmin2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-SCAN-FINALIZE", [{ partNo: "PART-A", lineQty: 100 }]);
+  assert.equal((await call(operator, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    partNo: "PART-A", qty: 10,
+  })).status, 200);
+  const reviewed = await currentRevision(operator, orderId);
+  const [scan, finish] = await Promise.all([
+    call(admin, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 5 }),
+    call(operator, "POST", `/receiving-cn/scan-tasks/${orderId}/finalize`, { expectedRevision: reviewed, unresolvedAs: "short_ship" }),
+  ]);
+  const state = await queryGet<{ status: string; revision: number; scanQty: number; receivedQty: number; events: number }>(
+    client.db,
+    sql`SELECT ro.status, ro.scan_revision AS revision, rii.scan_qty AS "scanQty", rii.received_qty AS "receivedQty",
+               (SELECT COUNT(*)::int FROM receiving_cn_scan_events e WHERE e.order_id = ro.id) AS events
+        FROM receiving_orders_cn ro JOIN receiving_invoices_cn ri ON ri.receiving_order_id = ro.id
+        JOIN receiving_invoice_items_cn rii ON rii.receiving_invoice_id = ri.id
+        WHERE ro.id = ${orderId} AND rii.id = ${itemIds[0]}`
+  );
+  assert.equal(state!.revision, 2);
+  if (finish.status === 200) {
+    assert.equal(scan.status, 409);
+    assert.match(await scan.text(), /order_not_scanning/);
+    assert.deepEqual(state, { status: "in_hand", revision: 2, scanQty: 10, receivedQty: 10, events: 1 });
+  } else {
+    assert.equal(scan.status, 200);
+    assert.equal(finish.status, 409);
+    assert.match(await finish.text(), /scan_state_changed/);
+    assert.deepEqual(state, { status: "scanning", revision: 2, scanQty: 15, receivedQty: 0, events: 2 });
+  }
+});
+
+test("shared admin edits: structural fields fail while scanning; batch correction bumps revision and emits", async () => {
+  await reseed(client);
+  const token = await login("operator", "DocPal2026!");
+  const admin = await login("admin", "DocPalAdmin2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-ADMIN-EDIT", [
+    { partNo: "PART-A", lineQty: 100, dateCode: "2641", poNo: "PO-1" },
+  ]);
+  const url = `/admin/receiving-cn/items/${itemIds[0]}`;
+  for (const body of [{ partNo: "NEW-PART" }, { poNo: "PO-2" }, { lineQty: 120 }]) {
+    const res = await call(admin, "PATCH", url, body);
+    assert.equal(res.status, 409);
+    assert.match(await res.text(), /order_scanning_edit_locked/);
+  }
+  const corrected = await call(admin, "PATCH", url, { dateCode: "2652" });
+  assert.equal(corrected.status, 200);
+  const detail = await call(token, "GET", `/receiving-cn/scan-tasks/${orderId}`);
+  const body = (await detail.json()) as AggregateResponse;
+  assert.equal(body.items[0].dateCode, "2652");
+  assert.equal(body.order.scanRevision, 1);
+  const event = await queryGet<{ revision: string; itemId: string }>(
+    client.db,
+    sql`SELECT data->>'revision' AS revision, data->>'itemId' AS "itemId" FROM app_events
+        WHERE type = 'receiving_cn.updated' AND data->>'receivingOrderCnId' = ${orderId}
+        ORDER BY id DESC LIMIT 1`
+  );
+  assert.deepEqual(event, { revision: "1", itemId: itemIds[0] });
+});
+
+test("shared admin reset race: scan either precedes reset or fails after it, never writes into pending", async () => {
+  await reseed(client);
+  const operator = await login("operator", "DocPal2026!");
+  const admin = await login("admin", "DocPalAdmin2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SHARED-ADMIN-RACE", [{ partNo: "PART-A", lineQty: 100 }]);
+  const [scan, reset] = await Promise.all([
+    call(operator, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 10 }),
+    call(admin, "POST", "/admin/receiving-cn/orders/CN-SHARED-ADMIN-RACE/reset", {}),
+  ]);
+  assert.equal(reset.status, 200);
+  const state = await queryGet<{ status: string; revision: number; scanQty: number | null; active: number; total: number }>(
+    client.db,
+    sql`SELECT ro.status, ro.scan_revision AS revision, rii.scan_qty AS "scanQty",
+               (SELECT COUNT(*)::int FROM receiving_cn_scan_events e WHERE e.order_id = ro.id AND e.removed_at IS NULL) AS active,
+               (SELECT COUNT(*)::int FROM receiving_cn_scan_events e WHERE e.order_id = ro.id) AS total
+        FROM receiving_orders_cn ro JOIN receiving_invoices_cn ri ON ri.receiving_order_id = ro.id
+        JOIN receiving_invoice_items_cn rii ON rii.receiving_invoice_id = ri.id
+        WHERE ro.id = ${orderId} AND rii.id = ${itemIds[0]}`
+  );
+  assert.equal(state!.status, "pending");
+  assert.equal(state!.scanQty, null);
+  assert.equal(state!.active, 0);
+  if (scan.status === 200) {
+    assert.deepEqual(state, { status: "pending", revision: 2, scanQty: null, active: 0, total: 1 });
+  } else {
+    assert.equal(scan.status, 409);
+    assert.match(await scan.text(), /order_not_scanning/);
+    assert.deepEqual(state, { status: "pending", revision: 1, scanQty: null, active: 0, total: 0 });
+  }
 });

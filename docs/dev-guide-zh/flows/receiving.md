@@ -76,3 +76,14 @@ flowchart TD
 - `apps/admin/pages/receiving/`:列表(默认筛 `pending,in_hand`、批量状态覆盖)、详情(Confirm In-hand、item 批次编辑/删除未作业行、Re-allocate、shipper 下载、审计 logs 含 `putAway[]`)。
 - `pages/flow-config.vue`:`receivingSubInventoryRules`、`receivingOrderNameTemplate`、`dateCodeFormat`、`outdatedStockYears`、步骤开关。
 - `pages/issues/receiving.vue`、`pages/outdated-warnings.vue`(resolve 后补跑被挂起的 auto-clear)。
+
+## 7. CN 收货扫描:多人共享同一单(2026-12-01)
+
+CN PDF/OCR 路径在 admin confirm 后进入 `scanning`,与上面的 dock 收货流程分开;完整合同见 [Receiving AI scope](../../app-docs/flows/receiving/ai-scope.md) 与 `2026-12-01-cn-receiving-shared-scan-design.md`。
+
+- `assignee=NULL` 的 CN 单是共享池。多个 PDA 扫码或手动输入都走 `POST /receiving-cn/scan-tasks/:id/scan-aggregate`,请求必须带 `clientScanId` + `source`;服务端按订单行 `FOR UPDATE`,同一请求重放只入账一次。
+- `receiving_orders_cn.scan_revision` 给详情/SSE 排序;flag/reset/remove/finalize 必须带审核时的 `expectedRevision`,过期返回 `scan_state_changed`。
+- 只有解析出 serial 的**完整 raw**才按订单去重。无 serial/手动输入允许重复;不同 raw 即使 serial 相同也不互相拒绝(KOA serial 可跨 lot 复用)。
+- `receiving_cn_scan_events` 同时是 FIFO credit 明细和请求回执。group flag/reset 在 `scan-groups/*` 单事务完成;remove/reset 只 tombstone,旧请求不能重放或扣掉新扫描。
+- finalize 锁定订单后再次检查状态/版本,防止关闭后仍有 scan 写入。admin reset 共用锁且 revision 不归零;scanning 时禁止改 part/WCL/PO/lineQty。
+- 详情用只读 `REPEATABLE READ` 返回同一 revision 的 order/items/events;PDA 只接受同等或更新快照,并用手动输入 modal 的 CN-only pending/retry 模式处理未知提交结果。

@@ -51,16 +51,19 @@ For CN warehouses, orders confirmed from the admin PDF-upload path land in the *
 
 ### 1. Open the receiving scan list
 
-From the home screen, tap **收貨掃描**. The list shows orders waiting to be scanned with per-order progress (resolved items / total items).
+From the home screen, tap **收貨掃描**. The list shows orders waiting to be scanned with per-order progress (resolved items / total items). An unassigned order is shared and visible to every operator; an assigned order keeps the existing single-assignee visibility.
 
 ### 2. Scan the physical items
 
 Tap an order to open its detail. The expected items are grouped by part number — one row per part showing **scanned / ordered** totals, a status badge, the PO numbers behind it, and the distinct batch values for reference (batch fields do not filter matching; the scanned label overwrites them). The header progress is the total scanned vs ordered quantity. Scan each item's label with the hardware scanner or camera; the app parses the label and the server credits the matching part (FIFO across its lines) — no item picking needed, even when several lines share a part:
 
 - The group's scanned total grows with each scan; when it reaches the ordered quantity the group is complete, and an over-received quantity becomes a **warning** (with an over-received toast).
-- A label that matches nothing on the order is rejected with an error toast; the same label scanned twice in a session is rejected as a duplicate.
-- If a group is not as expected, use the group's **Flag** action to mark it missing, damaged, wrong part, or other (with a note). Use **Reset** to clear the group's scan state and start over.
+- Multiple operators may work in the same shared order. Hardware/camera scans and **手動輸入** both credit immediately; SSE keeps both screens current. Expand a group's history to see each operator, scan/manual source, serial, raw label and FIFO takes, or remove one scan.
+- A decoded serial makes the exact raw label unique on the order, including across PDAs. Without a serial, identical/manual entries remain allowed because two physical boxes can carry the same information.
+- If the network/result is uncertain, retry the displayed original request. Its request ID prevents a committed scan from being credited again.
+- A label whose part is absent from the order is rejected. A part with no open line is reported as already completed/flagged.
+- Use **Flag** for the shared issue reasons or **Reset** to reverse a group. These actions are revision-checked; if another operator updates the group first, review the latest state again.
 
 ### 3. Finalize
 
-When every item is resolved, tap **Finalize** (optionally marking all remaining items as missing). Lines receive their credited quantity (capped at the ordered quantity) and get a put-away task; flagged and untouched lines receive nothing and stay on the order for admin follow-up. The app then takes you to Put-away.
+When the team has stopped scanning, one designated operator taps **Finalize**, confirms that all operators have finished, and optionally marks all remaining quantities as short-shipped. Credited quantities (capped at ordered quantity) become put-away work; the finalizer goes to Put-away and other open PDAs return to the receiving queue. No later scan can write after completion.

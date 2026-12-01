@@ -221,6 +221,18 @@ business-level, and is the contract for the sync service.
 | `packing.carton_printed` | `/pack-orders`, `/shipping-orders` | `db/pack.ts` |
 | `config.updated` | `/config` | `routes/admin/flowConfig.ts` |
 
+Shared CN scan payload contract (spec
+`docs/superpowers/specs/2026-12-01-cn-receiving-shared-scan-design.md`):
+- `receiving_cn_scan.item_updated`: `{receivingOrderCnId, itemId, revision,
+  mutation: scan|flag|reset|event_remove, actorId}`. A multi-line mutation may
+  emit several rows with one shared revision; the PDA keeps its 500 ms debounce.
+- `receiving_cn.completed` from scan finalize adds `{revision, actorId,
+  completedBy, completedByName}` to the existing order/task fields.
+- Admin reset uses `receiving_cn.updated` with `{receivingOrderCnId, batchNo,
+  reset:true, revision, actorId}`. Non-structural admin item edits during
+  scanning use the same type with `{receivingOrderCnId, itemId, revision,
+  actorId}`.
+
 Per-type data payloads and the specs behind several of these are in the
 notes below. (Also on this
 stream: `config.updated` with topics `["/config"]`, emitted by

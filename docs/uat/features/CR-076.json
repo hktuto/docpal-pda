@@ -1,0 +1,14 @@
+{
+ "id": "CR-076",
+ "dateRaised": "2026-12-01",
+ "raisedBy": "Sean",
+ "app": "Both",
+ "functionId": "PDA-008",
+ "feature": "CN receiving scan shared multi-user pool phase 1. Multiple operators can scan labels or use 手動輸入 on one unassigned order. Order-row locks and scan revisions prevent lost quantities/stale corrections or finalization; request IDs make uncertain retries idempotent; exact raw labels dedup across PDAs only when a serial was decoded; no-serial/manual repeats remain valid. Group flag/reset and single-event removal are atomic with tombstones, actor/source/serial history, completion/reset SSE and coordinated admin reset/edit behavior. Part-level ownership is deferred to phase 2 and unexpected parts remain rejected.",
+ "reason": "Several receivers need to work on one CN order at the same time, including a mix of label scanning and manual item entry, without overwriting each other's quantities or double-crediting serial labels.",
+ "priority": "Must have",
+ "status": "Delivered",
+ "owner": "dev",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-01-cn-receiving-shared-scan-design.md; plan docs/superpowers/plans/2026-12-01-cn-receiving-shared-scan.md; migration 0088. Automated verification: backend 657/657, PDA 509/509, admin 84/84; backend tsc, Nuxt prepare, PDA + admin production builds. Two-client browser UAT remains pending because local sign-in requires the user's accounts."
+}

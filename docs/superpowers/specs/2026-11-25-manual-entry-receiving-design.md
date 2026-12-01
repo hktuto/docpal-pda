@@ -2,6 +2,12 @@
 
 Date: 2026-11-25
 
+> **CN amendment 2026-12-01** — `2026-12-01-cn-receiving-shared-scan-design.md`:
+> CN manual box-count/per-box commits now carry `clientScanId` +
+> `source:'manual'` and retain the exact body for uncertain-outcome retry.
+> Raw/serial are still omitted, so intentional manual repeats remain allowed.
+> The shared modal enables this pending/retry UI only for CN scan.
+
 ## Problem
 
 Products don't always carry a QR code, and camera OCR is slow. Operators need a

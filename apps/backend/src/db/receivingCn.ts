@@ -22,6 +22,7 @@ import {
 } from "../docpalWorkflow.js";
 import { docpalCnExcelWorkflowId, docpalCnPdfWorkflowId, putAwayConfig } from "../config.js";
 import { computeItemShelfSuggestions } from "./putaway.js";
+import { bumpCnScanRevision, lockCnOrderRow } from "./cnScanConcurrency.js";
 
 // ---------------------------------------------------------------------------
 // Customer receiving (CN) upload domain (spec
@@ -1742,14 +1743,18 @@ export async function resetCnOrder(
   batchNo: string,
   actor: { id: string; username: string }
 ): Promise<{ id: string; batchNo: string; previousStatus: string }> {
-  const order = await queryGet<{ id: string; status: string }>(
+  const located = await queryGet<{ id: string }>(
     db,
-    sql`SELECT id, status FROM receiving_orders_cn
+    sql`SELECT id FROM receiving_orders_cn
         WHERE batch_no = ${batchNo} ORDER BY created_date DESC LIMIT 1`
   );
-  if (!order) throw new HTTPException(404, { message: "receiving_cn_order_not_found" });
-  if (order.status === "clear") throw new HTTPException(409, { message: "order_already_clear" });
+  if (!located) throw new HTTPException(404, { message: "receiving_cn_order_not_found" });
+  let previousStatus = "";
   await db.transaction(async (tx) => {
+    const order = await lockCnOrderRow(tx, located.id);
+    if (!order) throw new HTTPException(404, { message: "receiving_cn_order_not_found" });
+    if (order.status === "clear") throw new HTTPException(409, { message: "order_already_clear" });
+    previousStatus = order.status;
     const at = now();
     await queryRun(
       tx,
@@ -1766,6 +1771,7 @@ export async function resetCnOrder(
               mismatch_qty = NULL,
               wrong_part_no = NULL,
               mismatch_note = NULL,
+              mismatch_text = NULL,
               received_qty = 0,
               picked_qty = 0,
               put_away_qty = 0,
@@ -1773,7 +1779,12 @@ export async function resetCnOrder(
           FROM receiving_invoices_cn ri
           WHERE rii.receiving_invoice_id = ri.id AND ri.receiving_order_id = ${order.id}`
     );
-    await queryRun(tx, sql`DELETE FROM receiving_cn_scan_events WHERE order_id = ${order.id}`);
+    await queryRun(
+      tx,
+      sql`UPDATE receiving_cn_scan_events
+          SET removed_at = ${at}, removed_by = ${actor.id}, last_update_date = ${at}
+          WHERE order_id = ${order.id} AND removed_at IS NULL`
+    );
     await queryRun(tx, sql`DELETE FROM put_away_tasks_cn WHERE receiving_order_cn_id = ${order.id}`);
     await queryRun(
       tx,
@@ -1781,23 +1792,24 @@ export async function resetCnOrder(
           SET status = 'pending', arrived_at = NULL, arrived_by = NULL, last_update_date = ${at}
           WHERE id = ${order.id}`
     );
+    const revision = await bumpCnScanRevision(tx, order.id, at);
     await tx.insert(transactionLogs).values({
       id: newId(),
       entityType: "receiving_order_cn",
       entityId: order.id,
-      fromState: order.status,
+      fromState: previousStatus,
       toState: "pending",
       actorId: actor.id,
-      metadata: { reset: true },
+      metadata: { reset: true, scanRevision: revision },
       createdDate: at,
     });
     await emitEvent(tx, {
       type: "receiving_cn.updated",
       topics: ["/admin/receiving-cn", "/receiving-cn-scan-tasks", "/put-away-tasks"],
-      data: { receivingOrderCnId: order.id, batchNo, reset: true },
+      data: { receivingOrderCnId: order.id, batchNo, reset: true, revision, actorId: actor.id },
     });
   });
-  return { id: order.id, batchNo, previousStatus: order.status };
+  return { id: located.id, batchNo, previousStatus };
 }
 
 // --- order audit logs -----------------------------------------------------------------
@@ -1955,47 +1967,61 @@ export async function updateCnReceivingItemFields(
   const hasLineQty = input.lineQty !== undefined;
   if (keys.length === 0 && !hasSubInventory && !hasSuggestedShelf && !hasLineQty)
     throw new HTTPException(400, { message: "no_fields" });
-  const existing = await queryGet<
-    Record<string, string | null> & {
-      partNo: string;
-      wclItemNo: string | null;
-      orgId: number;
-      lineQty: number | null;
-      receivedQty: number;
-      additionalData: Record<string, unknown> | null;
-    }
-  >(
-    db,
-    sql`SELECT part_no AS "partNo", wcl_item_no AS "wclItemNo", org_id AS "orgId",
-               po_no AS "poNo", line_qty AS "lineQty", received_qty AS "receivedQty",
-               date_code AS "dateCode", lot_code AS "lotCode", coo, cow, ctn_no AS "ctnNo",
-               packing_list_num AS "packingListNum",
-               sub_inventory_code AS "subInventoryCode", additional_data AS "additionalData"
-        FROM receiving_invoice_items_cn WHERE id = ${input.itemId}`
-  );
-  if (!existing) throw new HTTPException(404, { message: "receiving_cn_item_not_found" });
-  if (input.subInventory !== null && input.subInventory !== undefined) {
-    const pair = await queryGet<{ n: number }>(
-      db,
-      sql`SELECT COUNT(*)::int AS n FROM org_info
-          WHERE org_id = ${existing.orgId} AND secondary_inventory_name = ${input.subInventory}`
-    );
-    if (!pair?.n) throw new HTTPException(400, { message: "invalid_sub_inventory" });
-  }
-  const itemMeta: Record<string, unknown> = { partNo: existing.partNo };
-  if (existing.wclItemNo) itemMeta.wclItemNo = existing.wclItemNo;
 
   await db.transaction(async (tx) => {
-    // A wcl_item_no edit wins over partNo: the uniquely matched master row
-    // supplies the canonical wcl_item_no AND applies its part_no alongside.
+    const parent = await queryGet<{ orderId: string }>(
+      tx,
+      sql`SELECT ri.receiving_order_id AS "orderId"
+          FROM receiving_invoice_items_cn rii
+          JOIN receiving_invoices_cn ri ON ri.id = rii.receiving_invoice_id
+          WHERE rii.id = ${input.itemId}`
+    );
+    if (!parent) throw new HTTPException(404, { message: "receiving_cn_item_not_found" });
+    const order = await lockCnOrderRow(tx, parent.orderId);
+    if (!order) throw new HTTPException(404, { message: "receiving_cn_order_not_found" });
+    const structural =
+      hasLineQty || keys.some((key) => key === "partNo" || key === "wclItemNo" || key === "poNo");
+    if (order.status === "scanning" && structural) {
+      throw new HTTPException(409, { message: "order_scanning_edit_locked" });
+    }
+
+    const existing = await queryGet<
+      Record<string, string | null> & {
+        partNo: string;
+        wclItemNo: string | null;
+        orgId: number;
+        lineQty: number | null;
+        receivedQty: number;
+        additionalData: Record<string, unknown> | null;
+      }
+    >(
+      tx,
+      sql`SELECT part_no AS "partNo", wcl_item_no AS "wclItemNo", org_id AS "orgId",
+                 po_no AS "poNo", line_qty AS "lineQty", received_qty AS "receivedQty",
+                 date_code AS "dateCode", lot_code AS "lotCode", coo, cow, ctn_no AS "ctnNo",
+                 packing_list_num AS "packingListNum",
+                 sub_inventory_code AS "subInventoryCode", additional_data AS "additionalData"
+          FROM receiving_invoice_items_cn WHERE id = ${input.itemId}`
+    );
+    if (!existing) throw new HTTPException(404, { message: "receiving_cn_item_not_found" });
+    if (input.subInventory !== null && input.subInventory !== undefined) {
+      const pair = await queryGet<{ n: number }>(
+        tx,
+        sql`SELECT COUNT(*)::int AS n FROM org_info
+            WHERE org_id = ${existing.orgId} AND secondary_inventory_name = ${input.subInventory}`
+      );
+      if (!pair?.n) throw new HTTPException(400, { message: "invalid_sub_inventory" });
+    }
+    const itemMeta: Record<string, unknown> = { partNo: existing.partNo };
+    if (existing.wclItemNo) itemMeta.wclItemNo = existing.wclItemNo;
+
     const wclChange = "wclItemNo" in input.fields ? input.fields.wclItemNo : undefined;
     const partNoChange = "partNo" in input.fields ? input.fields.partNo : undefined;
     const matchedPart = wclChange ? await resolvePartByWclItemNo(tx, wclChange) : null;
-    // A bare part-no edit (no wcl change in the same call) re-resolves the
-    // WCL key from the parts master (NULL when there is no unique match).
     const resolvedWcl =
       wclChange === undefined && partNoChange ? await resolveWclItemNo(tx, partNoChange) : undefined;
     const directKeys = keys.filter((k) => k !== "wclItemNo" && !(k === "partNo" && wclChange !== undefined));
+    const at = now();
     await queryRun(
       tx,
       sql`UPDATE receiving_invoice_items_cn SET ${sql.join(
@@ -2020,7 +2046,7 @@ export async function updateCnReceivingItemFields(
             : []),
         ],
         sql`, `
-      )}, last_update_date = ${now()} WHERE id = ${input.itemId}`
+      )}, last_update_date = ${at} WHERE id = ${input.itemId}`
     );
     const existingOverride = existing.additionalData?.suggestedShelf;
     const auditEntries: { field: string; from: string | null; to: string | null }[] = directKeys.map((k) => ({
@@ -2034,15 +2060,9 @@ export async function updateCnReceivingItemFields(
         from: existing.wclItemNo,
         to: matchedPart?.wclItemNo ?? wclChange,
       });
-      if (matchedPart) {
-        auditEntries.push({ field: "part_no", from: existing.partNo, to: matchedPart.partNo });
-      }
+      if (matchedPart) auditEntries.push({ field: "part_no", from: existing.partNo, to: matchedPart.partNo });
     } else if (partNoChange !== undefined) {
-      auditEntries.push({
-        field: "wcl_item_no",
-        from: existing.wclItemNo,
-        to: resolvedWcl ?? null,
-      });
+      auditEntries.push({ field: "wcl_item_no", from: existing.wclItemNo, to: resolvedWcl ?? null });
     }
     if (hasLineQty) {
       auditEntries.push({
@@ -2071,7 +2091,15 @@ export async function updateCnReceivingItemFields(
         toState: "admin_edit",
         actorId: input.actorId,
         metadata: { ...itemMeta, field: entry.field, from: entry.from, to: entry.to },
-        createdDate: now(),
+        createdDate: at,
+      });
+    }
+    if (order.status === "scanning") {
+      const revision = await bumpCnScanRevision(tx, order.id, at);
+      await emitEvent(tx, {
+        type: "receiving_cn.updated",
+        topics: ["/admin/receiving-cn", "/receiving-cn-scan-tasks"],
+        data: { receivingOrderCnId: order.id, revision, actorId: input.actorId, itemId: input.itemId },
       });
     }
   });

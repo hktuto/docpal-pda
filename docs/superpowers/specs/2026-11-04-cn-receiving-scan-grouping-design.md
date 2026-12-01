@@ -3,6 +3,11 @@
 Date: 2026-11-04
 Supersedes the per-line matching half of `2026-11-01-cn-receiving-scan-design.md` (the task model, statuses, finalize→put-away pipeline are unchanged except where noted).
 
+> **Amended 2026-12-01** by `2026-12-01-cn-receiving-shared-scan-design.md`:
+> group flag/reset are atomic backend operations; raw dedup is server-side and
+> applies only to serial-bearing raw labels. Removed/reset events remain as
+> tombstones so they cannot reverse newer credit.
+
 > **Amended 2026-11-05** by `2026-11-05-cn-receiving-part-only-scan-matching-design.md`:
 > the batch-field parts of this spec are reversed — grouping/matching is
 > **part-number-only** (dateCode/COO/COW no longer join the group key nor

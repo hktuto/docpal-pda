@@ -1,29 +1,23 @@
 <script setup lang="ts">
 import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
-import { I18nError } from "~/composables/i18nError";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import { buildCnScanGroups, type CnScanGroup } from "~/utils/cnScanGroups";
+import { newClientRequestId } from "~/utils/clientRequestId";
+import { commitErrorCode, isUnknownCommitOutcome } from "~/utils/commitOutcome";
+import { cnDetailHasRequest, shouldApplyCnScanDetail } from "~/utils/cnReceivingScan";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
 import type {
   CnFlagItemInput,
+  CnScanAggregateInput,
   CnScanEvent,
   CnScanReason,
   CnScanTaskDetail,
-  CnScanTaskItem,
 } from "~/services/types";
 
-// CN receiving scan (收貨掃描, spec 2026-11-05-cn-receiving-part-only-scan-matching):
-// the order sits in status `scanning` after the admin OCR confirm. The page
-// renders one row per PART (the PDF's dateCode/lotCode/COO/COW come from OCR
-// and are untrustworthy — only part no and total qty are true); the operator
-// scans physical labels and each scan is matched + credited server-side
-// (scanCnTaskAggregate → POST .../scan-aggregate, FIFO across the part's open
-// lines; scanned batch fields overwrite the line) — the response replaces the
-// whole detail. Problem groups are flagged with the shared 7-reason issue
-// vocabulary (short_ship/over_ship/wrong_part/expired/no_product_date/
-// no_product_place/other); 完成 receives the credited items and creates the
-// CN put-away task.
+// Shared CN receiving scan (2026-12-01): part-only FIFO and over-receipt rules
+// stay server-side. Every mutation is order-locked; this page orders snapshots
+// by scanRevision and preserves uncertain request IDs for idempotent retry.
 
 definePageMeta({ title: "meta.receivingScan" });
 
@@ -41,25 +35,57 @@ const { parseRawValue } = useLabelScan();
 const detail = ref<CnScanTaskDetail | null>(null);
 const pending = ref(true);
 const error = ref<string | null>(null);
+const scanning = ref(false);
+const pendingScan = ref<CnScanAggregateInput | null>(null);
+const terminalHandled = ref(false);
+const ownFinalize = ref(false);
 
-async function load() {
+async function leaveTerminal(message: string): Promise<void> {
+  if (terminalHandled.value) return;
+  terminalHandled.value = true;
+  showToast(message);
+  await navigateTo("/receiving-cn-scan");
+}
+
+function applyDetail(next: CnScanTaskDetail, options: { interruptReviews?: boolean } = {}): boolean {
+  const currentRevision = detail.value?.order.scanRevision ?? null;
+  if (!shouldApplyCnScanDetail(currentRevision, next.order.scanRevision)) return false;
+  const newer = currentRevision !== null && next.order.scanRevision > currentRevision;
+  detail.value = next;
+  error.value = null;
+  const uncertain = pendingScan.value;
+  if (uncertain && cnDetailHasRequest(next, uncertain.clientScanId)) {
+    pendingScan.value = null;
+    showToast(t("receivingScan.scanRecovered"));
+  }
+  if (newer && options.interruptReviews !== false && closeReviewDialogs()) {
+    showToast(t("receivingScan.reviewChanged"));
+  }
+  return true;
+}
+
+async function load(): Promise<CnScanTaskDetail | null> {
   try {
-    detail.value = await warehouse.getCnScanTask(taskId);
-    error.value = null;
-  } catch (e: any) {
-    error.value = errorMessage(e);
+    const next = await warehouse.getCnScanTask(taskId);
+    const applied = applyDetail(next);
+    return applied ? next : detail.value;
+  } catch (e: unknown) {
+    if (commitErrorCode(e) === "receiving_cn_scan_task_not_found") {
+      if (!ownFinalize.value) await leaveTerminal(t("receivingScan.inactive"));
+    } else {
+      error.value = errorMessage(e);
+    }
+    return null;
   } finally {
     pending.value = false;
   }
 }
 
-useVisibleReload(load, ["/receiving-cn-scan-tasks"]);
+useVisibleReload(async () => { await load(); }, ["/receiving-cn-scan-tasks"]);
 
 const items = computed(() => detail.value?.items ?? []);
 const groups = computed(() => buildCnScanGroups(items.value));
-// Finish-prompt counts (CR-047): never-scanned vs partially-scanned lines —
-// both have scan_status NULL and both are auto-flagged 'short_ship' by the
-// backend, which now preserves the scanned qty on partial lines.
+// Finish-prompt counts (CR-047): never-scanned vs partially-scanned lines.
 const unscannedCount = computed(
   () => items.value.filter((i) => i.scanStatus === null && (i.scanQty ?? 0) === 0).length
 );
@@ -79,30 +105,62 @@ const totalLineQty = computed(() => {
   return known ? sum : null;
 });
 
-function replaceItem(updated: CnScanTaskItem) {
-  if (!detail.value) return;
-  const index = detail.value.items.findIndex((i) => i.id === updated.id);
-  if (index >= 0) detail.value.items[index] = updated;
+function closeReviewDialogs(): boolean {
+  const hadReview = flagOpen.value || resetOpen.value || !!removeEvent.value || finalizeOpen.value;
+  flagOpen.value = false;
+  resetOpen.value = false;
+  removeEvent.value = null;
+  finalizeOpen.value = false;
+  return hadReview;
 }
 
-// ---- scanning ----
+// ---- scanning + idempotent retry ----
 
-const scanning = ref(false);
-// Same raw label scanned twice in this session → rejected as a duplicate.
-const scannedRaws = new Set<string>();
+async function submitNormalScan(input: CnScanAggregateInput): Promise<boolean> {
+  if (scanning.value) return false;
+  scanning.value = true;
+  try {
+    const updated = await warehouse.scanCnTaskAggregate(taskId, input);
+    pendingScan.value = null;
+    applyDetail(updated);
+    const overQty = updated.lastScan.overQty;
+    if (overQty > 0) showToast(t("receivingScan.overReceived", { qty: formatCompactQtyUpper(overQty) }));
+    return true;
+  } catch (e: unknown) {
+    const code = commitErrorCode(e);
+    if (isUnknownCommitOutcome(e)) {
+      pendingScan.value = input; // frozen by convention: retry uses this exact object
+      showToast(t("receivingScan.outcomeUnknown"));
+    } else {
+      pendingScan.value = null;
+      if (code === "label_already_scanned") {
+        await load();
+        showToast(t("receivingScan.duplicateLabel"));
+      } else if (code === "no_matching_item") {
+        showToast(t("receivingScan.noMatch"));
+      } else if (code === "no_open_matching_item") {
+        await load();
+        showToast(t("receivingScan.noOpenMatch"));
+      } else if (code === "order_not_scanning") {
+        await leaveTerminal(t("receivingScan.inactive"));
+      } else if (code === "scan_request_conflict" || code === "scan_request_removed") {
+        await load();
+        showToast(t(code === "scan_request_conflict" ? "receivingScan.requestConflict" : "receivingScan.requestRemoved"));
+      } else if (code === "scan_state_changed") {
+        await load();
+      } else {
+        showToast(errorMessage(e));
+      }
+    }
+    return false;
+  } finally {
+    scanning.value = false;
+  }
+}
 
-// Feedback note (audit 2026-11-03 #13): handleRawScan returns a boolean and
-// the hardware composable beeps on it; the camera path (onCameraScan) beeps
-// explicitly. No beeps inside handleRawScan — a hardware scan would then
-// beep twice.
 async function handleRawScan(raw: string): Promise<boolean> {
   const value = raw.trim();
-  if (!value || !detail.value) return false;
-  if (scannedRaws.has(value)) {
-    showToast(t("receivingScan.duplicateLabel"));
-    return false;
-  }
-  scanning.value = true;
+  if (!value || !detail.value || pendingScan.value) return false;
   try {
     const result = await parseRawValue(value);
     const parsed = result.parsed;
@@ -115,7 +173,9 @@ async function handleRawScan(raw: string): Promise<boolean> {
       showToast(t("receivingScan.noQty"));
       return false;
     }
-    const updated = await warehouse.scanCnTaskAggregate(taskId, {
+    return await submitNormalScan({
+      clientScanId: newClientRequestId(),
+      source: "scan",
       ...(parsed.itemId ? { itemId: parsed.itemId } : {}),
       ...(parsed.wclItemNo ? { wclItemNo: parsed.wclItemNo } : {}),
       qty,
@@ -123,24 +183,26 @@ async function handleRawScan(raw: string): Promise<boolean> {
       ...(parsed.lotCode ? { lotCode: parsed.lotCode } : {}),
       ...(parsed.coo ? { coo: parsed.coo } : {}),
       ...(parsed.cow ? { cow: parsed.cow } : {}),
+      ...(parsed.serialNo?.trim() ? { serialNo: parsed.serialNo.trim() } : {}),
       raw: value,
     });
-    scannedRaws.add(value);
-    const overQty = updated.lastScan?.overQty;
-    detail.value = { order: updated.order, items: updated.items, scanEvents: updated.scanEvents ?? [] };
-    if (overQty && overQty > 0) {
-      showToast(t("receivingScan.overReceived", { qty: formatCompactQtyUpper(overQty) }));
-    }
-    return true;
   } catch (e) {
-    if (e instanceof I18nError && e.code === "no_matching_item") {
-      showToast(t("receivingScan.noMatch"));
-    } else {
-      showToast(e instanceof Error ? errorMessage(e) : String(e));
-    }
+    if (commitErrorCode(e) === "no_matching_item") showToast(t("receivingScan.noMatch"));
+    else showToast(e instanceof Error ? errorMessage(e) : String(e));
     return false;
-  } finally {
-    scanning.value = false;
+  }
+}
+
+async function retryPendingScan(): Promise<void> {
+  const input = pendingScan.value;
+  if (input) await submitNormalScan(input);
+}
+
+async function discardPendingScan(): Promise<void> {
+  await load(); // an active matching event reconciles and clears the request
+  if (pendingScan.value) {
+    pendingScan.value = null;
+    showToast(t("receivingScan.requestDiscarded"));
   }
 }
 
@@ -148,7 +210,9 @@ useHardwareScanner({
   enabled: () =>
     !!detail.value &&
     !scanning.value &&
+    !pendingScan.value &&
     !flagOpen.value &&
+    !resetOpen.value &&
     !finalizeOpen.value &&
     !removeEvent.value &&
     !submitting.value &&
@@ -156,7 +220,7 @@ useHardwareScanner({
   onScan: handleRawScan,
 });
 
-// ---- manual entry (spec 2026-11-25-manual-entry-receiving-design) ----
+// ---- manual entry (opt-in idempotency; other modal flows unchanged) ----
 
 const manualEntryOpen = ref(false);
 const manualEntryItems = computed(() => {
@@ -174,10 +238,12 @@ async function commitManualEntry(payload: {
   lotCode: string;
   coo: string;
   cow: string;
+  clientScanId?: string;
 }) {
-  // No raw — a manual scan carries no dedup key and the aggregate matcher
-  // credits the part's open lines FIFO. Response replaces the whole detail.
+  if (!payload.clientScanId) throw new Error("Missing manual-entry clientScanId");
   const updated = await warehouse.scanCnTaskAggregate(taskId, {
+    clientScanId: payload.clientScanId,
+    source: "manual",
     partNo: payload.partNo,
     qty: payload.qty,
     ...(payload.dateCode ? { dateCode: payload.dateCode } : {}),
@@ -185,10 +251,17 @@ async function commitManualEntry(payload: {
     ...(payload.coo ? { coo: payload.coo } : {}),
     ...(payload.cow ? { cow: payload.cow } : {}),
   });
-  detail.value = { order: updated.order, items: updated.items, scanEvents: updated.scanEvents ?? [] };
+  applyDetail(updated);
+}
+
+async function reconcileManualRequest(clientScanId: string): Promise<boolean> {
+  if (detail.value && cnDetailHasRequest(detail.value, clientScanId)) return true;
+  const refreshed = await load();
+  return !!refreshed && cnDetailHasRequest(refreshed, clientScanId);
 }
 
 async function onCameraScan() {
+  if (pendingScan.value) return;
   const capture = await captureLabel();
   if (!capture) return;
   const ok = await handleRawScan(captureRawLabelValue(capture));
@@ -196,15 +269,19 @@ async function onCameraScan() {
   else playScanError();
 }
 
-// ---- flag / reset (group-level loops over the per-item endpoints) ----
+// ---- atomic flag / reset reviews ----
 
 const flagOpen = ref(false);
 const flagGroup = ref<CnScanGroup | null>(null);
+const flagRevision = ref<number | null>(null);
 const flagReason = ref<CnFlagItemInput["reason"]>("short_ship");
 const flagNote = ref("");
 const flagWrongPartNo = ref("");
 const flagText = ref("");
 const flagQty = ref("");
+const resetOpen = ref(false);
+const resetTarget = ref<CnScanGroup | null>(null);
+const resetRevision = ref<number | null>(null);
 const submitting = ref(false);
 
 function flagShortfall(group: CnScanGroup): number | null {
@@ -213,26 +290,40 @@ function flagShortfall(group: CnScanGroup): number | null {
 }
 
 function openFlag(group: CnScanGroup) {
+  if (!detail.value) return;
   flagGroup.value = group;
+  flagRevision.value = detail.value.order.scanRevision;
   flagReason.value = "short_ship";
   flagNote.value = "";
   flagWrongPartNo.value = "";
   flagText.value = "";
-  // CR-047: default to the group shortfall; unknown lineQty → whole-line.
   const shortfall = flagShortfall(group);
   flagQty.value = shortfall && shortfall > 0 ? String(shortfall) : "";
   flagOpen.value = true;
 }
 
-// The qty input has per-reason semantics: short_ship = units short (CR-047
-// shortfall, distributed FIFO); over_ship = surplus units (no cap).
 function flagUsesQty(reason: CnFlagItemInput["reason"]): boolean {
   return reason === "short_ship" || reason === "over_ship";
 }
 
+async function handleReviewError(e: unknown): Promise<void> {
+  const code = commitErrorCode(e);
+  if (code === "scan_state_changed") {
+    await load();
+  } else if (code === "scan_event_already_removed") {
+    await load();
+    showToast(t("receivingScan.eventAlreadyRemoved"));
+  } else if (code === "order_not_scanning" || code === "receiving_cn_scan_task_not_found") {
+    await leaveTerminal(t("receivingScan.inactive"));
+  } else {
+    showToast(errorMessage(e));
+  }
+}
+
 async function submitFlag() {
   const group = flagGroup.value;
-  if (!group || submitting.value) return;
+  const revision = flagRevision.value;
+  if (!group || revision === null || submitting.value) return;
   if (flagReason.value === "wrong_part" && !flagWrongPartNo.value.trim()) {
     showToast(t("receivingScan.wrongPartNoRequired"));
     return;
@@ -245,67 +336,62 @@ async function submitFlag() {
     showToast(t("receivingScan.flagQtyRequired"));
     return;
   }
-  const openLines = group.items.filter((i) => i.scanStatus === null);
-  const base: CnFlagItemInput = {
+  let qty: number | undefined;
+  const qtyText = String(flagQty.value ?? "").trim();
+  if (flagUsesQty(flagReason.value) && qtyText !== "") {
+    qty = Number(qtyText);
+    const max = flagReason.value === "over_ship" ? Number.MAX_SAFE_INTEGER : (flagShortfall(group) ?? 0);
+    if (!Number.isInteger(qty) || qty <= 0 || qty > max) {
+      showToast(t("receivingScan.flagQtyInvalid", { max }));
+      return;
+    }
+  }
+  const input: CnFlagItemInput = {
     reason: flagReason.value,
     ...(flagNote.value.trim() ? { note: flagNote.value.trim() } : {}),
     ...(flagReason.value === "wrong_part" ? { wrongPartNo: flagWrongPartNo.value.trim() } : {}),
     ...(flagReason.value === "expired" || flagReason.value === "other"
       ? { mismatchText: flagText.value.trim() }
       : {}),
+    ...(qty !== undefined ? { qty } : {}),
   };
-  // Optional partial flag (CR-047): distribute the declared shortfall over
-  // the group's open lines FIFO; empty = flag every open line whole.
-  // flagQty is bound to a type=number input — Vue casts it to number, so
-  // normalize back to string before validating (BUG-054).
-  const qtyText = String(flagQty.value ?? "").trim();
-  let left: number | null = null;
-  if (flagUsesQty(flagReason.value) && qtyText !== "") {
-    const qty = Number(qtyText);
-    const max = flagReason.value === "over_ship" ? Number.MAX_SAFE_INTEGER : (flagShortfall(group) ?? 0);
-    if (!Number.isInteger(qty) || qty <= 0 || qty > max) {
-      showToast(t("receivingScan.flagQtyInvalid", { max }));
-      return;
-    }
-    left = qty;
-  }
   submitting.value = true;
   try {
-    for (const item of openLines) {
-      const input: CnFlagItemInput = { ...base };
-      if (left != null && flagReason.value === "short_ship") {
-        // CR-047: distribute the declared shortfall FIFO over the open lines.
-        if (left <= 0) break; // shortfall fully applied
-        const cap = (item.lineQty ?? 0) - (item.scanQty ?? 0);
-        if (cap <= 0) continue;
-        const share = Math.min(cap, left);
-        input.qty = share;
-        left -= share;
-      } else if (left != null) {
-        // over_ship: the surplus applies to every open line as-is.
-        input.qty = left;
-      }
-      replaceItem(await warehouse.flagCnItem(taskId, item.id, input));
-    }
+    const updated = await warehouse.flagCnScanGroup(taskId, {
+      ...input,
+      itemIds: group.items.map((item) => item.id),
+      expectedRevision: revision,
+    });
+    applyDetail(updated, { interruptReviews: false });
     flagOpen.value = false;
   } catch (e) {
-    showToast(errorMessage(e));
+    await handleReviewError(e);
   } finally {
     submitting.value = false;
   }
 }
 
-async function resetGroup(group: CnScanGroup) {
-  if (submitting.value) return;
-  const touched = group.items.filter((i) => i.scanStatus !== null || (i.scanQty ?? 0) > 0);
-  if (touched.length === 0) return;
+function openReset(group: CnScanGroup) {
+  if (!detail.value || submitting.value) return;
+  resetTarget.value = group;
+  resetRevision.value = detail.value.order.scanRevision;
+  resetOpen.value = true;
+}
+
+async function confirmReset() {
+  const group = resetTarget.value;
+  const revision = resetRevision.value;
+  if (!group || revision === null || submitting.value) return;
   submitting.value = true;
   try {
-    for (const item of touched) {
-      replaceItem(await warehouse.resetCnItemScan(taskId, item.id));
-    }
+    const updated = await warehouse.resetCnScanGroup(taskId, {
+      itemIds: group.items.map((item) => item.id),
+      expectedRevision: revision,
+    });
+    applyDetail(updated, { interruptReviews: false });
+    resetOpen.value = false;
   } catch (e) {
-    showToast(errorMessage(e));
+    await handleReviewError(e);
   } finally {
     submitting.value = false;
   }
@@ -315,6 +401,7 @@ async function resetGroup(group: CnScanGroup) {
 
 const expanded = ref<Set<string>>(new Set());
 const removeEvent = ref<CnScanEvent | null>(null);
+const removeRevision = ref<number | null>(null);
 
 function toggleExpand(key: string) {
   const next = new Set(expanded.value);
@@ -342,43 +429,87 @@ function takeLabel(itemId: string): string {
 }
 
 function openRemove(ev: CnScanEvent) {
-  if (submitting.value) return;
+  if (submitting.value || !detail.value) return;
   removeEvent.value = ev;
+  removeRevision.value = detail.value.order.scanRevision;
 }
 
 async function confirmRemove() {
   const ev = removeEvent.value;
-  if (!ev || submitting.value) return;
+  const revision = removeRevision.value;
+  if (!ev || revision === null || submitting.value) return;
   submitting.value = true;
   try {
-    detail.value = await warehouse.removeCnScanEvent(taskId, ev.id);
+    const updated = await warehouse.removeCnScanEvent(taskId, ev.id, { expectedRevision: revision });
+    applyDetail(updated, { interruptReviews: false });
     showToast(t("receivingScan.scanRemoved"));
+    removeEvent.value = null;
   } catch (e) {
-    showToast(errorMessage(e));
+    await handleReviewError(e);
   } finally {
     submitting.value = false;
-    removeEvent.value = null;
   }
 }
 
-// ---- finalize ----
+// ---- finalize + current-order terminal events ----
 
 const finalizeOpen = ref(false);
+const finalizeRevision = ref<number | null>(null);
+
+function openFinalize() {
+  if (!detail.value || pendingScan.value) return;
+  finalizeRevision.value = detail.value.order.scanRevision;
+  finalizeOpen.value = true;
+}
 
 async function finalize(unresolvedAs?: "short_ship") {
-  if (submitting.value) return;
+  const revision = finalizeRevision.value;
+  if (revision === null || submitting.value) return;
   submitting.value = true;
+  ownFinalize.value = true;
+  let completed = false;
   try {
-    await warehouse.finalizeCnScanTask(taskId, unresolvedAs ? { unresolvedAs } : {});
-    showToast(t("receivingScan.finalized"));
-    await navigateTo("/put-away");
+    await warehouse.finalizeCnScanTask(taskId, { expectedRevision: revision, ...(unresolvedAs ? { unresolvedAs } : {}) });
+    completed = true;
+    if (!terminalHandled.value) {
+      showToast(t("receivingScan.finalized"));
+      await navigateTo("/put-away");
+    }
   } catch (e) {
-    showToast(errorMessage(e));
+    if (isUnknownCommitOutcome(e)) {
+      // Finalize has no retry button: refresh to discover whether it committed.
+      ownFinalize.value = false;
+      await load();
+      if (!terminalHandled.value) showToast(errorMessage(e));
+    } else {
+      await handleReviewError(e);
+    }
   } finally {
     submitting.value = false;
     finalizeOpen.value = false;
+    if (!completed) ownFinalize.value = false;
   }
 }
+
+const warehouseEvents = useWarehouseEvents();
+let stopTerminalEvents: (() => void) | undefined;
+onMounted(() => {
+  stopTerminalEvents = warehouseEvents.subscribe(["/receiving-cn-scan-tasks"], (event) => {
+    const data = event.data ?? {};
+    if (data.receivingOrderCnId !== taskId) return;
+    if (event.type === "receiving_cn.updated" && data.reset === true) {
+      void leaveTerminal(t("receivingScan.resetByAdmin"));
+      return;
+    }
+    if (event.type === "receiving_cn.completed") {
+      // Our own HTTP response owns /put-away; its SSE must not win the race.
+      if (ownFinalize.value) return;
+      const name = String(data.completedByName || data.completedBy || "—");
+      void leaveTerminal(t("receivingScan.completedBy", { name }));
+    }
+  });
+});
+onUnmounted(() => stopTerminalEvents?.());
 
 // ---- display helpers ----
 
@@ -400,6 +531,10 @@ function fmtEventTime(s: string | null): string {
 function truncRaw(raw: string | null): string {
   if (!raw) return "—";
   return raw.length > 32 ? `${raw.slice(0, 32)}…` : raw;
+}
+
+function eventActor(event: CnScanEvent): string {
+  return event.scannedByName || event.scannedBy || "—";
 }
 
 function groupChip(group: CnScanGroup): { text: string; cls: string } {
@@ -472,6 +607,18 @@ const flagReasons: CnFlagItemInput["reason"][] = [
         />
       </div>
 
+      <div v-if="pendingScan" class="pending-request">
+        <p>{{ $t("receivingScan.outcomeUnknown") }}</p>
+        <div class="pending-request__actions">
+          <button class="btn" :disabled="scanning" @click="retryPendingScan">
+            {{ scanning ? $t("actions.confirming") : $t("receivingScan.retryRequest") }}
+          </button>
+          <button class="btn btn--ghost" :disabled="scanning" @click="discardPendingScan">
+            {{ $t("receivingScan.discardAfterRefresh") }}
+          </button>
+        </div>
+      </div>
+
       <EmptyState v-if="groups.length === 0" :msg="$t('receivingScan.noItems')" />
 
       <ul v-else class="items">
@@ -511,7 +658,7 @@ const flagReasons: CnFlagItemInput["reason"][] = [
               <button
                 v-if="groupHasTouchedLines(group)"
                 class="btn btn--ghost btn--small"
-                @click="resetGroup(group)"
+                @click="openReset(group)"
               >
                 {{ $t("receivingScan.reset") }}
               </button>
@@ -536,7 +683,14 @@ const flagReasons: CnFlagItemInput["reason"][] = [
                   {{ $t("receivingScan.eventQty", { qty: fmtQty(ev.qty) }) }}
                   · {{ fmtEventTime(ev.scannedAt) }}
                 </span>
+                <span class="item-meta">
+                  {{ eventActor(ev) }} · {{ $t(`receivingScan.source.${ev.source}`) }}
+                </span>
                 <span class="item-meta">{{ truncRaw(ev.raw) }}</span>
+                <span v-if="ev.serialNo" class="item-meta">{{ $t("receivingScan.serialNo", { serial: ev.serialNo }) }}</span>
+                <span v-if="ev.overQty > 0" class="item-meta item-meta--note">
+                  {{ $t("receivingScan.overReceived", { qty: fmtQty(ev.overQty) }) }}
+                </span>
                 <span class="item-meta item-meta--chips">
                   <span v-for="t in ev.takes" :key="t.itemId" class="chip">
                     {{ takeLabel(t.itemId) }}: {{ t.qty }}
@@ -558,10 +712,10 @@ const flagReasons: CnFlagItemInput["reason"][] = [
       <ScanFab :loading="scanning" @click="onCameraScan" />
 
       <div class="footer">
-        <button class="btn btn--ghost" @click="manualEntryOpen = true">
+        <button class="btn btn--ghost" :disabled="!!pendingScan" @click="manualEntryOpen = true">
           {{ $t("manualEntry.title") }}
         </button>
-        <button class="btn" :disabled="submitting" @click="finalizeOpen = true">
+        <button class="btn" :disabled="submitting || !!pendingScan" @click="openFinalize">
           {{ submitting ? $t("actions.confirming") : $t("receivingScan.finalize") }}
         </button>
       </div>
@@ -573,6 +727,8 @@ const flagReasons: CnFlagItemInput["reason"][] = [
       v-model="manualEntryOpen"
       :items="manualEntryItems"
       :commit="commitManualEntry"
+      :idempotent="true"
+      :reconcile-request="reconcileManualRequest"
     />
 
     <!-- Flag dialog (applies to the group's open lines) -->
@@ -621,6 +777,22 @@ const flagReasons: CnFlagItemInput["reason"][] = [
       </div>
     </div>
 
+    <!-- Reset group review: revision-gated because it reverses shared credit. -->
+    <div v-if="resetOpen && resetTarget" class="modal-backdrop" @click.self="resetOpen = false">
+      <div class="modal">
+        <p>{{ $t("receivingScan.confirmResetGroup", {
+          part: resetTarget.wclItemNo || resetTarget.partNo,
+          qty: fmtQty(resetTarget.scanQty),
+        }) }}</p>
+        <div class="modal__actions">
+          <button class="btn btn--ghost" @click="resetOpen = false">{{ $t("actions.cancel") }}</button>
+          <button class="btn btn--danger" :disabled="submitting" @click="confirmReset">
+            {{ submitting ? $t("actions.confirming") : $t("receivingScan.reset") }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Finalize confirm (CR-047: unscanned + partially-scanned lines both
          auto-flag 'short_ship'; the scanned qty on partials is preserved) -->
     <div v-if="finalizeOpen" class="modal-backdrop" @click.self="finalizeOpen = false">
@@ -635,6 +807,7 @@ const flagReasons: CnFlagItemInput["reason"][] = [
           {{ $t("receivingScan.confirmFinalizeShortfall", { count: shortfallCount }) }}
         </p>
         <p v-else>{{ $t("receivingScan.confirmFinalize") }}</p>
+        <p class="item-meta">{{ $t("receivingScan.confirmAllFinished") }}</p>
         <div class="modal__actions">
           <button class="btn btn--ghost" @click="finalizeOpen = false">{{ $t("actions.cancel") }}</button>
           <button
@@ -684,6 +857,23 @@ const flagReasons: CnFlagItemInput["reason"][] = [
 .order-card__batch {
   margin: 0 0 0.5rem;
   font-size: 1.125rem;
+}
+.pending-request {
+  display: grid;
+  gap: 0.625rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+  margin-bottom: 1rem;
+}
+.pending-request p {
+  margin: 0;
+}
+.pending-request__actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
 }
 .items {
   list-style: none;

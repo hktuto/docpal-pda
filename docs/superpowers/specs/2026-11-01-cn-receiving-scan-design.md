@@ -2,6 +2,11 @@
 
 Date: 2026-11-01
 Status: implemented
+
+> **Amended 2026-12-01** by `2026-12-01-cn-receiving-shared-scan-design.md`:
+> shared multi-user scans use order locks + revisions, server request
+> idempotency/serial-bearing raw dedup, and atomic group corrections. The
+> client-only raw dedup and per-line mutation model below are superseded.
 Plan: `docs/superpowers/plans/2026-11-01-cn-receiving-scan.md`
 Builds on: `2026-10-16-customer-receiving-upload-design.md`, `2026-10-27-manual-receiving-pda-design.md`
 

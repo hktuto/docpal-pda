@@ -1,5 +1,11 @@
 # Admin order reset (2026-11-07)
 
+> **CN amendment 2026-12-01** — `2026-12-01-cn-receiving-shared-scan-design.md`:
+> CN reset takes the shared order lock, increments (not resets) `scan_revision`,
+> clears `mismatch_text`, and tombstones active scan events rather than deleting
+> their request receipts. The external visible result—pending order + cleared
+> progress + no put-away task—remains the same.
+
 CR-050. Adds a **Reset order** button on the admin **picking order detail** and **CN receiving order detail** pages that returns an order to its initial state so users can re-test the flow. UAT record: `docs/uat/features/CR-050.json`.
 
 ## Problem
