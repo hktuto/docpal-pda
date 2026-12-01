@@ -610,6 +610,20 @@
       "when": 1796057424735,
       "tag": "0087_careless_mesmero",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1796078506218,
+      "tag": "0088_burly_nextwave",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1796101372617,
+      "tag": "0089_wealthy_the_hand",
+      "breakpoints": true
     }
   ]
 }

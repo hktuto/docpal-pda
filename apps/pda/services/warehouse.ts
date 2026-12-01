@@ -46,13 +46,13 @@ import type {
   CnPutAwayCompleteItem,
   CnManualReceiptOrder,
   CnManualReceiptResult,
-  CnFlagItemInput,
+  CnScanGroupFlagInput,
+  CnScanGroupResetInput,
   CnScanAggregateInput,
   CnScanAggregateResult,
   CnScanFinalizeInput,
   CnScanFinalizeResult,
   CnScanTaskDetail,
-  CnScanTaskItem,
   CnScanTaskListRow,
   ScanPickingItemResult,
   Shelf,
@@ -163,6 +163,10 @@ export interface WarehouseService {
   // stage (409 labeling_not_pending when already done — treat as done).
   getLabelingOrders(query?: LabelingOrderListQuery): Promise<ListPage<LabelingOrderRow>>;
   finishLabeling(orderId: string): Promise<{ id: string; status: string; labelingPending: boolean }>;
+  // Label-check queue (檢查, spec 2026-12-01): standalone pairing check for
+  // orders with printed inner labels after 貼標 confirm (label-check step on);
+  // reuses the labeling apply-list/verify endpoints for the pairing scans.
+  getLabelCheckOrders(query?: LabelingOrderListQuery): Promise<ListPage<LabelingOrderRow>>;
   reportPickingOrderIssues(
     entries: ReportPickingIssueEntry[]
   ): Promise<ReportPickingIssuesResult>;
@@ -274,12 +278,11 @@ export interface WarehouseService {
   listCnScanTasks(): Promise<CnScanTaskListRow[]>;
   getCnScanTask(id: string): Promise<CnScanTaskDetail>;
   scanCnTaskAggregate(taskId: string, input: CnScanAggregateInput): Promise<CnScanAggregateResult>;
-  flagCnItem(taskId: string, itemId: string, input: CnFlagItemInput): Promise<CnScanTaskItem>;
-  resetCnItemScan(taskId: string, itemId: string): Promise<CnScanTaskItem>;
-  // CR-046: undo one recorded scan (its per-line takes are subtracted and the
-  // lines' scan state re-derived); returns the refreshed task detail.
-  removeCnScanEvent(taskId: string, eventId: string): Promise<CnScanTaskDetail>;
-  finalizeCnScanTask(taskId: string, input?: CnScanFinalizeInput): Promise<CnScanFinalizeResult>;
+  flagCnScanGroup(taskId: string, input: CnScanGroupFlagInput): Promise<CnScanTaskDetail>;
+  resetCnScanGroup(taskId: string, input: CnScanGroupResetInput): Promise<CnScanTaskDetail>;
+  // Undo one active event once; the reviewed revision prevents stale removal.
+  removeCnScanEvent(taskId: string, eventId: string, input: { expectedRevision: number }): Promise<CnScanTaskDetail>;
+  finalizeCnScanTask(taskId: string, input: CnScanFinalizeInput): Promise<CnScanFinalizeResult>;
 
   // Pack (裝箱, spec 2026-11-20-pack-at-verify) — the reworked verify stage:
   // order-scoped queue + per-order pack page. The scan is matched and

@@ -227,6 +227,7 @@ export async function listPackOrders(
       LEFT JOIN users wu ON wu.id = po.working_by
       WHERE po.status = 'picking_finished'
         AND po.labeling_pending = false AND po.label_printing_pending = false
+        AND po.label_check_pending = false
         AND po.pack_confirmed_at IS NULL
         AND (pi.id IS NOT NULL OR pp.picking_item_id IS NULL)
         ${search ? sql`AND (po.order_no ILIKE ${"%" + search + "%"} OR po.customer_code ILIKE ${"%" + search + "%"} OR po.ship_to ILIKE ${"%" + search + "%"})` : sql``}

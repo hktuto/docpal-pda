@@ -54,6 +54,12 @@ export const pickingOrders = pgTable(
     labelPrintingPending: boolean("label_printing_pending").notNull().default(false),
     labelPrintingDoneAt: timestamp("label_printing_done_at", { mode: "date" }),
     labelPrintingDoneBy: text("label_printing_done_by"),
+    // Standalone label-check stage (檢查, spec
+    // 2026-12-01-label-check-step-design.md): set at 貼標 finish when the
+    // label-check step is on and the order has printed inner labels; cleared
+    // by the last verifyLabelApply / admin status override. With the step off
+    // the pairing verify happens inside 貼標 (2026-11-28) and this stays false.
+    labelCheckPending: boolean("label_check_pending").notNull().default(false),
     // Pack completion (operator feedback 2026-11-21): all units packed is only
     // READY — the operator confirms on the pack page; confirmed stamps here.
     // Correcting a scan after confirmation (remove) re-opens the order.

@@ -233,7 +233,7 @@ test("finishLabeling: happy path stamps done at/by and makes the order pack-read
   assert.ok(!(await packQueueIds()).includes(orderId));
 
   const result = await finishLabeling(client.db, { pickingOrderId: orderId, actorId });
-  assert.deepEqual(result, { id: orderId, status: "picking_finished", labelingPending: false });
+  assert.deepEqual(result, { id: orderId, status: "picking_finished", labelingPending: false, labelCheckPending: false });
 
   const state = await labelingStateOf(orderId);
   assert.equal(state.labelingPending, false);

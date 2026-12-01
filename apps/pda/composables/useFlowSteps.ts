@@ -22,6 +22,7 @@ const steps = ref<Record<FlowStep, boolean>>({
   picking: true,
   "label-printing": true,
   labeling: true,
+  "label-check": false, // opt-in standalone pairing-check stage (檢查, spec 2026-12-01) — backend default disabled
   "goods-verify": true,
   verify: true,
   packaging: false, // opt-in CN packaging stage (spec 2026-11-10) — backend default disabled

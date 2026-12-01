@@ -39,6 +39,11 @@ available.
 
 ## 3a. 貼標 apply + verify (spec 2026-11-28-labeling-apply-verify)
 
+> **Warehouse with the standalone 檢查 step enabled** (spec
+> 2026-12-01-label-check-step-design.md): this section does NOT appear —
+> 貼標 is print + confirm only, and the piece-by-piece pairing runs in the
+> separate [Label Check](../label-check/steps.md) queue after you finish.
+
 When the order printed inner labels (細標籤, e.g. gd-rfdl-01 — MOQ-qty labels),
 the labeling stage gains an **apply & verify** section before Finish:
 

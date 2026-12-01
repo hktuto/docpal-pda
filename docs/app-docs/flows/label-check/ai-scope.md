@@ -1,0 +1,62 @@
+# Label Check — AI Scope and Remarks
+
+## In scope
+
+- Flow step `label-check` in `FLOW_STEPS`
+  (`apps/backend/src/config.ts`, **default disabled** — opt-in like
+  `receiving-cn`/`packaging`; `mergeFlowConfigJson` starts from
+  `defaultFlowConfig()`, so stored rows without the key keep the default and
+  no migration is needed). Served on `GET /config` `flowSteps`; PDA home tile
+  gated on `flowSteps["label-check"]`.
+- `picking_orders.label_check_pending` boolean (migration 0089). Set by
+  `finishLabeling` (`apps/backend/src/db/picking.ts`) when the step is on AND
+  the order has ≥ 1 printed inner label (`listPrintedLabels` non-empty) —
+  under the step the `labeling_apply_incomplete` gate is SKIPPED (貼標 is
+  confirm-only). Cleared by `verifyLabelApply`
+  (`apps/backend/src/db/labelApply.ts`) when the order's last printed label
+  is paired (same tx: transition log `label_check_pending → label_check_done`
+  + SSE). Admin picking status override / order reset / cancel-invoice
+  cancel clear the flag alongside `labeling_pending`.
+- Queue list `GET /label-check-orders` (`listLabelCheckOrders`,
+  `apps/backend/src/db/picking.ts`) — mirror of `listLabelingOrders` over
+  `label_check_pending` with live `labelMatches`; assignee via `picking_tasks`
+  `step='label-check'` rows + `assigneeFilter`. Admin task-assignments gains
+  the `label-check` flow (`listTaskAssignments` case + `FLOW_TABLES` entry in
+  `apps/backend/src/db/taskAssignments.ts`).
+- Pairing scans REUSE the labeling endpoints (`GET /labeling/:id/apply-list`,
+  `POST /labeling/verify-label`) — the pairing engine (`labelApply.ts`) is
+  stage-agnostic; `verifyLabelApply` additionally clears the check flag when
+  complete AND the step is on (no-op when off).
+- Pack/packaging queue derivations (`listPackOrders` in
+  `apps/backend/src/db/pack.ts`, `packagingPendingWhere` in
+  `apps/backend/src/db/packaging.ts`) require
+  `label_check_pending = false`; the pack-scan apply gate (409
+  `labeling_pending` + unapplied count) is mode-independent. The PDA pack
+  page picks the toast text by the flow step (`pack.errors.label_check_pending`
+  when on).
+- SSE `picking.label_check_pending` / `picking.label_check_finished`
+  (topics `["/picking-orders", "/labeling-orders", "/label-check-orders"]`,
+  finished adds `/pack-orders`).
+- PDA: `pages/label-check/index.vue` + `[id].vue`
+  (`composables/useLabelCheckOrders.ts`, sticky product scan + per-label
+  pairing list, no print panel, no finish button — bounce to the list when
+  `labelCheckPending` flips false), `useFlowSteps` default
+  `"label-check": false`, labeling detail hides its apply section under the
+  step (`applyVisible`). The check list reuses the `pdaViewConfig.lists.labeling`
+  row rendering (same order shape).
+- Tests: `apps/backend/src/db/labelCheck.test.ts` (check on: finish is
+  confirm-only + queues the task; last pairing clears it; nothing printed →
+  straight to pack; check off: unchanged gate).
+
+## Out of scope
+
+- No new order status value; per-order bookkeeping only.
+- No admin queue page for the check queue (PDA queue + admin
+  task-assignments only) — add later if needed.
+- pdaViewConfig has no dedicated `label-check` list key (reuses `labeling`).
+
+## Related specs
+
+- `docs/superpowers/specs/2026-12-01-label-check-step-design.md`
+- `docs/superpowers/specs/2026-11-28-labeling-apply-verify-design.md`
+- `docs/backend/event-catalog.md` §label-check events

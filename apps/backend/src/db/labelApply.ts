@@ -7,12 +7,16 @@
 import { HTTPException } from "hono/http-exception";
 import { sql } from "drizzle-orm";
 import type { AppDb } from "../db.js";
+import { isStepEnabled } from "../config.js";
 import { labelApplyRecords } from "./schema/index.js";
-import { queryAll, queryGet } from "./query.js";
+import { queryAll, queryGet, queryRun } from "./query.js";
 import { newId } from "./id.js";
 import { now } from "./now.js";
 import { normalizePartNo } from "../decode/codecs.js";
 import { emitEvent } from "./events.js";
+// Cyclic import (picking ⇄ labelApply) is safe: logTransition is a hoisted
+// function declaration, used only at call time.
+import { logTransition } from "./picking.js";
 
 interface PayloadRow {
   packageId?: string | null;
@@ -201,6 +205,31 @@ export async function verifyLabelApply(
       topics: ["/labeling-orders", "/pack-orders", "/picking-orders"],
       data: { orderId: input.orderId, packageId: target.packageId, packageVerified, actorId: input.actorId },
     });
+
+    // Standalone label-check (檢查, spec 2026-12-01-label-check-step-design.md):
+    // the LAST pairing of the order clears its check task — the order
+    // surfaces in the pack queue. With the step off the pairing runs inside
+    // 貼標 and label_check_pending stays false (nothing to clear).
+    const orderLabels = labels.filter((l) => l.labelPrintId !== target.labelPrintId || l.rowIndex !== target.rowIndex);
+    if (isStepEnabled("label-check") && !orderLabels.some((l) => !l.applied)) {
+      await queryRun(
+        tx,
+        sql`UPDATE picking_orders SET label_check_pending = false, last_update_date = ${now()}
+            WHERE id = ${input.orderId} AND label_check_pending = true`
+      );
+      await logTransition(tx, {
+        entityType: "picking_order",
+        entityId: input.orderId,
+        fromState: "label_check_pending",
+        toState: "label_check_done",
+        actorId: input.actorId,
+      });
+      await emitEvent(tx, {
+        type: "picking.label_check_finished",
+        topics: ["/picking-orders", "/label-check-orders", "/pack-orders"],
+        data: { orderId: input.orderId, actorId: input.actorId },
+      });
+    }
 
     const moq = pkg.moq != null ? pkg.moq : 0;
     return {

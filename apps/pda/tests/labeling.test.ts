@@ -46,13 +46,13 @@ describe('isLabelingNotPending', () => {
 describe('finishLabelingOrAlreadyDone', () => {
   it('returns "finished" on success', async () => {
     const warehouse = { finishLabeling: vi.fn().mockResolvedValue({ id: 'po1', status: 'picking_finished', labelingPending: false }) };
-    await expect(finishLabelingOrAlreadyDone(warehouse, 'po1')).resolves.toBe('finished');
+    await expect(finishLabelingOrAlreadyDone(warehouse, 'po1')).resolves.toEqual({ outcome: 'finished', labelCheckPending: undefined });
     expect(warehouse.finishLabeling).toHaveBeenCalledWith('po1');
   });
 
   it('maps 409 labeling_not_pending to "already-done"', async () => {
     const warehouse = { finishLabeling: vi.fn().mockRejectedValue(new I18nError('labeling_not_pending')) };
-    await expect(finishLabelingOrAlreadyDone(warehouse, 'po1')).resolves.toBe('already-done');
+    await expect(finishLabelingOrAlreadyDone(warehouse, 'po1')).resolves.toEqual({ outcome: 'already-done' });
   });
 
   it('rethrows other errors', async () => {

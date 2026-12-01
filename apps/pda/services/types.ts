@@ -559,6 +559,16 @@ export interface FinishPickingOrderResult {
   labelPrintingPending: boolean;
 }
 
+/** POST /picking-orders/:id/labeling-finish result: labelCheckPending true =
+ *  the order moved on to the standalone label-check queue (檢查, spec
+ *  2026-12-01-label-check-step-design.md) instead of the pack queue. */
+export interface FinishLabelingResult {
+  id: string;
+  status: string;
+  labelingPending: boolean;
+  labelCheckPending?: boolean;
+}
+
 /** POST /picking-orders/:id/label-printing-finish result: labelingPending
  *  true = the order moved on to the labeling queue. */
 export interface FinishLabelPrintingResult {
@@ -749,6 +759,9 @@ export interface PickingOrderDetail {
   labelPrintingDoneAt?: string | null;
   labelPrintingDoneBy?: string | null;
   labelPrintingDoneByName?: string | null;
+  /** Standalone label-check stage (檢查, spec 2026-12-01). Optional —
+   *  backends predating the label-check step omit the field. */
+  labelCheckPending?: boolean;
   items: PickingItem[];
   boxes: PickingBox[];
   suggestedBox: SuggestedShelfBox | null;
@@ -1334,7 +1347,15 @@ export interface CnManualReceiptResult {
 
 export type CnScanStatus = "ok" | "warning" | "error";
 
-export type CnScanReason = "qty_mismatch" | "missing" | "damaged" | "wrong_part" | "other";
+export type CnScanReason =
+  | "qty_mismatch"
+  | "short_ship"
+  | "over_ship"
+  | "wrong_part"
+  | "expired"
+  | "no_product_date"
+  | "no_product_place"
+  | "other";
 
 /** GET /receiving-cn/scan-tasks row. */
 export interface CnScanTaskListRow {
@@ -1388,7 +1409,12 @@ export interface CnScanEvent {
   id: string;
   qty: number;
   raw: string | null;
+  clientScanId: string | null;
+  source: "scan" | "manual";
+  serialNo: string | null;
+  overQty: number;
   scannedBy: string | null;
+  scannedByName: string | null;
   scannedAt: string | null;
   takes: CnScanEventTake[];
 }
@@ -1403,9 +1429,10 @@ export interface CnScanTaskDetail {
     /** Comma-joined invoice numbers (string_agg), NULL when none. */
     invoiceNos: string | null;
     dateCode: string | null;
+    scanRevision: number;
   };
   items: CnScanTaskItem[];
-  /** Individual scans of this order, newest first. */
+  /** Individual active scans of this order, newest first. */
   scanEvents: CnScanEvent[];
 }
 
@@ -1413,6 +1440,8 @@ export interface CnScanTaskDetail {
  *  2026-11-04-cn-receiving-scan-grouping): one scanned label, matched and
  *  credited server-side across the matching group of lines (FIFO). */
 export interface CnScanAggregateInput {
+  clientScanId: string;
+  source: "scan" | "manual";
   itemId?: string;
   wclItemNo?: string;
   partNo?: string;
@@ -1421,14 +1450,15 @@ export interface CnScanAggregateInput {
   lotCode?: string;
   coo?: string;
   cow?: string;
-  /** The scanned label text — traceability only. */
+  serialNo?: string;
+  /** Full trimmed label for traceability; serial-bearing raw is server-deduped. */
   raw?: string;
 }
 
 /** POST .../scan-aggregate response: the refreshed task detail plus the last
  *  scan's over-received qty (credited beyond the ordered quantities). */
 export type CnScanAggregateResult = CnScanTaskDetail & {
-  lastScan?: { overQty?: number };
+  lastScan: { overQty: number; eventId: string; clientScanId: string };
 };
 
 /** POST /receiving-cn/scan-tasks/:id/items/:itemId/flag body. Same reason
@@ -1450,8 +1480,19 @@ export interface CnFlagItemInput {
   qty?: number;
 }
 
+export type CnScanGroupFlagInput = CnFlagItemInput & {
+  itemIds: string[];
+  expectedRevision: number;
+};
+
+export interface CnScanGroupResetInput {
+  itemIds: string[];
+  expectedRevision: number;
+}
+
 /** POST /receiving-cn/scan-tasks/:id/finalize body. */
 export interface CnScanFinalizeInput {
+  expectedRevision: number;
   unresolvedAs?: "short_ship";
 }
 
@@ -1460,6 +1501,7 @@ export interface CnScanFinalizeResult {
   batchNo: string;
   /** NULL when every item was flagged (nothing to put away). */
   putAwayTaskId: string | null;
+  revision: number;
 }
 
 /** POST /shelf-boxes response (a real, non-staging box). */
@@ -1715,6 +1757,7 @@ export type FlowStep =
   | "picking"
   | "label-printing"
   | "labeling"
+  | "label-check"
   | "goods-verify"
   | "verify"
   | "packaging"

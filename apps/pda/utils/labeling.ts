@@ -41,16 +41,19 @@ export function isLabelingNotPending(e: unknown): boolean {
   return false;
 }
 
-/** Mark labeling done; "already-done" when the stage was already cleared. */
+/** Mark labeling done; "already-done" when the stage was already cleared.
+ *  The result's labelCheckPending tells the caller whether the order moved
+ *  on to the standalone label-check queue (檢查, spec 2026-12-01 — the
+ *  label-check step is on and the order has printed inner labels). */
 export async function finishLabelingOrAlreadyDone(
   warehouse: Pick<WarehouseService, "finishLabeling">,
   orderId: string
-): Promise<"finished" | "already-done"> {
+): Promise<{ outcome: "finished" | "already-done"; labelCheckPending?: boolean }> {
   try {
-    await warehouse.finishLabeling(orderId);
-    return "finished";
+    const result = await warehouse.finishLabeling(orderId);
+    return { outcome: "finished", labelCheckPending: result.labelCheckPending };
   } catch (e) {
-    if (isLabelingNotPending(e)) return "already-done";
+    if (isLabelingNotPending(e)) return { outcome: "already-done" };
     throw e;
   }
 }

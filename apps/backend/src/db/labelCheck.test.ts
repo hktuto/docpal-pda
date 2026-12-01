@@ -1,0 +1,213 @@
+// Standalone label-check step (檢查, spec
+// 2026-12-01-label-check-step-design.md): with steps["label-check"] on, 貼標
+// finish is confirm-only and orders with printed inner labels enter the
+// check queue (label_check_pending); the last verifyLabelApply clears the
+// task and the order surfaces in the pack queue. With the step off, today's
+// behavior (apply gate at 貼標 finish) is unchanged.
+
+import { test, before, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { HTTPException } from "hono/http-exception";
+import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
+import { queryGet } from "./query.js";
+import { allocateAll } from "./allocate.js";
+import {
+  acquireWorkLock,
+  finishLabeling,
+  finishPickingOrder,
+  listLabelCheckOrders,
+  listLabelingOrders,
+  scanPickingItem,
+} from "./picking.js";
+import { createPackBox, listPackOrders, scanPack } from "./pack.js";
+import { verifyLabelApply, listPrintedLabels } from "./labelApply.js";
+import {
+  _setFlowStepsDisabledForTests,
+  _setFlowStepsEnabledForTests,
+  _setPickingShelfScanForTests,
+  type FlowStep,
+} from "../config.js";
+
+// Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
+// require-match default (2026-12-01) and scan without a shelf.
+before(() => _setPickingShelfScanForTests("off"));
+
+let client: TestDb;
+
+before(async () => {
+  client = await setupTestDb();
+});
+
+async function reset(opts: { labelCheck?: boolean } = {}): Promise<void> {
+  await reseed(client);
+  // Label-printing off, labeling on; label-check opt-in per test.
+  _setFlowStepsDisabledForTests(["label-printing"]);
+  _setFlowStepsEnabledForTests(opts.labelCheck ? ["label-check"] : []);
+  // reseed does not truncate label_print_rules — clear between tests.
+  await client.db.execute(sql`DELETE FROM label_print_rules`);
+}
+
+beforeEach(async () => {
+  await reset();
+});
+
+const ORDER_NO = "SO-DEMO-0001";
+
+async function actorIdOf(username = "operator"): Promise<string> {
+  const row = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM users WHERE username = ${username}`);
+  return row!.id;
+}
+
+async function orderIdOf(orderNo: string): Promise<string> {
+  const row = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM picking_orders WHERE order_no = ${orderNo}`);
+  return row!.id;
+}
+
+async function pickingItemIdOf(orderId: string, partNo: string): Promise<string> {
+  const row = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT pi.id FROM picking_items pi
+        WHERE pi.picking_order_id = ${orderId} AND pi.part_no = ${partNo}`
+  );
+  return row!.id;
+}
+
+async function allocationIdOf(pickingItemId: string): Promise<string> {
+  const row = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM allocations WHERE picking_item_id = ${pickingItemId}`);
+  return row!.id;
+}
+
+async function labelCheckPendingOf(orderId: string): Promise<boolean> {
+  const row = await queryGet<{ labelCheckPending: boolean }>(
+    client.db,
+    sql`SELECT label_check_pending AS "labelCheckPending" FROM picking_orders WHERE id = ${orderId}`
+  );
+  return row!.labelCheckPending;
+}
+
+async function catchHttp(p: Promise<unknown>): Promise<HTTPException> {
+  try {
+    await p;
+  } catch (err) {
+    assert.ok(err instanceof HTTPException, `expected HTTPException, got ${err}`);
+    return err;
+  }
+  assert.fail("expected HTTPException");
+}
+
+async function insertItemRule(orderNoGlob: string): Promise<string> {
+  const id = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO label_print_rules
+      (id, name, label_type, conditions, print_template_id, priority, active, label_source)
+    VALUES
+      (${id}, ${`rule-${id}`}, 'item',
+       ${JSON.stringify({ combinator: "and", conditions: [{ field: "order_no", operator: "match", value: orderNoGlob }] })}::jsonb,
+       ${`tpl-${id}`}, 100, true, 'internal')
+  `);
+  return id;
+}
+
+async function insertPrint(orderId: string, ruleId: string, packageId: string, raw: string): Promise<void> {
+  await client.db.execute(sql`
+    INSERT INTO label_prints (id, picking_order_id, rule_id, label_type, print_template_id, expected_label_count, payload, printed_by, created_date, last_update_date)
+    VALUES (${randomUUID()}, ${orderId}, ${ruleId}, 'item', 'tpl-x', 1,
+            ${JSON.stringify([{ packageId, shippingBoxId: null, params: { barcodeValue: raw, serialNo: "S-1", qty: 500 } }])}::jsonb,
+            ${await actorIdOf()}, now(), now())
+  `);
+}
+
+/** The seeded pending order through picking finish (rule present at finish →
+ *  labeling_pending), with one printed inner label on the first package.
+ *  All three items are scanned in full — picking finish requires it. */
+async function labeledOrder(): Promise<{ orderId: string; actorId: string; packageIds: string[]; ruleId: string }> {
+  const ruleId = await insertItemRule("SO-DEMO-*");
+  const actorId = await actorIdOf();
+  await allocateAll(client.db);
+  const orderId = await orderIdOf(ORDER_NO);
+  const packageIds: string[] = [];
+  for (const [partNo, qty] of [["RK73H1JTTD1002F", 1000], ["RK73H1JTTD2202F", 500], ["RK73B1JTTD181G", 300]] as const) {
+    const itemId = await pickingItemIdOf(orderId, partNo);
+    const { packageIds: ids } = await scanPickingItem(client.db, itemId, {
+      actorId,
+      allocationId: await allocationIdOf(itemId),
+      qty,
+    });
+    packageIds.push(...ids);
+  }
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  await insertPrint(orderId, ruleId, packageIds[0]!, "RAW-INNER-1");
+  return { orderId, actorId, packageIds, ruleId };
+}
+
+test("label-check on: 貼標 finish is confirm-only and queues the check task", async () => {
+  await reset({ labelCheck: true });
+  const fx = await labeledOrder();
+  const finished = await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+  assert.equal(finished.labelCheckPending, true);
+  assert.equal(await labelCheckPendingOf(fx.orderId), true);
+
+  // The order left the labeling queue into the check queue; pack hides it.
+  assert.equal((await listLabelingOrders(client.db)).rows.length, 0);
+  const checkRows = (await listLabelCheckOrders(client.db)).rows;
+  assert.equal(checkRows.length, 1);
+  assert.equal(checkRows[0]!.id, fx.orderId);
+  assert.equal((await listPackOrders(client.db)).rows.length, 0);
+
+  // Pack still gates with the same unapplied-count 409.
+  await acquireWorkLock(client.db, { orderId: fx.orderId, actorId: fx.actorId, openStatuses: ["picking_finished"] });
+  const { id: boxId } = await createPackBox(client.db, { orderId: fx.orderId, actorId: fx.actorId });
+  const gated = await catchHttp(
+    scanPack(client.db, {
+      orderId: fx.orderId, raw: "RAW-PRODUCT", boxId,
+      identity: { parsed: { itemId: "RK73H1JTTD1002F", qty: 1000 } },
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(gated.status, 409);
+  const gatedBody = (await gated.getResponse().json()) as { error: string };
+  assert.equal(gatedBody.error, "labeling_pending");
+});
+
+test("label-check on: the last pairing clears the check task; pack unlocks", async () => {
+  await reset({ labelCheck: true });
+  const fx = await labeledOrder();
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  const applied = await verifyLabelApply(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", productRaw: null, actorId: fx.actorId });
+  assert.equal(applied.packageVerified, true);
+  assert.equal(await labelCheckPendingOf(fx.orderId), false);
+  assert.equal((await listLabelCheckOrders(client.db)).rows.length, 0);
+  assert.deepEqual((await listPackOrders(client.db)).rows.map((r) => r.id), [fx.orderId]);
+
+  // The package's labels are all applied — the apply list is empty of work.
+  const labels = await listPrintedLabels(client.db, fx.orderId);
+  assert.equal(labels.every((l) => l.applied), true);
+});
+
+test("label-check on + nothing printed: 貼標 finish goes straight to pack", async () => {
+  await reset({ labelCheck: true });
+  const fx = await labeledOrder();
+  // Simulate a carton-only order: remove the printed inner labels.
+  await client.db.execute(sql`DELETE FROM label_prints WHERE picking_order_id = ${fx.orderId}`);
+  const finished = await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+  assert.equal(finished.labelCheckPending, false);
+  assert.equal(await labelCheckPendingOf(fx.orderId), false);
+  assert.equal((await listLabelCheckOrders(client.db)).rows.length, 0);
+  assert.deepEqual((await listPackOrders(client.db)).rows.map((r) => r.id), [fx.orderId]);
+});
+
+test("label-check off: 貼標 finish still gates on unapplied labels (unchanged)", async () => {
+  await reset();
+  const fx = await labeledOrder();
+  const err = await catchHttp(
+    finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId })
+  );
+  assert.equal(err.status, 409);
+  const body = (await err.getResponse().json()) as { error: string; unapplied: number };
+  assert.equal(body.error, "labeling_apply_incomplete");
+  assert.equal(body.unapplied, 1);
+  assert.equal(await labelCheckPendingOf(fx.orderId), false);
+});

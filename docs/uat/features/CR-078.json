@@ -1,0 +1,14 @@
+{
+ "id": "CR-078",
+ "dateRaised": "2026-12-01",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-031",
+ "feature": "Add an opt-in standalone Label Check (檢查) flow step between 貼標 and pack. With the step on, the labeling stage's 貼標 apply+verify pairing moves out of the labeling detail (which becomes print + confirm only): after labeling finish, orders with printed inner labels enter a new /label-check PDA queue where the operator pairs the product reel with each printed label QR one by one; the last pairing automatically clears the order into the pack queue. Pack gating (unapplied labels 409) is unchanged. Warehouses without the step keep the current apply+verify-at-貼標 behavior. Also adds the label-check step to admin flow-config and task assignments.",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "Some warehouses want the old shape: labels applied quickly at 貼標 (confirm only) with the label↔product verify as its own step, instead of pairing during 貼標.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-01-label-check-step-design.md. Per-warehouse via /admin/flow-config (steps.label-check.enabled, default off). Migration 0089 (picking_orders.label_check_pending). Verified: backend suite 663/663, PDA 509/509 + build, admin 84/84 + build."
+}

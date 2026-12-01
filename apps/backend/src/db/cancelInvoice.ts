@@ -288,7 +288,7 @@ async function applyCancel(tx: DbOrTx, source: CancelSource, row: CancelSourceRo
       await queryRun(
         tx,
         sql`UPDATE picking_orders SET status = 'cancelled', working_by = NULL, working_at = NULL,
-                  labeling_pending = false, label_printing_pending = false, last_update_date = ${now()}
+                  labeling_pending = false, label_printing_pending = false, label_check_pending = false, last_update_date = ${now()}
             WHERE id = ${order.id} AND status NOT IN ('cancelled', 'shipped')`
       );
       await logTransition(tx, {

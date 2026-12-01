@@ -352,6 +352,7 @@
 // server-side — a decode failure / unmatched scan is just the server's error
 // toast. The page holds the order work-lock for the session; the completing
 // scan releases it server-side.
+import { useFlowSteps } from "~/composables/useFlowSteps";
 import { useToast } from "~/composables/useToast";
 import { useErrorMessage } from "~/composables/errorMessage";
 import { useWarehouse } from "~/composables/useWarehouse";
@@ -754,6 +755,13 @@ function packErrorMessage(e: unknown): string {
     if (e.body.error === "labeling_pending") {
       // 貼標 gate (spec 2026-11-28-labeling-apply-verify): finish the labeling
       // apply first — the operator leaves the pack page for the labeling one.
+      // Standalone label-check (檢查, spec 2026-12-01): with that step on the
+      // pairing runs in the label-check queue, so the toast points there.
+      if (useFlowSteps().flowSteps.value["label-check"]) {
+        return t("pack.errors.label_check_pending", {
+          n: typeof e.body.unapplied === "number" ? e.body.unapplied : 0,
+        });
+      }
       return t("pack.errors.labeling_pending", {
         n: typeof e.body.unapplied === "number" ? e.body.unapplied : 0,
       });

@@ -286,6 +286,7 @@ export const FLOW_STEPS = [
   "picking",
   "label-printing",
   "labeling",
+  "label-check",
   "goods-verify",
   "verify",
   "packaging",
@@ -615,6 +616,11 @@ function defaultFlowConfig(): FlowConfig {
   // (today's ship feed unchanged). Every other step defaults to enabled.
   steps["receiving-cn"] = { enabled: false };
   steps["packaging"] = { enabled: false };
+  // Standalone label-check stage (檢查, spec
+  // 2026-12-01-label-check-step-design.md): opt-in — with it on, 貼標 is
+  // confirm-only and the item-label pairing verify runs in its own queue
+  // before pack. Each warehouse enables it via /admin/flow-config.
+  steps["label-check"] = { enabled: false };
   return {
     steps,
     pickingAllocation: { allowDockStock: true },
@@ -1276,6 +1282,12 @@ export function _setFlowStepsDisabledForTests(disabled: FlowStep[]): void {
   flowConfig = defaultFlowConfig();
   flowConfig.pickingShelfScan = shelfScanMode;
   for (const step of disabled) flowConfig.steps[step].enabled = false;
+}
+
+/** Test-only enable override — `_setFlowStepsDisabledForTests` only disables,
+ *  and opt-in steps (label-check etc.) default disabled. */
+export function _setFlowStepsEnabledForTests(enabled: FlowStep[]): void {
+  for (const step of enabled) flowConfig.steps[step].enabled = true;
 }
 
 /** Test-only override for the picking allocation policy. */

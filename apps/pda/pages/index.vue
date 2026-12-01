@@ -117,6 +117,17 @@
         <p class="menu-card__title">{{ $t('home.menu.labeling.title') }}</p>
       </NuxtLink>
 
+      <NuxtLink v-if="flowSteps['label-check']" to="/label-check" class="menu-card">
+        <div class="menu-card__icon menu-card__icon--label-check">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2H2v10l9.3 9.3a1.7 1.7 0 0 0 2.4 0l7.6-7.6a1.7 1.7 0 0 0 0-2.4Z"/>
+            <circle cx="7" cy="7" r="1.5"/>
+            <path d="m14 9 2 2 4-4"/>
+          </svg>
+        </div>
+        <p class="menu-card__title">{{ $t('home.menu.labelCheck.title') }}</p>
+      </NuxtLink>
+
       <NuxtLink v-if="flowSteps.verify" to="/pack" class="menu-card">
         <div class="menu-card__icon menu-card__icon--verify2">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -281,6 +292,7 @@ const { flowSteps, cnReceiving } = useFlowSteps();
 .menu-card__icon--picking { background: linear-gradient(135deg, #3b82f6, #2563eb); }
 .menu-card__icon--internal-transfer { background: linear-gradient(135deg, #6366f1, #4f46e5); }
 .menu-card__icon--labeling { background: linear-gradient(135deg, #f43f5e, #e11d48); }
+.menu-card__icon--label-check { background: linear-gradient(135deg, #f97316, #ea580c); }
 .menu-card__icon--label-printing { background: linear-gradient(135deg, #fb7185, #f43f5e); }
 .menu-card__icon--product-label { background: linear-gradient(135deg, #38bdf8, #0ea5e9); }
 .menu-card__icon--putaway { background: linear-gradient(135deg, #f59e0b, #d97706); }

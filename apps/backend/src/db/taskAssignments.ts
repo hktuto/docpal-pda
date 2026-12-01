@@ -21,6 +21,7 @@ export const TASK_ASSIGNMENT_FLOWS = [
   "picking",
   "label-printing",
   "labeling",
+  "label-check",
   "put-away",
   "put-away-cn",
   "pack",
@@ -90,6 +91,17 @@ export async function listTaskAssignments(
             WHERE po.labeling_pending = true
             ORDER BY po.order_no, po.id`
       );
+    case "label-check":
+      // 檢查 queue (spec 2026-12-01-label-check-step-design.md) — same
+      // picking_tasks side-table pattern as labeling/label-printing.
+      return queryAll<TaskAssignmentRow>(
+        db,
+        sql`SELECT po.id, po.order_no AS "label", po.order_no AS "orderNo", po.status, pt.assignee
+            FROM picking_orders po
+            LEFT JOIN picking_tasks pt ON pt.picking_order_id = po.id AND pt.step = 'label-check'
+            WHERE po.label_check_pending = true
+            ORDER BY po.order_no, po.id`
+      );
     case "put-away":
       return queryAll<TaskAssignmentRow>(
         db,
@@ -154,6 +166,7 @@ const FLOW_TABLES: Record<TaskAssignmentFlow, { table: SQL; entityType: string; 
   picking: { table: sql`picking_orders`, entityType: "picking_order" },
   "label-printing": { table: sql`picking_orders`, entityType: "picking_order", step: "label-printing" },
   labeling: { table: sql`picking_orders`, entityType: "picking_order", step: "labeling" },
+  "label-check": { table: sql`picking_orders`, entityType: "picking_order", step: "label-check" },
   "put-away": { table: sql`put_away_tasks`, entityType: "put_away_task" },
   "put-away-cn": { table: sql`put_away_tasks_cn`, entityType: "put_away_task_cn" },
   pack: { table: sql`picking_orders`, entityType: "picking_order", step: "pack" },

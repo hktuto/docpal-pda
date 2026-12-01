@@ -17,6 +17,8 @@ Page and component locations mapped to source files.
 | Print product label (打印產品標籤 — standalone part-label form, scan prefill; print method TBD) | `/print-product-label` | `pages/print-product-label.vue` |
 | Labeling list (待貼標籤 queue — finished picking orders pending labels) | `/labeling` | `pages/labeling/index.vue` |
 | Labeling detail (rule print list + Finish labeling) | `/labeling/:id` | `pages/labeling/[id].vue` (embeds `components/picking/LabelPrintRulesPanel.vue`) |
+| Label Check list (檢查 queue — opt-in standalone pairing verify after 貼標) | `/label-check` | `pages/label-check/index.vue` |
+| Label Check detail (sticky product scan + per-label pairing; no finish button — auto-clears) | `/label-check/:id` | `pages/label-check/[id].vue` |
 | Receiving list | `/receiving` | `pages/receiving/index.vue` |
 | Receiving detail | `/receiving/:id` | `pages/receiving/[id].vue` or equivalent |
 | CN receiving scan list (收貨掃描 — CN orders at `scanning` with progress; `cnReceiving` flag on) | `/receiving-cn-scan` | `pages/receiving-cn-scan/index.vue` |

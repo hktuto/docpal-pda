@@ -15,6 +15,7 @@ const FLOWS: TaskAssignmentFlow[] = [
   "picking",
   "label-printing",
   "labeling",
+  "label-check",
   "put-away",
   "put-away-cn",
   "pack",

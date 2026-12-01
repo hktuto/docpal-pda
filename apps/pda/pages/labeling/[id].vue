@@ -30,8 +30,11 @@
       </template>
 
       <!-- 貼標 apply+verify (spec 2026-11-28-labeling-apply-verify): scan the
-           printed label QR (one MOQ per scan); product reel pairs first. -->
-      <div v-if="applyLabels.length > 0" class="apply-section">
+           printed label QR (one MOQ per scan); product reel pairs first.
+           With the standalone label-check step (檢查, spec
+           2026-12-01-label-check-step-design.md) the pairing moves to its
+           own queue — this page stays print + confirm only. -->
+      <div v-if="applyVisible && applyLabels.length > 0" class="apply-section">
         <h3 class="apply-section__title">{{ $t('labeling.apply.title') }}</h3>
         <p v-if="pendingProduct" class="apply-section__product">
           {{ $t('labeling.apply.product', { raw: pendingProduct }) }}
@@ -75,6 +78,11 @@ import { badgeClass } from "~/composables/useStatusBadge";
 import { computed, ref } from "vue";
 import { finishLabelingOrAlreadyDone } from "~/utils/labeling";
 import type { LabelingApplyEntry, LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
+
+// Standalone label-check (檢查): when the label-check step is on, the
+// pairing verify happens in its own queue — no apply section here.
+const { flowSteps } = useFlowSteps();
+const applyVisible = computed(() => !flowSteps.value["label-check"]);
 
 definePageMeta({ title: "meta.labelingDetail" });
 
@@ -202,8 +210,12 @@ async function finish() {
   try {
     const result = await finishLabelingOrAlreadyDone(warehouse, orderId);
     // 409 labeling_not_pending → already done elsewhere; treat as done.
-    showToast(t(result === "finished" ? "labeling.finished" : "labeling.alreadyDone"));
-    await navigateTo("/labeling");
+    showToast(t(result.outcome === "finished" ? "labeling.finished" : "labeling.alreadyDone"));
+    // Standalone label-check (檢查): the order moved into the check queue —
+    // take the operator straight there.
+    await navigateTo(result.outcome === "finished" && result.labelCheckPending
+      ? `/label-check/${orderId}`
+      : "/labeling");
   } catch (e) {
     showToast(errorMessage(e));
   } finally {

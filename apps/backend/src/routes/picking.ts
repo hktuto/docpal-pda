@@ -9,6 +9,7 @@ import {
   finishLabelPrinting,
   getPickingOrderDetail,
   getPickingShelfStock,
+  listLabelCheckOrders,
   listLabelingOrders,
   listLabelPrintingOrders,
   listPickingOrders,
@@ -380,6 +381,26 @@ pickingRoute.get("/labeling-orders", async (c) => {
   const scope = await getUserScope(db, actor.username);
   return c.json(
     await listLabelingOrders(db, {
+      search: c.req.query("search"),
+      limit: Number.isNaN(limit) ? undefined : limit,
+      offset: Number.isNaN(offset) ? undefined : offset,
+      scope,
+      username: visibilityUsername(c),
+    }),
+    200
+  );
+});
+
+// Label-check queue (檢查, spec 2026-12-01-label-check-step-design.md):
+// picking-finished orders awaiting the standalone pairing check — same
+// row shape as the labeling queue; ?search= + ?limit=/?offset= paging.
+pickingRoute.get("/label-check-orders", async (c) => {
+  const limit = Number(c.req.query("limit"));
+  const offset = Number(c.req.query("offset"));
+  const actor = actorFrom(c);
+  const scope = await getUserScope(db, actor.username);
+  return c.json(
+    await listLabelCheckOrders(db, {
       search: c.req.query("search"),
       limit: Number.isNaN(limit) ? undefined : limit,
       offset: Number.isNaN(offset) ? undefined : offset,

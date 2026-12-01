@@ -85,6 +85,7 @@ export function packagingPendingWhere(): SQL {
   return sql`
     po.status = 'picking_finished'
     AND po.labeling_pending = false AND po.label_printing_pending = false
+    AND po.label_check_pending = false
     AND po.packaged_at IS NULL
     AND NOT EXISTS (
       SELECT 1 FROM picking_packages x

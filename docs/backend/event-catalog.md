@@ -193,6 +193,7 @@ business-level, and is the contract for the sync service.
 | `allocation.computed` | `/picking-orders` (+`/receiving-orders` on snapshot restore) | `db/allocate.ts`, `db/pickingAllocateForm.ts`, `db/receivingReallocate.ts`, `db/allocationSnapshot.ts` |
 | `picking.reordered` | `/picking-orders` | `db/picking.ts` |
 | `picking.labeling_finished` | `/picking-orders`, `/labeling-orders` | `db/picking.ts` |
+| `picking.label_check_pending` / `picking.label_check_finished` | `/picking-orders`, `/labeling-orders`, `/label-check-orders` (+`/pack-orders` on finished) | `db/picking.ts`, `db/labelApply.ts` |
 | `picking.label_printing_finished` | `/picking-orders`, `/labeling-orders`, `/label-printing-orders` | `db/picking.ts` |
 | `picking.packaged` | `/packaging-orders`, `/picking-orders`, `/shipping-orders` | `db/packaging.ts` |
 | `picking_order.issue_reported` | `/picking-orders` | `db/picking.ts` |
@@ -248,6 +249,16 @@ The picking labeling stage (spec
 `POST /picking-orders/:id/labeling-finish` after it clears the order's
 `labeling_pending`, topics `["/picking-orders", "/labeling-orders"]`, so the
 PDA labeling queue and picking pages converge.
+
+The standalone label-check stage (檢查, spec
+`docs/superpowers/specs/2026-12-01-label-check-step-design.md`):
+`picking.label_check_pending` — emitted by
+`POST /picking-orders/:id/labeling-finish` when the label-check flow step is
+on and the order has printed inner labels (data `{orderId, actorId}`, topics
+`["/picking-orders", "/labeling-orders", "/label-check-orders"]`) — the
+order enters the 檢查 queue. `picking.label_check_finished` — emitted by
+`verifyLabelApply` when the order's LAST printed label is paired (topics as
+above + `["/pack-orders"]`) — the order surfaces in the pack queue.
 
 The picking label-printing stage (spec
 `docs/superpowers/specs/2026-11-02-label-printing-step-design.md`):

@@ -75,6 +75,15 @@
 - Admin: picking order detail shows a read-only labeling state line; any
   admin picking status override clears `labeling_pending` (keeps
   `labeling_done_at/by` as audit).
+- **Standalone label-check branch (檢查, spec
+  `docs/superpowers/specs/2026-12-01-label-check-step-design.md`)**: with the
+  `label-check` flow step ENABLED, `finishLabeling` skips the
+  `labeling_apply_incomplete` gate (貼標 is confirm-only) and sets
+  `picking_orders.label_check_pending` when the order has printed inner
+  labels — the order moves to the [Label Check](../label-check/ai-scope.md)
+  queue instead of pack, and this page's apply+verify section is hidden
+  (`applyVisible` = the step is off). With the step off everything above is
+  unchanged.
 
 ## Out of scope
 

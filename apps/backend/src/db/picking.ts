@@ -19,7 +19,7 @@ import { assigneeFilter, userScopeCondition, type UserScopeEntry } from "./user-
 import { normalizePartNo } from "../decode/codecs.js";
 import { matchSubInventoryRule } from "./receiving.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
-import { unappliedLabelCount } from "./labelApply.js";
+import { listPrintedLabels, unappliedLabelCount } from "./labelApply.js";
 import {
   assertNoUnresolvedOutdatedWarnings,
   checkPartScanOutdated,
@@ -761,6 +761,8 @@ export interface PickingOrderRow {
   labelPrintingDoneAt: Date | null;
   labelPrintingDoneBy: string | null;
   labelPrintingDoneByName: string | null;
+  /** Standalone label-check stage (檢查, spec 2026-12-01-label-check-step-design.md). */
+  labelCheckPending: boolean;
   createdDate: Date;
   lastUpdateDate: Date;
 }
@@ -998,6 +1000,7 @@ export async function getPickingOrderDetail(
         po.label_printing_pending AS "labelPrintingPending",
         po.label_printing_done_at AS "labelPrintingDoneAt", po.label_printing_done_by AS "labelPrintingDoneBy",
         lpu.display_name AS "labelPrintingDoneByName",
+        po.label_check_pending AS "labelCheckPending",
         po.packaged_at AS "packagedAt", po.packaged_by AS "packagedBy",
         pu.display_name AS "packagedByName",
         po.packed_weight AS "packedWeight", po.packed_box_count AS "packedBoxCount",
@@ -3218,11 +3221,17 @@ export async function finishLabelPrinting(
  * labeling_pending on a picking_finished order, audits who/when; the order
  * then enters the derived pack queue (nothing spawns — pack-at-verify). Any operator
  * may finish labeling (shared packing-bench task — no work-lock check).
+ *
+ * Standalone label-check (檢查, spec 2026-12-01-label-check-step-design.md):
+ * with the label-check step on the apply gate is SKIPPED (貼標 is
+ * confirm-only) and an order with printed inner labels moves into the check
+ * queue instead of pack (label_check_pending; the last verifyLabelApply
+ * clears it).
  */
 export async function finishLabeling(
   db: AppDb,
   input: { pickingOrderId: string; actorId: string }
-): Promise<{ id: string; status: string; labelingPending: boolean }> {
+): Promise<{ id: string; status: string; labelingPending: boolean; labelCheckPending: boolean }> {
   return db.transaction(async (tx) => {
     const order = await queryGet<{ id: string; status: string; labelingPending: boolean }>(
       tx,
@@ -3233,39 +3242,90 @@ export async function finishLabeling(
     if (order.status !== "picking_finished" || !order.labelingPending) {
       throw new HTTPException(409, { message: "labeling_not_pending" });
     }
-    // Apply+verify gate (spec 2026-11-28-labeling-apply-verify): when the
-    // order printed inner labels, every label must be APPLIED before the
-    // labeling stage can finish.
-    const unapplied = await unappliedLabelCount(db, input.pickingOrderId);
-    if (unapplied > 0) {
-      throw new HTTPException(409, {
-        res: new Response(
-          JSON.stringify({ error: "labeling_apply_incomplete", unapplied }),
-          { status: 409, headers: { "content-type": "application/json" } }
-        ),
-      });
+    // Standalone label-check (檢查): 貼標 is confirm-only — the pairing
+    // verify happens in the check queue, so the apply gate does not run.
+    let labelCheckPending = false;
+    if (isStepEnabled("label-check")) {
+      labelCheckPending = (await listPrintedLabels(tx, input.pickingOrderId)).length > 0;
+    } else {
+      // Apply+verify gate (spec 2026-11-28-labeling-apply-verify): when the
+      // order printed inner labels, every label must be APPLIED before the
+      // labeling stage can finish.
+      const unapplied = await unappliedLabelCount(db, input.pickingOrderId);
+      if (unapplied > 0) {
+        throw new HTTPException(409, {
+          res: new Response(
+            JSON.stringify({ error: "labeling_apply_incomplete", unapplied }),
+            { status: 409, headers: { "content-type": "application/json" } }
+          ),
+        });
+      }
     }
     const at = now();
     await queryRun(
       tx,
       sql`UPDATE picking_orders
-          SET labeling_pending = false, labeling_done_at = ${at}, labeling_done_by = ${input.actorId}, last_update_date = ${at}
+          SET labeling_pending = false, labeling_done_at = ${at}, labeling_done_by = ${input.actorId},
+              label_check_pending = ${labelCheckPending}, last_update_date = ${at}
           WHERE id = ${order.id}`
     );
     await logTransition(tx, {
       entityType: "picking_order",
       entityId: order.id,
       fromState: "labeling_pending",
-      toState: "labeling_done",
+      toState: labelCheckPending ? "label_check_pending" : "labeling_done",
       actorId: input.actorId,
     });
     await emitEvent(tx, {
-      type: "picking.labeling_finished",
-      topics: ["/picking-orders", "/labeling-orders"],
+      type: labelCheckPending ? "picking.label_check_pending" : "picking.labeling_finished",
+      topics: ["/picking-orders", "/labeling-orders", "/label-check-orders"],
       data: { orderId: order.id, actorId: input.actorId },
     });
-    return { id: order.id, status: "picking_finished", labelingPending: false };
+    return { id: order.id, status: "picking_finished", labelingPending: false, labelCheckPending };
   });
+}
+
+/** Label-check queue: picking_finished orders awaiting the 檢查 pairing
+ *  (standalone label-check step, spec 2026-12-01-label-check-step-design.md).
+ *  Mirror of listLabelingOrders over label_check_pending — same row shape. */
+export async function listLabelCheckOrders(
+  db: AppDb,
+  opts?: { search?: string; limit?: number; offset?: number; scope?: UserScopeEntry[] | null; username?: string }
+): Promise<{ rows: LabelingOrderRow[]; total: number }> {
+  const search = opts?.search?.trim();
+  const rows = await queryAll<Omit<LabelingOrderRow, "labelMatches"> & { total: number }>(
+    db,
+    sql`
+      SELECT
+        po.id, po.order_no AS "orderNo",
+        po.picking_order_type AS "pickingOrderType",
+        po.customer_code AS "customerCode", po.ship_to AS "shipTo",
+        po.delivery_date AS "deliveryDate",
+        pt.assignee,
+        COUNT(pi.id) FILTER (WHERE pi.status <> 'cancelled')::int AS "itemCount",
+        COALESCE(SUM(pi.qty) FILTER (WHERE pi.status <> 'cancelled'), 0)::int AS "totalQty",
+        po.last_update_date AS "lastUpdateDate",
+        COUNT(*) OVER ()::int AS "total"
+      FROM picking_orders po
+      LEFT JOIN picking_items pi ON pi.picking_order_id = po.id
+      LEFT JOIN picking_tasks pt ON pt.picking_order_id = po.id AND pt.step = 'label-check'
+      WHERE po.status = 'picking_finished' AND po.label_check_pending = true
+      ${search ? sql`AND (po.order_no ILIKE ${"%" + search + "%"} OR po.customer_code ILIKE ${"%" + search + "%"} OR po.ship_to ILIKE ${"%" + search + "%"})` : sql``}
+      ${pickingOrderOrgFilter(sql`po.org_id`, sql`po.sub_inventory_code`, sql`po.picking_order_type`, opts?.scope)}
+      ${assigneeFilter(sql`pt.assignee`, opts?.username)}
+      GROUP BY po.id, pt.assignee
+      ORDER BY po.last_update_date DESC, po.order_no
+      ${opts?.limit && opts.limit > 0 ? sql`LIMIT ${opts.limit} OFFSET ${opts.offset ?? 0}` : sql``}
+    `
+  );
+  const total = rows[0]?.total ?? 0;
+  const withMatches = await Promise.all(
+    rows.map(async ({ total: _total, ...row }) => ({
+      ...row,
+      labelMatches: (await resolveLabelPrintRulesForOrder(db, row.id)).matches,
+    }))
+  );
+  return { rows: withMatches, total };
 }
 
 export const PICKING_ISSUE_REASONS = ["insufficient_stock", "cannot_divide", "merge", "other"] as const;
@@ -3588,6 +3648,7 @@ export async function overridePickingOrderStatus(
               working_at = NULL,
               labeling_pending = false,
               label_printing_pending = false,
+              label_check_pending = false,
               shipped_at = ${shippedAtVal},
               shipped_by = ${shippedByVal},
               issue_reason = ${issueVal(sql`issue_reason`)},
@@ -3760,6 +3821,7 @@ export async function resetPickingOrderProgress(
               label_printing_pending = false,
               label_printing_done_at = NULL,
               label_printing_done_by = NULL,
+              label_check_pending = false,
               packaged_at = NULL,
               packaged_by = NULL,
               pack_confirmed_at = NULL,

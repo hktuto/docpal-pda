@@ -823,5 +823,16 @@
     "result": "",
     "bugIds": "",
     "remarks": "Spec docs/superpowers/specs/2026-12-08-admin-stock-shelf-move-design.md; backend POST /admin/inventory-lots/:id/move-shelf and /split-shelf (split reuses the PDA shelf-exchange commit); shelf_exchanges audit + MOVE ledger rows on both paths"
+  },
+  {
+    "id": "PDA-031",
+    "app": "PDA",
+    "module": "Picking",
+    "name": "Label check queue/detail — standalone 檢查 pairing verify (opt-in label-check step)",
+    "tester": "",
+    "testDate": "",
+    "result": "",
+    "bugIds": "",
+    "remarks": ""
   }
 ]

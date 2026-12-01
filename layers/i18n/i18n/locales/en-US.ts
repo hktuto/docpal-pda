@@ -28,6 +28,8 @@ export default {
     receivingScan: "Receiving Scan",
     labeling: "Labeling",
     labelingDetail: "Labeling Detail",
+    labelCheck: "Label Check",
+    labelCheckDetail: "Label Check Detail",
     labelPrinting: "Label Printing",
     labelPrintingDetail: "Label Printing Detail",
     printProductLabel: "Print Product Label",
@@ -52,7 +54,8 @@ export default {
     enterMeasurements: "Enter measurements",
     reopenBox: "Reopen box",
     viewPickingOrder: "View picking order",
-    putAwayRemaining: "Put away remaining stock"
+    putAwayRemaining: "Put away remaining stock",
+    confirm: "Confirm",
   },
   common: {
     loading: "Loading…",
@@ -118,6 +121,7 @@ export default {
       receiving: { title: "Receiving" },
       picking: { title: "Picking" },
       labeling: { title: "Labeling" },
+      labelCheck: { title: "Label Check" },
       labelPrinting: { title: "Label Printing" },
       printProductLabel: { title: "Print Product Label" },
       putAway: { title: "Put-away" },
@@ -156,6 +160,17 @@ export default {
         moqWarning: "Warning: reel qty {qty} is not a multiple of MOQ {moq}",
       },
     noLongerMatch: "Label print rules no longer match this order — mark labeling done to continue."
+  },
+  labelCheck: {
+    title: "Label Check",
+    searchPlaceholder: "Search by order no or customer…",
+    empty: "No orders waiting for label check",
+    progressLabel: "Check progress",
+    progress: "{done}/{total} labels checked",
+    hint: "Pair one by one: scan the product reel first, then each printed inner-label QR. The order moves to packing automatically when everything is checked.",
+    checkedOne: "One label checked",
+    nothingToCheck: "No labels to check on this order",
+    alreadyDone: "This order has already been checked"
   },
   packaging: {
     title: "Packaging",
@@ -285,6 +300,7 @@ export default {
         each: "{qty} pcs each",
       },
       labeling_pending: "{n} printed labels not yet applied — finish label apply & verify at labeling first",
+      label_check_pending: "{n} labels not yet checked — finish the pairing at Label Check first",
       labels_not_printed: "This order requires printed labels — complete the print at picking finish before packing",
       product_scan_scan_label: "This part requires label verification: scan the printed inner-label QR (MOQ {moq} pcs each)",
       product_scan_moq_warning: "Warning: reel qty {qty} is not a multiple of MOQ {moq}",
@@ -363,6 +379,11 @@ export default {
     modeScan: "Scan boxes",
     scanHint: "Scan a product QR to fill the part and record one box; an unrecognized label counts as one box",
     total: "Total: {qty}",
+    outcomeUnknown: "The commit outcome is unknown. Retry the same request, or refresh/reconcile before discarding it.",
+    retryRequest: "Retry same request",
+    discardAfterRefresh: "Refresh / reconcile or discard",
+    retryRequired: "Retry or reconcile the pending request before closing or editing.",
+    requestDiscarded: "Local pending request discarded after refresh.",
     finish: "Done"
   },
   manualReceiving: {
@@ -459,7 +480,27 @@ export default {
     confirmFinalizeMixed: "{unresolved} item(s) remain unscanned and {shortfall} partially scanned. Mark the remaining quantities as missing and finish (the scanned quantities are kept), or cancel to keep scanning.",
     confirmFinalizeShortfall: "{count} item(s) are only partially scanned. Mark the remaining quantities as missing and finish (the scanned quantities are kept), or cancel to keep scanning.",
     markRemainingMissing: "Mark rest missing & finish",
-    finalized: "Receiving scan finished — put-away task created."
+    finalized: "Receiving scan finished — put-away task created.",
+    confirmAllFinished: "Confirm that every operator has finished scanning this order before completing it.",
+    confirmResetGroup: "Reset {part} and reverse its {qty} scanned units? Other operators will see the change.",
+    noOpenMatch: "This part is already completed or flagged. Review the latest shared progress.",
+    outcomeUnknown: "The scan outcome is unknown. Retry the same request before scanning another label.",
+    retryRequest: "Retry same request",
+    discardAfterRefresh: "Refresh / reconcile or discard",
+    requestDiscarded: "Local pending request discarded after refresh.",
+    scanRecovered: "The original request was already credited — no second credit was made.",
+    reviewChanged: "Shared progress changed. Review the latest state and try again.",
+    eventAlreadyRemoved: "That scan was already removed. No further quantity was deducted.",
+    inactive: "This order was completed or reset. Returning to the receiving queue.",
+    resetByAdmin: "An admin reset this order. Returning to the receiving queue.",
+    completedBy: "Receiving completed by {name}.",
+    requestConflict: "This request ID was already used with different details. Refresh and make a deliberate new scan.",
+    requestRemoved: "This request was already removed. Refresh before making a new scan.",
+    serialNo: "Serial: {serial}",
+    source: {
+      scan: "Label scan",
+      manual: "Manual entry"
+    }
   },
   login: {
     brand: "DocPal",
@@ -2801,6 +2842,7 @@ export default {
           packaging: "Packaging",
           shipping: "Shipping",
           labeling: "Labeling",
+          "label-check": "Label Check",
           "label-printing": "Label Printing",
           "stock-search": "Stock Search",
           "put-back": "Put-back",
@@ -3133,6 +3175,7 @@ export default {
       "receiving-cn": "Customer Receiving (CN)",
       picking: "Picking",
       labeling: "Labeling",
+      "label-check": "Label Check",
       "label-printing": "Label Printing",
       "put-away": "Put-away",
       "put-away-cn": "Put-away (CN)",

@@ -73,13 +73,13 @@ import type {
   CnPutAwayCompleteItem,
   CnManualReceiptOrder,
   CnManualReceiptResult,
-  CnFlagItemInput,
+  CnScanGroupFlagInput,
+  CnScanGroupResetInput,
   CnScanAggregateInput,
   CnScanAggregateResult,
   CnScanFinalizeInput,
   CnScanFinalizeResult,
   CnScanTaskDetail,
-  CnScanTaskItem,
   CnScanTaskListRow,
   AdHocPutAwayItem,
   AdHocPutAwayResult,
@@ -415,6 +415,15 @@ export function createBackendWarehouseService(
     async finishLabeling(orderId: string): Promise<{ id: string; status: string; labelingPending: boolean }> {
       return client.post(`/picking-orders/${orderId}/labeling-finish`, {});
     },
+    // Label-check queue (檢查, spec 2026-12-01): standalone pairing check —
+    // same row shape as the labeling queue over label_check_pending.
+    async getLabelCheckOrders(query?: LabelingOrderListQuery): Promise<ListPage<LabelingOrderRow>> {
+      return client.get("/label-check-orders", {
+        search: query?.search,
+        limit: query?.limit,
+        offset: query?.offset,
+      });
+    },
     // Batch issue report: per-order entries (the dialog's shared fields are
     // already folded into each entry by the caller).
     async reportPickingOrderIssues(
@@ -661,19 +670,22 @@ export function createBackendWarehouseService(
     async scanCnTaskAggregate(taskId: string, input: CnScanAggregateInput): Promise<CnScanAggregateResult> {
       return client.post(`/receiving-cn/scan-tasks/${taskId}/scan-aggregate`, input);
     },
-    async flagCnItem(taskId: string, itemId: string, input: CnFlagItemInput): Promise<CnScanTaskItem> {
-      return client.post(`/receiving-cn/scan-tasks/${taskId}/items/${itemId}/flag`, input);
+    async flagCnScanGroup(taskId: string, input: CnScanGroupFlagInput): Promise<CnScanTaskDetail> {
+      return client.post(`/receiving-cn/scan-tasks/${taskId}/scan-groups/flag`, input);
     },
-    async resetCnItemScan(taskId: string, itemId: string): Promise<CnScanTaskItem> {
-      return client.post(`/receiving-cn/scan-tasks/${taskId}/items/${itemId}/reset`, {});
+    async resetCnScanGroup(taskId: string, input: CnScanGroupResetInput): Promise<CnScanTaskDetail> {
+      return client.post(`/receiving-cn/scan-tasks/${taskId}/scan-groups/reset`, input);
     },
-    // CR-046: undo one scan event; response is the refreshed task detail.
-    async removeCnScanEvent(taskId: string, eventId: string): Promise<CnScanTaskDetail> {
-      return client.post(`/receiving-cn/scan-tasks/${taskId}/scan-events/${eventId}/remove`, {});
+    async removeCnScanEvent(
+      taskId: string,
+      eventId: string,
+      input: { expectedRevision: number }
+    ): Promise<CnScanTaskDetail> {
+      return client.post(`/receiving-cn/scan-tasks/${taskId}/scan-events/${eventId}/remove`, input);
     },
     async finalizeCnScanTask(
       taskId: string,
-      input: CnScanFinalizeInput = {}
+      input: CnScanFinalizeInput
     ): Promise<CnScanFinalizeResult> {
       return client.post(`/receiving-cn/scan-tasks/${taskId}/finalize`, input);
     },

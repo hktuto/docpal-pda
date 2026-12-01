@@ -28,6 +28,8 @@ export default {
     receivingScan: "收货扫描",
     labeling: "待贴标签",
     labelingDetail: "贴标签详情",
+    labelCheck: "检查",
+    labelCheckDetail: "检查详情",
     labelPrinting: "打印标签",
     labelPrintingDetail: "打印标签详情",
     printProductLabel: "打印产品标签",
@@ -52,7 +54,8 @@ export default {
     enterMeasurements: "输入测量数据",
     reopenBox: "重新打开箱子",
     viewPickingOrder: "查看拣货单",
-    putAwayRemaining: "上架剩余库存"
+    putAwayRemaining: "上架剩余库存",
+    confirm: "确定",
   },
   common: {
     loading: "加载中…",
@@ -108,7 +111,7 @@ export default {
     reportedBy: "由 {name} 上报",
     grams: "克",
     kg: "公斤",
-    scanSuccess: "扫描成功"
+    scanSuccess: "扫描成功",
   },
   home: {
     greeting: "你好，{name}",
@@ -118,6 +121,7 @@ export default {
       receiving: { title: "收货" },
       picking: { title: "拣货" },
       labeling: { title: "待贴标签" },
+      labelCheck: { title: "检查" },
       labelPrinting: { title: "打印标签" },
       printProductLabel: { title: "打印产品标签" },
       putAway: { title: "上架" },
@@ -156,6 +160,17 @@ export default {
         moqWarning: "警告：卷装数量 {qty} 不是 MOQ {moq} 的倍数",
       },
     noLongerMatch: "标签打印规则已不再匹配此订单 — 请直接完成贴标签以继续。"
+  },
+  labelCheck: {
+    title: "检查",
+    searchPlaceholder: "按订单号或客户搜索…",
+    empty: "没有待检查的订单",
+    progressLabel: "检查进度",
+    progress: "已检查 {done}/{total} 张",
+    hint: "逐件配对：先扫产品卷标，再扫打印出来的内标 QR。全部检查完会自动去装箱。",
+    checkedOne: "已检查一张标签",
+    nothingToCheck: "此订单没有需要检查的标签",
+    alreadyDone: "该订单已完成检查"
   },
   pack: {
     title: "装箱",
@@ -241,6 +256,7 @@ export default {
         each: "每张 {qty} 件",
       },
       labeling_pending: "还有 {n} 张标签未贴（去 labeling 完成贴标验证才可以装箱）",
+      label_check_pending: "还有 {n} 张标签未检查（去「检查」完成配对才可以装箱）",
       labels_not_printed: "该单要印标签——先在拣货完成时完成打印才可以装箱",
       product_scan_scan_label: "该物料需验标签：请扫描打印出的内标 QR（每张 {moq} 件）",
       product_scan_moq_warning: "警告：产品数量 {qty} 不是 MOQ {moq} 的倍数",
@@ -363,6 +379,11 @@ export default {
     modeScan: "扫码输入",
     scanHint: "扫描产品 QR 自动带入产品并记录一箱；无法识别的标签视为一箱",
     total: "总数: {qty}",
+    outcomeUnknown: "无法确定提交结果。请重试同一请求，或先刷新／核对，再决定放弃。",
+    retryRequest: "重试同一请求",
+    discardAfterRefresh: "刷新／核对或放弃",
+    retryRequired: "请先重试或核对未确定的请求，再关闭或修改。",
+    requestDiscarded: "刷新后已放弃本机待确认请求。",
     finish: "完成"
   },
   manualReceiving: {
@@ -458,7 +479,27 @@ export default {
     confirmFinalizeMixed: "仍有 {unresolved} 项未扫描、{shortfall} 项部分扫描。可将剩余数量标记为缺货并完成（已扫描数量将保留），或取消继续扫描。",
     confirmFinalizeShortfall: "有 {count} 项仅部分扫描。可将剩余数量标记为缺货并完成（已扫描数量将保留），或取消继续扫描。",
     markRemainingMissing: "其余标记为缺货并完成",
-    finalized: "收货扫描已完成 — 已创建上架任务。"
+    finalized: "收货扫描已完成 — 已创建上架任务。",
+    confirmAllFinished: "完成前请确认所有操作员已完成此收货单的扫描。",
+    confirmResetGroup: "确定重置 {part} 并扣回已扫描的 {qty} 件？其他操作员也会看到变更。",
+    noOpenMatch: "此料号已完成或已标记。请查看最新共享进度。",
+    outcomeUnknown: "无法确定扫描结果。请先重试同一请求，再扫描其他标签。",
+    retryRequest: "重试同一请求",
+    discardAfterRefresh: "刷新／核对或放弃",
+    requestDiscarded: "刷新后已放弃本机待确认请求。",
+    scanRecovered: "原有请求已计入，系统没有重复计算。",
+    reviewChanged: "共享进度已更新。请查看最新状态后再操作。",
+    eventAlreadyRemoved: "此扫描已被移除，系统没有再次扣减数量。",
+    inactive: "此收货单已完成或已重置，正在返回收货队列。",
+    resetByAdmin: "管理员已重置此收货单，正在返回收货队列。",
+    completedBy: "{name} 已完成收货。",
+    requestConflict: "此请求编号已用于不同内容。请刷新后重新扫描。",
+    requestRemoved: "此请求已被移除。请刷新后再重新扫描。",
+    serialNo: "Serial: {serial}",
+    source: {
+      scan: "标签扫描",
+      manual: "手动输入"
+    }
   },
   login: {
     brand: "DocPal",
@@ -2797,6 +2838,7 @@ export default {
           packaging: "打包",
           shipping: "寄出",
           labeling: "待贴标签",
+          "label-check": "检查",
           "label-printing": "打印标签",
           "stock-search": "库存查询",
           "put-back": "退回上架",
@@ -3129,6 +3171,7 @@ export default {
       "receiving-cn": "客户收货 (CN)",
       picking: "拣货",
       labeling: "贴标签",
+      "label-check": "检查",
       "label-printing": "打印标签",
       "put-away": "上架",
       "put-away-cn": "上架 (CN)",

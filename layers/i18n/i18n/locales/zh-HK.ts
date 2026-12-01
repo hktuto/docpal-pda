@@ -28,6 +28,8 @@ export default {
     receivingScan: "收貨掃描",
     labeling: "待貼標籤",
     labelingDetail: "貼標籤詳情",
+    labelCheck: "檢查",
+    labelCheckDetail: "檢查詳情",
     labelPrinting: "打印標籤",
     labelPrintingDetail: "打印標籤詳情",
     printProductLabel: "打印產品標籤",
@@ -52,7 +54,8 @@ export default {
     enterMeasurements: "輸入測量資料",
     reopenBox: "重新開啟箱號",
     viewPickingOrder: "檢視揀貨單",
-    putAwayRemaining: "上架剩餘庫存"
+    putAwayRemaining: "上架剩餘庫存",
+    confirm: "確定",
   },
   common: {
     loading: "載入中…",
@@ -118,6 +121,7 @@ export default {
       receiving: { title: "收貨" },
       picking: { title: "揀貨" },
       labeling: { title: "待貼標籤" },
+      labelCheck: { title: "檢查" },
       labelPrinting: { title: "打印標籤" },
       printProductLabel: { title: "打印產品標籤" },
       putAway: { title: "上架" },
@@ -156,6 +160,17 @@ export default {
         moqWarning: "警告：卷裝數量 {qty} 唔係 MOQ {moq} 嘅倍數",
       },
     noLongerMatch: "標籤打印規則已不再符合此訂單 — 請直接完成貼標籤以繼續。"
+  },
+  labelCheck: {
+    title: "檢查",
+    searchPlaceholder: "按訂單號或客戶搜尋…",
+    empty: "沒有待檢查的訂單",
+    progressLabel: "檢查進度",
+    progress: "已檢查 {done}/{total} 張",
+    hint: "逐件配對：先掃產品卷標，再掃印出嚟嘅內標 QR。全部檢查完會自動去裝箱。",
+    checkedOne: "已檢查一張標籤",
+    nothingToCheck: "此訂單沒有需要檢查的標籤",
+    alreadyDone: "該訂單已完成檢查"
   },
   pack: {
     title: "裝箱",
@@ -241,6 +256,7 @@ export default {
         each: "每張 {qty} 件",
       },
       labeling_pending: "仲有 {n} 張標籤未貼（去 labeling 完成貼標驗證先可以裝箱）",
+      label_check_pending: "仲有 {n} 張標籤未檢查（去「檢查」完成配對先可以裝箱）",
       labels_not_printed: "呢張單要印標籤——先喺揀貨完成時完成打印先可以裝箱",
       product_scan_scan_label: "呢個物料要驗標籤：請掃描印出嚟嘅內標 QR（每張 {moq} 件）",
       product_scan_moq_warning: "警告：產品數量 {qty} 唔係 MOQ {moq} 嘅倍數",
@@ -363,6 +379,11 @@ export default {
     modeScan: "掃碼輸入",
     scanHint: "掃描產品 QR 自動帶入產品並記錄一箱；無法識別的標籤視為一箱",
     total: "總數: {qty}",
+    outcomeUnknown: "未能確定提交結果。請重試同一請求，或先重新整理／核對，再決定放棄。",
+    retryRequest: "重試同一請求",
+    discardAfterRefresh: "重新整理／核對或放棄",
+    retryRequired: "請先重試或核對未確定的請求，再關閉或修改。",
+    requestDiscarded: "重新整理後已放棄本機待確認請求。",
     finish: "完成"
   },
   manualReceiving: {
@@ -458,7 +479,27 @@ export default {
     confirmFinalizeMixed: "仍有 {unresolved} 項未掃描、{shortfall} 項部分掃描。可將剩餘數量標記為缺貨並完成（已掃描數量將保留），或取消繼續掃描。",
     confirmFinalizeShortfall: "有 {count} 項僅部分掃描。可將剩餘數量標記為缺貨並完成（已掃描數量將保留），或取消繼續掃描。",
     markRemainingMissing: "其餘標記為缺貨並完成",
-    finalized: "收貨掃描已完成 — 已建立上架任務。"
+    finalized: "收貨掃描已完成 — 已建立上架任務。",
+    confirmAllFinished: "完成前請確認所有操作員已完成此收貨單的掃描。",
+    confirmResetGroup: "確定重設 {part} 並扣回已掃描的 {qty} 件？其他操作員也會看到變更。",
+    noOpenMatch: "此料號已完成或已標記。請查看最新共享進度。",
+    outcomeUnknown: "未能確定掃描結果。請先重試同一請求，再掃描其他標籤。",
+    retryRequest: "重試同一請求",
+    discardAfterRefresh: "重新整理／核對或放棄",
+    requestDiscarded: "重新整理後已放棄本機待確認請求。",
+    scanRecovered: "原有請求已計入，系統沒有重複計算。",
+    reviewChanged: "共享進度已更新。請查看最新狀態後再操作。",
+    eventAlreadyRemoved: "此掃描已被移除，系統沒有再次扣減數量。",
+    inactive: "此收貨單已完成或已重設，正在返回收貨隊列。",
+    resetByAdmin: "管理員已重設此收貨單，正在返回收貨隊列。",
+    completedBy: "{name} 已完成收貨。",
+    requestConflict: "此請求編號已用於不同內容。請重新整理後重新掃描。",
+    requestRemoved: "此請求已被移除。請重新整理後再重新掃描。",
+    serialNo: "Serial: {serial}",
+    source: {
+      scan: "標籤掃描",
+      manual: "手動輸入"
+    }
   },
   login: {
     brand: "DocPal",
@@ -2797,6 +2838,7 @@ export default {
           packaging: "打包",
           shipping: "寄出",
           labeling: "待貼標籤",
+          "label-check": "檢查",
           "label-printing": "打印標籤",
           "stock-search": "庫存查詢",
           "put-back": "退回上架",
@@ -3129,6 +3171,7 @@ export default {
       "receiving-cn": "客戶收貨 (CN)",
       picking: "揀貨",
       labeling: "貼標籤",
+      "label-check": "檢查",
       "label-printing": "打印標籤",
       "put-away": "上架",
       "put-away-cn": "上架 (CN)",

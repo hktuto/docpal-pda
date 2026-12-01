@@ -9,12 +9,14 @@ import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 const flow = useFlowApi();
 const { t } = useI18n();
 
-const STEPS = ["receiving", "receiving-cn", "put-away", "picking", "label-printing", "labeling", "goods-verify", "verify", "packaging", "shipping", "put-back", "stock-search", "shelf-exchange", "internal-transfer"] as const;
+const STEPS = ["receiving", "receiving-cn", "put-away", "picking", "label-printing", "labeling", "label-check", "goods-verify", "verify", "packaging", "shipping", "put-back", "stock-search", "shelf-exchange", "internal-transfer"] as const;
 
 /** Steps that default to OFF (missing config row → disabled until an admin
  *  enables them). Everything else defaults to ON. */
 const STEP_DEFAULTS_ENABLED: Record<string, boolean> = {
   "receiving-cn": false,
+  // Standalone label-check stage (檢查) — opt-in like receiving-cn.
+  "label-check": false,
 };
 
 interface PatternDraft {

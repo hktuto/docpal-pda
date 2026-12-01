@@ -1,0 +1,1 @@
+ALTER TABLE "picking_orders" ADD COLUMN "label_check_pending" boolean DEFAULT false NOT NULL;
