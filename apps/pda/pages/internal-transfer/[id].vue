@@ -7,11 +7,6 @@
       <div class="card order-card">
         <DetailRow :label="$t('internalTransfer.colFrom')" :value="fmtLoc(order.fromOrgId, order.fromSubInventoryCode)" />
         <DetailRow :label="$t('internalTransfer.colTo')" :value="fmtLoc(order.toOrgId, order.toSubInventoryCode)" />
-        <DetailRow :label="$t('internalTransfer.colStatus')" :value="$t(`internalTransfer.status.${order.status}`)" />
-        <DetailRow :label="$t('internalTransfer.colAllocation')" :value="$t(`status.allocation.${order.allocationStatus}`)" />
-        <DetailRow v-if="order.pickingOrderId" :label="$t('internalTransfer.assignTitle')">
-          <NuxtLink :to="`/picking/${order.pickingOrderId}`">{{ $t('internalTransfer.pda.openDelegated') }}</NuxtLink>
-        </DetailRow>
       </div>
 
       <p v-if="heldByOther" class="banner banner--warn">{{ $t('internalTransfer.pda.lockHeld', { name: heldByOther }) }}</p>
@@ -82,7 +77,6 @@ import { useWarehouse } from "~/composables/useWarehouse";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import { useBrandSymbologyScope } from "~/composables/useScannerConfig";
 import { captureLabel, captureRawLabelValue, ocrResultToInput, useLabelScan } from "~/composables/useLabelScan";
-import { badgeClass } from "~/composables/useStatusBadge";
 import { I18nError } from "~/composables/i18nError";
 import { ApiError } from "~/services/apiClient";
 import { toBrandDateCode, toLabelDateCode } from "~/utils/dateCode";
@@ -176,8 +170,6 @@ const scanBrands = computed(() => [
 
 usePageHeader({
   title: () => detail.value?.order.orderNo,
-  badgeText: () => (detail.value ? t(`internalTransfer.status.${detail.value.order.status}`) : undefined),
-  badgeClass: () => badgeClass(detail.value?.order.status),
 });
 
 function fmtLoc(orgId: number | null, code: string | null): string {
@@ -473,7 +465,15 @@ function cancelReview() {
   padding-bottom: 6rem;
 }
 .order-card {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
   margin-bottom: 1rem;
+  overflow-wrap: anywhere;
+}
+.order-card :deep(.detail-row) {
+  padding: 0;
+  border-bottom: 0;
 }
 .page-hint {
   color: var(--muted);
