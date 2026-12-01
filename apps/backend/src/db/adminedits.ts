@@ -5,6 +5,7 @@ import type { AppDb } from "../db.js";
 import { queryGet, queryRun } from "./query.js";
 import { transactionLogs } from "./schema/index.js";
 import { now } from "./now.js";
+import { emitEvent } from "./events.js";
 
 // ---------------------------------------------------------------------------
 // Admin console edits to flow data (not master data): picking order delivery
@@ -268,4 +269,116 @@ export async function updateReceivingItemFields(
     });
   }
   return { id: input.itemId };
+}
+
+/** Editable scanned batch fields on a picked package (picking finished-view
+ *  scan edit, spec docs/superpowers/specs/2026-12-01-picking-finished-scan-edit-design.md).
+ *  Each maps to the package's pick-truth `scanned_*` column — the effective
+ *  value everywhere is COALESCE(scanned_*, source snapshot), so clearing a
+ *  scanned field falls back to the source snapshot. The source snapshot
+ *  columns are never edited here (the stock identity is corrected via the
+ *  stock-search lot edit, ADM-034). */
+const PICKING_PACKAGE_FIELDS = {
+  dateCode: "scanned_date_code",
+  lotCode: "scanned_lot_code",
+  coo: "scanned_coo",
+  cow: "scanned_cow",
+} as const;
+
+export type PickingPackageField = keyof typeof PICKING_PACKAGE_FIELDS;
+
+/** Set (or clear with null) the scanned batch fields on one picked package.
+ *  Blocked once the order is shipped/cancelled or the package's shipping box
+ *  is stamped shipped — goods out the door are immutable. Audits the
+ *  EFFECTIVE value change (what the admin saw on screen); writes the column
+ *  even when the effective value is unchanged (the pick truth becomes
+ *  explicit). */
+export async function updatePickingPackageFields(
+  db: AppDb,
+  input: { packageId: string; fields: Partial<Record<PickingPackageField, string | null>>; actorId: string | null }
+): Promise<{ id: string; pickingOrderId: string }> {
+  return db.transaction(async (tx) => {
+    const keys = (Object.keys(PICKING_PACKAGE_FIELDS) as PickingPackageField[]).filter((k) => k in input.fields);
+    if (keys.length === 0) throw new HTTPException(400, { message: "no_fields" });
+    const existing = await queryGet<{
+      id: string;
+      pickingOrderId: string;
+      orderNo: string;
+      orderStatus: string;
+      boxShippedAt: Date | null;
+      partNo: string;
+      wclItemNo: string | null;
+      dateCode: string | null;
+      lotCode: string | null;
+      coo: string | null;
+      cow: string | null;
+      scannedDateCode: string | null;
+      scannedLotCode: string | null;
+      scannedCoo: string | null;
+      scannedCow: string | null;
+    }>(
+      tx,
+      sql`SELECT pp.id, pp.picking_order_id AS "pickingOrderId", po.order_no AS "orderNo", po.status AS "orderStatus",
+                sb.shipped_at AS "boxShippedAt", pp.picking_part_no AS "partNo", pp.scanned_wcl_item_no AS "wclItemNo",
+                pp.date_code AS "dateCode", pp.lot_code AS "lotCode", pp.coo, pp.cow,
+                pp.scanned_date_code AS "scannedDateCode", pp.scanned_lot_code AS "scannedLotCode",
+                pp.scanned_coo AS "scannedCoo", pp.scanned_cow AS "scannedCow"
+          FROM picking_packages pp
+          JOIN picking_orders po ON po.id = pp.picking_order_id
+          LEFT JOIN shipping_boxes sb ON sb.id = pp.shipping_box_id
+          WHERE pp.id = ${input.packageId}`
+    );
+    if (!existing) throw new HTTPException(404, { message: "picking_package_not_found" });
+    if (existing.orderStatus === "shipped" || existing.orderStatus === "cancelled") {
+      throw new HTTPException(409, { message: "picking_order_not_editable" });
+    }
+    if (existing.boxShippedAt) throw new HTTPException(409, { message: "box_already_shipped" });
+
+    // Effective previous value = COALESCE(scanned, source) — what the admin
+    // saw. Effective new value = submitted value (the source snapshot never
+    // changes here).
+    // Empty string / blank = clear (the route trims, but normalize here too —
+    // domain callers may pass the raw value).
+    const valueOf = (k: PickingPackageField): string | null => {
+      const v = input.fields[k];
+      return typeof v === "string" && v.trim() === "" ? null : v ?? null;
+    };
+    const scannedCol: Record<PickingPackageField, string | null> = {
+      dateCode: existing.scannedDateCode,
+      lotCode: existing.scannedLotCode,
+      coo: existing.scannedCoo,
+      cow: existing.scannedCow,
+    };
+    const sourceCol: Record<PickingPackageField, string | null> = {
+      dateCode: existing.dateCode,
+      lotCode: existing.lotCode,
+      coo: existing.coo,
+      cow: existing.cow,
+    };
+    await queryRun(
+      tx,
+      sql`UPDATE picking_packages SET ${sql.join(
+        keys.map((k) => sql`${sql.raw(PICKING_PACKAGE_FIELDS[k])} = ${valueOf(k)}`),
+        sql`, `
+      )}, last_update_date = ${now()} WHERE id = ${input.packageId}`
+    );
+    const meta: Record<string, unknown> = {
+      pickingOrderId: existing.pickingOrderId,
+      orderNo: existing.orderNo,
+      partNo: existing.partNo,
+    };
+    if (existing.wclItemNo) meta.wclItemNo = existing.wclItemNo;
+    for (const k of keys) {
+      const from = scannedCol[k] ?? sourceCol[k];
+      const to = valueOf(k);
+      if (from === to) continue;
+      await audit(tx, "picking_package", input.packageId, input.actorId, { ...meta, field: PICKING_PACKAGE_FIELDS[k], from, to });
+    }
+    await emitEvent(tx, {
+      type: "picking_package.edited",
+      topics: ["/picking-orders"],
+      data: { pickingPackageId: input.packageId, pickingOrderId: existing.pickingOrderId, actorId: input.actorId },
+    });
+    return { id: input.packageId, pickingOrderId: existing.pickingOrderId };
+  });
 }

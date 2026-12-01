@@ -278,7 +278,7 @@
     "id": "ADM-026",
     "app": "Admin",
     "module": "Picking",
-    "name": "Picking order detail — delivery date/ship-to/location edit, item date-code change, allocation remove/transfer/manual pin, part-availability allocate form, re-allocate, status override, picking-list download",
+    "name": "Picking order detail — delivery date/ship-to/location edit, item date-code change, allocation remove/transfer/manual pin, part-availability allocate form, re-allocate, status override, picking-list download, finished-view scan edit (date/lot/COO/COW single+batch)",
     "tester": "",
     "testDate": "",
     "result": "",

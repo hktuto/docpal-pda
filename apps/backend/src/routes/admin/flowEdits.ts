@@ -4,7 +4,7 @@ import type { Context } from "hono";
 import { db } from "../../db.js";
 import { queryGet } from "../../db/query.js";
 import { sql } from "drizzle-orm";
-import { updatePickingDeliveryDate, updatePickingOrderFields, updateReceivingDeliveryDate, updateReceivingItemFields, updateInventoryLotFields } from "../../db/adminedits.js";
+import { updatePickingDeliveryDate, updatePickingOrderFields, updatePickingPackageFields, updateReceivingDeliveryDate, updateReceivingItemFields, updateInventoryLotFields, type PickingPackageField } from "../../db/adminedits.js";
 import { overridePickingOrderStatus, resetPickingOrderProgress } from "../../db/picking.js";
 import { overrideReceivingOrderStatus } from "../../db/receiving.js";
 import { allocateForReceivingOrder, awaitAllocationTask } from "../../db/allocate.js";
@@ -66,6 +66,29 @@ adminFlowEditsRoute.patch("/picking-orders/:id", async (c) => {
     result = { ...result, ...(await updatePickingOrderFields(db, fields)) };
   }
   return c.json(result, 200);
+});
+
+// Edit a picked package's scanned batch fields (picking finished-view scan
+// edit, spec docs/superpowers/specs/2026-12-01-picking-finished-scan-edit-design.md):
+// `null`/"" clears the scanned field (falls back to the source snapshot);
+// absent keys stay unchanged; the client posts the date code already
+// canonicalized to YYWW. 409 picking_order_not_editable / box_already_shipped
+// once the goods are out the door.
+adminFlowEditsRoute.patch("/picking-packages/:id", async (c) => {
+  const body = await readJson(c);
+  const packageId = c.req.param("id");
+  const actorId = actorFrom(c).id;
+  const known: PickingPackageField[] = ["dateCode", "lotCode", "coo", "cow"];
+  const fields: Partial<Record<PickingPackageField, string | null>> = {};
+  for (const k of known) {
+    if (!(k in body)) continue;
+    const v = body[k];
+    if (v !== null && typeof v !== "string") throw new HTTPException(400, { message: `${k} must be a string` });
+    fields[k] = v === null || (v as string).trim() === "" ? null : (v as string).trim();
+  }
+  if (Object.keys(fields).length === 0)
+    throw new HTTPException(400, { message: "at least one of dateCode, lotCode, coo, cow is required" });
+  return c.json(await updatePickingPackageFields(db, { packageId, fields, actorId }), 200);
 });
 
 // Override a picking order's status (spec

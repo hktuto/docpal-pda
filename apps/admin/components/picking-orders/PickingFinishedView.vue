@@ -8,6 +8,24 @@
 import type { AdminColumnDef } from "~/composables/useAdminTable";
 import type { OrderLogsParams, OrderLogsPage, PickingOrderDetail } from "~/utils/flowApi";
 
+// Edit modal is auto-imported as ReceivingItemEditModal (receiving's shared
+// ItemEditModal.vue — also used by the stock-search lot edit).
+interface ScanEditTarget {
+  id: string;
+  partNo: string;
+  wclItemNo: string | null;
+  poNo: string | null;
+  poLine: string | null;
+  lineQty: number | null;
+  receivedQty: number;
+  dateCode?: string | null;
+  lotCode?: string | null;
+  coo?: string | null;
+  cow?: string | null;
+  ctnNo?: string | null;
+  drawingNo?: string | null;
+}
+
 const props = defineProps<{
   order: PickingOrderDetail;
   /** Audit-log refresh key — bumped by page-level mutations too. */
@@ -20,6 +38,9 @@ const { t } = useI18n();
 // Packages store canonical YYWW — formatDcLabel converts to the
 // label/operator format for display.
 const { formatLabel: formatDcLabel } = useDateCodeDisplay();
+// Per-brand label-format conversion for the edit modal boundary (the modal
+// edits in label format; save converts back to canonical YYWW).
+const dcFormat = useDateCodeFormat();
 
 const route = useRoute();
 const orderId = route.params.id as string;
@@ -116,6 +137,13 @@ interface ScanRow {
   sourceType: string;
   /** Source identity: shelf code (lot-sourced) / receiving batch no. */
   source: string;
+  /** Effective canonical values (scanned wins over source) — the edit
+   *  modal boundary pre-fills label format from these. */
+  dcRaw: string | null;
+  lotRaw: string | null;
+  cooRaw: string | null;
+  cowRaw: string | null;
+  brand: string | null;
 }
 
 function overrideMark(scanned: string | null, source: string | null): { value: string; overridden: boolean } {
@@ -171,6 +199,11 @@ const scanRows = computed<ScanRow[]>(() => [
         labelBarcode: p.labelBarcode,
         sourceType: p.sourceType,
         source: sourceLabel(p),
+        dcRaw: dc.value === "—" ? null : dc.value,
+        lotRaw: lot.value === "—" ? null : lot.value,
+        cooRaw: coo.value === "—" ? null : coo.value,
+        cowRaw: cow.value === "—" ? null : cow.value,
+        brand: p.partBrand ?? null,
       };
     })
   ),
@@ -203,6 +236,11 @@ const scanRows = computed<ScanRow[]>(() => [
       labelBarcode: p.labelBarcode,
       sourceType: p.sourceType,
       source: sourceLabel(p),
+      dcRaw: dc.value === "—" ? null : dc.value,
+      lotRaw: lot.value === "—" ? null : lot.value,
+      cooRaw: coo.value === "—" ? null : coo.value,
+      cowRaw: cow.value === "—" ? null : cow.value,
+      brand: p.partBrand ?? null,
     };
   }),
 ]);
@@ -230,6 +268,77 @@ const { table: scanTable, resetColumnState: resetScanColumns } = useAdminTable({
   getRowId: (r) => r.id,
   defaultPageSize: 100,
 });
+
+// ---------------------------------------------------------------------------
+// Scan edit — per-row + batch (stock-search lot edit pattern, spec
+// docs/superpowers/specs/2026-12-01-picking-finished-scan-edit-design.md):
+// writes the package's pick-truth scanned date/lot/COO/COW; clearing a field
+// falls back to the source snapshot. The backend rejects rows whose order is
+// shipped/cancelled or whose box is already shipped (goods out the door).
+// ---------------------------------------------------------------------------
+
+const selected = ref<Set<string>>(new Set());
+const selectedRows = computed(() => scanRows.value.filter((r) => selected.value.has(r.id)));
+
+const editTargets = ref<ScanEditTarget[] | null>(null);
+const savingEdit = ref(false);
+const editError = ref("");
+
+const asEditTarget = (r: ScanRow): ScanEditTarget => ({
+  id: r.id,
+  partNo: r.wclItemNo ?? r.partNo,
+  wclItemNo: r.wclItemNo,
+  poNo: null,
+  poLine: null,
+  lineQty: null,
+  receivedQty: r.qty,
+  // Modal pre-fills label format (canonical source: picking_packages stores
+  // canonical YYWW); save converts back via toCanonicalDateCode.
+  dateCode: dcFormat.toDisplay(r.brand, r.dcRaw) ?? "",
+  lotCode: r.lotRaw ?? "",
+  coo: r.cooRaw ?? "",
+  cow: r.cowRaw ?? "",
+  ctnNo: null,
+  drawingNo: null,
+});
+
+function openScanEdit(row: ScanRow) {
+  editError.value = "";
+  editTargets.value = [asEditTarget(row)];
+}
+
+function openBatchScanEdit() {
+  if (selectedRows.value.length === 0) return;
+  editError.value = "";
+  editTargets.value = selectedRows.value.map(asEditTarget);
+}
+
+async function saveScanEdit(fields: Partial<Record<"dateCode" | "lotCode" | "coo" | "cow", string | null>>) {
+  const targets = editTargets.value;
+  if (!targets || Object.keys(fields).length === 0) {
+    editTargets.value = null;
+    return;
+  }
+  savingEdit.value = true;
+  editError.value = "";
+  // The modal edits in the label format; picking_packages stores canonical YYWW.
+  const payload: Record<string, string | null> = { ...fields };
+  if (fields.dateCode !== undefined) {
+    payload.dateCode = toCanonicalDateCode(fields.dateCode, dcFormat.format.value);
+  }
+  const failed: string[] = [];
+  for (const target of targets) {
+    try {
+      await flow.updatePickingPackageScan(target.id, payload);
+    } catch (e: any) {
+      failed.push(`${target.partNo}: ${e?.message ?? String(e)}`);
+    }
+  }
+  savingEdit.value = false;
+  editTargets.value = null;
+  if (failed.length > 0) editError.value = failed.join("; ");
+  await props.refresh();
+}
 
 // ---------------------------------------------------------------------------
 // Boxes summary — packages per box (read-only; pack assignees are managed
@@ -297,7 +406,24 @@ defineExpose({
 
     <!-- Real scan data: one row per picked package -->
     <h2 class="section-title">{{ $t("admin.pages.pickingOrders.pickingFinished.scanDataTitle") }}</h2>
-    <DataTable :table="scanTable" :on-reset-columns="resetScanColumns">
+    <!-- Batch bar (selected rows → batch edit) -->
+    <div v-if="selected.size > 0" class="batch-bar">
+      <span>{{ $t("admin.pages.receiving.selectedCount", { count: selected.size }) }}</span>
+      <button class="btn btn-small btn-primary" @click="openBatchScanEdit">
+        {{ $t("admin.pages.receiving.batchEdit") }}
+      </button>
+      <button class="btn btn-small" @click="selected = new Set()">
+        {{ $t("admin.pages.receiving.clearSelection") }}
+      </button>
+    </div>
+    <p v-if="editError" class="edit-error">{{ editError }}</p>
+    <DataTable :table="scanTable" :on-reset-columns="resetScanColumns" selectable v-model:selected="selected">
+      <template #cell-partNo="{ row }">
+        <span class="partno-cell">
+          <span class="partno-text" :title="row.wclItemNo ?? row.partNo">{{ row.wclItemNo ?? row.partNo }}</span>
+          <button type="button" class="btn btn-small edit-btn" :aria-label="$t('admin.common.edit')" @click="openScanEdit(row)">✏️</button>
+        </span>
+      </template>
       <template #cell-dc="{ row }">
         <span :class="{ overridden: row.dcOverridden }" :title="row.dcOverridden ? $t('admin.pages.pickingOrders.pickingFinished.overriddenHint') : undefined">
           {{ row.dc }}
@@ -332,6 +458,18 @@ defineExpose({
       :on-reset-columns="resetBoxesColumns"
     >
     </DataTable>
+
+    <!-- Per-row / batch scan edit (receiving's shared modal, no ctn-no and
+         drawing-no fields here) -->
+    <ReceivingItemEditModal
+      v-if="editTargets"
+      :items="editTargets"
+      :saving="savingEdit"
+      :with-ctn-no="false"
+      :with-drawing-no="false"
+      @close="editTargets = null"
+      @save="saveScanEdit"
+    />
 
     <AuditLogTable :fetch-logs="fetchLogs" :refresh-key="logsKey" />
   </div>
@@ -386,5 +524,31 @@ defineExpose({
   white-space: nowrap;
   vertical-align: bottom;
   font-family: monospace;
+}
+.batch-bar {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.5rem;
+  font-size: 0.8125rem;
+  color: #52606d;
+}
+.edit-error {
+  color: #b91c1c;
+  font-size: 0.8125rem;
+  margin-bottom: 0.5rem;
+}
+.partno-cell {
+  display: inline-flex;
+  gap: 0.375rem;
+  align-items: center;
+}
+.partno-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.edit-btn {
+  padding: 0 0.375rem;
 }
 </style>

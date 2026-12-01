@@ -563,6 +563,27 @@
   (`POST /admin/receiving-cn/orders/:batchNo/reset`, `resetCnOrder`) clears
   scan state + received/picked/put-away qty, deletes scan events + the CN
   put-away task; 409 `order_already_clear`.
+- Picking finished-view scan edit (spec
+  `docs/superpowers/specs/2026-12-01-picking-finished-scan-edit-design.md`):
+  the `picking_finished` stage view's 實際揀貨掃描數據 table
+  (`apps/admin/components/picking-orders/PickingFinishedView.vue`) gains
+  row selection (checkbox column + batch bar) and a per-row ✏️, both opening
+  the shared receiving edit modal (`components/receiving/ItemEditModal.vue`
+  auto-imported as `ReceivingItemEditModal`, ctn-no/drawing-no fields hidden)
+  to edit date code / lot code / COO / COW on the package's pick-truth
+  `scanned_*` columns via `PATCH /admin/picking-packages/:id`
+  (`updatePickingPackageFields` in `apps/backend/src/db/adminedits.ts`).
+  Effective value everywhere is `COALESCE(scanned_*, source snapshot)` —
+  clearing a scanned field falls back to the source snapshot; the source
+  snapshot columns are never touched (stock identity is corrected via the
+  stock-search lot edit instead). The modal pre-fills the per-brand label
+  format and the save converts back to canonical YYWW. One `transaction_logs`
+  audit row per effective change (from = the effective value the admin saw)
+  + `picking_package.edited` SSE on `/picking-orders`. 409
+  `picking_order_not_editable` when the order is shipped/cancelled and 409
+  `box_already_shipped` when the package's box is stamped shipped (goods out
+  the door are immutable). Pack-scan copies and the PICK ledger stay as the
+  historical record.
 - Allocation location matching: a picking order's `(org_id,
   sub_inventory_code)` pair must match the stock source's pair (pair-less
   orders are org-agnostic), widened by `sub_inventory_share_members` —

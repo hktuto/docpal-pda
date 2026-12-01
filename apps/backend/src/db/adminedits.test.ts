@@ -3,12 +3,16 @@ import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
-import { queryGet } from "./query.js";
-import { updatePickingDeliveryDate, updatePickingOrderFields, updateReceivingDeliveryDate, updateReceivingItemFields, updateInventoryLotFields } from "./adminedits.js";
+import { queryAll, queryGet } from "./query.js";
+import { updatePickingDeliveryDate, updatePickingOrderFields, updatePickingPackageFields, updateReceivingDeliveryDate, updateReceivingItemFields, updateInventoryLotFields } from "./adminedits.js";
 
 let client: TestDb;
 
 before(async () => {
+  // Legacy shelf-scan mode for the picking-package edit fixtures — they scan
+  // via scanPickingItem without a shelf (same as pack.test.ts).
+  const { _setPickingShelfScanForTests } = await import("../config.js");
+  _setPickingShelfScanForTests("off");
   client = await setupTestDb();
 });
 
@@ -276,4 +280,129 @@ test("admin edits: set and clear inventory lot identity fields + audit rows", as
   assert.equal(missing.status, 404);
   const noFields = await catchHttp(updateInventoryLotFields(client.db, { lotId, fields: {}, actorId }));
   assert.equal(noFields.status, 400);
+});
+
+// --- picking finished-view scan edit (spec 2026-12-01) -------------------------
+
+test("admin edits: picked package scanned batch fields — set, same-as-source, clear + effective audit", async () => {
+  await reseed(client);
+  const { allocateAll } = await import("./allocate.js");
+  const { scanPickingItem } = await import("./picking.js");
+  const actorId = (await queryGet<{ id: string }>(client.db, sql`SELECT id FROM users WHERE username = 'admin'`))!.id;
+  const orderId = (await queryGet<{ id: string }>(client.db, sql`SELECT id FROM picking_orders WHERE order_no = 'SO-DEMO-0001'`))!.id;
+  const itemId = (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_items WHERE picking_order_id = ${orderId} AND part_no = 'RK73H1JTTD1002F'`
+  ))!.id;
+  await allocateAll(client.db);
+  const allocationId = (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM allocations WHERE picking_item_id = ${itemId}`
+  ))!.id;
+  const { packageIds } = await scanPickingItem(client.db, itemId, { actorId, allocationId, qty: 1000 });
+  assert.ok(packageIds.length > 0);
+  const packageId = packageIds[0]!;
+
+  // Source snapshot came from the picked lot; scanned_* starts NULL.
+  const src = await queryGet<{ dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode", lot_code AS "lotCode", coo, cow FROM picking_packages WHERE id = ${packageId}`
+  )!;
+
+  const set = await updatePickingPackageFields(client.db, {
+    packageId,
+    fields: { dateCode: "2647", lotCode: "L-EDIT", coo: "TW", cow: "CN" },
+    actorId,
+  });
+  assert.equal(set.id, packageId);
+  assert.equal(set.pickingOrderId, orderId);
+  const row = await queryGet<{ sdc: string | null; slc: string | null; scoo: string | null; scow: string | null }>(
+    client.db,
+    sql`SELECT scanned_date_code AS sdc, scanned_lot_code AS slc, scanned_coo AS scoo, scanned_cow AS scow
+        FROM picking_packages WHERE id = ${packageId}`
+  );
+  assert.equal(row!.sdc, "2647");
+  assert.equal(row!.slc, "L-EDIT");
+  assert.equal(row!.scoo, "TW");
+  assert.equal(row!.scow, "CN");
+
+  // One audit row per changed field; from = the effective value the admin saw
+  // (the source snapshot, since scanned started NULL).
+  const logs = await queryAll<{ metadata: { field: string; from: string | null; to: string | null } }>(
+    client.db,
+    sql`SELECT metadata FROM transaction_logs
+        WHERE entity_type = 'picking_package' AND entity_id = ${packageId}
+        ORDER BY metadata->>'field'`
+  );
+  assert.deepEqual(
+    logs.map((l) => l.metadata.field),
+    ["scanned_coo", "scanned_cow", "scanned_date_code", "scanned_lot_code"]
+  );
+  const dcLog = logs.find((l) => l.metadata.field === "scanned_date_code")!;
+  assert.equal(dcLog.metadata.from, src!.dateCode);
+  assert.equal(dcLog.metadata.to, "2647");
+
+  // Re-setting the same value writes the column again but adds no audit row
+  // (no effective change).
+  const before = (await queryGet<{ n: number }>(client.db, sql`SELECT COUNT(*)::int AS n FROM transaction_logs WHERE entity_type = 'picking_package' AND entity_id = ${packageId}`))!.n;
+  await updatePickingPackageFields(client.db, { packageId, fields: { dateCode: "2647" }, actorId });
+  const after = (await queryGet<{ n: number }>(client.db, sql`SELECT COUNT(*)::int AS n FROM transaction_logs WHERE entity_type = 'picking_package' AND entity_id = ${packageId}`))!.n;
+  assert.equal(after, before);
+
+  // Clearing a scanned field restores the source snapshot as the effective value.
+  const cleared = await updatePickingPackageFields(client.db, { packageId, fields: { dateCode: null, coo: "" }, actorId });
+  assert.equal(cleared.id, packageId);
+  const clearedRow = await queryGet<{ sdc: string | null; scoo: string | null }>(
+    client.db,
+    sql`SELECT scanned_date_code AS sdc, scanned_coo AS scoo FROM picking_packages WHERE id = ${packageId}`
+  );
+  assert.equal(clearedRow!.sdc, null);
+  assert.equal(clearedRow!.scoo, null);
+  const clearLog = await queryGet<{ metadata: { field: string; to: string | null } }>(
+    client.db,
+    sql`SELECT metadata FROM transaction_logs
+        WHERE entity_type = 'picking_package' AND entity_id = ${packageId} AND metadata->>'field' = 'scanned_date_code'
+        ORDER BY created_date DESC LIMIT 1`
+  );
+  assert.equal(clearLog!.metadata.to, null);
+
+  const noFields = await catchHttp(updatePickingPackageFields(client.db, { packageId, fields: {}, actorId }));
+  assert.equal(noFields.status, 400);
+  const missing = await catchHttp(updatePickingPackageFields(client.db, { packageId: "nope", fields: { coo: "JP" }, actorId }));
+  assert.equal(missing.status, 404);
+});
+
+test("admin edits: picked package edit blocked after ship (order shipped / box shipped)", async () => {
+  await reseed(client);
+  const { allocateAll } = await import("./allocate.js");
+  const { scanPickingItem } = await import("./picking.js");
+  const actorId = (await queryGet<{ id: string }>(client.db, sql`SELECT id FROM users WHERE username = 'admin'`))!.id;
+  const orderId = (await queryGet<{ id: string }>(client.db, sql`SELECT id FROM picking_orders WHERE order_no = 'SO-DEMO-0001'`))!.id;
+  const itemId = (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_items WHERE picking_order_id = ${orderId} AND part_no = 'RK73H1JTTD1002F'`
+  ))!.id;
+  await allocateAll(client.db);
+  const allocationId = (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM allocations WHERE picking_item_id = ${itemId}`
+  ))!.id;
+  const { packageIds } = await scanPickingItem(client.db, itemId, { actorId, allocationId, qty: 1000 });
+
+  // Box stamped shipped → the package riding in it is immutable even while
+  // the order itself is still open (cross-order boxes).
+  await client.db.execute(sql`INSERT INTO shipping_boxes (id, picking_order_id, created_date, last_update_date)
+      VALUES ('BOX-S-EDIT-1', ${orderId}, now(), now())`);
+  await client.db.execute(sql`UPDATE picking_packages SET shipping_box_id = 'BOX-S-EDIT-1', last_update_date = now() WHERE id = ${packageIds[0]}`);
+  await client.db.execute(sql`UPDATE shipping_boxes SET shipped_at = now(), shipped_by = ${actorId}, last_update_date = now() WHERE id = 'BOX-S-EDIT-1'`);
+  const boxErr = await catchHttp(updatePickingPackageFields(client.db, { packageId: packageIds[0]!, fields: { coo: "JP" }, actorId }));
+  assert.equal(boxErr.status, 409);
+  assert.equal(boxErr.message, "box_already_shipped");
+
+  // Order shipped → every remaining package of the order is immutable.
+  await client.db.execute(sql`UPDATE picking_orders SET status = 'shipped', last_update_date = now() WHERE id = ${orderId}`);
+  const other = packageIds[1] ?? packageIds[0]!;
+  const orderErr = await catchHttp(updatePickingPackageFields(client.db, { packageId: other, fields: { coo: "JP" }, actorId }));
+  assert.equal(orderErr.status, 409);
+  assert.equal(orderErr.message, "picking_order_not_editable");
 });

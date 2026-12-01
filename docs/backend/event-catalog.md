@@ -197,6 +197,7 @@ business-level, and is the contract for the sync service.
 | `picking.label_printing_finished` | `/picking-orders`, `/labeling-orders`, `/label-printing-orders` | `db/picking.ts` |
 | `picking.packaged` | `/packaging-orders`, `/picking-orders`, `/shipping-orders` | `db/packaging.ts` |
 | `picking_order.issue_reported` | `/picking-orders` | `db/picking.ts` |
+| `picking_package.edited` | `/picking-orders` | `db/adminedits.ts` (finished-view scan edit) |
 | `picking_order.updated` | `/picking-orders` | `db/picking.ts`, `db/cancelInvoice.ts` |
 | `receiving.mismatch_reported` / `receiving.mismatch_updated` / `receiving.mismatch_confirmed` / `receiving.mismatch_cancelled` | `/receiving-orders` | `db/receiving.ts` |
 | `receiving_order.item_removed` | `/receiving-orders` | `db/receiving.ts` |

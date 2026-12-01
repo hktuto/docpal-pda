@@ -1684,6 +1684,14 @@ export function useFlowApi() {
     // null clears the pair) — one PATCH for the whole info section.
     updatePickingOrder: (id: string, fields: PickingOrderEditFields) =>
       api.patch(`/admin/picking-orders/${id}`, fields),
+    // Picked-package scan edit (picking finished view, spec
+    // docs/superpowers/specs/2026-12-01-picking-finished-scan-edit-design.md):
+    // sets the package's pick-truth scanned batch fields; null clears (falls
+    // back to the source snapshot); date code arrives canonical YYWW.
+    updatePickingPackageScan: (
+      packageId: string,
+      fields: Partial<Record<"dateCode" | "lotCode" | "coo" | "cow", string | null>>
+    ) => api.patch(`/admin/picking-packages/${packageId}`, fields),
     // Admin status override (spec 2026-09-17-admin-picking-status-override-design.md):
     // any of pending/picking/issue/picking_finished/shipped,
     // no transition guards; a live PDA work lock is force-cleared. changed=false
