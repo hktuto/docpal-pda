@@ -18,6 +18,7 @@ import {
   printCartonLabel,
   removePackScan,
   scanPack,
+  boxPerItem,
   type ScanIdentity,
 } from "../db/pack.js";
 import { actorFrom, visibilityUsername } from "../auth/middleware.js";
@@ -127,6 +128,21 @@ packRoute.post("/packages/:id/move", async (c) => {
 // Operator-confirmed completion: every picked unit packed → stamp + release.
 packRoute.post("/pack-orders/:id/complete", async (c) => {
   const result = await confirmPackComplete(db, { orderId: c.req.param("id"), actorId: actorFrom(c).id });
+  return c.json(result, 200);
+});
+
+// Box per item: one new box per selected pack scan of this order, one
+// transaction ({ scanIds: [...]} → { items: [{ scanId, packageId, boxId }] }).
+packRoute.post("/pack-orders/:id/box-per-item", async (c) => {
+  const body = await readJson<{ scanIds?: string[] }>(c);
+  if (!Array.isArray(body.scanIds) || body.scanIds.length === 0) {
+    throw new HTTPException(400, { message: "scan_ids_required" });
+  }
+  const result = await boxPerItem(db, {
+    orderId: c.req.param("id"),
+    scanIds: body.scanIds,
+    actorId: actorFrom(c).id,
+  });
   return c.json(result, 200);
 });
 

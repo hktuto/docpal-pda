@@ -15,6 +15,7 @@ import {
   scanPickingItem,
 } from "./picking.js";
 import {
+  boxPerItem,
   confirmPackComplete,
   createPackBox,
   deletePackBox,
@@ -294,6 +295,50 @@ test("scan: duplicate raw rejects (pack_scan_duplicate); scan rows move between 
   assert.equal(pkg!.boxId, null);
   const again = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-1", boxId: fx.boxId, identity: identity(p0!.partNo, 100), actorId });
   assert.equal(again.credited[0].qty, 100);
+});
+
+// --- box per item ---------------------------------------------------------------
+
+test("box per item: one new box per selected scan; credits untouched; unknown scan 404s", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  // Two full scans of two different parts into ONE box.
+  const p0 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
+  const p1 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[1]}`);
+  await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-BPI-1", boxId: fx.boxId, identity: identity(p0!.partNo, p0!.qty), actorId: fx.actorId });
+  await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-BPI-2", boxId: fx.boxId, identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId });
+  const before = await getPackOrderDetail(client.db, fx.orderId);
+  const scanIds = before.scans.map((r) => r.id);
+
+  const result = await boxPerItem(client.db, { orderId: fx.orderId, scanIds, actorId: fx.actorId });
+  assert.equal(result.items.length, 2);
+  // Each scan gets its OWN new box (never the original one).
+  const boxIds = result.items.map((i) => i.boxId);
+  assert.equal(new Set(boxIds).size, 2);
+  for (const id of boxIds) assert.notEqual(id, fx.boxId);
+  const after = await getPackOrderDetail(client.db, fx.orderId);
+  for (const item of result.items) {
+    const scan = after.scans.find((r) => r.id === item.scanId)!;
+    assert.equal(scan.boxId, item.boxId);
+    // The package pointer follows its scan; the credit is untouched.
+    const pkg = await pkgOf(item.packageId);
+    assert.equal(pkg.shippingBoxId, item.boxId);
+  }
+  assert.equal((await pkgOf(fx.packageIds[0])).rescannedQty, p0!.qty);
+  assert.equal((await pkgOf(fx.packageIds[1])).rescannedQty, p1!.qty);
+  // The original box is now empty of this order's scans; the new boxes show.
+  assert.equal(after.boxes.find((b) => b.id === boxIds[0])!.orderPackageCount, 1);
+
+  // One unknown id fails the whole batch (404, nothing created).
+  const beforeBoxes = after.boxes.length;
+  const unknown = await catchHttp(
+    boxPerItem(client.db, { orderId: fx.orderId, scanIds: [scanIds[0], "no-such-scan"], actorId: fx.actorId })
+  );
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.message, "pack_scan_not_found");
+  assert.equal((await getPackOrderDetail(client.db, fx.orderId)).boxes.length, beforeBoxes);
 });
 
 // --- lock -----------------------------------------------------------------------

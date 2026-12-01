@@ -1138,6 +1138,73 @@ export async function removePackScan(db: AppDb, input: { scanId: string; actorId
 }
 
 // ---------------------------------------------------------------------------
+// Box per item (operator request 2026-12-xx): one new box per selected pack
+// scan — the operator scans everything into one box, then splits each scan
+// (the 支 unit) into its own box in one transaction. Credits untouched; the
+// package pointer follows its scan (same last-write-wins as movePackScan).
+// ---------------------------------------------------------------------------
+
+export interface BoxPerItemResult {
+  items: { scanId: string; packageId: string; boxId: string }[];
+}
+
+export async function boxPerItem(
+  db: AppDb,
+  input: { orderId: string; scanIds: string[]; actorId: string }
+): Promise<BoxPerItemResult> {
+  const scanIds = [...new Set(input.scanIds)];
+  if (scanIds.length === 0) throw new HTTPException(400, { message: "scan_ids_required" });
+  return db.transaction(async (tx) => {
+    const order = await queryGet<{ id: string }>(
+      tx,
+      sql`SELECT id FROM picking_orders WHERE id = ${input.orderId}`
+    );
+    if (!order) throw new HTTPException(404, { message: "pack_order_not_found" });
+    await assertActor(tx, input.actorId);
+    const scans = await queryAll<{ id: string; packageId: string; coo: string | null }>(
+      tx,
+      sql`SELECT id, picking_package_id AS "packageId", coo FROM pack_scans
+          WHERE picking_order_id = ${input.orderId}
+            AND id IN (${sql.join(scanIds.map((id) => sql`${id}`), sql`, `)})`
+    );
+    if (scans.length !== scanIds.length) throw new HTTPException(404, { message: "pack_scan_not_found" });
+    const at = now();
+    const items: BoxPerItemResult["items"] = [];
+    for (const scan of scans) {
+      const id = await nextBoxId(tx, "S");
+      await queryRun(
+        tx,
+        sql`INSERT INTO shipping_boxes (id, picking_order_id, created_date, last_update_date)
+            VALUES (${id}, ${input.orderId}, ${at}, ${at})`
+      );
+      // Same one-COO-per-box rule as every boxing path (trivially true for
+      // a fresh box, kept for consistency).
+      await assertBoxCooCompatible(tx, id, scan.coo);
+      await queryRun(
+        tx,
+        sql`UPDATE pack_scans SET shipping_box_id = ${id}, last_update_date = ${at} WHERE id = ${scan.id}`
+      );
+      await queryRun(
+        tx,
+        sql`UPDATE picking_packages SET shipping_box_id = ${id}, last_update_date = ${at} WHERE id = ${scan.packageId}`
+      );
+      items.push({ scanId: scan.id, packageId: scan.packageId, boxId: id });
+      await emitEvent(tx, {
+        type: "packing.box_created",
+        topics: ["/pack-orders", "/shipping-orders"],
+        data: { boxId: id, orderId: input.orderId, actorId: input.actorId },
+      });
+    }
+    await emitEvent(tx, {
+      type: "packing.box_updated",
+      topics: ["/pack-orders", "/shipping-orders"],
+      data: { orderId: input.orderId, actorId: input.actorId, boxPerItem: true },
+    });
+    return { items };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Outer (carton) label — per box, from the pack page (spec §10)
 // ---------------------------------------------------------------------------
 

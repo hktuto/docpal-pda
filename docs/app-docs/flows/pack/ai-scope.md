@@ -17,7 +17,13 @@
 - Work-lock: acquire on open (`POST /pack-orders/:id/lock`), release on
   leave; the completing scan releases server-side.
 - Box switching is a list dialog over `GET /shipping-boxes` (no QR).
-- Corrections: `POST /packages/:id/move` (boxId or null).
+- Corrections: `POST /packages/:id/move` (boxId or null),
+  `POST /pack-scans/:id/move` + `DELETE /pack-scans/:id` (per scan row).
+- Box per item（每件一箱，2026-12）: checkboxes on the box-card scan rows +
+  a selection bar (全選掃描 / 每件一箱) → `POST
+  /pack-orders/:id/box-per-item {scanIds}` — one new box per selected scan
+  in one transaction (`boxPerItem` in `src/db/pack.ts`); credits untouched,
+  the package pointer follows its scan (same last-write-wins as scan move).
 - Outer label: `POST /shipping-boxes/:id/print-carton` with a carton rule
   from `GET /picking-orders/:id/label-print-rules` (carton rules are filtered
   out of the picking-finish prompt).

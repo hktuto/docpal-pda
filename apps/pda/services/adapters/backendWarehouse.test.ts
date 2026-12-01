@@ -753,6 +753,18 @@ describe('backendWarehouse pack flow', () => {
     expect(box).toEqual({ id: 'BOX-2' });
   });
 
+  it('boxPerItem POSTs the selected scan ids', async () => {
+    const result = { items: [{ scanId: 'ps1', packageId: 'pp1', boxId: 'BOX-9' }] };
+    fetchMock.mockResolvedValue(jsonResponse(result));
+
+    const out = await service().boxPerItem('po1', ['ps1']);
+
+    expect(lastCall().url).toBe(`${BASE_URL}/pack-orders/po1/box-per-item`);
+    expect(lastCall().init.method).toBe('POST');
+    expect(JSON.parse(lastCall().init.body as string)).toEqual({ scanIds: ['ps1'] });
+    expect(out).toEqual(result);
+  });
+
   it('deleteShippingBox DELETEs the box', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ ok: true }));
 

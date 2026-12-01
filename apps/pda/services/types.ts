@@ -1667,6 +1667,12 @@ export interface PackScanResult {
   orderComplete: boolean;
 }
 
+/** POST /pack-orders/:id/box-per-item result — one new box per selected
+ *  pack scan, created in one transaction. */
+export interface BoxPerItemResult {
+  items: { scanId: string; packageId: string; boxId: string }[];
+}
+
 /** POST /shipping-boxes/:id/print-carton result. */
 export interface PrintCartonLabelResult {
   labelCount: number;

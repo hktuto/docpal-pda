@@ -60,6 +60,7 @@ import type {
   PackOrderDetail,
   PackScanIdentity,
   PackScanResult,
+  BoxPerItemResult,
   ShippingBoxListRow,
   PrintCartonLabelResult,
   PackagingOrderRow,
@@ -316,6 +317,9 @@ export interface WarehouseService {
   confirmPackComplete(orderId: string): Promise<{ id: string; orderNo: string }>;
   movePackScan(scanId: string, boxId: string): Promise<void>;
   removePackScan(scanId: string): Promise<void>;
+  // Box per item: one new box per selected pack scan of this order (one
+  // transaction; credits untouched, package pointer follows its scan).
+  boxPerItem(orderId: string, scanIds: string[]): Promise<BoxPerItemResult>;
   // Per-box outer (carton) label from the pack page (spec §10): the box's
   // creator order's active carton rule; reprints allowed.
   printCartonLabel(

@@ -90,6 +90,40 @@
            another order (cross-order packing — spec decision 2). Tap a box to
            make it current (highlighted); scans land there. -->
       <h2 class="section-title">{{ $t('pack.boxesTitle') }}</h2>
+      <!-- Box-per-item selection bar (operator request): tick scans, then
+           one new box per scan in one transaction. -->
+      <div v-if="detail.scans.length > 0" class="box-select-bar">
+        <label class="box-select-bar__all">
+          <input
+            type="checkbox"
+            :checked="allScansSelected"
+            @change="toggleSelectAll"
+          />
+          {{ $t('pack.boxPerItemSelectAll') }}
+        </label>
+        <span v-if="selectedScanIds.size > 0" class="box-select-bar__count">
+          {{ $t('pack.boxPerItemSelected', { n: selectedScanIds.size }) }}
+        </span>
+        <span class="box-select-bar__spacer"></span>
+        <button
+          v-if="selectedScanIds.size > 0"
+          type="button"
+          class="btn btn--small btn--secondary"
+          :disabled="applyingBoxPerItem"
+          @click="clearScanSelection"
+        >
+          {{ $t('pack.boxPerItemClear') }}
+        </button>
+        <button
+          type="button"
+          class="btn btn--small"
+          :disabled="selectedScanIds.size === 0 || applyingBoxPerItem"
+          @click="applyBoxPerItem"
+        >
+          <template v-if="applyingBoxPerItem"><InlineSpinner /> {{ $t('pack.applying') }}</template>
+          <template v-else>{{ $t('pack.boxPerItem') }}</template>
+        </button>
+      </div>
       <div class="box-actions">
         <button type="button" class="btn" :disabled="creatingBox" @click="createBox">
           <template v-if="creatingBox"><InlineSpinner /> {{ $t('pack.creatingBox') }}</template>
@@ -147,6 +181,13 @@
                   :key="scan.id"
                   class="lot package-row"
                 >
+                  <label class="scan-check">
+                    <input
+                      type="checkbox"
+                      :checked="selectedScanIds.has(scan.id)"
+                      @change="toggleScanSelection(scan.id)"
+                    />
+                  </label>
                   <span class="package-info">{{ scan.qty }} {{ $t('common.pcs') }}</span>
                   <div class="package-actions">
                     <button
@@ -482,6 +523,10 @@ async function load() {
   try {
     const [d] = await Promise.all([warehouse.getPackOrder(orderId), loadBoxes()]);
     detail.value = d;
+    // Drop selections whose scan row no longer exists (SSE/other-session changes).
+    const ids = new Set(d.scans.map((s) => s.id));
+    const kept = [...selectedScanIds.value].filter((id) => ids.has(id));
+    if (kept.length !== selectedScanIds.value.size) selectedScanIds.value = new Set(kept);
     reconcileCurrentBox();
   } catch (e) {
     error.value = errorMessage(e);
@@ -656,6 +701,50 @@ async function submitScanMove(boxId: string) {
     showToast(packErrorMessage(e));
   } finally {
     actingScanId.value = null;
+  }
+}
+
+// ------------------------------------------------------------------
+// Box per item (operator request): tick scans → one new box per scan.
+// ------------------------------------------------------------------
+
+const selectedScanIds = ref(new Set<string>());
+const applyingBoxPerItem = ref(false);
+
+const allScansSelected = computed(
+  () => (detail.value?.scans.length ?? 0) > 0 && selectedScanIds.value.size === detail.value!.scans.length
+);
+
+function toggleScanSelection(scanId: string) {
+  const next = new Set(selectedScanIds.value);
+  if (next.has(scanId)) next.delete(scanId);
+  else next.add(scanId);
+  selectedScanIds.value = next;
+}
+
+function toggleSelectAll() {
+  selectedScanIds.value = allScansSelected.value
+    ? new Set()
+    : new Set((detail.value?.scans ?? []).map((s) => s.id));
+}
+
+function clearScanSelection() {
+  selectedScanIds.value = new Set();
+}
+
+async function applyBoxPerItem() {
+  const scanIds = [...selectedScanIds.value];
+  if (scanIds.length === 0 || applyingBoxPerItem.value) return;
+  applyingBoxPerItem.value = true;
+  try {
+    const result = await warehouse.boxPerItem(orderId, scanIds);
+    showToast(t("pack.boxPerItemDone", { count: result.items.length }));
+    clearScanSelection();
+    await Promise.all([load(), loadBoxes()]);
+  } catch (e) {
+    showToast(packErrorMessage(e));
+  } finally {
+    applyingBoxPerItem.value = false;
   }
 }
 
@@ -1002,6 +1091,38 @@ usePageHeader({
 }
 .box-actions .btn {
   flex: 1;
+}
+
+/* Box-per-item selection bar (operator request). */
+.box-select-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border: 1px solid var(--accent, #0d9488);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 0.5rem 0.75rem;
+  margin: 0 0 10px;
+}
+.box-select-bar__all {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.box-select-bar__count {
+  font-size: 0.8125rem;
+  font-weight: 700;
+}
+.box-select-bar__spacer {
+  flex: 1;
+}
+.scan-check {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
 }
 .box-card--current {
   border-color: var(--accent, #0d9488);

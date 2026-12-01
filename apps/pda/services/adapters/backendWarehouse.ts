@@ -46,6 +46,7 @@ import type {
   PackOrderDetail,
   PackScanIdentity,
   PackScanResult,
+  BoxPerItemResult,
   ShippingBoxListRow,
   PrintCartonLabelResult,
   PackagingOrderRow,
@@ -953,6 +954,10 @@ export function createBackendWarehouseService(
 
     async removePackScan(scanId: string): Promise<void> {
       return client.del(`/pack-scans/${scanId}`);
+    },
+
+    async boxPerItem(orderId: string, scanIds: string[]): Promise<BoxPerItemResult> {
+      return client.post(`/pack-orders/${orderId}/box-per-item`, { scanIds });
     },
   }
 }

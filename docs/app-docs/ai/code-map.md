@@ -27,7 +27,7 @@ Page and component locations mapped to source files.
 | Put-away list (dual-source: standard tasks, or CN tasks when the `cnReceiving` flag from `useFlowSteps` is on) | `/put-away` | `pages/put-away/index.vue` |
 | Put-away detail (dual-source: standard flow, or CN local-staging flow — sticky shelf, sticky-footer batch confirm via `completeCnPutAwayTask`; flag from `useFlowSteps`) | `/put-away/:id` | `pages/put-away/[id].vue` or equivalent |
 | Pack queue | `/pack` | `pages/pack/index.vue` (derived order queue with pack progress) |
-| Pack order | `/pack/:id` | `pages/pack/[id].vue` (work-lock, current-box switcher, single scan stream → `scanPack`, per-box contents + move, per-box outer label) |
+| Pack order | `/pack/:id` | `pages/pack/[id].vue` (work-lock, current-box switcher, single scan stream → `scanPack`, per-box contents + move, box-per-item selection bar → `boxPerItem`, per-box outer label) |
 | Packaging list (打包 — verified orders awaiting the weight/box/pallet confirm; `packaging` step on) | `/packaging` | `pages/packaging/index.vue` (+ `utils/packaging.ts` not pending detector) |
 | Packaging detail (weight + boxes/pallets toggle + confirm) | `/packaging/:orderId` | `pages/packaging/[orderId].vue` |
 | Goods verify queue | `/goods-verify` | `pages/goods-verify/index.vue` |

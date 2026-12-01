@@ -14,7 +14,11 @@
       credited qty) — the double-check display.
    5. Box cards with contents; per package: move to another box / out of
       the box; per box: print outer label, (empty boxes: delete).
-   6. Completion — when every package is packed the scan reports
+   6. Box per item（每件一箱）— tick scan rows (per-box checkboxes) or
+      「全選掃描」in the selection bar, then「每件一箱」creates one new box
+      per selected scan in one transaction (credits untouched; the package
+      pointer follows its scan).
+   7. Completion — when every package is packed the scan reports
       `orderComplete`, the lock releases, the order leaves the queue; the
       page shows the done state.
 3. **Label mode** — inner-label orders need no separate label step: the one
