@@ -1869,3 +1869,72 @@ test("item edit: wclItemNo change applies the matched part_no; unknown wcl leave
     ]
   );
 });
+
+// --- remove a terminal failed/cancelled upload ---------------------------------
+
+test("delete workflow: 404 unknown id, 409 non-terminal, failed/cancelled removable + audit row", async () => {
+  await reseed(client);
+  const token = await login("admin", "DocPalAdmin2026!");
+  const insertWf = (id: string, batchNo: string, no: string, status: string) =>
+    client.db.execute(
+      sql`INSERT INTO receiving_cn_workflows (id, phase, invoice_no, supplier, filename,
+               docpal_document_id, docpal_process_id, docpal_business_key, batch_no, status, payload, error, created_by)
+          VALUES (${id}, 'pdf', ${no}, 'TE', ${no + ".pdf"}, 'doc-1', ${"proc-" + id}, 'bk-1', ${batchNo},
+                  ${status}, '{}'::jsonb, ${status === "failed" ? "remote not found" : null}, 'admin')`
+    );
+  await insertWf("wf-del-running", "CN-DEL-RUN", "TE-DEL-1", "workflow_running");
+  await insertWf("wf-del-failed", "CN-DEL-FAIL", "TE-DEL-2", "failed");
+  await insertWf("wf-del-cancelled", "CN-DEL-CANCEL", "TE-DEL-3", "cancelled");
+
+  // 404 — unknown id.
+  const res404 = await app.request("/admin/receiving-cn/workflows/wf-nope", {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(res404.status, 404);
+
+  // 409 — a running workflow is never removable.
+  const res409 = await app.request("/admin/receiving-cn/workflows/wf-del-running", {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(res409.status, 409);
+  // HTTPException's default response is the plain-text snake_code message.
+  assert.match(await res409.text(), /workflow_not_removable/);
+
+  // 200 — the failed row is removed; an audit row keeps its context.
+  const resOk = await app.request("/admin/receiving-cn/workflows/wf-del-failed", {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(resOk.status, 200);
+  const gone = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM receiving_cn_workflows WHERE id = 'wf-del-failed'`
+  );
+  assert.equal(gone, undefined);
+  const audit = await queryGet<{ fromState: string; toState: string; metadata: { batchNo: string; invoiceNo: string; error: string } }>(
+    client.db,
+    sql`SELECT from_state AS "fromState", to_state AS "toState", metadata FROM transaction_logs
+        WHERE entity_type = 'receiving_cn_workflow' AND entity_id = 'wf-del-failed'`
+  );
+  assert.equal(audit!.fromState, "failed");
+  assert.equal(audit!.toState, "deleted");
+  assert.equal(audit!.metadata.batchNo, "CN-DEL-FAIL");
+  assert.equal(audit!.metadata.invoiceNo, "TE-DEL-2");
+  assert.equal(audit!.metadata.error, "remote not found");
+
+  // 200 — cancelled rows are removable too.
+  const resCancelled = await app.request("/admin/receiving-cn/workflows/wf-del-cancelled", {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(resCancelled.status, 200);
+
+  // The running row is untouched by the other deletes.
+  const running = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM receiving_cn_workflows WHERE id = 'wf-del-running'`
+  );
+  assert.ok(running);
+});

@@ -245,7 +245,7 @@
     "id": "ADM-023",
     "app": "Admin",
     "module": "Receiving",
-    "name": "CN receiving upload — Excel upload (in-browser decode/verify, orders created locally) + PDF upload (DocPal OCR workflow) + status",
+    "name": "CN receiving upload — Excel upload (in-browser decode/verify, orders created locally) + PDF upload (DocPal OCR workflow) + status, failed/cancelled display and removal",
     "tester": "",
     "testDate": "",
     "result": "",

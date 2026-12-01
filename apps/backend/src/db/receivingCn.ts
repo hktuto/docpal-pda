@@ -1359,6 +1359,8 @@ export interface CnOrderListRow {
 
 export interface CnPendingOrderRow {
   kind: "pending";
+  /** receiving_cn_workflows id — the remove-failed-upload action targets it. */
+  id: string;
   batchNo: string;
   invoiceNo: string | null;
   supplier: string | null;
@@ -1419,7 +1421,8 @@ export async function listCnOrders(
   );
   const pending = await queryAll<Omit<CnPendingOrderRow, "kind" | "status"> & { status: string }>(
     db,
-    sql`SELECT COALESCE(batch_no, invoice_no) AS "batchNo",
+    sql`SELECT wf.id,
+               COALESCE(batch_no, invoice_no) AS "batchNo",
                invoice_no AS "invoiceNo", supplier, status, error,
                docpal_business_key AS "docpalBusinessKey", created_date AS "createdDate"
         FROM receiving_cn_workflows wf
@@ -2264,4 +2267,48 @@ export async function markCnWorkflowVerify(db: AppDb, workflowId: string): Promi
       data: { workflowId },
     });
   });
+}
+
+/**
+ * Remove a terminal failed/cancelled upload's tracking row (admin list
+ * "Remove" action): the workflow is dead — no order ever arrived — so the row
+ * only clutters the list. 404 receiving_cn_workflow_not_found; 409
+ * workflow_not_removable unless the status is failed/cancelled (running,
+ * verify and completed rows are never deletable). The transaction_logs audit
+ * row survives the delete and keeps the batch/invoice/error context.
+ */
+export async function deleteCnWorkflow(
+  db: AppDb,
+  workflowId: string,
+  actor: { id: string; username: string }
+): Promise<{ id: string }> {
+  await db.transaction(async (tx) => {
+    const wf = await queryGet<{ id: string; status: string; batchNo: string | null; invoiceNo: string | null; error: string | null }>(
+      tx,
+      sql`SELECT id, status, batch_no AS "batchNo", invoice_no AS "invoiceNo", error
+          FROM receiving_cn_workflows WHERE id = ${workflowId}`
+    );
+    if (!wf) throw new HTTPException(404, { message: "receiving_cn_workflow_not_found" });
+    if (wf.status !== "failed" && wf.status !== "cancelled") {
+      throw new HTTPException(409, { message: "workflow_not_removable" });
+    }
+    await queryRun(tx, sql`DELETE FROM receiving_cn_workflows WHERE id = ${workflowId}`);
+    const at = now();
+    await tx.insert(transactionLogs).values({
+      id: newId(),
+      entityType: "receiving_cn_workflow",
+      entityId: workflowId,
+      fromState: wf.status,
+      toState: "deleted",
+      actorId: actor.id,
+      metadata: { batchNo: wf.batchNo, invoiceNo: wf.invoiceNo, error: wf.error },
+      createdDate: at,
+    });
+    await emitEvent(tx, {
+      type: "receiving_cn.updated",
+      topics: ["/admin/receiving-cn"],
+      data: { workflowId, deleted: true, actorId: actor.id },
+    });
+  });
+  return { id: workflowId };
 }

@@ -233,6 +233,11 @@ Shared CN scan payload contract (spec
   reset:true, revision, actorId}`. Non-structural admin item edits during
   scanning use the same type with `{receivingOrderCnId, itemId, revision,
   actorId}`.
+- Removing a terminal failed/cancelled upload (`DELETE
+  /admin/receiving-cn/workflows/:id`, spec
+  `2026-12-01-cn-workflow-fail-remove-design.md`) uses `receiving_cn.updated`
+  with `{workflowId, deleted:true, actorId}` — the admin CN list drops the
+  pending row.
 
 Per-type data payloads and the specs behind several of these are in the
 notes below. (Also on this

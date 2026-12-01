@@ -14,6 +14,7 @@ import type { AddressInfo } from "node:net";
 import { setupTestDb, reseed, TEST_DATABASE_URL, FAKE_DOCPAL_URL, type TestDb } from "../db/test-helper.js";
 import { queryAll, queryGet } from "../db/query.js";
 import { runReceivingCnSyncOnce } from "../jobs/receivingCnSync.js";
+import { closeCnRemotePullClients } from "../db/receivingCnRemotePull.js";
 import { _setCnReceivingForTests } from "../config.js";
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
@@ -125,6 +126,44 @@ test("cron: completed process but the CN order is not synced yet → stays workf
     const tasks = await queryAll<{ id: string }>(client.db, sql`SELECT id FROM put_away_tasks_cn`);
     assert.equal(tasks.length, 0);
   });
+});
+
+test("cron: completed process + remote pull finds no wms order → workflow fails immediately (fail-fast)", async () => {
+  await reseed(client);
+  await seedWorkflow("wf-nf", "NOT-IN-REMOTE", "proc-nf");
+  processStates = { "proc-nf": "completed" };
+
+  // Scratch "remote" schema: the pull queries <schema>.wms_receiving_orders_cn
+  // and finds zero rows → definitive not_found → fail fast (upstream agreement
+  // 2026-12-01: a completed workflow means the remote order row must exist).
+  const savedUrl = process.env.REMOTE_CN_DB_URL;
+  const savedSchema = process.env.REMOTE_CN_DB_SCHEMA;
+  await client.db.execute(sql`CREATE SCHEMA IF NOT EXISTS cn_remote_test`);
+  await client.db.execute(
+    sql`CREATE TABLE IF NOT EXISTS cn_remote_test.wms_receiving_orders_cn (
+      id text PRIMARY KEY, batch_no text, delivery_date date, org_id int,
+      date_code text, status text, created_date timestamptz)`
+  );
+  process.env.REMOTE_CN_DB_URL = TEST_DATABASE_URL;
+  process.env.REMOTE_CN_DB_SCHEMA = "cn_remote_test";
+  try {
+    await withFake(async () => {
+      await runReceivingCnSyncOnce(client.db);
+      const wf = await queryGet<{ status: string; error: string | null }>(
+        client.db,
+        sql`SELECT status, error FROM receiving_cn_workflows WHERE id = 'wf-nf'`
+      );
+      assert.equal(wf!.status, "failed");
+      assert.match(wf!.error ?? "", /not found in remote DB/);
+    });
+  } finally {
+    if (savedUrl === undefined) delete process.env.REMOTE_CN_DB_URL;
+    else process.env.REMOTE_CN_DB_URL = savedUrl;
+    if (savedSchema === undefined) delete process.env.REMOTE_CN_DB_SCHEMA;
+    else process.env.REMOTE_CN_DB_SCHEMA = savedSchema;
+    await closeCnRemotePullClients();
+    await client.db.execute(sql`DROP SCHEMA cn_remote_test CASCADE`);
+  }
 });
 
 test("cron: failed/cancelled process states → workflow failed/cancelled with error", async () => {

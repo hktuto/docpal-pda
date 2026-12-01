@@ -120,14 +120,19 @@
   variant of the editor hides the brand + single-編號 inputs and shows an
   editable INVOICE NO column per row (the invoice grouping). A status cron
   (`apps/backend/src/jobs/receivingCnSync.ts`, kill-switch
-  `RECEIVING_CN_SYNC=off`) polls running workflows; on completion it reads
-  the `receiving_orders_cn` / `receiving_invoices_cn` /
-  `receiving_invoice_items_cn` trio — written by the external upstream-sync
-  service, matched by `batch_no` = the CN 編號 — moves the order to
-  **`scanning`** + stamps `arrived_at` (NO `received_qty` fill, NO put-away
-  task). Admin confirm of the OCR'd order
-  (`POST /admin/receiving-cn/orders/:batchNo/confirm`, `confirmCnOrder`)
-  does the same via `startCnReceivingScanTx`. The order then waits for the
+  `RECEIVING_CN_SYNC=off`) polls running workflows; on completion it pulls the
+  `receiving_orders_cn` / `receiving_invoices_cn` /
+  `receiving_invoice_items_cn` trio from the upstream DB (matched by
+  `batch_no` = the CN 編號) and parks the workflow in **`verify`**. A
+  definitive remote `not_found` fails immediately (completed workflows must
+  have their remote order); pull-off/error retain the one-hour retry fallback.
+  The admin list shows failed/cancelled pending rows with their real status
+  and error, and Remove deletes only those terminal tracking rows via
+  `DELETE /admin/receiving-cn/workflows/:id` (audit + `receiving_cn.updated`
+  SSE; spec `2026-12-01-cn-workflow-fail-remove-design.md`). Admin confirm of
+  the OCR'd order (`POST /admin/receiving-cn/orders/:batchNo/confirm`,
+  `confirmCnOrder`) moves it to **`scanning`** + stamps `arrived_at` (NO
+  `received_qty` fill, NO put-away task) via `startCnReceivingScanTx`. The order then waits for the
   PDA **receiving scan** task (收貨掃描; specs
   `docs/superpowers/specs/2026-11-01-cn-receiving-scan-design.md` +
   `docs/superpowers/specs/2026-11-04-cn-receiving-scan-grouping-design.md` +

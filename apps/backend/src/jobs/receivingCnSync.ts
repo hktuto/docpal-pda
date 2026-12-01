@@ -83,13 +83,19 @@ export async function runReceivingCnSyncOnce(db: AppDb): Promise<void> {
         // this batch from the upstream DB. With the admin-verify gate, a
         // pulled/created order parks the workflow in `verify` — an admin
         // reviews/edits it on the detail page and presses 確認收貨
-        // (confirmCnOrder) to start the PDA scan. When the pull cannot find
-        // the order yet (feature off / rows not there / error), the workflow
-        // stays workflow_running and retries on the next poll, until
-        // RECEIVING_CN_FINALIZE_MAX_AGE_SEC (default 1 h) past the first
-        // completed-observation, then it is marked failed.
+        // (confirmCnOrder) to start the PDA scan.
+        // Fail-fast (agreed with the upstream workflow developer,
+        // 2026-12-01): a completed workflow means the remote
+        // wms_receiving_orders_cn row must exist — a definitive remote
+        // `not_found` marks the workflow failed immediately. The other
+        // outcomes keep the old retry: `off` (remote pull disabled — the
+        // check is impossible) and `error` (transient connection failure)
+        // retry each poll until RECEIVING_CN_FINALIZE_MAX_AGE_SEC (default
+        // 1 h) past the first completed-observation, then fail.
         const matchKey = row.batchNo ?? row.invoiceNo;
-        if (matchKey) await pullCnOrderFromRemote(db, matchKey);
+        const pull = matchKey
+          ? await pullCnOrderFromRemote(db, matchKey)
+          : { pulled: false as const, reason: undefined };
         // Ready = the CN order row now exists locally (pulled, pre-created by
         // the excel upload, or synced by upstream).
         const ready = matchKey
@@ -100,6 +106,10 @@ export async function runReceivingCnSyncOnce(db: AppDb): Promise<void> {
           : false;
         if (ready) {
           await markCnWorkflowVerify(db, row.id);
+        } else if (pull.reason === "not_found") {
+          const error = `cn order (batch_no ${matchKey}) not found in remote DB — workflow completed but upstream wrote no matching wms_receiving_orders_cn row`;
+          console.warn(`receiving-cn sync: workflow ${row.id} ${error}`);
+          await markCnWorkflowTerminal(db, { id: row.id, status: "failed", error, actorId: null });
         } else {
           if (!row.workflowCompletedDate) {
             await db.execute(

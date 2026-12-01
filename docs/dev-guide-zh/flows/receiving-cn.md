@@ -30,7 +30,8 @@ flowchart TD
 | 步骤 | 入口 | API | 关键表/模块 |
 |------|------|-----|-------------|
 | 上传 | admin `pages/receiving-cn/new.vue`(`utils/cnReceivingExcel.ts`) | `POST /admin/receiving-cn/pdf`、`/excel` | `receiving_cn_workflows`、`src/docpalWorkflow.ts` |
-| 同步 | cron(默认 120s) | — | CN trio(按 `batch_no` 匹配) |
+| 同步 | cron(默认 120s) | — | CN trio(按 `batch_no` 匹配);完成后 remote `not_found` 立即 `failed`,off/error 保留 1 小时重试 |
+| 失败处理 | admin 列表显示 Failed/Cancelled + 错误,可 Remove | `DELETE /admin/receiving-cn/workflows/:id` | 仅删 failed/cancelled tracking row;留 `transaction_logs` audit + `receiving_cn.updated` SSE |
 | Confirm | admin 列表/详情 | `POST /admin/receiving-cn/orders/:batchNo/confirm`、`/reset` | `db/receivingCn.ts` `startCnReceivingScanTx`/`resetCnOrder` |
 | 扫描 | `pages/receiving-cn-scan/[id].vue` + `utils/cnScanGroups.ts` | `POST /receiving-cn/scan-tasks/:id/scan-aggregate`(detail `GET .../scan-tasks/:id`) | `db/receivingCnScan.ts` `scanCnTaskAggregate`、`receiving_cn_scan_events` |
 | Flag/撤销 | 同上(组级动作) | `POST .../items/:itemId/flag`、`/reset`、`POST .../scan-events/:eventId/remove` | `scan_status/scan_reason/flag_qty` 列 |

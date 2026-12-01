@@ -2464,6 +2464,9 @@ export default {
         searchPlaceholder: "Search batch no / ref no / supplier",
         pendingHint: "The DocPal workflows for the ref nos. below are still running; they become receiving orders once completed and synced.",
         verifyHint: "Receiving orders have been pulled/created and await admin verification: open the detail page to fix part_no / WCL item no etc., then press Confirm receipt to start scanning.",
+        failedHint: "The uploads below failed — the DocPal workflow completed but the matching receiving record was never delivered. Review the error and remove the dead upload.",
+        remove: "Remove",
+        removeConfirm: "Remove upload {batchNo}? This deletes the failed/cancelled tracking record and cannot be undone.",
         none: "No uploads yet.",
         statuses: {
           workflow_running: "Workflow Running",

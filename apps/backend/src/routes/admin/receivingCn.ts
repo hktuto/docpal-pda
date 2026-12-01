@@ -10,6 +10,7 @@ import {
   confirmCnOrder,
   createCnExcelUploads,
   createCnUpload,
+  deleteCnWorkflow,
   getCnOrderDetail,
   getCnWorkflow,
   listCnOrders,
@@ -217,6 +218,15 @@ adminReceivingCnRoute.patch("/receiving-cn/items/:id", async (c) => {
 // One tracking row incl. the verified payload items.
 adminReceivingCnRoute.get("/receiving-cn/:id", async (c) => {
   return c.json(await getCnWorkflow(db, c.req.param("id")), 200);
+});
+
+// Remove a terminal failed/cancelled upload's tracking row (the admin list's
+// "Remove" action — the workflow is dead, its row only clutters the list).
+// 404 receiving_cn_workflow_not_found; 409 workflow_not_removable for
+// running/verify/completed rows.
+adminReceivingCnRoute.delete("/receiving-cn/workflows/:id", async (c) => {
+  const actor = actorFrom(c);
+  return c.json(await deleteCnWorkflow(db, c.req.param("id"), { id: actor.id, username: actor.username }), 200);
 });
 
 /** Token user + users.display_name/email for the workflow creator variables. */

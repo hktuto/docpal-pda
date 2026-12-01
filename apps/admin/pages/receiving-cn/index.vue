@@ -104,15 +104,17 @@ async function load(opts: { background?: boolean } = {}) {
   }
 }
 
-// While any upload is still waiting for its synced order (a pending row —
-// e.g. right after a pdf upload), poll the list every 10 s; the interval is
-// cleared as soon as every workflow has its record back (or the page exits).
+// While any upload is still waiting for its synced order (a pending row in
+// `processing` — e.g. right after a pdf upload), poll the list every 10 s; the
+// interval is cleared as soon as every workflow has its record back (or the
+// page exits). Terminal failed/cancelled pending rows don't keep polling
+// alive — they stay on the list until an admin removes them.
 const POLL_INTERVAL_MS = 10_000;
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let loadInFlight = false;
 
 function syncPolling() {
-  const hasPending = rows.value.some((r) => r.kind === "pending");
+  const hasPending = rows.value.some((r) => r.kind === "pending" && r.status === "processing");
   if (hasPending && !pollTimer) {
     pollTimer = setInterval(() => {
       if (!loadInFlight) load({ background: true });
@@ -153,7 +155,7 @@ const {
   refreshNow,
   dismiss,
 } = useChangeNotice(
-  ["receiving_cn.completed", "receiving_cn.failed", "receiving_cn.cancelled", "receiving_cn.verify", "receiving_cn.scan_started"],
+  ["receiving_cn.completed", "receiving_cn.failed", "receiving_cn.cancelled", "receiving_cn.verify", "receiving_cn.scan_started", "receiving_cn.updated"],
   load
 );
 
@@ -164,6 +166,34 @@ function orderStatusClass(s: string): string {
     in_hand: "chip chip-info",
     clear: "chip chip-ok",
   }[s] ?? "chip";
+}
+
+// Pending-row chip by workflow status: the backend maps workflow_running →
+// "processing" and passes failed/cancelled through verbatim.
+function pendingStatusClass(s: string): string {
+  return {
+    processing: "chip chip-processing",
+    failed: "chip chip-error",
+    cancelled: "chip chip-muted",
+  }[s] ?? "chip";
+}
+
+// "Remove" on a terminal failed/cancelled pending row — deletes the dead
+// receiving_cn_workflows tracking row (409 workflow_not_removable otherwise).
+const removingId = ref("");
+
+async function removePending(row: CnMergedRow) {
+  if (row.kind !== "pending") return;
+  if (!confirm(t("admin.pages.receivingCn.removeConfirm", { batchNo: row.batchNo }))) return;
+  removingId.value = row.id;
+  try {
+    await flow.deleteCnWorkflow(row.id);
+    await load();
+  } catch (e: any) {
+    error.value = e.message;
+  } finally {
+    removingId.value = "";
+  }
 }
 
 function putAwayStatusClass(s: string): string {
@@ -190,8 +220,11 @@ function putAwayStatusClass(s: string): string {
       <input v-model="search" :placeholder="$t('admin.pages.receivingCn.searchPlaceholder')" />
     </div>
 
-    <p v-if="rows.some((r) => r.kind === 'pending')" class="hint-text">
+    <p v-if="rows.some((r) => r.kind === 'pending' && r.status === 'processing')" class="hint-text">
       {{ $t("admin.pages.receivingCn.pendingHint") }}
+    </p>
+    <p v-if="rows.some((r) => r.kind === 'pending' && r.status === 'failed')" class="hint-text failed-hint">
+      {{ $t("admin.pages.receivingCn.failedHint") }}
     </p>
     <p v-if="anyVerifyPending" class="hint-text verify-hint">
       {{ $t("admin.pages.receivingCn.verifyHint") }}
@@ -227,9 +260,22 @@ function putAwayStatusClass(s: string): string {
         </span>
       </template>
       <template #cell-status="{ row }">
-        <span v-if="row.kind === 'pending'" class="chip chip-processing">
-          {{ $t("admin.pages.receivingCn.statuses.processing") }}
-        </span>
+        <template v-if="row.kind === 'pending'">
+          <span :class="pendingStatusClass(row.status)">
+            {{ $t(`admin.pages.receivingCn.statuses.${row.status}`) }}
+          </span>
+          <span v-if="row.status === 'failed' && row.error" class="pending-error" :title="row.error">
+            {{ row.error }}
+          </span>
+          <button
+            v-if="row.status === 'failed' || row.status === 'cancelled'"
+            class="btn btn-small remove-btn"
+            :disabled="removingId === row.id"
+            @click="removePending(row)"
+          >
+            {{ $t("admin.pages.receivingCn.remove") }}
+          </button>
+        </template>
         <template v-else>
           <span :class="orderStatusClass(row.status)">{{ cnOrderStatusLabel(row.status, t, locale) }}</span>
           <span v-if="row.verifyPending" class="chip chip-verify">
@@ -302,6 +348,26 @@ function putAwayStatusClass(s: string): string {
   background: #fef3c7;
   color: #b45309;
 }
+.chip-error {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.pending-error {
+  display: block;
+  max-width: 20rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.7rem;
+  color: #b91c1c;
+}
+.remove-btn {
+  display: block;
+  margin-top: 0.125rem;
+  padding: 0 0.375rem;
+  font-size: 0.7rem;
+  line-height: 1.4;
+}
 .chip-verify {
   background: #ede9fe;
   color: #6d28d9;
@@ -309,5 +375,8 @@ function putAwayStatusClass(s: string): string {
 }
 .verify-hint {
   color: #6d28d9;
+}
+.failed-hint {
+  color: #b91c1c;
 }
 </style>

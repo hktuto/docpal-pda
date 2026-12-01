@@ -30,6 +30,8 @@ Use the Receiving flow when a supplier shipment arrives at the warehouse.
 
 CN warehouses (flow-config `cnReceiving`) run a separate world instead of the flow above. Orders arrive two ways: **manual receiving** (the operator scans every item on the PDA and commits — stock work reflects the physical scan immediately), and **PDF upload** (an admin uploads the customer receiving PDF, DocPal OCR extracts the expected items, and the admin confirms the OCR result).
 
+If a completed PDF workflow has no matching upstream receiving order, the admin list marks the upload **Failed** and shows the reason. The admin can remove failed or cancelled upload records after reviewing them; this removes only the dead tracking entry, never stock or a receiving order.
+
 The PDF path includes a physical verification step before stock work begins:
 
 1. Admin confirms the OCR'd order → the order moves to **scanning** (no quantities received yet, no put-away task).

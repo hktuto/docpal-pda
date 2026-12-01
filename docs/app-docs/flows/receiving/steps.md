@@ -47,7 +47,7 @@ Tap the floating camera button to scan a supplier label instead of confirming li
 
 ## CN receiving scan (收貨掃描)
 
-For CN warehouses, orders confirmed from the admin PDF-upload path land in the **Receiving scan** queue instead of going straight to put-away (manual receiving skips this step — it is already a scan).
+For CN warehouses, orders confirmed from the admin PDF-upload path land in the **Receiving scan** queue instead of going straight to put-away (manual receiving skips this step — it is already a scan). On the admin upload list, a completed workflow with no matching upstream order shows **Failed** and its error. Use **Remove** on a failed or cancelled upload to clear its dead tracking row; running orders and stock are not affected.
 
 ### 1. Open the receiving scan list
 

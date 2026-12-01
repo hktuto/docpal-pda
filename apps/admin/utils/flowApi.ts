@@ -1330,10 +1330,13 @@ export interface CnOrderRow {
  *  rows in the list; never clickable, no detail page (kind "pending"). */
 export interface CnPendingRow {
   kind: "pending";
+  /** receiving_cn_workflows id — the remove-failed-upload action targets it. */
+  id: string;
   batchNo: string;
   invoiceNo: string;
   supplier: string;
-  status: "processing";
+  /** "processing" while the workflow runs; "failed"/"cancelled" pass through. */
+  status: string;
   error: string | null;
   docpalBusinessKey: string | null;
   createdDate: string;
@@ -1831,6 +1834,10 @@ export function useFlowApi() {
         `/admin/receiving-cn/orders/${encodeURIComponent(batchNo)}/reset`,
         {}
       ),
+    // Remove a terminal failed/cancelled upload's tracking row from the list.
+    // 404 receiving_cn_workflow_not_found; 409 workflow_not_removable.
+    deleteCnWorkflow: (id: string) =>
+      api.del<{ id: string }>(`/admin/receiving-cn/workflows/${id}`),
     // CN order audit log — same page/search/sort convention as the standard
     // receiving order logs.
     listCnOrderLogs: (batchNo: string, params: OrderLogsParams) =>

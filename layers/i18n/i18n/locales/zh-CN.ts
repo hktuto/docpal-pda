@@ -2461,6 +2461,9 @@ export default {
         searchPlaceholder: "搜索批次号 / 编号 / 供应商",
         pendingHint: "以下编号的 DocPal 流程仍在处理中，完成并同步后会自动转为收货单。",
         verifyHint: "有收货单已拉取/建立、等待管理员核对：请开启详情页修改 part_no / WCL 料号等，再按「确认收货」开始扫描。",
+        failedHint: "以下上传已失败——DocPal 流程已完成，但相关收货记录一直未能送达。请查看错误信息，并移除失效的上传。",
+        remove: "移除",
+        removeConfirm: "移除上传 {batchNo}？此操作会删除失败/已取消的跟踪记录，且无法还原。",
         none: "暂无上传记录。",
         statuses: {
           workflow_running: "流程进行中",
