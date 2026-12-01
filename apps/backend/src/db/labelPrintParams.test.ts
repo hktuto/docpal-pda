@@ -5,7 +5,9 @@ import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
 import { queryGet } from "./query.js";
-import { buildDefaultLabelPrintParams, printOrderLabel } from "./labelPrintParams.js";
+import { buildDefaultLabelPrintParams, buildLinkedLabelPrintParams, printOrderLabel } from "./labelPrintParams.js";
+import { getPickingOrderDetail } from "./picking.js";
+import type { LabelPrintRuleMatch } from "./labelPrint.js";
 import type { PickingItemDetail, PickingOrderDetail, PickingPackageDetail } from "./picking.js";
 import { _setPickingShelfScanForTests } from "../config.js";
 
@@ -479,4 +481,97 @@ test("printOrderLabel item rule records one payload row per package with package
     [...packageIds].sort()
   );
   assert.ok(row!.payload.every((r) => r.shippingBoxId === null));
+});
+
+// ---------------------------------------------------------------------------
+// gd-rfdl-01: cross-package MOQ aggregation (test-0012 UAT, 2026-12-01) —
+// reel picks chunk by the supplier label qty (14,000), smaller than the
+// parts-master MOQ (28,000); per-package flooring printed ZERO labels.
+// ---------------------------------------------------------------------------
+
+test("gd-rfdl-01: MOQ chunks aggregate across unbound reel packages", async () => {
+  const wcl = "TE-TEST-MOQAGG";
+  await client.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand, moq, description)
+    VALUES ('part-moqagg', 'AMP-TEST-MOQAGG', ${wcl}, 'TE', 28000, 'MPQ=14K/BOX MOQ=28000')
+  `);
+  const orderId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, status, allocation_status)
+    VALUES (${orderId}, 'SO-MOQAGG', 'picking_finished', 'allocated')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, allocated_qty, status)
+    VALUES (${randomUUID()}, ${orderId}, 'AMP-TEST-MOQAGG', 56000, 56000, 56000, 'picked')
+  `);
+  // 4 unbound reel packages of 14,000 in scan order (ids control the tie-break).
+  const pkgIds = ["pkg-moqagg-1", "pkg-moqagg-2", "pkg-moqagg-3", "pkg-moqagg-4"];
+  for (const [i, pkgId] of pkgIds.entries()) {
+    await client.db.execute(sql`
+      INSERT INTO picking_packages
+        (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty,
+         scanned_part_no, scanned_wcl_item_no, scanned_lot_code)
+      VALUES (${pkgId}, NULL, ${orderId}, ${wcl}, 'inventory_lot', ${randomUUID()}, 14000,
+              'AMP-TEST-MOQAGG', ${wcl}, ${`LOT-${i}`})
+    `);
+  }
+
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const match: LabelPrintRuleMatch = {
+    ruleId: randomUUID(),
+    name: "gd-rfdl-01-test",
+    labelType: "item",
+    printTemplateId: "gd-rfdl-01",
+    labelSource: "internal",
+  };
+  const rows = await buildLinkedLabelPrintParams({ db: client.db, order, match });
+
+  // 56,000 / 28,000 = 2 labels of 28,000; each attaches to the package that
+  // completes its chunk (the 2nd and the 4th reel in scan order).
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((r) => r.packageId), ["pkg-moqagg-2", "pkg-moqagg-4"]);
+  assert.ok(rows.every((r) => r.params.qty === "28000"));
+  assert.deepEqual(rows.map((r) => (r.params as Record<string, string>).page), ["1", "2"]);
+  assert.ok(rows.every((r) => (r.params as Record<string, string>).total === "2"));
+});
+
+test("gd-rfdl-01: remainder below one MOQ prints no label", async () => {
+  const wcl = "TE-TEST-MOQREM";
+  await client.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand, moq, description)
+    VALUES ('part-moqrem', 'AMP-TEST-MOQREM', ${wcl}, 'TE', 28000, 'MPQ=14K/BOX MOQ=28000')
+  `);
+  const orderId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, status, allocation_status)
+    VALUES (${orderId}, 'SO-MOQREM', 'picking_finished', 'allocated')
+  `);
+  // 3 reels of 14,000 = 42,000 → one full 28,000 chunk + 14,000 remainder.
+  await client.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, allocated_qty, status)
+    VALUES (${randomUUID()}, ${orderId}, 'AMP-TEST-MOQREM', 42000, 42000, 42000, 'picked')
+  `);
+  for (const [i, pkgId] of ["pkg-moqrem-1", "pkg-moqrem-2", "pkg-moqrem-3"].entries()) {
+    await client.db.execute(sql`
+      INSERT INTO picking_packages
+        (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty,
+         scanned_wcl_item_no)
+      VALUES (${pkgId}, NULL, ${orderId}, ${wcl}, 'inventory_lot', ${randomUUID()}, 14000, ${wcl})
+    `);
+  }
+
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const rows = await buildLinkedLabelPrintParams({
+    db: client.db,
+    order,
+    match: {
+      ruleId: randomUUID(),
+      name: "gd-rfdl-01-test",
+      labelType: "item",
+      printTemplateId: "gd-rfdl-01",
+      labelSource: "internal",
+    },
+  });
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows.map((r) => r.packageId), ["pkg-moqrem-2"]);
 });

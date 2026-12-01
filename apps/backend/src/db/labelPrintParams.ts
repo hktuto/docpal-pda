@@ -522,20 +522,39 @@ async function gdRfdl01Linked(ctx: LabelPrintContext): Promise<LabelPrintParamRo
     `${now.getUTCFullYear()}` +
     `${String(now.getUTCMonth() + 1).padStart(2, "0")}` +
     `${String(now.getUTCDate()).padStart(2, "0")}`;
-  for (const { pkg, item } of entries) {
-    const wcl = str(item.wclItemNo);
-    const moq = moqByWcl.get(wcl) ?? null;
-    const custPartNo = custPartNoByWcl.get(wcl) ?? "";
-    // No usable MOQ (or MOQ exceeds the package qty) → this package prints
-    // no labels (same convention as the custom-label CSV).
-    const copies = moq && moq > 0 ? Math.floor(pkg.qty / moq) : 0;
-    const lotCode = packageBatch(pkg).lotCode;
-    for (let n = 0; n < copies; n++) {
-      rows.push({
-        shippingBoxId: null,
-        packageId: pkg.id,
-        params: gdRfdl01Row(order, moq as number, lotCode, custPartNo, iqcDate),
-      });
+  // MOQ chunking is CROSS-PACKAGE (product decision 2026-12-01, test-0012
+  // UAT): reel picks chunk by the supplier label qty (e.g. 4 × 14,000),
+  // which can be smaller than one MOQ (28,000) — per-package flooring
+  // printed ZERO labels for such orders. Aggregate each part identity's
+  // packages (scan order) and emit one label per full MOQ the order
+  // covers; the label attaches to the package that COMPLETES its chunk
+  // (apply+verify pairs the printed label with that reel), and the
+  // remainder below one MOQ prints no label (plain-credit path, same as
+  // the per-package convention).
+  const groups = new Map<string, { pkg: PickingPackageDetail; item: PickingItemDetail }[]>();
+  for (const entry of entries) {
+    const key = str(entry.item.wclItemNo) || entry.item.partNo;
+    const members = groups.get(key);
+    if (members) members.push(entry);
+    else groups.set(key, [entry]);
+  }
+  for (const [key, members] of groups) {
+    const moq = moqByWcl.get(key) ?? null;
+    // No usable MOQ → nothing prints for this part (same convention as
+    // the custom-label CSV).
+    if (!moq || moq <= 0) continue;
+    const custPartNo = custPartNoByWcl.get(key) ?? "";
+    let accumulated = 0;
+    for (const { pkg } of members) {
+      accumulated += pkg.qty;
+      while (accumulated >= moq) {
+        accumulated -= moq;
+        rows.push({
+          shippingBoxId: null,
+          packageId: pkg.id,
+          params: gdRfdl01Row(order, moq, packageBatch(pkg).lotCode, custPartNo, iqcDate),
+        });
+      }
     }
   }
 
