@@ -1,6 +1,11 @@
 <template>
   <div
     v-if="open"
+    class="scan-block__flash"
+    aria-hidden="true"
+  ></div>
+  <div
+    v-if="open"
     class="modal-overlay"
     role="alertdialog"
     aria-modal="true"
@@ -50,6 +55,25 @@ const emit = defineEmits<{ (e: "confirm"): void }>();
   justify-content: center;
   padding: 1rem;
   z-index: 100;
+}
+
+/* Full-page red flash when the dialog opens (runs once, then fades out).
+   Sits below the modal overlay so text stays readable. */
+.scan-block__flash {
+  position: fixed;
+  inset: 0;
+  background: #dc2626;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 99;
+  animation: scan-block-flash 0.9s ease-out 1;
+}
+
+@keyframes scan-block-flash {
+  0% { opacity: 0.55; }
+  40% { opacity: 0.1; }
+  60% { opacity: 0.45; }
+  100% { opacity: 0; }
 }
 
 .modal {

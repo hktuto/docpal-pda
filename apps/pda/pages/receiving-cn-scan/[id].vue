@@ -6,6 +6,7 @@ import { newClientRequestId } from "~/utils/clientRequestId";
 import { commitErrorCode, isUnknownCommitOutcome } from "~/utils/commitOutcome";
 import { cnDetailHasRequest, shouldApplyCnScanDetail } from "~/utils/cnReceivingScan";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
+import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
 import type {
   CnFlagItemInput,
@@ -36,6 +37,10 @@ const detail = ref<CnScanTaskDetail | null>(null);
 const pending = ref(true);
 const error = ref<string | null>(null);
 const scanning = ref(false);
+// Blocking scan-failure dialog (shared with picking's ScanBlockDialog): a
+// failed/wrong-label scan opens the modal and pauses hardware intake until
+// the operator confirms.
+const scanBlock = ref<{ raw: string; reason: string } | null>(null);
 const pendingScan = ref<CnScanAggregateInput | null>(null);
 const terminalHandled = ref(false);
 const ownFinalize = ref(false);
@@ -137,10 +142,10 @@ async function submitNormalScan(input: CnScanAggregateInput): Promise<boolean> {
         await load();
         showToast(t("receivingScan.duplicateLabel"));
       } else if (code === "no_matching_item") {
-        showToast(t("receivingScan.noMatch"));
+        scanBlock.value = { raw: input.raw ?? "", reason: t("receivingScan.noMatch") };
       } else if (code === "no_open_matching_item") {
         await load();
-        showToast(t("receivingScan.noOpenMatch"));
+        scanBlock.value = { raw: input.raw ?? "", reason: t("receivingScan.noOpenMatch") };
       } else if (code === "order_not_scanning") {
         await leaveTerminal(t("receivingScan.inactive"));
       } else if (code === "scan_request_conflict" || code === "scan_request_removed") {
@@ -160,17 +165,17 @@ async function submitNormalScan(input: CnScanAggregateInput): Promise<boolean> {
 
 async function handleRawScan(raw: string): Promise<boolean> {
   const value = raw.trim();
-  if (!value || !detail.value || pendingScan.value) return false;
+  if (!value || !detail.value || pendingScan.value || scanBlock.value) return false;
   try {
     const result = await parseRawValue(value);
     const parsed = result.parsed;
     if (!parsed.itemId && !parsed.wclItemNo) {
-      showToast(t("receivingScan.noPartNo"));
+      scanBlock.value = { raw: value, reason: t("receivingScan.noPartNo") };
       return false;
     }
     const qty = parsed.qty;
     if (qty == null || qty <= 0) {
-      showToast(t("receivingScan.noQty"));
+      scanBlock.value = { raw: value, reason: t("receivingScan.noQty") };
       return false;
     }
     return await submitNormalScan({
@@ -187,8 +192,11 @@ async function handleRawScan(raw: string): Promise<boolean> {
       raw: value,
     });
   } catch (e) {
-    if (commitErrorCode(e) === "no_matching_item") showToast(t("receivingScan.noMatch"));
-    else showToast(e instanceof Error ? errorMessage(e) : String(e));
+    if (commitErrorCode(e) === "no_matching_item") {
+      scanBlock.value = { raw: value, reason: t("receivingScan.noMatch") };
+    } else {
+      showToast(e instanceof Error ? errorMessage(e) : String(e));
+    }
     return false;
   }
 }
@@ -210,6 +218,7 @@ useHardwareScanner({
   enabled: () =>
     !!detail.value &&
     !scanning.value &&
+    !scanBlock.value &&
     !pendingScan.value &&
     !flagOpen.value &&
     !resetOpen.value &&
@@ -720,6 +729,15 @@ const flagReasons: CnFlagItemInput["reason"][] = [
         </button>
       </div>
     </template>
+
+    <!-- Scan-failure block dialog (shared with picking): pauses scanning
+         until confirmed, with a full-page red flash on open. -->
+    <ScanBlockDialog
+      :open="!!scanBlock"
+      :raw="scanBlock?.raw ?? ''"
+      :reason="scanBlock?.reason ?? ''"
+      @confirm="scanBlock = null"
+    />
 
     <!-- Manual entry (spec 2026-11-25-manual-entry-receiving-design): explicit
          fields through scan-aggregate, no raw → no dedup, per-box commits. -->
