@@ -152,6 +152,10 @@ export interface LabelPrintRuleMatch {
   labelType: string;
   printTemplateId: string;
   labelSource: string; // internal | external
+  /** Raw print_params mapping (spec 2026-12-02-label-print-field-mapping);
+   *  shape-validated by the mapping engine, not here — resolution also runs
+   *  in pack-side flows where a malformed mapping must not break matching. */
+  printParams?: unknown;
 }
 
 export async function resolveLabelPrintRulesForOrder(
@@ -194,12 +198,14 @@ export async function resolveLabelPrintRulesForOrder(
     conditions: RuleConditions;
     printTemplateId: string;
     labelSource: string;
+    printParams: unknown;
   }>(
     db,
     sql`
       SELECT id, name, label_type AS "labelType", conditions,
              print_template_id AS "printTemplateId",
-             label_source AS "labelSource"
+             label_source AS "labelSource",
+             print_params AS "printParams"
       FROM label_print_rules
       WHERE active
       ORDER BY priority ASC, created_date ASC
@@ -218,6 +224,7 @@ export async function resolveLabelPrintRulesForOrder(
       labelType: rule.labelType,
       printTemplateId: rule.printTemplateId,
       labelSource: rule.labelSource,
+      printParams: rule.printParams,
     });
   }
   return { matches };

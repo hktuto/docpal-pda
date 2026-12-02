@@ -7,6 +7,10 @@ import { now } from "../now.js";
 // — field ∈ org_id|sub_inventory|supplier|order_no|order_type|customer, operator ∈ eq|match
 // (glob, `*` = any sequence), value non-empty string (org_id numeric).
 // priority: first matching active rule wins (ascending).
+// print_params (spec 2026-12-02-label-print-field-mapping-design): param name →
+// expression string over the field catalog ("[field]", "[field(transform,arg)]",
+// literal text). NULL/empty = code-converter fallback (unchanged behavior).
+// chunking is a print-time request parameter, NOT stored here.
 export const labelPrintRules = pgTable(
   "label_print_rules",
   {
@@ -18,6 +22,10 @@ export const labelPrintRules = pgTable(
     // internal = we print; external = the customer provides the label (no print
     // button); auto_machine = the auto labeling machine prints it (2026-11-12).
     labelSource: text("label_source").notNull().default("internal"),
+    // Admin-maintained field mapping (對照表): param name → expression. When
+    // present, the mapping engine builds the rows (spec
+    // 2026-12-02-label-print-field-mapping-design); absent → code converters.
+    printParams: jsonb("print_params"),
     priority: integer("priority").notNull().default(100),
     active: boolean("active").notNull().default(true),
     remark: text("remark"),

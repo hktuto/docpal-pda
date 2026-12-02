@@ -36,7 +36,7 @@ import { adminAllocationRoute } from "./allocation.js";
 import { adminPartAvailabilityRoute } from "./partAvailability.js";
 import { adminPartLedgerRoute } from "./partLedger.js";
 import { adminUserProfilesRoute } from "./userProfiles.js";
-import { adminLabelPrintRulesRoute } from "./labelPrintRules.js";
+import { adminLabelPrintRulesRoute, normalizePrintParams } from "./labelPrintRules.js";
 import { adminCustomerProfilesRoute } from "./customerProfiles.js";
 import { adminOutdatedWarningsRoute } from "./outdatedWarnings.js";
 import { adHocPutAwayRoute } from "./adHocPutAway.js";
@@ -323,6 +323,7 @@ adminRoute.route(
       labelSource: b.labelSource !== undefined ? reqLabelSource(b, "labelSource") : "internal",
       conditions: reqConditions(b, "conditions"),
       printTemplateId: reqStr(b, "printTemplateId"),
+      printParams: normalizePrintParams(b),
       priority: optInt(b, "priority") ?? 100,
       active: optBool(b, "active") ?? true,
       remark: optStr(b, "remark"),
@@ -333,6 +334,7 @@ adminRoute.route(
       ...(b.labelSource !== undefined && { labelSource: reqLabelSource(b, "labelSource") }),
       ...(b.conditions !== undefined && { conditions: reqConditions(b, "conditions") }),
       ...(b.printTemplateId !== undefined && { printTemplateId: reqStr(b, "printTemplateId") }),
+      ...(b.printParams !== undefined && { printParams: normalizePrintParams(b) }),
       ...(b.priority !== undefined && { priority: reqInt(b, "priority") }),
       ...(b.active !== undefined && { active: reqBool(b, "active") }),
       ...(b.remark !== undefined && { remark: optStr(b, "remark") }),

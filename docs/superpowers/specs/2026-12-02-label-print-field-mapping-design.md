@@ -1,0 +1,104 @@
+# Label Print Field Mapping (打印對照表) + Print-page MOQ/MPQ Override
+
+Date: 2026-12-02
+Status: draft
+Area: `apps/backend` label-print conversion (`src/db/labelPrintParams.ts`, `src/db/labelPrint.ts`, `src/db/schema/label-print.ts`), admin label-print-rules UI (`apps/admin`), PDA picking-finish print UI (`apps/pda/components/picking/LabelPrintRulesPanel.vue`)
+
+## Problem
+
+Upstream-synced parts master data (MOQ, MPQ, and similar per-item values) can be wrong. Today the label-print conversion is fully automatic and reads those values straight from `parts` (`lookupMoqByWcl` in `src/db/labelPrintParams.ts`), and every template's field composition is hardcoded in per-template converter code (`yhft-ch-01`, `gd-rfdl-01`) or the default superset builder. Consequences:
+
+1. A wrong upstream MOQ silently produces wrong label counts / printed quantities, with no operator remedy at print time.
+2. Adding or changing a template's field mapping (which source field goes into which print param) requires a code change — the customer-facing "mapping" cannot be maintained by users.
+
+## Goal
+
+1. **Admin-maintained mapping (對照表):** a per-rule JSON `printParams` map — print param name → expression string over source fields — so users maintain the mapping themselves. The per-item data needed (MOQ, MPQ, drawing no, cust item no, brand, …) is already resolvable server-side for every item.
+2. **Print-page override:** on the PDA print page the operator can review and correct MOQ/MPQ (and, for chunked rules, see the resulting label count) before printing; the corrected values — not the master data — drive the printed rows.
+
+## Non-goals
+
+- No arithmetic / conditionals / loops inside expressions (v1 grammar: substitution + transforms + literal text only — see D2).
+- No forced migration of the existing code converters (`yhft-ch-01`, `gd-rfdl-01`) — rules without `printParams` keep working unchanged.
+- Overrides are **never** written back to `parts` — upstream data stays as-is; corrections live in the print run.
+- `label_type` stays on the rule; no runtime label-type switching within one rule (see D6).
+- No per-template mapping storage — the mapping lives per rule (D1).
+
+## Product decisions
+
+- **D1 — mapping per rule, not per template.** `printParams` is a jsonb column on `label_print_rules`. The same upstream template can be driven by different mappings for different customers; rule matching (priority, conditions) already selects which one applies.
+- **D2 — expression grammar v1.** A param value is a string composed of: literal text, `[field]` substitution, and `[field(transform,arg)]` transforms. No arithmetic, no conditionals. Examples:
+  - `"[wcl_item_no]"`, `"[qty] PCS/箱"` (literal suffix), `"[cus_item_no]#P#[lot_code]#[qty]"` (composed QR), `"[date_code(slashDate)]"`, `"[part_no]-[delivery_date(yymmdd)]-[seq(run)]-[org_id]"`.
+- **D3 — row cardinality stays engine-side.** "How many rows / which entity a row is bound to" is NOT an expression concern: it follows `label_type` (`carton` = per shipping box, `item`/`item_box` = per package) plus the **print-time `chunkBy: "moq"` toggle the operator flips on the PDA print page** (generalizes the `gd-rfdl-01` cross-package MOQ chunking: one label per full MOQ the order covers, remainder prints none; no usable MOQ → toggle disabled with a hint). The operator decides per print run — chunking is not locked into the rule. `page` / `total` / `showTailBox` and the `[seq(...)]` counters are engine-supplied.
+- **D4 — fallback to code converters.** `buildLinkedLabelPrintParams` dispatch order: rule with valid `printParams` → mapping engine; otherwise existing behavior (registered converter → default superset builder). Zero behavior change for untouched rules.
+- **D5 — override resolution + persistence.** `[moq]` / `[mpq]` (and chunking math) resolve as: **print-page override → parts master → empty**. Overrides ride the print request, land in the `label_prints` payload as the actual printed rows, and the reprint path re-sends the **last recorded payload** (`reuseLastPayload: true`) instead of re-converting — so a reprint never silently reverts to (possibly wrong) master values.
+- **D6 — 外箱/內箱 choice at print time.** The operator's choice is expressed by which matched rule they print (each rule carries its own `label_type` + mapping). Outer (carton) labels stay at the **pack page, per box** — boxes only exist after pack scans, and the order-level carton print already 409s (`carton_rule_mismatch`). The PDA print page therefore shows matched 內箱 rules for immediate printing and surfaces a carton-rule hint pointing to the pack page. Alternative rejected: runtime label-type override on one rule — it would fork the row model (per package vs per box) inside one mapping and break the per-`label_type` first-match-wins semantics.
+- **D7 — no silent blank labels.** Unknown field names fail at rule save time (validation against the field catalog) and hard-fail at render time (400 with the field list). A typo must never print a blank label.
+
+## Schema changes
+
+`label_print_rules` (migration via `db:generate`):
+
+- `print_params jsonb NULL` — `Record<string, string>` (param name → expression). NULL/empty = code-converter fallback (D4).
+- Nothing else. `chunk_by` is deliberately NOT a rule column — it is a print-time request parameter (D3), keeping the rule simple and the decision at the print page.
+- `moq_mpq` etc. are NOT stored — no persistence of overrides outside `label_prints`.
+
+## Field catalog
+
+Server-resolved, per printable row (`printablePackages()` already unifies item-bound and reel/scan-record packages; the engine batches all lookups per print call):
+
+| Field | Source | Notes |
+|---|---|---|
+| `order_no`, `po_no`, `customer_code`, `ship_to`, `org_id`, `sub_inventory_code`, `delivery_date` | picking_orders | `delivery_date` as plain field + `yymmdd`/`slashDate` transforms |
+| `part_no`, `wcl_item_no`, `brand` | item identity (reel packages resolved through parts master by scanned wcl item no) | |
+| `qty` | package qty (per-row truth; chunked rows print the chunk qty = current MOQ) | not user-overridable (pick truth) |
+| `date_code`, `lot_code`, `coo`, `cow`, `shipping_box_id`, `package_id` | package batch snapshot (scanned value preferred, same rule as verify re-scan) | |
+| `moq` | print-page override → `parts.moq` / `MOQ=` description parse (`extractMoq`) → empty | |
+| `mpq` | print-page override → description `MPQ=` parse (new small parser beside `extractMoq`) → empty | |
+| `drawing_no` | `inventory_lots.drawing_no` via package `source_id` (existing `yhftCh01Linked` lookup, batched) | |
+| `cus_item_no` | custom-label chain (orderNo → customer → `mtl_cross_references`, `lookupCustItems`) | |
+| `seq(run)` / `seq(package_id)` / `seq(box_id)` | engine counters: 1-based within the print run / per package / per box | |
+| `page`, `total`, `show_tail_box` | engine, appended last (existing convention) | |
+
+The catalog is exposed as data (`GET /admin/label-print-rules/field-catalog`) so the admin UI renders a picker instead of free-text field names (D7).
+
+## Expression engine
+
+New `src/db/labelPrintMapping.ts`:
+
+- `parsePrintParams(params)` → validates syntax + field names + transform names + arg arity against the catalog; returns `{ ok, errors }`. Used at rule save (admin CRUD + dedicated validate endpoint) and defensively at render.
+- `renderExpression(expr, rowCtx)` → string; unknown field/transform throws a typed error carrying the field name (renders must hard-fail, D7).
+- `buildMappedLabelPrintParams(ctx, overrides)`:
+  1. `printablePackages(db, order)` — existing unified entries;
+  2. batched context enrichment (parts master moq/mpq, drawing_no, cus_item_no — one query each per call);
+  3. apply overrides (per wcl_item_no / part key);
+  4. row cardinality: `label_type` + the request's `chunkBy` toggle (port the `gd-rfdl-01` cross-package aggregation into a generic step; the label attaches to the package that completes its chunk, remainder prints none — identical semantics, value source switched to the override chain);
+  5. render each rule param into the row's `params`;
+  6. keep `shippingBoxId`/`packageId` linkage and append `page`/`total` — the payload shape stays exactly what `label_prints`, the labeling apply pairing and pack-scan raw matching consume today (pack verify is payload-driven, so user-corrected values flow through the whole verify chain automatically).
+
+`buildLinkedLabelPrintParams` gains the mapped branch ahead of the code converters (D4).
+
+## API changes
+
+- **Print-service preview proxy** — the upstream print service already offers `POST /api/v1/render/preview` (`{ templateId, outputMode: "png", params }` → `previewImageUrl`/`imagePath`/`pdfPath`, per `docs/backend/print-service.md`) and `POST /api/v1/print/route-preview`, but `/print/*` proxies none of them today. Add `POST /print/preview` (proxy to `render/preview`) in `src/routes/print.ts` + `src/print.ts` so the admin mapping editor can show the actual rendered label image, not just the data rows.
+- `POST /admin/label-print-rules/validate-params` — `{ printParams }` → `{ ok, errors }` (catalog-only, no order needed).
+- `POST /admin/label-print-rules/preview-params` — `{ printParams, chunkBy, labelType, orderId }` → rendered rows + per-row context, using a real matched order (extends the spirit of `test-match` to the mapping; `chunkBy` is a preview input the admin flips, not a stored setting). Two preview layers: (a) **data preview** — our own rendering engine, no upstream involvement, always available; (b) **image preview** — feed a rendered row into `POST /print/preview` to get the label PNG/PDF, which additionally proves the upstream template accepts the param names.
+- `GET /admin/label-print-rules/field-catalog` — the catalog above.
+- `GET /picking-orders/:id/label-print-preview?ruleId=&chunkBy=` — per-part rows (`wcl_item_no`, `part_no`, `qty`, resolved `moq`, `mpq`, label count under the requested chunk mode) for the PDA editor; resolved values already include overrides when re-requested. The response carries both plain and chunked counts so the PDA can flip the toggle without a refetch.
+- `POST /picking-orders/:id/label-print` — body gains `overrides?: [{ partKey, moq?, mpq? }]`, `chunkBy?: "moq"` (absent = one label per package/box) and `reuseLastPayload?: boolean` (reprint re-sends the last `label_prints` payload for the rule, D5).
+- `POST /picking-orders/:id/auto-labeling-job` — same `overrides` + `chunkBy` (the machine path uses the same conversion).
+
+## UI changes
+
+- **Admin (`apps/admin` label-print-rules form):** printParams editor (param-name + expression rows, field picker from the catalog), save-time validation, preview button against a matched order (the preview offers a chunkBy flip so the admin can see both modes; shows the data rows table and a rendered label image via `POST /print/preview` for the first row). Mapping columns stay NULL for rules that keep code-converter behavior.
+- **PDA (`LabelPrintRulesPanel.vue`):** each internal matched rule expands to a per-part preview list (part / qty / MOQ / MPQ / resulting label count) with editable MOQ/MPQ cells, plus a per-rule **「按 MOQ 切件」toggle** the operator flips at print time (label counts update live, computed client-side with server re-validation at print; disabled + hint when no usable MOQ); print sends the overrides + chunk mode. External / auto_machine rows keep today's info-row / submit behavior; carton rules keep the pack-page hint (chunking is an item-label concern).
+
+## Risks / notes
+
+- **Silent blank labels** — biggest risk of user-maintained mappings; mitigated by save-time validation (D7), field picker UI, hard-fail render, and the data + image double preview.
+- **Upstream template binding gaps:** the image preview also surfaces param names the upstream canvas template doesn't bind (they'd print blank there despite our data being correct) — the preview is the only cheap way to catch that before real prints.
+- **QR content changes:** printed QR payloads are recorded per print; after a mapping change, new labels differ from previously printed ones of the same order — recommend a full reprint of the order after editing a mapping (operator note in the admin UI).
+- **Pack-scan matching** is unaffected (payload-driven, raw-string equality against the recorded params).
+- **Chunk mode is per print run:** a re-print without `reuseLastPayload` re-derives rows under the newly sent chunk mode — a previous run's recorded payload is not modified; the full-reprint-after-mapping-change note applies equally to flipping the chunk toggle.
+- **Performance:** all lookups batched per call; the render step is trivial string work.
+- **UAT:** update `docs/uat/functions.json` (ADM label-print-rules function gains mapping editing; PDA picking-finish print gains MOQ/MPQ override) with the usual per-record JSON + regenerate xlsx when delivering.

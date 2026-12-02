@@ -1,0 +1,636 @@
+// Admin-maintained print-param field mapping (對照表) — expression engine +
+// mapped row builder. Spec: docs/superpowers/specs/2026-12-02-label-print-field-mapping-design.md
+//
+// A rule may carry `print_params` (param name → expression). Expressions are
+// literal text with `[field]` substitutions and `[field(transform,arg)]`
+// transforms — no arithmetic, no conditionals (product decision D2). Row
+// cardinality stays engine-side: `label_type` (carton = per box, item /
+// item_box = per package) plus the print-time `chunkBy: "moq"` toggle the
+// operator flips on the PDA print page (D3 — NOT a rule column). Rules
+// without `print_params` keep the code-converter fallback (D4).
+
+import { sql } from "drizzle-orm";
+import { HTTPException } from "hono/http-exception";
+import { queryAll, type DbOrTx } from "./query.js";
+import { extractMoq, lookupCustItems } from "./custItemLookup.js";
+import { dateCodeRank } from "./dateCode.js";
+import {
+  printablePackages,
+  packageBatch,
+  dateCodeToSlashDate,
+  type LabelPrintContext,
+  type LabelPrintParamRow,
+} from "./labelPrintParams.js";
+import { getPickingOrderDetail, type PickingItemDetail, type PickingOrderDetail, type PickingPackageDetail } from "./picking.js";
+import type { UserScopeEntry } from "./user-scope.js";
+
+// ---------------------------------------------------------------------------
+// Field catalog: every source name an expression may reference. Exported for
+// the admin field picker (GET /admin/label-print-rules/field-catalog) and for
+// save/render-time validation (D7 — unknown fields must never silently
+// render blank).
+// ---------------------------------------------------------------------------
+
+export interface CatalogField {
+  name: string;
+  group: "order" | "item" | "package" | "enriched" | "engine";
+  description: string;
+}
+
+export const FIELD_CATALOG: CatalogField[] = [
+  { name: "order_no", group: "order", description: "Picking order no" },
+  { name: "po_no", group: "order", description: "PO no" },
+  { name: "customer_code", group: "order", description: "Customer code" },
+  { name: "ship_to", group: "order", description: "Ship-to" },
+  { name: "org_id", group: "order", description: "Office id" },
+  { name: "sub_inventory_code", group: "order", description: "Sub-inventory code" },
+  { name: "delivery_date", group: "order", description: "Delivery date (YYYY-MM-DD)" },
+  { name: "part_no", group: "item", description: "Part no (item identity; reel packages resolved via parts master)" },
+  { name: "wcl_item_no", group: "item", description: "WCL item no (business key)" },
+  { name: "brand", group: "item", description: "Part brand" },
+  { name: "qty", group: "package", description: "Package qty (per-row truth; chunked rows print the chunk qty = the current MOQ)" },
+  { name: "date_code", group: "package", description: "Batch date code (scanned value preferred)" },
+  { name: "lot_code", group: "package", description: "Batch lot code" },
+  { name: "coo", group: "package", description: "Country of origin" },
+  { name: "cow", group: "package", description: "Country of manufacture" },
+  { name: "shipping_box_id", group: "package", description: "Shipping box id (BOX-… label)" },
+  { name: "package_id", group: "package", description: "Picking package id" },
+  { name: "moq", group: "enriched", description: "MOQ — print-page override → parts.moq / MOQ= in description → empty" },
+  { name: "mpq", group: "enriched", description: "MPQ — print-page override → MPQ= in description → empty" },
+  { name: "drawing_no", group: "enriched", description: "inventory_lots.drawing_no (inventory-lot packages only)" },
+  { name: "cus_item_no", group: "enriched", description: "Customer item no (orderNo → customer → mtl_cross_references)" },
+  { name: "print_date", group: "engine", description: "Print day (YYYY-MM-DD)" },
+  { name: "page", group: "engine", description: "1-based page (appended by the engine when not mapped)" },
+  { name: "total", group: "engine", description: "Row total (appended by the engine when not mapped)" },
+  { name: "show_tail_box", group: "engine", description: "Tail-box flag (appended by the engine when not mapped)" },
+];
+
+const CATALOG_NAMES = new Set(FIELD_CATALOG.map((f) => f.name));
+
+/** seq(scope): engine counters — scope ∈ run | package_id | box_id. */
+const SEQ_SCOPES = new Set(["run", "package_id", "box_id"]);
+
+// ---------------------------------------------------------------------------
+// Grammar: parse + validate + render.
+// ---------------------------------------------------------------------------
+
+interface ExprToken {
+  field: string;
+  transform: string | null;
+  arg: string | null;
+}
+
+/** "[field]" / "[field(transform)]" / "[field(transform,arg)]" tokens plus the
+ *  literal text between them. Unknown syntax throws (validated at save time). */
+function tokenizeExpression(expr: string): (ExprToken | string)[] {
+  const out: (ExprToken | string)[] = [];
+  let literal = "";
+  let i = 0;
+  while (i < expr.length) {
+    const open = expr.indexOf("[", i);
+    if (open < 0) {
+      literal += expr.slice(i);
+      break;
+    }
+    literal += expr.slice(i, open);
+    const close = expr.indexOf("]", open);
+    if (close < 0) throw new Error(`unclosed "[" (position ${open})`);
+    const inner = expr.slice(open + 1, close).trim();
+    if (inner === "") throw new Error(`empty bracket (position ${open})`);
+    const m = inner.match(/^([a-zA-Z0-9_]+)(?:\(([a-zA-Z0-9_]+)(?:,([a-zA-Z0-9_]+))?\))?$/);
+    if (!m) throw new Error(`invalid expression "${inner}" (expected [field] or [field(transform,arg)])`);
+    out.push(literal);
+    out.push({ field: m[1], transform: m[2] ?? null, arg: m[3] ?? null });
+    literal = "";
+    i = close + 1;
+  }
+  if (literal !== "") out.push(literal);
+  return out;
+}
+
+export interface PrintParamsValidation {
+  ok: boolean;
+  errors: string[];
+}
+
+/** Save-time validation (D7): every param value must be a string expression
+ *  referencing catalog fields / known transforms with correct arity. */
+export function validatePrintParams(printParams: unknown): PrintParamsValidation {
+  const errors: string[] = [];
+  if (printParams === null || printParams === undefined) return { ok: true, errors };
+  if (typeof printParams !== "object" || Array.isArray(printParams)) {
+    return { ok: false, errors: ["print_params must be an object of param name → expression string"] };
+  }
+  const entries = Object.entries(printParams as Record<string, unknown>);
+  if (entries.length === 0) return { ok: true, errors };
+  for (const [param, expr] of entries) {
+    if (typeof expr !== "string") {
+      errors.push(`${param}: expression must be a string`);
+      continue;
+    }
+    let tokens: (ExprToken | string)[];
+    try {
+      tokens = tokenizeExpression(expr);
+    } catch (e) {
+      errors.push(`${param}: ${(e as Error).message}`);
+      continue;
+    }
+    for (const token of tokens) {
+      if (typeof token === "string") continue;
+      const { field, transform, arg } = token;
+      if (field === "seq") {
+        if (!transform || !SEQ_SCOPES.has(transform)) {
+          errors.push(`${param}: [seq(...)] needs a scope run|package_id|box_id`);
+        } else if (arg !== null) {
+          errors.push(`${param}: [seq(${transform})] takes no extra argument`);
+        }
+        continue;
+      }
+      if (!CATALOG_NAMES.has(field)) errors.push(`${param}: unknown field "${field}"`);
+      if (transform !== null && !TRANSFORMS[transform]) errors.push(`${param}: unknown transform "${transform}"`);
+      if (transform !== null && arg !== null) errors.push(`${param}: transform "${transform}" takes no argument`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+const TRANSFORMS: Record<string, (value: string) => string> = {
+  // YYWW → "YYYY/MM/DD" (the Monday of that ISO week); non-dates pass through.
+  slashDate: (v) => dateCodeToSlashDate(v),
+  // Any date-ish value → YYMMDD: YYYY-MM-DD strings (row contexts carry dates
+  // in that shape), YYWW week codes resolve to their Monday.
+  yymmdd: (v) => {
+    if (/^\d{4}-\d{2}-\d{2}/.test(v)) {
+      return `${v.slice(2, 4)}${v.slice(5, 7)}${v.slice(8, 10)}`;
+    }
+    const rank = dateCodeRank(v);
+    if (rank === null) return v;
+    const fullYear = Math.floor(rank / 100);
+    const week = rank % 100;
+    const jan4 = new Date(Date.UTC(fullYear, 0, 4));
+    const jan4Day = (jan4.getUTCDay() + 6) % 7;
+    const monday = new Date(jan4);
+    monday.setUTCDate(jan4.getUTCDate() - jan4Day + (week - 1) * 7);
+    return `${String(monday.getUTCFullYear()).slice(2)}${String(monday.getUTCMonth() + 1).padStart(2, "0")}${String(monday.getUTCDate()).padStart(2, "0")}`;
+  },
+  upper: (v) => v.toUpperCase(),
+};
+
+/** Per-row value context: every catalog field resolved to a printable string. */
+interface MappedRowContext {
+  values: Record<string, string>;
+}
+
+const str = (v: string | number | null | undefined): string =>
+  v === null || v === undefined ? "" : String(v);
+
+/** Render one expression. Unknown field throws a typed 400 carrying the field
+ *  name — renders hard-fail (D7), never print blanks. */
+export function renderExpression(
+  expr: string,
+  row: MappedRowContext,
+  seq: (scope: string) => string
+): string {
+  const tokens = tokenizeExpression(expr);
+  let out = "";
+  for (const token of tokens) {
+    if (typeof token === "string") {
+      out += token;
+      continue;
+    }
+    if (token.field === "seq") out += seq(token.transform!);
+    else {
+      if (!(token.field in row.values)) {
+        throw new HTTPException(400, { message: `print_params_unknown_field: ${token.field}` });
+      }
+      const raw = row.values[token.field];
+      out += token.transform ? TRANSFORMS[token.transform](raw) : raw;
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Per-order enrichment (all lookups batched once per print call).
+// ---------------------------------------------------------------------------
+
+/** MPQ from a parts description: `MPQ=14K/BOX` → 14000, `MPQ=500` → 500.
+ *  Supports the K multiplier; no match → null. (MOQ parsing stays in
+ *  extractMoq — plain digits only.) */
+export function parseMpq(description: string | null | undefined): number | null {
+  const m = description?.match(/MPQ\s*=\s*([\d.]+)\s*(K)\b|MPQ\s*=\s*([\d.]+)/i);
+  if (!m) return null;
+  const n = Number(m[2] ? m[1] : m[3]) * (m[2] ? 1000 : 1);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export interface MappedPartContext {
+  moq: number | null;
+  mpq: number | null;
+  drawingNo: string;
+  cusItemNo: string;
+}
+
+/** Override for one part key sent from the PDA print page. */
+export interface MappedPrintOverride {
+  partKey: string;
+  moq?: number | null;
+  mpq?: number | null;
+}
+
+interface Enrichment {
+  byKey: Map<string, MappedPartContext>;
+}
+
+async function enrichPartContexts(
+  db: DbOrTx,
+  order: Pick<PickingOrderDetail, "orderNo">,
+  keys: string[]
+): Promise<Enrichment> {
+  const byKey = new Map<string, MappedPartContext>();
+  const unique = [...new Set(keys.filter((k) => k !== ""))];
+  if (unique.length === 0) return { byKey };
+
+  const partRows = await queryAll<{ wclItemNo: string; moq: string | number | null; description: string | null }>(
+    db,
+    sql`SELECT DISTINCT ON (wcl_item_no)
+               wcl_item_no AS "wclItemNo", moq, description
+        FROM parts
+        WHERE wcl_item_no IN (${sql.join(unique.map((k) => sql`${k}`), sql`, `)})
+        ORDER BY wcl_item_no, id`
+  );
+  const partByWcl = new Map(partRows.map((r) => [r.wclItemNo, r]));
+
+  // cus_item_no via the custom-label chain (orderNo → customer →
+  // mtl_cross_references), batched — same chain as the custom-label CSV.
+  const custResults = await lookupCustItems(
+    db,
+    unique.map((wclItemNo) => ({ orderNo: order.orderNo, wclItemNo }))
+  );
+  const custByWcl = new Map(custResults.map((r) => [r.wclItemNo, r.custItemNumber ?? ""]));
+
+  for (const key of unique) {
+    const part = partByWcl.get(key);
+    byKey.set(key, {
+      moq: extractMoq(part?.moq, part?.description),
+      mpq: parseMpq(part?.description),
+      drawingNo: "", // filled per package below (inventory-lot source only)
+      cusItemNo: custByWcl.get(key) ?? "",
+    });
+  }
+  return { byKey };
+}
+
+// ---------------------------------------------------------------------------
+// Row building.
+// ---------------------------------------------------------------------------
+
+/** Part key for chunking/overrides: wcl_item_no when present, else part_no
+ *  (same convention as the converters). */
+function partKeyOf(item: PickingItemDetail): string {
+  return str(item.wclItemNo) || item.partNo;
+}
+
+function orderValues(order: PickingOrderDetail): Record<string, string> {
+  const deliveryDate = order.deliveryDate
+    ? new Date(order.deliveryDate).toISOString().slice(0, 10)
+    : "";
+  return {
+    order_no: str(order.orderNo),
+    po_no: str(order.poNo),
+    customer_code: str(order.customerCode),
+    ship_to: str(order.shipTo),
+    org_id: order.orgId === null || order.orgId === undefined ? "" : String(order.orgId),
+    sub_inventory_code: str(order.subInventoryCode),
+    delivery_date: deliveryDate,
+  };
+}
+
+function itemValues(item: PickingItemDetail | null): Record<string, string> {
+  return {
+    part_no: item?.partNo ?? "",
+    wcl_item_no: str(item?.wclItemNo),
+    brand: str(item?.brand),
+  };
+}
+
+function packageValues(pkg: PickingPackageDetail | null, qty: number): Record<string, string> {
+  const batch = pkg ? packageBatch(pkg) : { dateCode: "", lotCode: "", coo: "", cow: "" };
+  return {
+    qty: String(qty),
+    date_code: batch.dateCode,
+    lot_code: batch.lotCode,
+    coo: batch.coo,
+    cow: batch.cow,
+    shipping_box_id: str(pkg?.shippingBoxId),
+    package_id: pkg?.id ?? "",
+  };
+}
+
+function mergeValues(...parts: Record<string, string>[]): Record<string, string> {
+  return Object.assign({}, ...parts);
+}
+
+/** Reel (aggregate scan-record) entries in one box: pack-scan credited qty,
+ *  else the package's own qty (same membership rule as the converters). */
+function reelEntriesInBox(
+  order: PickingOrderDetail,
+  entries: { pkg: PickingPackageDetail; item: PickingItemDetail }[],
+  boxId: string
+): { pkg: PickingPackageDetail; item: PickingItemDetail; qty: number }[] {
+  const itemBound = new Set(order.items.flatMap((i) => i.packages.map((p) => p.id)));
+  const scansInBox = (order.packScans ?? []).filter((s) => s.shippingBoxId === boxId);
+  return entries
+    .filter(
+      (e) =>
+        !itemBound.has(e.pkg.id) &&
+        (scansInBox.some((s) => s.packageId === e.pkg.id) ||
+          (e.pkg.shippingBoxId === boxId && !scansInBox.some((s) => s.packageId === e.pkg.id)))
+    )
+    .map((e) => ({
+      pkg: e.pkg,
+      item: e.item,
+      qty: scansInBox.filter((s) => s.packageId === e.pkg.id).reduce((sum, s) => sum + s.qty, 0) || e.pkg.qty,
+    }));
+}
+
+/** Rows for one rendered batch, with engine-appended page/total/show_tail_box
+ *  for names the mapping did NOT explicitly set (never clobber an admin's
+ *  own mapping of those names). */
+function finalizeRows(
+  rows: { shippingBoxId: string | null; packageId: string | null; params: Record<string, unknown> }[],
+  printParams: Record<string, string>
+): LabelPrintParamRow[] {
+  const total = rows.length;
+  return rows.map((row, i) => ({
+    ...row,
+    params: {
+      ...row.params,
+      ...(!("page" in printParams) && { page: String(i + 1) }),
+      ...(!("total" in printParams) && { total: String(total) }),
+      ...(!("show_tail_box" in printParams) && { show_tail_box: true }),
+    },
+  }));
+}
+
+/** Build the mapped rows for a rule that carries a valid `print_params`
+ *  mapping. Overrides (per part key) win over the parts master for MOQ/MPQ;
+ *  `chunkBy: "moq"` switches item rows to cross-package MOQ chunking
+ *  (gd-rfdl-01 semantics: one label per full MOQ, attached to the package
+ *  completing its chunk, remainder prints none). */
+export async function buildMappedLabelPrintParams(
+  ctx: LabelPrintContext,
+  opts: { chunkBy?: string | null; overrides?: MappedPrintOverride[] } = {}
+): Promise<LabelPrintParamRow[]> {
+  const { db, order } = ctx;
+  const printParams = ctx.match.printParams as Record<string, string> | null | undefined;
+  if (!printParams || typeof printParams !== "object") {
+    throw new HTTPException(400, { message: "print_params_required" });
+  }
+  const entries = await printablePackages(db, order);
+  const keys = entries.map((e) => partKeyOf(e.item));
+  const enrichment = await enrichPartContexts(db, order, keys);
+
+  // Drawing no is per package (inventory-lot source), not per part key.
+  const lotIds = [
+    ...new Set(
+      order.items.flatMap((i) =>
+        i.packages.filter((p) => p.sourceType === "inventory_lot").map((p) => p.sourceId)
+      )
+    ),
+  ];
+  const lotRows = lotIds.length
+    ? await queryAll<{ id: string; drawingNo: string | null }>(
+        db,
+        sql`SELECT id, drawing_no AS "drawingNo" FROM inventory_lots WHERE id IN (${sql.join(lotIds.map((id) => sql`${id}`), sql`, `)})`
+      )
+    : [];
+  const drawingByLotId = new Map(lotRows.map((r) => [r.id, r.drawingNo ?? ""]));
+  const drawingNoOf = (pkg: PickingPackageDetail | null | undefined): string =>
+    pkg?.sourceType === "inventory_lot" ? (drawingByLotId.get(pkg.sourceId) ?? "") : "";
+
+  const overridesByKey = new Map(
+    (opts.overrides ?? []).filter((o) => o && o.partKey).map((o) => [o.partKey, o])
+  );
+  const resolvedMoqOf = (key: string): number | null => {
+    const override = overridesByKey.get(key)?.moq;
+    if (override !== undefined && override !== null) return override;
+    return enrichment.byKey.get(key)?.moq ?? null;
+  };
+  const resolvedMpqOf = (key: string): number | null => {
+    const override = overridesByKey.get(key)?.mpq;
+    if (override !== undefined && override !== null) return override;
+    return enrichment.byKey.get(key)?.mpq ?? null;
+  };
+
+  const base: Record<string, string> = {
+    ...orderValues(order),
+    print_date: new Date().toISOString().slice(0, 10),
+    moq: "",
+    mpq: "",
+    drawing_no: "",
+    cus_item_no: "",
+  };
+
+  const rowContexts: { values: Record<string, string>; shippingBoxId: string | null; packageId: string | null }[] = [];
+
+  if (ctx.match.labelType === "carton") {
+    // One row per shipping box; single-part boxes expose that part's
+    // identity/batch, mixed boxes leave them empty (same rule as the
+    // converters). Chunking is an item-label concern — ignored for carton.
+    const itemBound = new Set(order.items.flatMap((i) => i.packages.map((p) => p.id)));
+    const boxIds = [...new Set(order.boxes.map((b) => b.id))].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const boxId of boxIds) {
+      const boxPkgs = [
+        ...entries
+          .filter((e) => itemBound.has(e.pkg.id))
+          .flatMap((e) => {
+            const scans = (order.packScans ?? []).filter(
+              (s) => s.packageId === e.pkg.id && s.shippingBoxId === boxId
+            );
+            if (scans.length > 0) return [{ pkg: e.pkg, item: e.item, qty: scans.reduce((sum, s) => sum + s.qty, 0) }];
+            if (e.pkg.shippingBoxId === boxId && !(order.packScans ?? []).some((s) => s.packageId === e.pkg.id)) {
+              return [{ pkg: e.pkg, item: e.item, qty: e.pkg.qty }];
+            }
+            return [];
+          }),
+        ...reelEntriesInBox(order, entries, boxId),
+      ];
+      const distinctParts = new Set(boxPkgs.map(({ item }) => item.partNo));
+      const single = distinctParts.size === 1 ? boxPkgs[0] : undefined;
+      const totalQty = boxPkgs.reduce((sum, { qty }) => sum + qty, 0);
+      const key = single ? partKeyOf(single.item) : "";
+      const enriched = key ? enrichment.byKey.get(key) : undefined;
+      rowContexts.push({
+        shippingBoxId: boxId,
+        packageId: null,
+        values: mergeValues(
+          base,
+          itemValues(single?.item ?? null),
+          packageValues(single?.pkg ?? null, totalQty),
+          {
+            moq: key ? str(resolvedMoqOf(key)) : "",
+            mpq: key ? str(resolvedMpqOf(key)) : "",
+            drawing_no: single ? drawingNoOf(single.pkg) : "",
+            cus_item_no: key ? (enriched?.cusItemNo ?? "") : "",
+          }
+        ),
+      });
+    }
+  } else {
+    // Item / item_box rows.
+    const groups = new Map<string, { pkg: PickingPackageDetail; item: PickingItemDetail }[]>();
+    for (const entry of entries) {
+      const key = partKeyOf(entry.item);
+      const members = groups.get(key);
+      if (members) members.push(entry);
+      else groups.set(key, [entry]);
+    }
+    for (const [key, members] of groups) {
+      const enriched = enrichment.byKey.get(key);
+      if (opts.chunkBy === "moq") {
+        const moq = resolvedMoqOf(key);
+        // No usable MOQ → nothing prints for this part (same convention as
+        // the custom-label CSV and gd-rfdl-01; the PDA hints and the
+        // operator can supply an override at print time).
+        if (!moq || moq <= 0) continue;
+        let accumulated = 0;
+        for (const { pkg, item } of members) {
+          accumulated += pkg.qty;
+          while (accumulated >= moq) {
+            accumulated -= moq;
+            rowContexts.push({
+              shippingBoxId: null,
+              packageId: pkg.id,
+              values: mergeValues(base, itemValues(item), packageValues(pkg, moq), {
+                moq: String(moq),
+                mpq: str(resolvedMpqOf(key)),
+                drawing_no: drawingNoOf(pkg),
+                cus_item_no: enriched?.cusItemNo ?? "",
+              }),
+            });
+          }
+        }
+      } else {
+        for (const { pkg, item } of members) {
+          rowContexts.push({
+            shippingBoxId: null,
+            packageId: pkg.id,
+            values: mergeValues(base, itemValues(item), packageValues(pkg, pkg.qty), {
+              moq: str(resolvedMoqOf(key)),
+              mpq: str(resolvedMpqOf(key)),
+              drawing_no: drawingNoOf(pkg),
+              cus_item_no: enriched?.cusItemNo ?? "",
+            }),
+          });
+        }
+      }
+    }
+  }
+
+  // Render + engine counters: seq(run) advances per row; seq(package_id) /
+  // seq(box_id) advance per row within that package / box.
+  let runCounter = 0;
+  const pkgCounters = new Map<string, number>();
+  const boxCounters = new Map<string, number>();
+  const rows: { shippingBoxId: string | null; packageId: string | null; params: Record<string, unknown> }[] = [];
+  for (const rc of rowContexts) {
+    runCounter += 1;
+    if (rc.packageId) pkgCounters.set(rc.packageId, (pkgCounters.get(rc.packageId) ?? 0) + 1);
+    if (rc.shippingBoxId) boxCounters.set(rc.shippingBoxId, (boxCounters.get(rc.shippingBoxId) ?? 0) + 1);
+    const seq = (scope: string): string => {
+      if (scope === "run") return String(runCounter);
+      if (scope === "package_id") return String(rc.packageId ? (pkgCounters.get(rc.packageId) ?? 0) : runCounter);
+      return String(rc.shippingBoxId ? (boxCounters.get(rc.shippingBoxId) ?? 0) : runCounter);
+    };
+    const params: Record<string, unknown> = {};
+    for (const [param, expr] of Object.entries(printParams)) {
+      params[param] = renderExpression(expr, { values: rc.values }, seq);
+    }
+    rows.push({ shippingBoxId: rc.shippingBoxId, packageId: rc.packageId, params });
+  }
+  return finalizeRows(rows, printParams);
+}
+
+// ---------------------------------------------------------------------------
+// PDA print-page summary (GET /picking-orders/:id/label-print-preview):
+// per-part qty / resolved MOQ / MPQ / label counts under both chunk modes.
+// ---------------------------------------------------------------------------
+
+export interface MappedPartSummary {
+  partKey: string;
+  partNo: string;
+  wclItemNo: string;
+  brand: string;
+  packageCount: number;
+  qty: number;
+  moq: number | null;
+  mpq: number | null;
+  /** Label counts: plain (one per package) and chunked (one per full MOQ). */
+  plainCount: number;
+  chunkedCount: number;
+}
+
+/** Part-level summary of a mapped rule against one order — the data the PDA
+ *  print page shows for review/edit. MOQ/MPQ here are the master-resolved
+ *  values (no overrides — the page's edits are computed client-side and sent
+ *  at print time; the server re-validates). */
+export async function summarizeMappedRule(
+  db: DbOrTx,
+  input: {
+    orderId: string;
+    scope?: UserScopeEntry[] | null;
+    username?: string;
+  },
+  printParams: unknown
+): Promise<{ parts: MappedPartSummary[] }> {
+  const validation = validatePrintParams(printParams);
+  if (!validation.ok) {
+    throw new HTTPException(400, { message: `print_params_invalid: ${validation.errors.join("; ")}` });
+  }
+  const order = await getPickingOrderDetail(db, input.orderId, input.scope, input.username);
+  const entries = await printablePackages(db, order);
+  const keys = entries.map((e) => partKeyOf(e.item));
+  const enrichment = await enrichPartContexts(db, order, keys);
+
+  const groups = new Map<string, MappedPartSummary>();
+  for (const entry of entries) {
+    const key = partKeyOf(entry.item);
+    let group = groups.get(key);
+    if (!group) {
+      const enriched = enrichment.byKey.get(key);
+      group = {
+        partKey: key,
+        partNo: entry.item.partNo,
+        wclItemNo: str(entry.item.wclItemNo),
+        brand: str(entry.item.brand),
+        packageCount: 0,
+        qty: 0,
+        moq: enriched?.moq ?? null,
+        mpq: enriched?.mpq ?? null,
+        plainCount: 0,
+        chunkedCount: 0,
+      };
+      groups.set(key, group);
+    }
+    group.packageCount += 1;
+    group.plainCount += 1;
+    group.qty += entry.pkg.qty;
+  }
+  for (const group of groups.values()) {
+    group.chunkedCount = group.moq && group.moq > 0 ? Math.floor(group.qty / group.moq) : 0;
+  }
+  return { parts: [...groups.values()] };
+}
+
+/** Shape guard used by the dispatch: a mapping that is present must be a
+ *  non-empty object of strings. */
+export function isUsablePrintParams(printParams: unknown): printParams is Record<string, string> {
+  return (
+    typeof printParams === "object" &&
+    printParams !== null &&
+    !Array.isArray(printParams) &&
+    Object.keys(printParams).length > 0 &&
+    Object.values(printParams).every((v) => typeof v === "string")
+  );
+}

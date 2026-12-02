@@ -25,6 +25,7 @@ import {
 import { shipPickingOrder } from "../db/shipping.js";
 import { resolveLabelPrintRulesForOrder } from "../db/labelPrint.js";
 import { labelCountForMatch, printOrderLabel } from "../db/labelPrintParams.js";
+import { summarizeMappedRule } from "../db/labelPrintMapping.js";
 import { verifyLabelApply, listPrintedLabels, labelingApplyGate } from "../db/labelApply.js";
 import { createAutoLabelingJob, latestAutoLabelingJobForOrder } from "../db/autoLabeling.js";
 import { actorFrom, visibilityUsername } from "../auth/middleware.js";
@@ -134,16 +135,59 @@ pickingRoute.get("/picking-orders/:id/label-print-rules", async (c) => {
   return c.json({ matches: withCounts }, 200);
 });
 
+// Print-page preview (spec 2026-12-02-label-print-field-mapping): per-part
+// rows (qty / resolved MOQ / MPQ / label counts under both chunk modes) for
+// the PDA editor. Master-resolved values — the page's edits are computed
+// client-side and sent as overrides at print time.
+pickingRoute.get("/picking-orders/:id/label-print-preview", async (c) => {
+  const orderId = c.req.param("id");
+  const ruleId = c.req.query("ruleId");
+  if (!ruleId) throw new HTTPException(400, { message: "rule_id_required" });
+  const { matches } = await resolveLabelPrintRulesForOrder(db, orderId);
+  const match = matches.find((m) => m.ruleId === ruleId);
+  if (!match) throw new HTTPException(409, { message: "label_rule_no_longer_matches" });
+  if (match.labelSource === "external") throw new HTTPException(409, { message: "label_rule_external" });
+  if (match.labelSource === "auto_machine") throw new HTTPException(409, { message: "label_rule_auto_machine" });
+  const actor = actorFrom(c);
+  const scope = await getUserScope(db, actor.username);
+  const summary = await summarizeMappedRule(
+    db,
+    { orderId, scope, username: visibilityUsername(c) },
+    match.printParams
+  );
+  return c.json(summary, 200);
+});
+
 // Server-side label print: the client sends { ruleId } plus an optional
 // printer pick ({ serviceId, deviceKey } from GET /print/printers; absent =
 // the template's default printer); the backend loads + re-validates the rule,
-// converts the order to printingParams (per-templateId converter registry,
-// default superset builder), and proxies to the print service.
+// converts the order to printingParams (mapped rules via the field-mapping
+// engine, per-templateId converter registry / default superset builder
+// otherwise), and proxies to the print service.
 pickingRoute.post("/picking-orders/:id/label-print", async (c) => {
-  const body = await readJson<{ ruleId?: string; serviceId?: string; deviceKey?: string; inlinePackageId?: string }>(c);
+  const body = await readJson<{
+    ruleId?: string;
+    serviceId?: string;
+    deviceKey?: string;
+    inlinePackageId?: string;
+    chunkBy?: string;
+    overrides?: { partKey?: string; moq?: number; mpq?: number }[];
+    reuseLastPayload?: boolean;
+  }>(c);
   if (!body.ruleId) throw new HTTPException(400, { message: "rule_id_required" });
   if (Boolean(body.serviceId) !== Boolean(body.deviceKey)) {
     throw new HTTPException(400, { message: "printer_incomplete" });
+  }
+  if (body.chunkBy !== undefined && body.chunkBy !== null && body.chunkBy !== "moq") {
+    throw new HTTPException(400, { message: "chunk_by_invalid" });
+  }
+  const overrides = (body.overrides ?? []).map((o) => ({
+    partKey: String(o.partKey ?? ""),
+    moq: o.moq === undefined || o.moq === null ? undefined : Number(o.moq),
+    mpq: o.mpq === undefined || o.mpq === null ? undefined : Number(o.mpq),
+  }));
+  if (overrides.some((o) => !o.partKey || (o.moq !== undefined && (!Number.isFinite(o.moq) || o.moq <= 0)) || (o.mpq !== undefined && (!Number.isFinite(o.mpq) || o.mpq <= 0)))) {
+    throw new HTTPException(400, { message: "print_overrides_invalid" });
   }
   const scope = await getUserScope(db, actorFrom(c).username);
   const result = await printOrderLabel(db, {
@@ -155,6 +199,11 @@ pickingRoute.post("/picking-orders/:id/label-print", async (c) => {
     // Inline apply mode (spec 2026-11-28-labeling-apply-verify): print ONE
     // label of that package + record its apply (flow config applyMode=inline).
     inlinePackageId: body.inlinePackageId,
+    // Print-time chunk mode + MOQ/MPQ overrides (spec
+    // 2026-12-02-label-print-field-mapping) + verbatim-payload reprint.
+    chunkBy: body.chunkBy ?? null,
+    overrides: overrides.filter((o) => o.moq !== undefined || o.mpq !== undefined),
+    reuseLastPayload: Boolean(body.reuseLastPayload),
   });
   return c.json(result, 200);
 });
@@ -166,8 +215,19 @@ pickingRoute.post("/picking-orders/:id/label-print", async (c) => {
 // operator to load material. Nothing is written to label_prints (the machine
 // verifies itself).
 pickingRoute.post("/picking-orders/:id/auto-labeling-job", async (c) => {
-  const body = await readJson<{ ruleId?: string }>(c);
+  const body = await readJson<{ ruleId?: string; chunkBy?: string; overrides?: { partKey?: string; moq?: number; mpq?: number }[] }>(c);
   if (!body.ruleId) throw new HTTPException(400, { message: "rule_id_required" });
+  if (body.chunkBy !== undefined && body.chunkBy !== null && body.chunkBy !== "moq") {
+    throw new HTTPException(400, { message: "chunk_by_invalid" });
+  }
+  const overrides = (body.overrides ?? []).map((o) => ({
+    partKey: String(o.partKey ?? ""),
+    moq: o.moq === undefined || o.moq === null ? undefined : Number(o.moq),
+    mpq: o.mpq === undefined || o.mpq === null ? undefined : Number(o.mpq),
+  }));
+  if (overrides.some((o) => !o.partKey || (o.moq !== undefined && (!Number.isFinite(o.moq) || o.moq <= 0)) || (o.mpq !== undefined && (!Number.isFinite(o.mpq) || o.mpq <= 0)))) {
+    throw new HTTPException(400, { message: "print_overrides_invalid" });
+  }
   const actor = actorFrom(c);
   const scope = await getUserScope(db, actor.username);
   const result = await createAutoLabelingJob(db, {
@@ -176,6 +236,8 @@ pickingRoute.post("/picking-orders/:id/auto-labeling-job", async (c) => {
     actorId: actor.id,
     scope,
     username: visibilityUsername(c),
+    chunkBy: body.chunkBy ?? null,
+    overrides: overrides.filter((o) => o.moq !== undefined || o.mpq !== undefined),
   });
   return c.json(result, 200);
 });

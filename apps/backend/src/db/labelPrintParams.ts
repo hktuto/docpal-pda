@@ -9,6 +9,7 @@
 import { inArray, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { queryAll, queryGet, type DbOrTx } from "./query.js";
+import { isUsablePrintParams, buildMappedLabelPrintParams, type MappedPrintOverride } from "./labelPrintMapping.js";
 import { getPickingOrderDetail, type PickingItemDetail, type PickingOrderDetail, type PickingPackageDetail } from "./picking.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
 import { dateCodeRank } from "./dateCode.js";
@@ -23,6 +24,11 @@ export interface LabelPrintContext {
   db: DbOrTx;
   order: PickingOrderDetail;
   match: LabelPrintRuleMatch;
+  /** Print-time chunk mode (D3): "moq" = cross-package MOQ chunking for
+   *  item/item_box rows of mapped rules; absent = one row per package. */
+  chunkBy?: string | null;
+  /** Print-time MOQ/MPQ overrides per part key (D5) — used by mapped rules. */
+  overrides?: MappedPrintOverride[];
 }
 
 /** A converted param row plus its print-record linkage: carton rows carry
@@ -55,7 +61,7 @@ const str = (v: string | number | null | undefined): string =>
 
 /** Batch fields anchor to the pick-time scanned values when present, falling
  *  back to the stored source snapshot (same rule as verify re-scan matching). */
-function packageBatch(pkg: PickingPackageDetail): BatchFields {
+export function packageBatch(pkg: PickingPackageDetail): BatchFields {
   return {
     dateCode: str(pkg.scannedDateCode ?? pkg.dateCode),
     lotCode: str(pkg.scannedLotCode ?? pkg.lotCode),
@@ -82,12 +88,12 @@ function packageTrace(item: PickingItemDetail, pkg: PickingPackageDetail): strin
  * the default aggregate mode printed ZERO labels: the converters walked
  * item-bound packages only (found in the 2026-11-28 clean-DB UAT).
  */
-interface PrintablePackage {
+export interface PrintablePackage {
   pkg: PickingPackageDetail;
   item: PickingItemDetail;
 }
 
-async function printablePackages(db: DbOrTx, order: PickingOrderDetail): Promise<PrintablePackage[]> {
+export async function printablePackages(db: DbOrTx, order: PickingOrderDetail): Promise<PrintablePackage[]> {
   const entries: PrintablePackage[] = [];
   for (const item of order.items) {
     for (const pkg of item.packages) entries.push({ pkg, item });
@@ -293,9 +299,14 @@ export function buildDefaultLabelPrintParams(
   return buildDefaultLinkedLabelPrintParams(labelType, order).map((row) => row.params);
 }
 
-/** Linked conversion: per-templateId converter when registered, otherwise the
- *  default builder keyed by label_type. */
+/** Linked conversion: a rule with a usable `print_params` mapping goes
+ *  through the mapping engine (spec 2026-12-02-label-print-field-mapping);
+ *  otherwise the per-templateId converter when registered, else the default
+ *  builder keyed by label_type (unchanged fallback, D4). */
 export async function buildLinkedLabelPrintParams(ctx: LabelPrintContext): Promise<LabelPrintParamRow[]> {
+  if (isUsablePrintParams(ctx.match.printParams)) {
+    return buildMappedLabelPrintParams(ctx, { chunkBy: ctx.chunkBy, overrides: ctx.overrides });
+  }
   const converter = linkedConverters[ctx.match.printTemplateId];
   if (converter) return converter(ctx);
   return buildDefaultLinkedLabelPrintParams(ctx.match.labelType, ctx.order);
@@ -316,8 +327,9 @@ const YHFT_COMPANY = "四川芯智热控技术有限公司";
 
 /** Canonical YYWW → "YYYY/MM/DD" (the Monday of that ISO week — the template
  *  prints a full date, the system stores only year+week). Invalid or
- *  non-4-digit codes pass through unchanged; empty stays empty. */
-function dateCodeToSlashDate(code: string): string {
+ *  non-4-digit codes pass through unchanged; empty stays empty. Also used by
+ *  the mapping engine's slashDate transform. */
+export function dateCodeToSlashDate(code: string): string {
   if (code === "") return "";
   const rank = dateCodeRank(code);
   if (rank === null) return code;
@@ -594,6 +606,14 @@ export async function printOrderLabel(
     // label — the package's next un-applied payload row — and record its
     // apply in the same tx (print = apply = verify in this mode).
     inlinePackageId?: string;
+    // Print-time chunk mode + MOQ/MPQ overrides (spec
+    // 2026-12-02-label-print-field-mapping) — mapped rules only.
+    chunkBy?: string | null;
+    overrides?: MappedPrintOverride[];
+    // Reprint: re-send the last recorded label_prints payload rows for this
+    // order + rule verbatim (no re-conversion) so a reprint never silently
+    // reverts to (possibly corrected-against) master values.
+    reuseLastPayload?: boolean;
   }
 ): Promise<PrintOrderLabelResult> {
   const rule = await queryGet<{ id: string; active: boolean }>(
@@ -622,8 +642,55 @@ export async function printOrderLabel(
     throw new HTTPException(409, { message: "carton_rule_mismatch" });
   }
 
+  // Reprint mode: re-send the last recorded payload verbatim. Rule
+  // active/match/label-source validation above still applies.
+  if (input.reuseLastPayload && !input.inlinePackageId) {
+    const last = await queryGet<{ payload: LabelPrintParamRow[] } | undefined>(
+      db,
+      sql`SELECT payload FROM label_prints
+          WHERE picking_order_id = ${input.orderId} AND rule_id = ${input.ruleId}
+          ORDER BY created_date DESC, id DESC
+          LIMIT 1`
+    );
+    if (!last?.payload?.length) throw new HTTPException(409, { message: "nothing_to_reprint" });
+    const data = (await dynamicPrint({
+      templateId: match.printTemplateId,
+      printingParams: last.payload.map((row) => row.params),
+      copies: 1,
+      mode: "auto",
+      orientation: "portrait",
+      ...(input.printer
+        ? { serviceId: input.printer.serviceId, deviceKey: input.printer.deviceKey, printerName: input.printer.deviceKey }
+        : {}),
+    })) as { jobs?: unknown };
+    const jobs = data?.jobs ?? [];
+    await db.insert(labelPrints).values({
+      id: newId(),
+      pickingOrderId: input.orderId,
+      ruleId: match.ruleId,
+      labelType: match.labelType,
+      printTemplateId: match.printTemplateId,
+      printerName: input.printer?.deviceKey ?? null,
+      serviceId: input.printer?.serviceId ?? null,
+      deviceKey: input.printer?.deviceKey ?? null,
+      expectedLabelCount: last.payload.length,
+      payload: last.payload,
+      result: jobs,
+      printedBy: input.actorId,
+      createdDate: now(),
+      lastUpdateDate: now(),
+    });
+    return { jobs, labelCount: last.payload.length };
+  }
+
   const order = await getPickingOrderDetail(db, input.orderId, input.scope);
-  const rows = await buildLinkedLabelPrintParams({ db, order, match });
+  const rows = await buildLinkedLabelPrintParams({
+    db,
+    order,
+    match,
+    chunkBy: input.chunkBy,
+    overrides: input.overrides,
+  });
   if (rows.length === 0) {
     throw new HTTPException(400, { message: "printing_params_required" });
   }

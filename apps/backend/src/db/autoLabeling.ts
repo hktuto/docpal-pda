@@ -12,6 +12,7 @@ import { now } from "./now.js";
 import { autoLabelingJobs } from "./schema/index.js";
 import { resolveLabelPrintRulesForOrder } from "./labelPrint.js";
 import { buildLinkedLabelPrintParams } from "./labelPrintParams.js";
+import type { MappedPrintOverride } from "./labelPrintMapping.js";
 import { getPickingOrderDetail, type PickingOrderDetail } from "./picking.js";
 import type { UserScopeEntry } from "./user-scope.js";
 
@@ -93,6 +94,10 @@ export async function createAutoLabelingJob(
     actorId: string;
     scope?: UserScopeEntry[] | null;
     username?: string;
+    // Print-time chunk mode + MOQ/MPQ overrides (spec
+    // 2026-12-02-label-print-field-mapping) — same conversion as /label-print.
+    chunkBy?: string | null;
+    overrides?: MappedPrintOverride[];
   }
 ): Promise<AutoLabelingJobRow> {
   const rule = await queryGet<{ id: string; active: boolean }>(
@@ -112,7 +117,7 @@ export async function createAutoLabelingJob(
   }
 
   const order = await getPickingOrderDetail(db, input.orderId, input.scope, input.username);
-  const rows = await buildLinkedLabelPrintParams({ db, order, match });
+  const rows = await buildLinkedLabelPrintParams({ db, order, match, chunkBy: input.chunkBy, overrides: input.overrides });
   if (rows.length === 0) {
     throw new HTTPException(400, { message: "printing_params_required" });
   }
