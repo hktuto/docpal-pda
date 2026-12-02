@@ -253,6 +253,25 @@ test("parses a TE datamatrix with yywwd encoding (5-digit DC, day dropped)", () 
   assert.equal(decode({ raw, brands: ["TE"] }, [te], "yyww").parsed.dateCode, "2637");
 });
 
+test("parses a TE datamatrix with an empty BX field (2026-12-02 label)", () => {
+  const te = row({
+    supplierCode: "15915",
+    qrTemplate:
+      "^\\[\\)>[\\x1d\\x1e\\xA0 ]?06[\\x1d\\xA0 ]LT(?<serialNo>[^\\x1d\\xA0\\x1e\\x04]+)[\\x1d\\xA0 ]PN(?<itemId>[^\\x1d\\xA0\\x1e\\x04]+)[\\x1d\\xA0 ]RV[^\\x1d\\xA0]*[\\x1d\\xA0 ]QT(?<qty>\\d+)[\\x1d\\xA0 ]PO[^\\x1d\\xA0]*[\\x1d\\xA0 ]BT(?<lotCode>[^\\x1d\\xA0\\x1e\\x04]*)[\\x1d\\xA0 ]BX[^\\x1d\\xA0]*[\\x1d\\xA0 ]DC(?<dateCode>[^\\x1d\\xA0\\x1e\\x04]+)[\\x1e\\x04]*$",
+    dateCodeEncoding: "yywwd",
+    brands: ["TE"],
+  });
+  const raw =
+    "[)>\x1e06\x1dLT3S120701977290\x1dPNT1739091100-001\x1dRVB\x1dQT80\x1dPO\x1dBT2026072701\x1dBX\x1dDC26312\x1e\x04";
+  const result = decode({ raw, brands: ["TE"] }, [te]);
+  assert.equal(result.matched, true);
+  assert.equal(result.parsed.itemId, "T1739091100-001");
+  assert.equal(result.parsed.qty, 80);
+  assert.equal(result.parsed.lotCode, "2026072701");
+  assert.equal(result.parsed.dateCode, "3126"); // "26312" → wk 31/2026 WWYY
+  assert.equal(result.parsed.serialNo, "3S120701977290");
+});
+
 test("prefers brand-matching templates when brands context is given", () => {
   const generic = row({ supplierCode: "GENERIC", qrTemplate: "^(?<itemId>.+)$" });
   const brand = row({ supplierCode: "32", qrTemplate: "^ID:(?<itemId>[A-Z0-9]+)$", brands: ["KOA"] });

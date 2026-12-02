@@ -1,0 +1,14 @@
+{
+ "id": "BUG-064",
+ "dateFound": "2026-12-02",
+ "functionId": "PDA-006",
+ "description": "A TE Connectivity (supplier 15915) DataMatrix label with an EMPTY BX field could not be scanned at any warehouse (HK/SZ/SH): raw payload '[)>RS06 GS LT3S120701977290 GS PNT1739091100-001 GS RVB GS QT80 GS PO GS BT2026072701 GS BX GS DC26312 RS EOT' fails the qr_template regex because the template requires BX[^\\x1d\\xA0]+ (at least one char) while this label prints nothing between BX and the next delimiter. Regex match fails -> decode returns matched:false, even though part T1739091100-001 exists in parts (all three warehouses). The /scan/decode authority + receiving scan both rejected it for the same reason",
+ "reproSteps": "1. Scan a TE label whose BX segment is empty (photo on file) on the receiving scan page of any warehouse -> no decode / cannot proceed. 2. Same payload pasted into the admin supplier QR-template decode preview -> no match against the current 15915 template. 3. Change BX[^\\x1d\\xA0]+ to BX[^\\x1d\\xA0]* -> regex matches, extracting serialNo=3S120701977290, itemId=T1739091100-001, qty=80, lotCode=2026072701, dateCode=26312 (yywwd -> WWYY 3126)",
+ "severity": "Major",
+ "status": "Ready for retest",
+ "retestResult": "",
+ "owner": "dev",
+ "closedDate": "",
+ "tester": "",
+ "remarks": "Fixed 2026-12-02: TE template in apps/backend/src/db/seed-supplier-profiles.ts (BX+ -> BX*, empty-BX tolerant) + regression test with this exact label in src/decode/template.test.ts; the same fix was applied live to supplier_profiles row 15915 on the HK (192.168.3.99), SZ (192.168.6.99) and SH (192.168.36.99) production DBs. Note: each backend caches decode templates in process memory (src/decode/cache.ts) — a backend restart or any admin supplier-profile save is needed before the new template takes effect. Retest: scan the same label on SH receiving; it should decode and match part TE+T1739091100-001. Same session also found SH's supplier_profiles were behind HK/SZ on 8 rows (15915 tolerant-delimiter variant, 19915 NIDEC regex, 32 KOA empty-lot, plus barcode_types metadata on 20/23/69915/70915/84915) — synced from HK 2026-12-02"
+}
