@@ -1,0 +1,14 @@
+{
+ "id": "BUG-065",
+ "dateFound": "2026-12-02",
+ "functionId": "PDA-029",
+ "description": "Internal transfer PDA work lock not released when the operator goes back or leaves the detail page: admin could not edit the allocation (re-allocate / manual add blocked by lock_held). The transfer detail page only fired a normal awaited DELETE in onUnmounted — on Android the WebView can be killed on back/leave before the fetch completes (or no JS runs at all), leaving the lock row until the 10-min expiry. Picking and pack pages already used the keepalive + pagehide pattern; the transfer page did not.",
+ "reproSteps": "1. Open an internal transfer order on the PDA picking page (lock acquired, refreshed every 3 min). 2. Press back / leave the page (Android WebView killed before release lands). 3. On admin internal transfer order detail, try Re-allocate or edit allocations -> lock_held from the PDA user until working_at expires. DB evidence: order 01M8E1H3GB9ST7EK145TMN02XA (SZ2612-0003) had working_by/working_at set ~13 min after the operator left.",
+ "severity": "Major",
+ "status": "Ready for retest",
+ "retestResult": "",
+ "owner": "dev",
+ "closedDate": "",
+ "tester": "",
+ "remarks": "Fixed 2026-12-02 commit 335238df (bundled in the brand-config commit): apps/pda/pages/internal-transfer/[id].vue now mirrors the picking/pack work-lock pattern — adapter release uses client.keepaliveDel (survives page unload), a pagehide listener releases when the WebView is killed/backgrounded, and a lockDisposed guard stops an in-flight load() from re-acquiring the lock after release. Stale lock row cleared on HK prod 192.168.3.99. Requires an APK/web deploy to the PDA before retest. Note: the same session traced the related 're-allocate allocates nothing' symptom on SZ2612-0003 to an operationally force-cleared receiving order (goods put_away_qty=0, no lots) — reopened on HK prod 2026-12-02; not a code bug."
+}
