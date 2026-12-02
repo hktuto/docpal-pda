@@ -1,0 +1,1 @@
+ALTER TABLE "label_print_rules" ADD COLUMN "print_params" jsonb;

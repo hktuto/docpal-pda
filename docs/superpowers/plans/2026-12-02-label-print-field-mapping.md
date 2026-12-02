@@ -1,0 +1,23 @@
+# Label Print Field Mapping — implementation plan
+
+Spec: `docs/superpowers/specs/2026-12-02-label-print-field-mapping-design.md`
+
+1. **Schema + migration.**
+   - `apps/backend/src/db/schema/label-print.ts`: add `print_params` (jsonb, nullable) to `label_print_rules` (`chunk_by` is a print-time request parameter, not a column); `pnpm --filter @warehouse/backend db:generate`.
+2. **Field catalog + expression engine** — new `apps/backend/src/db/labelPrintMapping.ts`:
+   - catalog constant (order / item / package / enriched lookup fields per the spec table) exported for both the admin endpoint and validation;
+   - `parsePrintParams` (syntax + field/transform/arity validation, `{ ok, errors }`), `renderExpression` (hard-fails on unknown field — typed error carrying the name), transforms `slashDate` (port `dateCodeToSlashDate`), `yymmdd`, `upper`; `seq(run|package_id|box_id)` counters;
+   - `buildMappedLabelPrintParams(ctx, overrides)`: `printablePackages` → batched enrichment (parts master moq/mpq via `extractMoq` + new `MPQ=` parser, `drawing_no` via `inventory_lots`, `cus_item_no` via `lookupCustItems`) → override application per part key → chunking step (generic port of the `gd-rfdl-01` cross-package MOQ aggregation, gated by the request's `chunkBy='moq'` toggle, remainder prints none) → render → `page`/`total` append, keeping `shippingBoxId`/`packageId` linkage.
+3. **Dispatch + overrides plumbing.**
+   - `labelPrintParams.ts`: mapped branch first in `buildLinkedLabelPrintParams` (fallback unchanged for rules without `print_params`);
+   - `printOrderLabel`: accept `overrides` + `chunkBy` + `reuseLastPayload` (reprint = re-send last `label_prints` payload rows for the rule, no re-conversion);
+   - `autoLabeling.ts`: pass `overrides` + `chunkBy` through `createAutoLabelingJob` (same conversion path);
+   - PDA endpoints: `GET /picking-orders/:id/label-print-preview?chunkBy=` (per-part rows: part, qty, resolved MOQ/MPQ, label counts under both chunk modes) and extend the `POST /picking-orders/:id/label-print` body (`overrides`, `chunkBy`, `reuseLastPayload`); pass `chunkBy` through `createAutoLabelingJob` too.
+4. **Print-service preview proxy + Admin API.** `src/routes/print.ts` + `src/print.ts`: add `POST /print/preview` proxying upstream `POST /api/v1/render/preview` (templateId + params → label PNG/PDF; per `docs/backend/print-service.md` the endpoint exists but is unproxied today). New `routes/admin/labelPrintRules.ts` endpoints: `field-catalog`, `validate-params`, `preview-params` (renders against a real matched order; image preview for the first row via `/print/preview`); wire save-time `parsePrintParams` validation into the generic CRUD write for `label_print_rules` when `print_params` is non-empty.
+5. **Admin UI** (`apps/admin` label-print-rules form): printParams editor (param name + expression rows, field picker from `field-catalog`), validation errors inline, preview button → `preview-params` (data rows table + rendered label image; preview offers a chunkBy flip to see both modes).
+6. **PDA UI** (`components/picking/LabelPrintRulesPanel.vue`): expandable per-part preview per internal rule (qty / MOQ / MPQ editable) plus a per-rule「按 MOQ 切件」toggle flipped at print time (live label counts, disabled + hint when no usable MOQ); print sends `overrides` + `chunkBy`; carton rules keep the pack-page hint; auto_machine submits pass the same chunk mode. i18n strings in `layers/i18n/i18n/locales/{zh-HK,zh-CN,en-US}.ts`.
+7. **Tests** (node:test, backend):
+   - mapping unit tests: grammar parse/validation, transforms, seq counters, unknown-field hard fail;
+   - integration: mapped rule equals its code-converter twin when the mapping mirrors `gd-rfdl-01` fields; `chunkBy='moq'` with override changes chunk count; override beats master; `reuseLastPayload` reprint re-sends recorded rows; rules without `print_params` behave exactly as before (existing suites must stay green).
+8. **Docs + UAT.** Update `docs/backend/label-printing.md` (mapped-rule branch, overrides, reprint semantics); `docs/app-docs` feature-registry/code-map touchpoints; `docs/uat/functions.json` rows for mapping editing + print-page override (per-record JSON + `node scripts/gen-uat-xlsx.mjs` when delivering).
+9. **Verify.** `pnpm --filter @warehouse/backend test`, `pnpm --filter @warehouse/backend build`, `pnpm --filter @warehouse/pda test`, `pnpm nuxt prepare`; browser walkthrough: admin rule with mapping + data/image preview (needs `PRINT_API_BASE_URL` print service running) → PDA finish prompt edit MOQ → print → labeling apply → pack verify credits follow the overridden payload; reprint reuses it.

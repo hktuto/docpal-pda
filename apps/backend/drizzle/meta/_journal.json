@@ -624,6 +624,13 @@
       "when": 1796101372617,
       "tag": "0089_wealthy_the_hand",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1796222024419,
+      "tag": "0090_tough_firelord",
+      "breakpoints": true
     }
   ]
 }

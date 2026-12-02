@@ -96,3 +96,23 @@ export async function printFiles(req: Request): Promise<unknown> {
 export async function getPrintJob(jobId: string): Promise<unknown> {
   return callPrintService(`/api/v1/print/jobs/${encodeURIComponent(jobId)}`, {}, READ_TIMEOUT_MS);
 }
+
+/** POST /api/v1/render/preview — render one template + params row to a
+ *  PNG/PDF without printing (upstream exists but was unproxied until the
+ *  label field-mapping admin image preview, spec
+ *  docs/superpowers/specs/2026-12-02-label-print-field-mapping-design.md). */
+export async function renderPreview(payload: {
+  templateId: string;
+  outputMode?: string;
+  params?: Record<string, unknown>;
+}): Promise<unknown> {
+  return callPrintService(
+    "/api/v1/render/preview",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ outputMode: "png", ...payload }),
+    },
+    READ_TIMEOUT_MS,
+  );
+}
