@@ -103,7 +103,7 @@ import { scrollToItem } from "~/utils/scroll";
 import { rawCode } from "~/utils/text";
 import { decodeLabel } from "~/utils/labelDecode";
 import { parseCnBoxQr, resolveCnBox, type CnBoxQr } from "~/utils/cnBoxQr";
-import { compareByPoLineThenPartNo, compareNumericAware, findCnPutAwayTargets, findPutAwayTargets, matchPutAwayCarton } from "~/utils/putAwayScan";
+import { compareByPoLineThenPartNo, findCnPutAwayTargets, findPutAwayTargets, matchPutAwayCarton } from "~/utils/putAwayScan";
 import {
   groupPutAwayItems,
   skipScanLines,
@@ -298,16 +298,15 @@ const visibleItems = computed(() => {
   return list;
 });
 
-// Display list: every item on the order, sorted by part_no (numeric-aware, so
-// "9" < "10"). CN mode keeps its po_line → part_no order. Done groups (nothing
-// remaining, nothing staged) render dimmed instead of disappearing.
+// Display list: every item on the order. Standard mode keeps the backend
+// order (po_no → po_line → row id) — the same default as the admin receiving
+// detail; re-sorting by part_no flips mixed letter/digit names (RK73B2… vs
+// RK73H2…) away from the invoice's PO-line order. CN mode keeps its po_line →
+// part_no order. Done groups (nothing remaining, nothing staged) render
+// dimmed instead of disappearing.
 const displayItems = computed(() => {
   const list = [...matchItems.value];
-  list.sort(
-    cnMode.value
-      ? compareByPoLineThenPartNo
-      : (a, b) => compareNumericAware(a.partNo, b.partNo)
-  );
+  if (cnMode.value) list.sort(compareByPoLineThenPartNo);
   return list;
 });
 
