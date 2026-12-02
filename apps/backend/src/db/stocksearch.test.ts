@@ -474,17 +474,22 @@ test("location: exact (org, sub-inventory) pairs, no cross-product", async () =>
 
 // --- options (distinct filter values in stock) -------------------------------------
 
-test("options: distinct brands/zones/shelves in stock; locations = all org_info pairs", async () => {
+test("options: distinct brands/zones in stock, shelves = full master incl. empty; locations = all org_info pairs", async () => {
   await reseed(client);
   const opts = await stockSearchOptions(client.db);
 
   assert.deepEqual(opts.brands, ["KOA"]);
   assert.deepEqual(opts.zones, ["A"]);
-  assert.deepEqual(opts.shelves, [
-    { code: "A0101", displayName: "A-0101", zone: "A" },
-    { code: "A0102", displayName: "A-0102", zone: "A" },
-    { code: "A0201", displayName: "A-0201", zone: "A" },
-  ]);
+  // Shelves come from the shelves MASTER — every shelf in the warehouse
+  // layout, including ones with no stock rows (2026-12-01 fix; the previous
+  // lot-derived list hid empty shelves from the filter + move dialogs).
+  assert.deepEqual(opts.shelves, await queryAll(
+    client.db,
+    sql`SELECT code, display_name AS "displayName", zone FROM shelves ORDER BY code`
+  ));
+  // Sanity: the seeded layout really does contain empty shelves that the
+  // old lot-derived list would have hidden.
+  assert.ok(opts.shelves.length > 3);
   // Every org_info pair (stocked or not — the seed's real sub-inventory
   // master mostly holds no demo stock), same order as org_info sorted by
   // (org_id, secondary_inventory_name).

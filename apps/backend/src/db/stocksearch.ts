@@ -550,15 +550,17 @@ export async function stockSearchSummary(db: AppDb, filters: StockSearchFilters 
 }
 
 /**
- * Filter values for the admin filter dropdowns. brands/zones/shelves are the
+ * Filter values for the admin filter dropdowns. brands/zones are the
  * distinct values present in the current stock (scoped by the same allowed-org
- * filter as searchStock); locations come from org_info — every
- * (org_id, secondary_inventory_name) pair within the allowed orgs, whether or
- * not it holds stock — so the location dropdown always matches the org_info
- * master rather than whatever happens to be stocked. When the caller's
- * user_profiles sub-inventory scope is given, locations are limited to the
- * scoped pairs (null scope = unrestricted); the other option sets are not
- * scope-filtered.
+ * filter as searchStock); shelves come from the shelves MASTER (every shelf in
+ * the warehouse layout, including empty ones — 2026-12-01 fix, previously the
+ * lot-derived list hid shelves with no stock); locations come from org_info —
+ * every (org_id, secondary_inventory_name) pair within the allowed orgs,
+ * whether or not it holds stock — so the location dropdown always matches the
+ * org_info master rather than whatever happens to be stocked. When the
+ * caller's user_profiles sub-inventory scope is given, locations are limited
+ * to the scoped pairs (null scope = unrestricted); the other option sets are
+ * not scope-filtered.
  */
 export async function stockSearchOptions(db: AppDb, scope?: UserScopeEntry[] | null): Promise<StockSearchOptions> {
   const brands = await queryAll<{ brand: string }>(
@@ -583,15 +585,17 @@ export async function stockSearchOptions(db: AppDb, scope?: UserScopeEntry[] | n
       ORDER BY s.zone
     `
   );
+  // Shelves come from the shelves MASTER (2026-12-01 fix): the lot-derived
+  // DISTINCT hid every shelf that currently holds no stock — the stock-search
+  // shelf filter and the move/split-shelf dialogs need the whole warehouse
+  // layout, including empty shelves. Shelves are warehouse-global (no org
+  // column), so no org filter applies here.
   const shelves = await queryAll<{ code: string; displayName: string | null; zone: string | null }>(
     db,
     sql`
-      SELECT DISTINCT il.shelf_code AS code, s.display_name AS "displayName", s.zone
-      FROM inventory_lots il
-      LEFT JOIN shelves s ON s.code = il.shelf_code
-      WHERE il.shelf_code IS NOT NULL
-      ${allowedOrgFilter(sql`il.org_id`)}
-      ORDER BY il.shelf_code
+      SELECT s.code, s.display_name AS "displayName", s.zone
+      FROM shelves s
+      ORDER BY s.code
     `
   );
   const locations = await queryAll<{ orgId: number | null; subInventoryCode: string | null; description: string | null; officeCode: string | null; label: string | null }>(
