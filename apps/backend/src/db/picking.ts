@@ -14,6 +14,8 @@ import { autoFinishFullyPickedTransferByPackages } from "./internalTransferPicki
 import { lockInternalTransferOrderRow } from "./internalTransferAvailability.js";
 import { isStepEnabled, outdatedStockYears, pickingFromSubinventoryOrgs, pickingShelfScan, receivingSubInventoryRules, dateCodeFormat } from "../config.js";
 import { dateCodeRank, outdatedThresholdRank, toCanonicalDateCode } from "./dateCode.js";
+import { lotExactDate } from "./lotExactDate.js";
+import { listDateCodePeriods } from "./dateCodePeriods.js";
 import { allowedOrgCondition, allowedOrgFilter } from "./org-filter.js";
 import { assigneeFilter, userScopeCondition, type UserScopeEntry } from "./user-scope.js";
 import { normalizePartNo } from "../decode/codecs.js";
@@ -777,6 +779,11 @@ export interface PickingLotDetail {
   shelfWarning: string | null;
   boxId: string | null;
   dateCode: string | null;
+  /** Day-precision production date ("YYYY-MM-DD") recovered from the lot
+   *  code when the brand codec carries one (KOA/NCC/COPAL/NIDEC, spec
+   *  2026-12-02-datecode-week-convention-design) — the Sunday week-convention
+   *  render uses it instead of the week-anchor fallback. Null otherwise. */
+  dateCodeExact: string | null;
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
@@ -975,6 +982,9 @@ export async function getPickingOrderDetail(
   scope?: UserScopeEntry[] | null,
   username?: string
 ): Promise<PickingOrderDetail> {
+  // KOA exact-date resolution for the Sunday week-convention render (spec
+  // 2026-12-02-datecode-week-convention-design) — fetched once per detail.
+  const dateCodePeriods = await listDateCodePeriods(db);
   const order = await queryGet<Omit<PickingOrderDetail, "items" | "boxes">>(
     db,
     sql`
@@ -1283,6 +1293,7 @@ export async function getPickingOrderDetail(
                 shelfWarning: a.lotShelfWarning,
                 boxId: a.lotBoxId,
                 dateCode: a.lotDateCode,
+                dateCodeExact: lotExactDate(a.lotBrand, a.lotLotCode, dateCodePeriods),
                 lotCode: a.lotLotCode,
                 coo: a.lotCoo,
                 cow: a.lotCow,

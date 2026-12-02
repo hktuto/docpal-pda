@@ -387,6 +387,23 @@ export function decodeYyyymmMidmonthDateCode(raw: string, dateCodeFormat: DateCo
   return toLabelDateCode(canonical, dateCodeFormat) ?? undefined;
 }
 
+/** Resolve a 5-digit YMMDD ("61013" = 2026-10-13) to a calendar Date. The
+ *  one-digit year windows to the latest matching year not after the
+ *  reference year. Undefined for non-5-digit input or impossible dates.
+ *  Shared by the NCC lot prefix + COPAL serial prefix decoders and the
+ *  exact-date resolver (spec 2026-12-02-datecode-week-convention-design). */
+export function resolveYmmddDate(raw: string, referenceDate: Date = new Date()): Date | undefined {
+  if (!/^\d{5}$/.test(raw)) return undefined;
+  const referenceYear = referenceDate.getFullYear();
+  let year = Math.floor(referenceYear / 10) * 10 + Number(raw[0]);
+  if (year > referenceYear) year -= 10;
+  const month = Number(raw.slice(1, 3));
+  const day = Number(raw.slice(3, 5));
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return undefined;
+  return date;
+}
+
 /** Decode the 13-digit NCC lot's YMMDD prefix to an ISO week date code.
  *  The one-digit year resolves to the latest matching year not after the scan
  *  year. Keep in sync with apps/pda/utils/parseOcrScan.ts decodeNccDateCode. */
@@ -396,13 +413,8 @@ export function decodeNccDateCode(
   dateCodeFormat: DateCodeFormat = "wwyy"
 ): string | undefined {
   if (!/^\d{13}$/.test(raw)) return undefined;
-  const referenceYear = referenceDate.getFullYear();
-  let year = Math.floor(referenceYear / 10) * 10 + Number(raw[0]);
-  if (year > referenceYear) year -= 10;
-  const month = Number(raw.slice(1, 3));
-  const day = Number(raw.slice(3, 5));
-  const date = new Date(year, month - 1, day);
-  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return undefined;
+  const date = resolveYmmddDate(raw.slice(0, 5), referenceDate);
+  if (!date) return undefined;
   const canonical = `${String(getIsoYear(date) % 100).padStart(2, "0")}${String(getIsoWeek(date)).padStart(2, "0")}`;
   return toLabelDateCode(canonical, dateCodeFormat) ?? undefined;
 }
@@ -417,14 +429,8 @@ export function decodeYmmddDateCode(
   referenceDate: Date = new Date(),
   dateCodeFormat: DateCodeFormat = "wwyy"
 ): string | undefined {
-  if (!/^\d{5}$/.test(raw)) return undefined;
-  const referenceYear = referenceDate.getFullYear();
-  let year = Math.floor(referenceYear / 10) * 10 + Number(raw[0]);
-  if (year > referenceYear) year -= 10;
-  const month = Number(raw.slice(1, 3));
-  const day = Number(raw.slice(3, 5));
-  const date = new Date(year, month - 1, day);
-  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return undefined;
+  const date = resolveYmmddDate(raw, referenceDate);
+  if (!date) return undefined;
   const canonical = `${String(getIsoYear(date) % 100).padStart(2, "0")}${String(getIsoWeek(date)).padStart(2, "0")}`;
   return toLabelDateCode(canonical, dateCodeFormat) ?? undefined;
 }

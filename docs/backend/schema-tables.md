@@ -52,11 +52,52 @@ supplier rows.
 | qty_encoding | text | Qty decoding rule, e.g. 'koa_zeros' |
 | date_code_encoding | text | dateCode-group decoding rule, e.g. 'koa_month_counter' (KOA month counter + week → label-format date code, WWYY for `dateCodeFormat=wwyy` warehouses; canonical storage downstream of receiving is YYWW); null = raw value |
 | barcode_types | text[] | PDA hardware-scanner symbology whitelist; null = no restriction |
+| qr_profile_id | text FK → qr_code_profiles(id) | Hard override pinning this supplier to one brand-level QR profile (spec 2026-12-02): its template/encodings COALESCE over the row's own columns; null = own columns then brand profiles apply |
 | brands | text[] | parts.brand values this supplier covers — scan pages try brand-matching suppliers' templates first (fallback: all templates); null = unknown |
 | outdated_limit_months | integer | Per-supplier outdated date-code limit in months (spec 2026-10-07): a picking/put-away scan whose label date code (label format — WWYY for `dateCodeFormat=wwyy`; canonicalized to YYWW before the age check) is older warns (row in `outdated_scan_warnings` + completion held). NULL = no check; create defaults to 12; existing rows backfilled to 12 (migration 0025); admin PATCH with explicit null clears |
 | remark | text | Free-form remark for extension |
 | creation_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
 | last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
+
+## brand_config
+
+Brand-level config (spec 2026-12-02-brand-config-qr-profiles-design.md) — QR
+profiles, symbology whitelist, outdated limit and per-brand date-code display
+format are keyed by `parts.brand`, not by supplier.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | text PK | Config row id (UUID) |
+| brand | text NOT NULL UNIQUE | Same text domain as parts.brand / supplier_profiles.brands |
+| barcode_types | text[] | PDA hardware-scanner symbology whitelist (moved up from supplier_profiles); null = no restriction |
+| outdated_limit_months | integer | Brand-level outdated date-code limit; null = no check |
+| date_code_format | text | Per-brand DISPLAY format (`wwyy\|yyww\|yymm\|yymmdd`) — migrated from flow config `dateCodeBrandFormats`; null = fall back to `dateCodeFormat`. Runtime getter merges flow map (deprecated) under these values |
+| remark | text | Free-form remark |
+| creation_date / last_update_date | timestamp | Conventions |
+
+## qr_code_profiles
+
+Brand-level QR label template (moved from `supplier_profiles.qr_template`).
+A brand may carry MULTIPLE profiles — decode tries active rows in `priority`
+order (ties by name) and the first regex match wins.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | text PK | Profile id (UUID) |
+| brand_config_id | text NOT NULL FK → brand_config(id) | Owning brand |
+| name | text NOT NULL | Human-facing label, e.g. "TE-ban16-v2" |
+| qr_template | text NOT NULL | Regex with named groups (same semantics as supplier_profiles.qr_template) |
+| qr_template_config | jsonb | Structured editor config, same shape as supplier_profiles.qr_template_config |
+| qr_type | text | e.g. isbn, ban 14, ban 16 |
+| qty_encoding | text | e.g. koa_zeros |
+| date_code_encoding | text | e.g. koa_month_counter, ncc_lot_ymmdd, yyww |
+| priority | integer NOT NULL DEFAULT 1 | Try order among the brand's profiles |
+| active | boolean NOT NULL DEFAULT true | Retired formats are deactivated, not deleted |
+| creation_date / last_update_date | timestamp | Conventions |
+
+Brand profiles merge into `GET /scan-templates` with `source: "brand"` and an
+empty `supplierCode`; `scripts/migrate-brand-profiles.mjs` moves existing
+supplier_profiles rows into these tables (idempotent, conflicts reported).
 
 ## parts
 

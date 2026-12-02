@@ -322,11 +322,14 @@ export async function scanReceivingOrder(
     }>(
       tx,
       sql`SELECT ro.id, ro.status, ro.date_code AS "dateCode",
-                 sp.qr_template AS "qrTemplate", sp.qty_encoding AS "qtyEncoding",
-                 sp.date_code_encoding AS "dateCodeEncoding", sp.brands
+                 COALESCE(pp.qr_template, sp.qr_template) AS "qrTemplate",
+                 COALESCE(pp.qty_encoding, sp.qty_encoding) AS "qtyEncoding",
+                 COALESCE(pp.date_code_encoding, sp.date_code_encoding) AS "dateCodeEncoding",
+                 sp.brands
           FROM receiving_orders ro
           LEFT JOIN suppliers s ON s.code = ro.supplier_code
           LEFT JOIN supplier_profiles sp ON sp.supplier_code = s.code
+          LEFT JOIN qr_code_profiles pp ON pp.id = sp.qr_profile_id
           WHERE ro.id = ${orderId}`
     );
     if (!ro) throw new HTTPException(404, { message: "receiving_order_not_found" });
@@ -336,15 +339,44 @@ export async function scanReceivingOrder(
     const actor = await queryGet<{ id: string }>(tx, sql`SELECT id FROM users WHERE id = ${input.actorId}`);
     if (!actor) throw new HTTPException(400, { message: "actor_not_found" });
 
-    // Server-side parse (QR template only); explicit body fields win. The
-    // KOA month-counter decode needs the counter-period rows (rolling
-    // 10→99 cycles) from the DB.
-    const dateCodePeriods =
-      ro.dateCodeEncoding === "koa_month_counter" ? await listDateCodePeriods(tx) : undefined;
+    // Server-side parse (QR template only); explicit body fields win.
+    // Candidate templates in decode-priority order (spec 2026-12-02): the
+    // supplier's own qr_template (its qr_profile_id pin COALESCEs over it),
+    // then the active brand-level qr_code_profiles of the supplier's covered
+    // brands — suppliers whose legacy QR columns were cleared in the 2026-12
+    // cleanup rely on that fallback. The KOA month-counter decode needs the
+    // counter-period rows (rolling 10→99 cycles) from the DB.
     const raw = input.raw?.trim() || null;
-    const parsed = raw
-      ? parseQrRaw(raw, ro.qrTemplate, ro.qtyEncoding, ro.dateCodeEncoding, dateCodePeriods, dateCodeFormat(), ro.brands)
-      : {};
+    let parsed: ReturnType<typeof parseQrRaw> = {};
+    if (raw) {
+      const candidates: { qrTemplate: string | null; qtyEncoding: string | null; dateCodeEncoding: string | null; brands: string[] | null }[] = [];
+      if (ro.qrTemplate) {
+        candidates.push({ qrTemplate: ro.qrTemplate, qtyEncoding: ro.qtyEncoding, dateCodeEncoding: ro.dateCodeEncoding, brands: ro.brands });
+      }
+      if (ro.brands?.length) {
+        const brandCandidates = await queryAll<{
+          qrTemplate: string;
+          qtyEncoding: string | null;
+          dateCodeEncoding: string | null;
+          brands: string[] | null;
+        }>(
+          tx,
+          sql`SELECT p.qr_template AS "qrTemplate", p.qty_encoding AS "qtyEncoding",
+                     p.date_code_encoding AS "dateCodeEncoding", ARRAY[bc.brand] AS brands
+              FROM qr_code_profiles p
+              JOIN brand_config bc ON bc.id = p.brand_config_id
+              WHERE p.active AND bc.brand IN (${sql.join(ro.brands.map((b) => sql`${b}`), sql`, `)})
+              ORDER BY p.priority, p.name`
+        );
+        candidates.push(...brandCandidates);
+      }
+      const dateCodePeriods =
+        candidates.some((c) => c.dateCodeEncoding === "koa_month_counter") ? await listDateCodePeriods(tx) : undefined;
+      for (const candidate of candidates) {
+        parsed = parseQrRaw(raw, candidate.qrTemplate, candidate.qtyEncoding, candidate.dateCodeEncoding, dateCodePeriods, dateCodeFormat(), candidate.brands);
+        if (parsed.partNo) break;
+      }
+    }
     const partNo = input.partNo ?? parsed.partNo ?? null;
     const qty = input.qty ?? parsed.qty ?? null;
     const serialNo = input.serialNo ?? parsed.serialNo ?? null;

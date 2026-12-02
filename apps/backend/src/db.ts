@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDb } from "./db/client.js";
 import { seedIfEmpty } from "./db/seed.js";
-import { loadFlowConfig } from "./config.js";
+import { loadFlowConfig, loadBrandDateCodeFormats } from "./config.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -29,3 +29,6 @@ if (process.env.WAREHOUSE_SEED !== "off") {
 // Resolve the flow config after migrate+seed: FLOW_CONFIG env wins, else the
 // warehouse_config "flow" row (created with defaults when missing).
 await loadFlowConfig(db);
+// Brand_config date-code display overrides (spec 2026-12-02) — layered over
+// the flow config dateCodeBrandFormats map by dateCodeBrandFormats().
+await loadBrandDateCodeFormats(db);

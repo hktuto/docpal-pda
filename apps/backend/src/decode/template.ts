@@ -128,7 +128,14 @@ export function decodeWithTemplates(
         lotCodes: fields.lotCode ? [fields.lotCode] : [],
         cows: fields.cow ? [fields.cow] : [],
       },
-      supplier: { code: template.supplierCode, brands: template.brands ?? undefined },
+      // Brand-level profile rows (source:"brand", empty supplierCode) report
+      // the brand as the code — the audit row's template_supplier_code stays
+      // meaningful; the supplier-priority match above still keys on the empty
+      // code so a brand name can never hijack supplier priority.
+      supplier: {
+        code: template.source === "brand" ? template.brands?.[0] ?? "" : template.supplierCode,
+        brands: template.brands ?? undefined,
+      },
     };
   }
   return noMatch();

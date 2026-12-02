@@ -479,8 +479,10 @@ export function createBackendWarehouseService(
     async acquireInternalTransferWorkLock(id: string): Promise<{ orderId: string; workingBy: string }> {
       return client.post(`/internal-transfer-orders/${id}/work-lock`, {});
     },
-    async releaseInternalTransferWorkLock(id: string): Promise<void> {
-      await client.del(`/internal-transfer-orders/${id}/work-lock`);
+    // Fire-and-forget keepalive DELETE so the release survives page unload
+    // (same best-effort pattern as picking/pack work locks).
+    releaseInternalTransferWorkLock(id: string): void {
+      client.keepaliveDel(`/internal-transfer-orders/${id}/work-lock`);
     },
     async scanInternalTransferItem(
       itemId: string,

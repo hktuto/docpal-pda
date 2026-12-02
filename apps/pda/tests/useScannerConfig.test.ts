@@ -17,6 +17,10 @@ vi.mock('vue', () => ({
 vi.mock('~/composables/useLabelScan', () => ({
   getCachedSupplierQrTemplates: async () => [
     { code: '32', brands: ['KOA'], barcodeTypes: ['PDF417'] },
+    // brand-level row (2026-12 brand config split): brand_config whitelist
+    { code: '', brands: ['ICHAUS'], barcodeTypes: ['DATA MATRIX'], source: 'brand' },
+    // supplier covering ICHAUS with no own whitelist — brand fallback path
+    { code: '20', brands: ['ICHAUS'], barcodeTypes: null },
   ],
 }));
 vi.mock('~/composables/useWarehouse', () => ({
@@ -32,7 +36,7 @@ vi.mock('@capacitor/core', () => ({
   }),
 }));
 
-const { brandWhitelistUnion, withShelfSymbologies, ScannerConfig, useBrandSymbologyScope } =
+const { brandWhitelistUnion, withShelfSymbologies, ScannerConfig, useBrandSymbologyScope, useSupplierSymbologyScope } =
   await import('~/composables/useScannerConfig');
 const { ref } = await import('vue');
 
@@ -79,6 +83,35 @@ describe('withShelfSymbologies', () => {
 
   it('passes null (no restriction) through untouched', () => {
     expect(withShelfSymbologies(null)).toBeNull();
+  });
+});
+
+describe('useSupplierSymbologyScope layered whitelist (2026-12 brand config)', () => {
+  const setSymbologies = vi.mocked(ScannerConfig.setSymbologies);
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('applies the supplier own whitelist as the override', async () => {
+    useSupplierSymbologyScope(ref('32'));
+    await flush();
+    expect(setSymbologies).toHaveBeenCalledWith({ enabled: ['PDF417'] });
+  });
+
+  it('falls back to the brand_config whitelist when the supplier has none', async () => {
+    // supplier 20 covers ICHAUS with no own barcodeTypes — the brand row's
+    // brand_config whitelist applies
+    useSupplierSymbologyScope(ref('20'));
+    await flush();
+    expect(setSymbologies).toHaveBeenCalledWith({ enabled: ['DATA MATRIX'] });
+  });
+
+  it('leaves the device untouched for an unknown supplier', async () => {
+    useSupplierSymbologyScope(ref('NOPE'));
+    await flush();
+    expect(setSymbologies).not.toHaveBeenCalled();
   });
 });
 

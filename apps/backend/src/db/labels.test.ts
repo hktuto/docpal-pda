@@ -32,9 +32,12 @@ test("encodeKoaQty is the inverse of decodeKoaQty", () => {
 });
 
 test("buildKoaLabelRaw round-trips through parseQrRaw with the seeded KOA template", async () => {
+  // The KOA template lives in the brand tables since the 2026-12 cleanup.
   const profile = await queryGet<{ qrTemplate: string; qtyEncoding: string; dateCodeEncoding: string }>(
     client.db,
-    sql`SELECT qr_template AS "qrTemplate", qty_encoding AS "qtyEncoding", date_code_encoding AS "dateCodeEncoding" FROM supplier_profiles WHERE supplier_code = 'KOA'`
+    sql`SELECT p.qr_template AS "qrTemplate", p.qty_encoding AS "qtyEncoding", p.date_code_encoding AS "dateCodeEncoding"
+        FROM qr_code_profiles p JOIN brand_config bc ON bc.id = p.brand_config_id
+        WHERE bc.brand = 'KOA'`
   );
   assert.ok(profile?.qrTemplate);
 

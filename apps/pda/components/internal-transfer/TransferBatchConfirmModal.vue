@@ -25,7 +25,7 @@
           <p v-if="error" class="form-error">{{ error }}</p>
           <div class="actions">
             <button type="button" class="btn" :disabled="committing" @click="emit('cancel')">
-              {{ $t('common.cancel') }}
+              {{ $t('actions.cancel') }}
             </button>
             <button type="button" class="btn btn-primary" :disabled="committing" autofocus @click="emit('confirm')">
               {{ confirmingLabel }}

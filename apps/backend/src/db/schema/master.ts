@@ -1,4 +1,4 @@
-import { pgTable, foreignKey, index, unique, uniqueIndex, text, varchar, bigint, integer, numeric, real, timestamp, date, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, foreignKey, index, unique, uniqueIndex, text, varchar, bigint, integer, boolean, numeric, real, timestamp, date, jsonb } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { now } from "../now.js";
 
@@ -89,6 +89,10 @@ export const supplierProfiles = pgTable("supplier_profiles", {
   // 'koa_month_counter' (KOA lot), 'ncc_lot_ymmdd' (13-digit NCC lot prefix),
   // or 'yyww' (iC-Haus dateCode)
   dateCodeEncoding: text("date_code_encoding"),
+  // Hard override pinning this supplier to one brand qr_code_profiles row
+  // (spec 2026-12-02-brand-config-qr-profiles-design.md); null = the
+  // supplier's own qr_template above (legacy) then the brand's profiles apply.
+  qrProfileId: text("qr_profile_id").references(() => qrCodeProfiles.id),
   barcodeTypes: text("barcode_types").array(), // allowed barcode types whitelist; null = no restriction
   // parts.brand values this supplier covers — scan pages try this supplier's QR
   // template first when the order's items carry a matching brand; null = unknown
@@ -97,6 +101,51 @@ export const supplierProfiles = pgTable("supplier_profiles", {
   // null = no outdated check (spec 2026-10-07-supplier-outdated-datecode-warning-design.md)
   outdatedLimitMonths: integer("outdated_limit_months"),
   remark: text("remark"), // other remark for extension
+  creationDate: timestamp("creation_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+  lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+});
+
+// Brand-level config (spec docs/superpowers/specs/2026-12-02-brand-config-qr-profiles-design.md):
+// one row per parts.brand — QR templates live in qr_code_profiles (N rows per
+// brand), symbology/outdated/date-code-display moved here from
+// supplier_profiles / flow config dateCodeBrandFormats.
+export const brandConfig = pgTable("brand_config", {
+  id: text("id").primaryKey(),
+  // Same text domain as parts.brand / supplier_profiles.brands.
+  brand: text("brand").notNull().unique(),
+  // Allowed hardware-scanner symbology whitelist (from supplier_profiles); null = no restriction.
+  barcodeTypes: text("barcode_types").array(),
+  // Max acceptable label date-code age in months; null = no check.
+  outdatedLimitMonths: integer("outdated_limit_months"),
+  // Per-brand DISPLAY date-code format migrated from flow config
+  // dateCodeBrandFormats ("wwyy"|"yyww"|"yymm"|"yymmdd"); null = fall back to dateCodeFormat.
+  dateCodeFormat: text("date_code_format"),
+  remark: text("remark"),
+  creationDate: timestamp("creation_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+  lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+});
+
+// Brand-level QR label template (moved from supplier_profiles.qr_template). A
+// brand may carry MULTIPLE profiles — decode tries them in `priority` order
+// and the first regex match wins; active=false retires an old format.
+export const qrCodeProfiles = pgTable("qr_code_profiles", {
+  id: text("id").primaryKey(),
+  brandConfigId: text("brand_config_id")
+    .notNull()
+    .references(() => brandConfig.id),
+  // Human-facing label, e.g. "TE-ban16-v2".
+  name: text("name").notNull(),
+  // Regex with named groups (same semantics as supplier_profiles.qr_template).
+  qrTemplate: text("qr_template").notNull(),
+  // Structured editor definition ({version, mode, delimiter, fields}) or null
+  // for hand-written templates — same shape as supplier_profiles.qr_template_config.
+  qrTemplateConfig: jsonb("qr_template_config"),
+  qrType: text("qr_type"), // e.g. isbn, ban 14, ban 16
+  qtyEncoding: text("qty_encoding"), // e.g. 'koa_zeros'
+  dateCodeEncoding: text("date_code_encoding"), // e.g. 'koa_month_counter', 'ncc_lot_ymmdd', 'yyww'
+  // Try order among the brand's profiles (lower first); ties break by name.
+  priority: integer("priority").notNull().default(1),
+  active: boolean("active").notNull().default(true),
   creationDate: timestamp("creation_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
   lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
 });

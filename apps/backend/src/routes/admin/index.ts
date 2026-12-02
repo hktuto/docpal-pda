@@ -13,9 +13,14 @@ import {
   customerAccounts,
   labelPrintRules,
   inventoryLabels,
+  brandConfig,
+  qrCodeProfiles,
 } from "../../db/schema/index.js";
-import { createCrudRouter, reqStr, optStr, reqInt, reqNum, optInt, optStrArray, optJson, optBool, reqBool, reqLabelType, reqLabelSource, reqConditions } from "./crud.js";
+import { createCrudRouter, reqStr, optStr, reqInt, reqNum, optInt, optStrArray, optJson, optBool, reqBool, reqLabelType, reqLabelSource, reqConditions, optDateCodeFormat } from "./crud.js";
 import { invalidateDecodeCache } from "../../decode/cache.js";
+import { parseQrRaw } from "../../decode/codecs.js";
+import { listDateCodePeriods } from "../../db/dateCodePeriods.js";
+import { loadBrandDateCodeFormats, dateCodeFormat } from "../../config.js";
 import { actorFrom } from "../../auth/middleware.js";
 import { docpalBaseUrl } from "../../config.js";
 import { queryAll } from "../../db/query.js";
@@ -130,6 +135,72 @@ adminRoute.route(
   })
 );
 
+// Brand-level config + QR profiles (spec 2026-12-02-brand-config-qr-profiles-
+// design.md): writes refresh the decode template cache and the brand date-code
+// display overrides.
+function refreshBrandDerivedCaches(): void {
+  invalidateDecodeCache();
+  void loadBrandDateCodeFormats(db);
+}
+
+adminRoute.route(
+  "/brand-configs",
+  createCrudRouter({
+    table: brandConfig,
+    pk: brandConfig.id,
+    onWrite: refreshBrandDerivedCaches,
+    create: (b) => ({
+      id: optId(b),
+      brand: reqStr(b, "brand"),
+      barcodeTypes: optStrArray(b, "barcodeTypes"),
+      outdatedLimitMonths: optInt(b, "outdatedLimitMonths"),
+      dateCodeFormat: optDateCodeFormat(b, "dateCodeFormat"),
+      remark: optStr(b, "remark"),
+    }),
+    update: (b) => ({
+      ...(b.brand !== undefined && { brand: reqStr(b, "brand") }),
+      ...(b.barcodeTypes !== undefined && { barcodeTypes: optStrArray(b, "barcodeTypes") }),
+      ...(b.outdatedLimitMonths !== undefined && { outdatedLimitMonths: optInt(b, "outdatedLimitMonths") }),
+      ...(b.dateCodeFormat !== undefined && { dateCodeFormat: optDateCodeFormat(b, "dateCodeFormat") }),
+      ...(b.remark !== undefined && { remark: optStr(b, "remark") }),
+      lastUpdateDate: new Date(),
+    }),
+  })
+);
+
+adminRoute.route(
+  "/qr-code-profiles",
+  createCrudRouter({
+    table: qrCodeProfiles,
+    pk: qrCodeProfiles.id,
+    onWrite: refreshBrandDerivedCaches,
+    create: (b) => ({
+      id: optId(b),
+      brandConfigId: reqStr(b, "brandConfigId"),
+      name: reqStr(b, "name"),
+      qrTemplate: reqStr(b, "qrTemplate"),
+      qrTemplateConfig: optJson(b, "qrTemplateConfig"),
+      qrType: optStr(b, "qrType"),
+      qtyEncoding: optStr(b, "qtyEncoding"),
+      dateCodeEncoding: optStr(b, "dateCodeEncoding"),
+      priority: b.priority === undefined ? 1 : reqInt(b, "priority"),
+      active: b.active === undefined ? true : reqBool(b, "active"),
+    }),
+    update: (b) => ({
+      ...(b.brandConfigId !== undefined && { brandConfigId: reqStr(b, "brandConfigId") }),
+      ...(b.name !== undefined && { name: reqStr(b, "name") }),
+      ...(b.qrTemplate !== undefined && { qrTemplate: reqStr(b, "qrTemplate") }),
+      ...(b.qrTemplateConfig !== undefined && { qrTemplateConfig: optJson(b, "qrTemplateConfig") }),
+      ...(b.qrType !== undefined && { qrType: optStr(b, "qrType") }),
+      ...(b.qtyEncoding !== undefined && { qtyEncoding: optStr(b, "qtyEncoding") }),
+      ...(b.dateCodeEncoding !== undefined && { dateCodeEncoding: optStr(b, "dateCodeEncoding") }),
+      ...(b.priority !== undefined && { priority: reqInt(b, "priority") }),
+      ...(b.active !== undefined && { active: reqBool(b, "active") }),
+      lastUpdateDate: new Date(),
+    }),
+  })
+);
+
 adminRoute.route(
   "/supplier-profiles",
   createCrudRouter({
@@ -145,6 +216,9 @@ adminRoute.route(
       qrType: optStr(b, "qrType"),
       qtyEncoding: optStr(b, "qtyEncoding"),
       dateCodeEncoding: optStr(b, "dateCodeEncoding"),
+      // Hard override pinning this supplier to one brand qr_code_profiles row
+      // (2026-12-02 spec); null = brand-wide profiles apply.
+      qrProfileId: optStr(b, "qrProfileId"),
       barcodeTypes: optStrArray(b, "barcodeTypes"),
       // Outdated date-code limit in months (2026-10-07 spec): default 12 on
       // create when absent; explicit null clears (no check).
@@ -159,6 +233,7 @@ adminRoute.route(
       ...(b.qrType !== undefined && { qrType: optStr(b, "qrType") }),
       ...(b.qtyEncoding !== undefined && { qtyEncoding: optStr(b, "qtyEncoding") }),
       ...(b.dateCodeEncoding !== undefined && { dateCodeEncoding: optStr(b, "dateCodeEncoding") }),
+      ...(b.qrProfileId !== undefined && { qrProfileId: optStr(b, "qrProfileId") }),
       ...(b.barcodeTypes !== undefined && { barcodeTypes: optStrArray(b, "barcodeTypes") }),
       ...(b.outdatedLimitMonths !== undefined && { outdatedLimitMonths: optInt(b, "outdatedLimitMonths") }),
       ...(b.remark !== undefined && { remark: optStr(b, "remark") }),
@@ -166,6 +241,26 @@ adminRoute.route(
     }),
   })
 );
+
+// QR-template editor preview decode (2026-12 cutover, spec 2026-12-02-brand-
+// config-qr-profiles-design.md): decodes a DRAFT template + encodings with the
+// server-side codec (parseQrRaw) so the admin preview and the production
+// decode never drift. Admin-only (the /admin gate above), read-only.
+adminRoute.post("/qr-template-preview", async (c) => {
+  const b = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+  const raw = typeof b?.raw === "string" ? b.raw.trim() : "";
+  const qrTemplate = typeof b?.qrTemplate === "string" ? b.qrTemplate : "";
+  if (!raw || !qrTemplate) {
+    throw new HTTPException(400, { message: "raw and qrTemplate are required" });
+  }
+  const qtyEncoding = typeof b?.qtyEncoding === "string" && b.qtyEncoding ? b.qtyEncoding : null;
+  const dateCodeEncoding = typeof b?.dateCodeEncoding === "string" && b.dateCodeEncoding ? b.dateCodeEncoding : null;
+  // The KOA month-counter decode needs the counter-period rows (the same
+  // read the live decode does — the built-in defaults are the fallback).
+  const dateCodePeriods = dateCodeEncoding === "koa_month_counter" ? await listDateCodePeriods(db) : undefined;
+  const fields = parseQrRaw(raw, qrTemplate, qtyEncoding, dateCodeEncoding, dateCodePeriods, dateCodeFormat(), null);
+  return c.json({ matched: Boolean(fields.partNo), parsed: fields });
+});
 
 adminRoute.route(
   "/parts",

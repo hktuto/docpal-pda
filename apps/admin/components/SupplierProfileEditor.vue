@@ -1,19 +1,10 @@
 <script setup lang="ts">
 import {
   buildRegex,
-  parseWithRegex,
-  decodeKoaQty,
-  decodeKoaDateCode,
-  decodeNccDateCode,
-  decodeYmmddDateCode,
-  decodeYyyymmMidmonthDateCode,
-  decodeYywwdDateCode,
-  formatNccLotCode,
   detectMode,
   FIELD_ROLES,
   type QrTemplateConfig,
   type FieldRole,
-  type DateCodePeriod,
 } from "~/utils/qrTemplate";
 
 // QR-template editor for one supplier profile. Builds supplier_profiles.qr_template
@@ -65,18 +56,6 @@ const dateCodeEncodingOptions = computed(() => [
   { value: "yyyymm_midmonth", label: t("admin.pages.supplierProfile.dateCodeYyyymm") },
   { value: "yywwd", label: t("admin.pages.supplierProfile.dateCodeYywwd") },
 ]);
-// Counter→month periods for the koa_month_counter preview decode; falls back
-// to DEFAULT_DATE_CODE_PERIODS in qrTemplate.ts when unavailable.
-const koaPeriods = ref<DateCodePeriod[] | undefined>(undefined);
-onMounted(async () => {
-  try {
-    const res = await useApi().get("/date-code-periods");
-    const rows = Array.isArray(res) ? res : res?.rows;
-    if (Array.isArray(rows) && rows.length > 0) koaPeriods.value = rows;
-  } catch {
-    // keep defaults
-  }
-});
 // Outdated date-code limit (months; spec 2026-10-07): empty = NULL = no
 // check. New profiles default to 12 (the backend default when absent).
 const outdatedLimitInput = ref(
@@ -197,70 +176,89 @@ const structureError = computed(() => {
   return "";
 });
 
-// ---- live preview + test bench ----
-const parsedSample = computed(() =>
-  sample.value.trim() && regex.value && !structureError.value ? parseWithRegex(regex.value, sample.value) : null
-);
+// ---- live preview + test bench (server decode since the 2026-12 cutover) ----
+// The draft template + encodings are decoded by POST /admin/qr-template-
+// preview (parseQrRaw + the DB counter periods) so the preview and the
+// production decode can never drift — the local codec copy is gone.
+const api = useApi();
+const sampleDecoded = ref<{ matched: boolean; parsed: Record<string, any> } | null>(null);
+const serverTestResults = ref<{ line: string; ok: boolean; reason: string; itemId?: string; qty?: number }[]>([]);
+let previewTimer: ReturnType<typeof setTimeout> | undefined;
+
+function decodeDraft(raws: string[]): Promise<{ line: string; matched: boolean; parsed: Record<string, any> }[]> {
+  return Promise.all(
+    raws.map(async (line) => {
+      try {
+        const res = await api.post("/admin/qr-template-preview", {
+          raw: line,
+          qrTemplate: regex.value,
+          qtyEncoding: qtyEncoding.value || null,
+          dateCodeEncoding: dateCodeEncoding.value || null,
+        });
+        return { line, matched: Boolean(res?.matched), parsed: res?.parsed ?? {} };
+      } catch {
+        return { line, matched: false, parsed: {} };
+      }
+    })
+  );
+}
+
+function scheduleDecode(): void {
+  if (previewTimer) clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => void runDecode(), 250);
+}
+
+async function runDecode(): Promise<void> {
+  const sampleRaw = sample.value.trim();
+  const lines = testScans.value
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+  const draftReady = regex.value !== "" && !structureError.value;
+  const drafts: string[] = [];
+  if (sampleRaw && draftReady) drafts.push(sampleRaw);
+  if (draftReady) drafts.push(...lines);
+  if (drafts.length === 0) {
+    sampleDecoded.value = null;
+    serverTestResults.value = [];
+    return;
+  }
+  const results = await decodeDraft(drafts);
+  sampleDecoded.value = sampleRaw && draftReady ? { matched: results[0].matched, parsed: results[0].parsed } : null;
+  serverTestResults.value = results.slice(sampleRaw && draftReady ? 1 : 0).map((r) => ({
+    line: r.line,
+    ok: r.matched && Boolean(r.parsed.itemId),
+    reason: r.matched
+      ? t("admin.pages.supplierProfile.errors.noItemId")
+      : t("admin.pages.supplierProfile.errors.noMatch"),
+    itemId: r.parsed.itemId,
+    qty: r.parsed.qty,
+  }));
+}
+
+watch([sample, testScans, regex, qtyEncoding, dateCodeEncoding, () => structureError.value], () => scheduleDecode());
+
 const sampleError = computed(() => {
-  if (!sample.value.trim() || structureError.value) return "";
-  if (!parsedSample.value) return t("admin.pages.supplierProfile.errors.sampleNoMatch");
-  if (!parsedSample.value.itemId) return t("admin.pages.supplierProfile.errors.sampleNoItemId");
+  if (!sample.value.trim() || structureError.value || !regex.value) return "";
+  if (sampleDecoded.value === null) return ""; // server decode pending
+  if (!sampleDecoded.value.matched) return t("admin.pages.supplierProfile.errors.sampleNoMatch");
+  if (!sampleDecoded.value.parsed.itemId) return t("admin.pages.supplierProfile.errors.sampleNoItemId");
   return "";
 });
 
-function displayQty(raw: string | undefined): string {
-  if (raw === undefined) return "";
-  if (qtyEncoding.value === "koa_zeros") {
-    const n = decodeKoaQty(raw);
-    return n !== undefined ? `${n.toLocaleString()} (${t("admin.pages.supplierProfile.koaFormat")})` : raw;
-  }
-  return raw;
-}
-
-function displayDateCode(raw: string | undefined): string {
-  if (raw === undefined) return "";
-  if (dateCodeEncoding.value === "koa_month_counter") {
-    const decoded = decodeKoaDateCode(raw, koaPeriods.value);
-    return decoded !== undefined ? `${decoded} (${t("admin.pages.supplierProfile.koaFormat")})` : raw;
-  }
-  if (dateCodeEncoding.value === "ncc_lot_ymmdd") {
-    const decoded = decodeNccDateCode(raw);
-    return decoded !== undefined ? `${decoded} (${t("admin.pages.supplierProfile.nccFormat")})` : raw;
-  }
-  if (dateCodeEncoding.value === "ymmdd") {
-    const decoded = decodeYmmddDateCode(raw);
-    return decoded !== undefined ? `${decoded} (${t("admin.pages.supplierProfile.dateCodeYmmdd")})` : raw;
-  }
-  if (dateCodeEncoding.value === "yyyymm_midmonth") {
-    const decoded = decodeYyyymmMidmonthDateCode(raw);
-    return decoded !== undefined ? `${decoded} (${t("admin.pages.supplierProfile.dateCodeYyyymm")})` : raw;
-  }
-  if (dateCodeEncoding.value === "yywwd") {
-    const decoded = decodeYywwdDateCode(raw);
-    return decoded !== undefined ? `${decoded} (${t("admin.pages.supplierProfile.dateCodeYywwd")})` : raw;
-  }
-  return raw;
-}
-
-function displayLotCode(raw: string | undefined): string {
-  if (raw === undefined) return "";
-  return dateCodeEncoding.value === "ncc_lot_ymmdd" ? formatNccLotCode(raw) : raw;
-}
-
 const previewRows = computed(() => {
-  const p = parsedSample.value;
-  if (!p) return [];
+  const p = sampleDecoded.value?.parsed;
+  if (!p?.itemId) return [];
   const rows: { label: string; value: string }[] = [];
-  const push = (labelKey: string, v: string | undefined, display: (raw: string | undefined) => string = (r) => r ?? "") => {
-    if (v !== undefined) {
-      rows.push({ label: t(`admin.pages.supplierProfile.preview.${labelKey}`), value: display(v) });
+  const push = (labelKey: string, v: string | number | undefined, suffix = "") => {
+    if (v !== undefined && v !== "") {
+      rows.push({ label: t(`admin.pages.supplierProfile.preview.${labelKey}`), value: `${v}${suffix}` });
     }
   };
-  const previewDateCode = p.dateCode ?? (dateCodeEncoding.value === "ncc_lot_ymmdd" ? p.lotCode : undefined);
   push("itemId", p.itemId);
-  push("qty", p.qty, displayQty);
-  push("lotCode", p.lotCode, displayLotCode);
-  push("dateCode", previewDateCode, displayDateCode);
+  push("qty", p.qty, qtyEncoding.value === "koa_zeros" ? ` (${t("admin.pages.supplierProfile.koaFormat")})` : "");
+  push("lotCode", p.lotCode);
+  push("dateCode", p.dateCode);
   push("coo", p.coo);
   push("cow", p.cow);
   push("serialNo", p.serialNo);
@@ -271,29 +269,10 @@ interface TestLine {
   line: string;
   ok: boolean;
   reason: string;
-  parsed: Record<string, string> | null;
+  itemId?: string;
+  qty?: number;
 }
-const testLines = computed<TestLine[]>(() => {
-  if (structureError.value || !regex.value) return [];
-  return testScans.value
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l !== "")
-    .map((line) => {
-      const parsed = parseWithRegex(regex.value, line);
-      if (!parsed || !parsed.itemId) {
-        let reason = t("admin.pages.supplierProfile.errors.noMatch");
-        if (mode.value === "delimited") {
-          const n = line.split(delimiter.value).length;
-          if (n !== effectiveFields.value.length) {
-            reason = t("admin.pages.supplierProfile.errors.pieceCount", { n, m: effectiveFields.value.length });
-          }
-        }
-        return { line, ok: false, reason, parsed: null };
-      }
-      return { line, ok: true, reason: "", parsed };
-    });
-});
+const testLines = computed<TestLine[]>(() => serverTestResults.value);
 const failedTests = computed(() => testLines.value.filter((t) => !t.ok).length);
 
 const canSave = computed(() => !structureError.value && !sampleError.value && failedTests.value === 0 && !outdatedLimitError.value);
@@ -532,8 +511,8 @@ function save() {
           <span class="test-mark">{{ tl.ok ? "✓" : "✗" }}</span>
           <span class="mono test-src">{{ tl.line }}</span>
           <span v-if="tl.ok" class="test-parsed">
-            → {{ tl.parsed!.itemId
-            }}<template v-if="tl.parsed!.qty"> · {{ $t("admin.fields.qty") }} {{ displayQty(tl.parsed!.qty) }}</template>
+            → {{ tl.itemId
+            }}<template v-if="tl.qty"> · {{ $t("admin.fields.qty") }} {{ tl.qty?.toLocaleString() }}</template>
           </span>
           <span v-else class="test-reason">{{ tl.reason }}</span>
         </div>

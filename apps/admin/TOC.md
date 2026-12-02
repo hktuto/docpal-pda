@@ -7,8 +7,8 @@
   1.3. Packing List (Per Invoice or Group in 1 Packing List)
 
 2. Supplier Profile Management
- 2.1 QRCode Setting
- 2.2 DateCode Format
+ 2.1 QRCode Setting (brand-level since 2026-12: Brand Configs + QR Code Profiles pages; supplier_profiles keeps the override + pin)
+ 2.2 DateCode Format (per-brand on Brand Configs; warehouse default on Flow Config)
  2.3 Outdated Limit (months)
  
 3. WMS Management

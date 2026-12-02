@@ -1566,6 +1566,8 @@ export default {
       customerProfiles: "Customer Profiles",
       customerProfileList: "Profile List",
       suppliers: "Suppliers",
+      brandConfigs: "Brand Configs",
+      qrCodeProfiles: "QR Code Profiles",
       shelves: "Shelves",
       shelfBoxes: "Shelf Boxes",
       subInventories: "Sub-inventories",
@@ -1806,7 +1808,17 @@ export default {
       counterFrom: "Counter from",
       counterTo: "Counter to",
       periodStart: "Period start",
-      periodStartHint: "First of the anchor month, YYYY-MM-DD (e.g. 2025-12-01)."
+      periodStartHint: "First of the anchor month, YYYY-MM-DD (e.g. 2025-12-01).",
+      barcodeTypes: "Scanner whitelist",
+      barcodeTypesHint: "JSON array of hardware-scanner symbologies, e.g. [\"QR CODE\", \"PDF417\"]; empty (null) = unrestricted.",
+      dateCodeFormat: "Date-code display format",
+      brandConfig: "Brand",
+      brandConfigHint: "brand_config.id — see the /brand-configs list.",
+      qrTemplate: "QR template (regex)",
+      qrTemplateConfig: "Template config (JSON)",
+      qrType: "QR type",
+      qtyEncoding: "Qty encoding",
+      dateCodeEncoding: "Date-code encoding",
     },
     entities: {
       shelves: { title: "Shelves" },
@@ -1816,7 +1828,9 @@ export default {
       countries: { title: "Countries" },
       labelPrintRules: { title: "Label Print Rules" },
       inventoryLabels: { title: "Inventory Labels" },
-      dateCodePeriods: { title: "Date Code Counter Periods" }
+      dateCodePeriods: { title: "Date Code Counter Periods" },
+      brandConfigs: { title: "Brand Configs" },
+      qrCodeProfiles: { title: "QR Code Profiles" },
     },
     pages: {
       userProfiles: {

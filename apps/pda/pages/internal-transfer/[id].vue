@@ -178,14 +178,20 @@ function fmtLoc(orgId: number | null, code: string | null): string {
 
 const LOCK_REFRESH_MS = 3 * 60 * 1000;
 let lockTimer: ReturnType<typeof setInterval> | null = null;
+// Set on unmount/pagehide: an in-flight load() must not re-acquire the lock
+// after the release has been sent (bug: admin could not edit the allocation).
+let lockDisposed = false;
+let lockAcquired = false;
 
 async function acquireLock(): Promise<void> {
   if (!detail.value || !isActive.value) {
     heldByOther.value = null;
     return;
   }
+  if (lockDisposed) return;
   try {
     await warehouse.acquireInternalTransferWorkLock(orderId);
+    lockAcquired = true;
     heldByOther.value = null;
   } catch (error: unknown) {
     const body = (error as { body?: { error?: string; holderName?: string } }).body;
@@ -207,15 +213,26 @@ async function load() {
 
 useVisibleReload(load, ["/internal-transfer-orders"]);
 
+function releaseLock(): void {
+  lockDisposed = true;
+  lockAcquired = false;
+  // keepaliveDel: survives the page being killed by Android on back/leave.
+  // Backend only clears the row when working_by matches this actor, so a
+  // late release can never steal someone else's lock.
+  warehouse.releaseInternalTransferWorkLock(orderId);
+}
+
 onMounted(() => {
   lockTimer = setInterval(acquireLock, LOCK_REFRESH_MS);
+  window.addEventListener("pagehide", releaseLock);
   window.addEventListener("beforeunload", beforeUnload);
 });
 
 onUnmounted(() => {
   if (lockTimer) clearInterval(lockTimer);
-  warehouse.releaseInternalTransferWorkLock(orderId).catch(() => {});
+  window.removeEventListener("pagehide", releaseLock);
   window.removeEventListener("beforeunload", beforeUnload);
+  releaseLock();
 });
 
 function beforeUnload(event: BeforeUnloadEvent) {

@@ -151,9 +151,13 @@ test("decodeYywwDateCode: YYWW → WWYY pair swap (iC-Haus DC)", () => {
 });
 
 test("parseQrRaw: seeded KOA template parses raw and decodes koa_zeros qty", async () => {
+  // The KOA template lives in the brand tables since the 2026-12 cleanup —
+  // supplier_profiles rows carry no QR columns anymore.
   const profile = await queryGet<{ qrTemplate: string; qtyEncoding: string; dateCodeEncoding: string }>(
     client.db,
-    sql`SELECT qr_template AS "qrTemplate", qty_encoding AS "qtyEncoding", date_code_encoding AS "dateCodeEncoding" FROM supplier_profiles WHERE supplier_code = 'KOA'`
+    sql`SELECT p.qr_template AS "qrTemplate", p.qty_encoding AS "qtyEncoding", p.date_code_encoding AS "dateCodeEncoding"
+        FROM qr_code_profiles p JOIN brand_config bc ON bc.id = p.brand_config_id
+        WHERE bc.brand = 'KOA'`
   );
   assert.ok(profile?.qrTemplate);
   // template: ^:(?<itemId>[^:]+):(?<subId>[^:]*):(?<qty>[^:]+):(?<ignore1>[^:]+):(?<lotCode>[^:]*):(?<serialNo>[^:]+):(?<wclItemNo>[^:]+)(?::[^:]*)*:?$
@@ -181,9 +185,12 @@ test("parseQrRaw: seeded KOA template parses raw and decodes koa_zeros qty", asy
 });
 
 test("parseQrRaw: KOA reel label carries the WCL item no in segment 7", async () => {
+  // The KOA template lives in the brand tables since the 2026-12 cleanup.
   const profile = await queryGet<{ qrTemplate: string; qtyEncoding: string; dateCodeEncoding: string }>(
     client.db,
-    sql`SELECT qr_template AS "qrTemplate", qty_encoding AS "qtyEncoding", date_code_encoding AS "dateCodeEncoding" FROM supplier_profiles WHERE supplier_code = 'KOA'`
+    sql`SELECT p.qr_template AS "qrTemplate", p.qty_encoding AS "qtyEncoding", p.date_code_encoding AS "dateCodeEncoding"
+        FROM qr_code_profiles p JOIN brand_config bc ON bc.id = p.brand_config_id
+        WHERE bc.brand = 'KOA'`
   );
   assert.ok(profile?.qrTemplate);
   // Real 2026 reel label (picking order ME2610-0006): segment 7 is the WCL
@@ -302,7 +309,9 @@ test("parseQrRaw: admin editor config builds a matching-equivalent KOA regex", a
     qrTemplateConfig: { delimiter: string; fields: { role: string }[] };
   }>(
     client.db,
-    sql`SELECT qr_template_config AS "qrTemplateConfig" FROM supplier_profiles WHERE supplier_code = 'KOA'`
+    sql`SELECT p.qr_template_config AS "qrTemplateConfig"
+        FROM qr_code_profiles p JOIN brand_config bc ON bc.id = p.brand_config_id
+        WHERE bc.brand = 'KOA'`
   );
   assert.ok(profile?.qrTemplateConfig, "seeded KOA profile carries a qr_template_config");
   const regex = buildDelimited(

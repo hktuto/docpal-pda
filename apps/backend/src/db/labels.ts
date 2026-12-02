@@ -81,11 +81,19 @@ export async function getLabelsData(db: DbOrTx): Promise<LabelsData> {
   }
   const refs = (partNo: string) => refsByPart.get(partNo) ?? [];
 
-  // supplier_code → has a QR template (demo suppliers all use the KOA layout)
+  // supplier_code → has a QR template (demo suppliers all use the KOA layout).
+  // Template resolution mirrors the decode priority (2026-12-02 spec): the
+  // supplier's own qr_template (pin COALESCEd), else a brand qr_code_profiles
+  // row covering one of the supplier's brands.
   const templateRows = await queryAll<{ supplierCode: string; hasTemplate: boolean }>(
     db,
-    sql`SELECT supplier_code AS "supplierCode", (qr_template IS NOT NULL) AS "hasTemplate"
-        FROM supplier_profiles`
+    sql`SELECT sp.supplier_code AS "supplierCode",
+               (COALESCE(pp.qr_template, sp.qr_template) IS NOT NULL
+                OR EXISTS (SELECT 1 FROM qr_code_profiles p
+                           JOIN brand_config bc ON bc.id = p.brand_config_id
+                           WHERE p.active AND bc.brand = ANY(sp.brands))) AS "hasTemplate"
+        FROM supplier_profiles sp
+        LEFT JOIN qr_code_profiles pp ON pp.id = sp.qr_profile_id`
   );
   const hasTemplate = new Map(templateRows.map((r) => [r.supplierCode, r.hasTemplate]));
 

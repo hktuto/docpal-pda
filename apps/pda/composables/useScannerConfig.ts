@@ -151,9 +151,13 @@ export function useBrandSymbologyScope(brands: Ref<string[]>, opts?: { withShelf
 }
 
 /**
- * Restrict the hardware decoder to the supplier profile's barcode-type
- * whitelist while the calling screen is mounted. Suppliers without a
- * whitelist leave the device untouched; unmounting after a restriction was
+ * Restrict the hardware decoder to the supplier's barcode-type whitelist
+ * while the calling screen is mounted. Layered since the 2026-12 brand
+ * config split (spec 2026-12-02-brand-config-qr-profiles-design.md): the
+ * supplier_profiles whitelist stays the supplier-level override; suppliers
+ * without one fall back to the brand_config whitelists of the brands the
+ * supplier covers (union with the any-brand-missing rule). Suppliers with
+ * neither leave the device untouched; unmounting after a restriction was
  * applied restores the full symbology set. `withShelfCodes` additionally
  * keeps the shelf-code symbologies decodable (screens that must scan
  * shelf/box QR labels).
@@ -166,9 +170,17 @@ export function useSupplierSymbologyScope(supplierCode: Ref<string | undefined>,
   async function applyFor(code: string | undefined): Promise<void> {
     const templates = await getCachedSupplierQrTemplates(warehouse);
     if (disposed) return; // same unmount race as the brand scope (#14)
-    let whitelist = code
-      ? templates.find((t) => t.code === code)?.barcodeTypes
-      : null;
+    let whitelist: string[] | null = null;
+    if (code) {
+      const profile = templates.find((t) => t.code === code);
+      // supplier override first, then the brand_config union for its brands
+      whitelist =
+        profile?.barcodeTypes && profile.barcodeTypes.length > 0
+          ? profile.barcodeTypes
+          : profile?.brands?.length
+            ? brandWhitelistUnion(templates, profile.brands)
+            : null;
+    }
     if (whitelist && whitelist.length > 0 && opts?.withShelfCodes) {
       whitelist = withShelfSymbologies(whitelist);
     }

@@ -1565,6 +1565,8 @@ export default {
       customerProfiles: "客户资料",
       customerProfileList: "资料列表",
       suppliers: "供应商",
+      brandConfigs: "品牌配置",
+      qrCodeProfiles: "QR 码模板",
       shelves: "货架",
       shelfBoxes: "货架箱",
       subInventories: "子库",
@@ -1805,7 +1807,17 @@ export default {
       counterFrom: "计数起值",
       counterTo: "计数终值",
       periodStart: "周期起始",
-      periodStartHint: "起始月份的第一日，YYYY-MM-DD（例如 2025-12-01）。"
+      periodStartHint: "起始月份的第一日，YYYY-MM-DD（例如 2025-12-01）。",
+      barcodeTypes: "扫描器白名单",
+      barcodeTypesHint: "硬件扫描器允许的条码格式 JSON 数组，例如 [\"QR CODE\", \"PDF417\"]；留空 (null) = 不限制。",
+      dateCodeFormat: "日期码显示格式",
+      brandConfig: "品牌",
+      brandConfigHint: "brand_config.id — 可从 /brand-configs 列表取得。",
+      qrTemplate: "QR 模板 (regex)",
+      qrTemplateConfig: "模板配置 (JSON)",
+      qrType: "QR 类型",
+      qtyEncoding: "数量编码",
+      dateCodeEncoding: "日期码编码",
     },
     entities: {
       shelves: { title: "货架" },
@@ -1815,6 +1827,8 @@ export default {
       labelPrintRules: { title: "标签打印规则" },
       inventoryLabels: { title: "库存标签" },
       dateCodePeriods: { title: "日期码计数周期" },
+      brandConfigs: { title: "品牌配置" },
+      qrCodeProfiles: { title: "QR 码模板" },
       customerProfiles: { title: "客户资料配置" }
     },
     pages: {

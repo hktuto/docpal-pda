@@ -276,7 +276,10 @@ their flow sections below.
 |---|---|---|
 | `shelves` | 5 CRUD + `POST /shelves/batch-import` | **pk = `code`**; `code`/`displayName`/`zone`/`warning`/`subInventoryScopes` (`[]`/null = shared shelf); batch-import `{shelves:[…]}` → `{created, updated, skipped, errors}` — creates-or-updates by code in one tx, a null text field on an existing row means unchanged |
 | `suppliers` | 5 CRUD (pk `id`) | `code` + `name` required, `shortName?` |
-| `supplier-profiles` | 5 CRUD (pk `id`) | scan-template lookup + label-decode source (`qrTemplate`/`qrTemplateConfig`/`qtyEncoding`/`dateCodeEncoding`/`barcodeTypes`, `outdatedLimitMonths` default 12); writes invalidate the decode cache |
+| `supplier-profiles` | 5 CRUD (pk `id`) | scan-template lookup + label-decode source (`qrTemplate`/`qrTemplateConfig`/`qtyEncoding`/`dateCodeEncoding`/`barcodeTypes`, `outdatedLimitMonths` default 12, `qrProfileId` hard override → `qr_code_profiles`); writes invalidate the decode cache |
+| `brand-configs` | 5 CRUD (pk `id`) | brand-level config (spec 2026-12-02): `brand` UNIQUE, `barcodeTypes`, `outdatedLimitMonths`, `dateCodeFormat` (`wwyy\|yyww\|yymm\|yymmdd` — merges over flow config `dateCodeBrandFormats`), `remark`; writes invalidate the decode cache + refresh the date-code override merge |
+| `POST qr-template-preview` | `{raw, qrTemplate, qtyEncoding?, dateCodeEncoding?}` → `{matched, parsed}` | admin QR-template editor's draft decode (2026-12 cutover): server-side `parseQrRaw` + counter periods so the preview and the production decode share one codec; admin-only, read-only |
+| `qr-code-profiles` | 5 CRUD (pk `id`) | brand-level QR templates (spec 2026-12-02): `brandConfigId` FK, `name`, `qrTemplate` (required), `qrTemplateConfig`, `qrType`, `qtyEncoding`, `dateCodeEncoding`, `priority` (try order, default 1), `active`; writes invalidate the decode cache; merged into `GET /scan-templates` (`source: "brand"`) |
 | `parts` | 5 CRUD (pk `id`, list sorted `partNo`) | ~100k upstream-synced rows — `part_no` NOT unique (`wcl_item_no` is the business key); paged list (`q` ILIKEs part_no/wcl_item_no/description/brand, single-value `?brand=` ILIKE filter); `brand`/`partNo`/`wclItemNo` required |
 | `countries` | 5 CRUD (**pk = `code`**) | `country_list` COO/COW master; create `code`+`name` (`shortCode?`), PATCH edits only `name`/`shortCode` |
 | `date-code-periods` | 5 CRUD (pk `id`) | `date_code_counter_periods` month-counter cycles (`encoding`, `direction` `forward\|backward`, `counterFrom`/`counterTo`, `periodStart` `YYYY-MM-01`); writes invalidate the decode cache; public read = `GET /date-code-periods` (§Scan support) |
@@ -346,9 +349,12 @@ cross-flow `GET /boxes` lookup (`src/routes/boxes.ts`).
 Receiving scans parse server-side, and since the 2026-11-03 cutover picking /
 put-away / pack / shelf-exchange scans decode through `POST /scan/decode`
 (`utils/labelDecode.ts`) — `GET /scan-templates` now mainly feeds the hardware
-scanner symbology whitelist (`barcodeTypes`) and the admin supplier editor. `POST /scan/decode` is the new DB-backed decode authority
+scanner symbology whitelist (`barcodeTypes`). `POST /scan/decode` is the DB-backed decode authority
 (templates + `date_code_counter_periods` + flow-config `dateCodeFormat`); the
-client-side copies retire when the PDA/admin cutover lands.
+admin supplier editor's preview/tests cutover to `POST /admin/qr-template-preview` (2026-12 — same `parseQrRaw` codec, so preview and
+production never drift). Templates live in brand_config/qr_code_profiles
+since the 2026-12 split; the admin QR-template editor (draft decode) stays
+the only consumer of the supplier_profiles QR columns (deprecated override).
 
 | Endpoint | Description |
 |---|---|

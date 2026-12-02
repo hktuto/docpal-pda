@@ -277,7 +277,7 @@ export async function convertToPrintData(csvData: Record<string, string>[]) {
       items: groups.map((g, i) => ({
         item: String(i + 1),
         partNumber: '114701095.1',
-        desc: g.wclItemNo.replaceAll('KOA+',""),
+        desc: g.wclItemNo,
         qty: g.qty.toLocaleString("en-US"),
         poNumber: '4000345118',
         drawingNo: "", // externally managed in our case — always empty

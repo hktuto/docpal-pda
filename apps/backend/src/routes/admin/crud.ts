@@ -99,6 +99,19 @@ export function reqBool(body: Record<string, unknown>, field: string): boolean {
   return v;
 }
 
+// Brand config: per-brand display date-code format
+// ("wwyy"|"yyww"|"yymm"|"yymmdd" — same vocabulary as flow config
+// dateCodeBrandFormats; null = fall back to the warehouse dateCodeFormat).
+const BRAND_DATE_CODE_FORMATS = new Set(["wwyy", "yyww", "yymm", "yymmdd"]);
+
+export function optDateCodeFormat(body: Record<string, unknown>, field: string): string | null {
+  const v = optStr(body, field);
+  if (v !== null && !BRAND_DATE_CODE_FORMATS.has(v)) {
+    throw new HTTPException(400, { message: `${field} must be one of ${[...BRAND_DATE_CODE_FORMATS].join("|")}` });
+  }
+  return v;
+}
+
 // Label-print rules: label_type ∈ carton | item_box | item.
 const LABEL_TYPES = new Set(["carton", "item_box", "item"]);
 

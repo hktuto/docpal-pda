@@ -30,6 +30,7 @@ import {
 } from "./schema/index.js";
 import { realParts } from "./seed-real-data.js";
 import { builtinSupplierProfiles } from "./seed-supplier-profiles.js";
+import { seedBrandProfiles } from "./seed-brand-profiles.js";
 import { invalidateDecodeCache } from "../decode/cache.js";
 import { realSubInventories } from "./seed-subinventories-data.js";
 import { hkShelves, shelfDisplayName } from "./seed-shelves-hk.js";
@@ -121,6 +122,10 @@ export const ALL_TABLES = [
   "country_list",
   "date_code_counter_periods",
   "seq_counters",
+  // brand-level tables (2026-12-02) — truncated with the rest so re-seed
+  // regenerates them from the built-in brand seed.
+  "qr_code_profiles",
+  "brand_config",
   "net_weight_formula",
   "parts",
   "supplier_profiles",
@@ -310,46 +315,14 @@ async function seedAll(db: AppDb, opts?: { stockBoxes?: boolean; bulkParts?: boo
     );
   }
 
-  // structured config for the admin QR-template editor (delimited ":" —
-  // leading empty piece is an Ignore; generates a matching-equivalent regex
-  // for the classic 8-segment label — segment 5 is the date code (month
-  // counter + week), segment 7 is the WCL item no)
-  const koaQrTemplateConfig = {
-    version: 1,
-    mode: "delimited",
-    delimiter: ":",
-    fields: [
-      { role: "ignore" },
-      { role: "itemId" },
-      { role: "ignore" },
-      { role: "qty" },
-      { role: "ignore" },
-      { role: "lotCode" },
-      { role: "serialNo" },
-      { role: "wclItemNo" },
-    ],
-  };
-
+  // Demo supplier profiles keep only supplier-level fields since the 2026-12
+  // cleanup — the KOA template lives in the brand tables (seedBrandProfiles
+  // above) and decode falls back to it when the supplier row has no QR
+  // columns. (qrTemplateConfig no longer referenced here.)
   await db.insert(supplierProfiles).values([
-    {
-      id: uid(25),
-      supplierCode: "KOA",
-      qrTemplate: "^:(?<itemId>[^:]+):(?<subId>[^:]*):(?<qty>[^:]+):(?<ignore1>[^:]+):(?<lotCode>[^:]*):(?<serialNo>[^:]+):(?<wclItemNo>[^:]+)(?::[^:]*)*:?$",
-      qrTemplateConfig: koaQrTemplateConfig,
-      qtyEncoding: "koa_zeros",
-      dateCodeEncoding: "koa_month_counter",
-      brands: ["KOA"],
-    },
+    { id: uid(25), supplierCode: "KOA", brands: ["KOA"] },
     // same KOA label format for the real-data supplier
-    {
-      id: uid(29),
-      supplierCode: "KOA+TCG",
-      qrTemplate: "^:(?<itemId>[^:]+):(?<subId>[^:]*):(?<qty>[^:]+):(?<ignore1>[^:]+):(?<lotCode>[^:]*):(?<serialNo>[^:]+):(?<wclItemNo>[^:]+)(?::[^:]*)*:?$",
-      qrTemplateConfig: koaQrTemplateConfig,
-      qtyEncoding: "koa_zeros",
-      dateCodeEncoding: "koa_month_counter",
-      brands: ["KOA"],
-    },
+    { id: uid(29), supplierCode: "KOA+TCG", brands: ["KOA"] },
   ]);
 
   const demoMasterParts = [
@@ -382,6 +355,7 @@ async function seedAll(db: AppDb, opts?: { stockBoxes?: boolean; bulkParts?: boo
 
   await seedKoaCounterPeriods(db);
   await seedSeqCounters(db);
+  await seedBrandProfiles(db);
 
   await db.insert(customerProfiles).values([
     { id: uid(180), code: "ACME", label: "ACME Electronics (HK)", remark: "requires segregated storage", customers: ["ACME"] },
@@ -569,16 +543,26 @@ async function seedReferenceOnly(db: AppDb): Promise<void> {
   await seedKoaCounterPeriods(db);
   await seedSeqCounters(db);
 
+  // Brand-level config + QR profiles (spec 2026-12-02): FKs only reach
+  // brand_config, so this runs BEFORE the suppliers sync — a fresh warehouse
+  // decodes scans from day one. supplier_profiles below stays FK-safe on
+  // suppliers as the supplier-level override.
+  await seedBrandProfiles(db);
+
   // Shelf layout: the real warehouse layout for this instance (HK default,
   // SZ when WAREHOUSE_CODE=sz).
   const shelfRows = isSz ? szShelves : hkShelves;
   await db.insert(shelves).values(shelfRows.map((s, i) => ({ id: uid(200 + i), ...s })));
 
-  // Supplier QR label templates restored from the retired BVS system (see
+  // Supplier profiles from the retired BVS system (see
   // scripts/sql/restore-supplier-profiles-whhk.sql). FK-safe: only codes that
   // already exist in suppliers are inserted — on a truly fresh DB suppliers
   // arrive via upstream sync later, so apply the SQL script after the first
-  // sync for those.
+  // sync for those. Since the 2026-12 cleanup the QR columns (qr_template etc.)
+  // are NOT written — the templates live in brand_config/qr_code_profiles
+  // (seeded by seedBrandProfiles above) and the supplier-level QR fields are a
+  // deprecated override; supplier rows keep only the still-supplier-level
+  // fields (symbology whitelist, brand coverage, remark).
   const existingSupplierCodes = new Set(
     (await db.select({ code: suppliers.code }).from(suppliers)).map((r) => r.code)
   );
@@ -586,7 +570,15 @@ async function seedReferenceOnly(db: AppDb): Promise<void> {
   if (profileRows.length > 0) {
     await db
       .insert(supplierProfiles)
-      .values(profileRows.map((p) => ({ id: newId(), ...p })))
+      .values(
+        profileRows.map((p) => ({
+          id: newId(),
+          supplierCode: p.supplierCode,
+          barcodeTypes: p.barcodeTypes ?? null,
+          brands: p.brands ?? null,
+          remark: p.remark,
+        }))
+      )
       .onConflictDoNothing({ target: supplierProfiles.supplierCode });
   }
 

@@ -4,7 +4,9 @@ import type { Context } from "hono";
 import { eq } from "drizzle-orm";
 import { db } from "../../db.js";
 import { warehouseConfig } from "../../db/schema/config.js";
-import { FLOW_CONFIG_KEY, mergeFlowConfigJson, applyFlowConfig } from "../../config.js";
+import { brandConfig } from "../../db/schema/index.js";
+import { newId } from "../../db/id.js";
+import { FLOW_CONFIG_KEY, mergeFlowConfigJson, applyFlowConfig, loadBrandDateCodeFormats } from "../../config.js";
 import { emitEvent } from "../../db/events.js";
 import { now } from "../../db/now.js";
 
@@ -56,6 +58,24 @@ adminFlowConfigRoute.put("/", async (c) => {
     // Notify PDA clients so they refetch GET /config (view config, flow
     // steps, shelf-scan mode) instead of waiting for the next login.
     await emitEvent(db, { type: "config.updated", topics: ["/config"] });
+  }
+  // Deprecated override channel (spec 2026-12-02-brand-config-qr-profiles-
+  // design.md): a saved dateCodeBrandFormats map is synced into
+  // brand_config.date_code_format so the runtime merge (brand_config wins)
+  // reflects the latest user action. Only present entries sync — clearing a
+  // brand override happens in the brand-configs editor, not by omission here.
+  const brandFormats = Object.entries(cfg.dateCodeBrandFormats ?? {});
+  if (brandFormats.length) {
+    for (const [brand, fmt] of brandFormats) {
+      await db
+        .insert(brandConfig)
+        .values({ id: newId(), brand, dateCodeFormat: fmt })
+        .onConflictDoUpdate({
+          target: brandConfig.brand,
+          set: { dateCodeFormat: fmt, lastUpdateDate: now() },
+        });
+    }
+    await loadBrandDateCodeFormats(db);
   }
   // Return the saved config (not the runtime one) so the form keeps what the
   // user just saved even when the env override blocked the runtime apply.

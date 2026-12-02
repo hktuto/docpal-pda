@@ -1,9 +1,10 @@
 // Auth configuration (spec: docs/superpowers/specs/2026-07-21-real-login-design.md).
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { AppDb } from "./db.js";
 import { warehouseConfig } from "./db/schema/config.js";
-import type { DateCodeFormat } from "./db/dateCode.js";
+import type { DateCodeFormat, WeekConvention } from "./db/dateCode.js";
+import { WEEK_CONVENTIONS } from "./db/dateCode.js";
 
 /** Per-brand display date-code formats (spec 2026-11-24): the warehouse-wide
  *  DateCodeFormat values plus the display-only month/day forms. */
@@ -222,6 +223,15 @@ export const docpalGroupMapping: Record<string, string[]> = {
 // Canonical storage downstream of receiving is ALWAYS YYWW; conversion happens
 // at the boundaries (src/db/dateCode.ts toCanonicalDateCode / toLabelDateCode).
 // Default "wwyy".
+//
+// dateCodeWeekConvention (spec 2026-12-02-datecode-week-convention-design.md):
+// the week-numbering convention used when RENDERING date codes for people /
+// printing customer labels — "iso" (default) = ISO-8601 Monday-start (the
+// storage convention); "sunday" = Sunday-start with Jan 1 always in week 1.
+// Render-only: storage, comparisons and supplier decode stay ISO; the
+// conversion runs inside the render helpers with the lot's exact date (when
+// the brand codec carries day precision, e.g. KOA) winning over the
+// Monday-anchor fallback. Served on GET /config.
 //
 // dateCodeBrandFormats (spec 2026-11-24-brand-datecode-display-design.md):
 // per-brand DISPLAY date-code formats — parts.brand → "wwyy" | "yyww" |
@@ -462,6 +472,11 @@ export interface FlowConfig {
    *  downstream of receiving is always YYWW. Default "wwyy" (spec
    *  2026-10-22-datecode-format-config-design.md). */
   dateCodeFormat: DateCodeFormat;
+  /** Week-numbering convention for RENDERING date codes (customer labels /
+   *  screens): "iso" (default) = ISO Monday-start; "sunday" = Sunday-start,
+   *  Jan 1 always week 1. Render-only — storage stays ISO (spec
+   *  2026-12-02-datecode-week-convention-design.md). */
+  dateCodeWeekConvention: WeekConvention;
 }
 
 /** Built-in defaults — reproduce the PDA's hardcoded list rows. */
@@ -645,6 +660,7 @@ function defaultFlowConfig(): FlowConfig {
     // on the legacy per-line flow opt out with pickingScanRecord: "item".
     pickingScanRecord: "aggregate",
     dateCodeFormat: "wwyy",
+    dateCodeWeekConvention: "iso",
   };
 }
 
@@ -1014,6 +1030,13 @@ export function mergeFlowConfigJson(parsed: unknown): FlowConfig {
       cfg.dateCodeFormat = value as DateCodeFormat;
       continue;
     }
+    if (key === "dateCodeWeekConvention") {
+      if (typeof value !== "string" || !(WEEK_CONVENTIONS as readonly string[]).includes(value)) {
+        throw new Error(`[config] flow config.dateCodeWeekConvention must be one of ${WEEK_CONVENTIONS.join(" | ")}`);
+      }
+      cfg.dateCodeWeekConvention = value as WeekConvention;
+      continue;
+    }
     if (key === "pdaViewConfig") {
       cfg.pdaViewConfig = validatePdaViewConfig(value);
       continue;
@@ -1239,9 +1262,38 @@ export function dateCodeFormat(): DateCodeFormat {
   return flowConfig.dateCodeFormat;
 }
 
-/** Per-brand display date-code formats (spec 2026-11-24) — {} = no overrides. */
+/** Week-numbering convention for date-code RENDERING (spec
+ *  docs/superpowers/specs/2026-12-02-datecode-week-convention-design.md):
+ *  render-only, storage stays ISO. Default "iso". */
+export function dateCodeWeekConvention(): WeekConvention {
+  return flowConfig.dateCodeWeekConvention;
+}
+
+// Per-brand display date-code overrides read from brand_config
+// (spec 2026-12-02-brand-config-qr-profiles-design.md) — the flow config
+// dateCodeBrandFormats map stays as a deprecated override channel, brand_config
+// values win. Loaded at boot (db.ts after loadFlowConfig) and refreshed by the
+// brand-configs admin CRUD onWrite; GET /config serves the merged map.
+let brandDateCodeOverrides: Record<string, BrandDateCodeFormat> = {};
+
+/** Refresh the brand_config date-code overrides (called at boot + onWrite). */
+export async function loadBrandDateCodeFormats(db: AppDb): Promise<void> {
+  const rows = await db.execute<{ brand: string; fmt: string | null }>(
+    sql`SELECT brand, date_code_format AS fmt FROM brand_config WHERE date_code_format IS NOT NULL`
+  );
+  const formats: Record<string, BrandDateCodeFormat> = {};
+  for (const row of Array.from(rows as Iterable<{ brand: string; fmt: string | null }>)) {
+    if (row.fmt && (BRAND_DATE_CODE_FORMATS as readonly string[]).includes(row.fmt)) {
+      formats[row.brand] = row.fmt as BrandDateCodeFormat;
+    }
+  }
+  brandDateCodeOverrides = formats;
+}
+
+/** Per-brand display date-code formats — flow config map merged with (and
+ *  overridden by) brand_config.date_code_format; {} = no overrides. */
 export function dateCodeBrandFormats(): Record<string, BrandDateCodeFormat> {
-  return flowConfig.dateCodeBrandFormats;
+  return { ...flowConfig.dateCodeBrandFormats, ...brandDateCodeOverrides };
 }
 
 /** CN receiving flow flag (spec 2026-10-16-customer-receiving-upload-design.md):
@@ -1323,6 +1375,11 @@ export function _setPickingShelfScanForTests(mode: PickingShelfScanMode): void {
 /** Test-only override for the label/upstream date-code format. */
 export function _setDateCodeFormatForTests(format: DateCodeFormat): void {
   flowConfig.dateCodeFormat = format;
+}
+
+/** Test-only override for the date-code render week convention. */
+export function _setDateCodeWeekConventionForTests(convention: WeekConvention): void {
+  flowConfig.dateCodeWeekConvention = convention;
 }
 
 /** Test-only override for the CN receiving flow flag. */

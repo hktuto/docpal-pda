@@ -197,7 +197,7 @@ export interface WarehouseService {
   listInternalTransferQueue(): Promise<InternalTransferQueueRow[]>;
   getInternalTransferPickingDetail(id: string): Promise<InternalTransferPickingDetail>;
   acquireInternalTransferWorkLock(id: string): Promise<{ orderId: string; workingBy: string }>;
-  releaseInternalTransferWorkLock(id: string): Promise<void>;
+  releaseInternalTransferWorkLock(id: string): void;
   scanInternalTransferItem(
     itemId: string,
     input: { allocationId: string; qty: number; dateCode?: string | null; lotCode?: string | null; coo?: string | null; cow?: string | null; shelfCode?: string | null; boxId?: string | null }

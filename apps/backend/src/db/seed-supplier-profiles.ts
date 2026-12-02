@@ -20,6 +20,10 @@ export interface BuiltinSupplierProfile {
   qrTemplate: string;
   qrType?: string;
   qtyEncoding?: string;
+  /** Structured editor config for the template — carried to the brand-level
+   *  qr_code_profiles row by the 2026-12 seed regrouping (the supplier-level
+   *  QR columns are no longer seeded). */
+  qrTemplateConfig?: unknown;
   /** dateCode/lotCode decoding rule, e.g. 'koa_month_counter' / 'ncc_lot_ymmdd'. */
   dateCodeEncoding?: string;
   barcodeTypes?: string[];
@@ -115,6 +119,21 @@ export const builtinSupplierProfiles: BuiltinSupplierProfile[] = [
   {
     supplierCode: "32", // KOA ELECTRONICS (HK) LTD
     qrTemplate: KOA_TEMPLATE,
+    qrTemplateConfig: {
+      version: 1,
+      mode: "delimited",
+      delimiter: ":",
+      fields: [
+        { role: "ignore" },
+        { role: "itemId" },
+        { role: "ignore" },
+        { role: "qty" },
+        { role: "ignore" },
+        { role: "lotCode" },
+        { role: "serialNo" },
+        { role: "wclItemNo" },
+      ],
+    },
     qrType: "pdf417",
     qtyEncoding: "koa_zeros",
     dateCodeEncoding: "koa_month_counter",

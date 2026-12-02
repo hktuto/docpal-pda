@@ -14,6 +14,24 @@
  *  always YYWW. */
 export type DateCodeFormat = "wwyy" | "yyww";
 
+/** Week conventions for date-code RENDERING (spec
+ *  docs/superpowers/specs/2026-12-02-datecode-week-convention-design.md).
+ *  "iso" = ISO-8601 Monday-start (the storage convention, default);
+ *  "sunday" = Sunday-start with Jan 1 always in week 1 — a customer-facing
+ *  render convention only: storage, comparisons and supplier decode stay ISO. */
+export type WeekConvention = "iso" | "sunday";
+
+/** Optional render context for the out boundaries. `convention` defaults to
+ *  "iso" (current behaviour). `exactDate` ("YYYY-MM-DD" or Date) is the
+ *  day-precision production date recovered from the lot code when the brand
+ *  codec carries one (e.g. KOA month-counter + day, served as
+ *  lot.dateCodeExact) — it wins over the week-anchor conversion, which loses
+ *  the Sunday-vs-rest distinction. */
+export interface DateCodeRender {
+  convention?: WeekConvention;
+  exactDate?: string | Date | null;
+}
+
 /** ISO-8601 week of a calendar date as a canonical YYWW code. Operates on
  *  the date's LOCAL calendar day (getFullYear/getMonth/getDate) — callers
  *  hand us local midnights from date pickers and `new Date()`, and reading
@@ -45,12 +63,85 @@ export function toCanonicalDateCode(code: string | null | undefined, format: Dat
   return format === "wwyy" ? swapDateCode(code) : (code ?? null);
 }
 
+// ---------------------------------------------------------------------------
+// Week-convention rendering (spec 2026-12-02-datecode-week-convention-design).
+// Render-only: a canonical ISO YYWW is converted to the customer-facing
+// Sunday convention at out boundaries; storage and compares stay ISO.
+// Mirrored by apps/backend/src/db/dateCode.ts and apps/admin/utils/dateCode.ts.
+// ---------------------------------------------------------------------------
+
+/** Sunday-convention YYWW of a UTC calendar date: Jan 1 always in week 1
+ *  (running to the first Saturday), every following Sunday opens a new week,
+ *  week-year = the calendar year. Week 54 is possible (a leap year starting
+ *  on Saturday ends on a 1-day week 54) — render-only, never parsed back
+ *  into canonical storage. */
+function sundayDateCodeOf(date: Date): string {
+  const y = date.getUTCFullYear();
+  const dayOfYear = Math.floor((date.getTime() - Date.UTC(y, 0, 1)) / 86400000) + 1;
+  const jan1Weekday = new Date(Date.UTC(y, 0, 1)).getUTCDay(); // 0 = Sunday
+  const week = 1 + Math.floor((dayOfYear - 1 + jan1Weekday) / 7);
+  return `${String(y % 100).padStart(2, "0")}${String(week).padStart(2, "0")}`;
+}
+
+/** Parse an exact-date input ("YYYY-MM-DD" or Date) to a UTC midnight; null
+ *  when absent or invalid. */
+function parseExactDate(exact: string | Date | null | undefined): Date | null {
+  if (exact instanceof Date) return Number.isNaN(exact.getTime()) ? null : exact;
+  if (!exact) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(exact);
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]) ? d : null;
+}
+
+/** Monday (UTC midnight) of a canonical YYWW code's ISO week — the
+ *  week-to-week conversion anchor: both conventions agree on the Mon–Sat
+ *  block, so a non-Sunday production renders exactly. Null for invalid
+ *  codes or a week 53 that does not exist in the windowed year (same
+ *  windowing as yywwToDate). */
+function canonicalMonday(code: string, ref: Date = new Date()): Date | null {
+  if (!/^\d{4}$/.test(code)) return null;
+  const week = Number(code.slice(2, 4));
+  if (week < 1 || week > 53) return null;
+  let fullYear = 2000 + Number(code.slice(0, 2));
+  if (fullYear > ref.getUTCFullYear() + 1) fullYear -= 100;
+  const jan4 = new Date(Date.UTC(fullYear, 0, 4));
+  const jan4Day = (jan4.getUTCDay() + 6) % 7; // Monday = 0
+  const monday = new Date(jan4);
+  monday.setUTCDate(jan4.getUTCDate() - jan4Day + (week - 1) * 7);
+  // A week-53 that does not exist in this year rolls its Thursday past
+  // Jan 4 of next year — reject so the render never shows a January misread.
+  const thursday = new Date(monday);
+  thursday.setUTCDate(monday.getUTCDate() + 3);
+  if (thursday.getUTCFullYear() !== fullYear) return null;
+  return monday;
+}
+
+/** Canonical ISO YYWW → the render convention's YYWW. The exact date wins
+ *  when present; otherwise the Monday anchor. Convention absent/"iso" and
+ *  non-4-digit codes pass through unchanged (null-safe). */
+export function toWeekConventionDateCode(code: string | null | undefined, render?: DateCodeRender): string | null {
+  if (!code || !/^\d{4}$/.test(code)) return code ?? null;
+  if (!render || render.convention !== "sunday") return code;
+  const exact = parseExactDate(render.exactDate);
+  if (exact) return sundayDateCodeOf(exact);
+  const monday = canonicalMonday(code);
+  return monday ? sundayDateCodeOf(monday) : code;
+}
+
 /** Canonical YYWW → enclave/label format (the inverse of
  *  toCanonicalDateCode). Applied where a system-generated canonical code is
- *  posted to a backend boundary that expects the label format. Null-safe;
- *  non-4-digit codes pass through unchanged. */
-export function toLabelDateCode(code: string | null | undefined, format: DateCodeFormat): string | null {
-  return format === "wwyy" ? swapDateCode(code) : (code ?? null);
+ *  posted to a backend boundary that expects the label format. The week
+ *  convention converts first, then the format pair-swap — so under "sunday"
+ *  + "wwyy" a customer label renders the Sunday week in WWYY shape.
+ *  Null-safe; non-4-digit codes pass through unchanged. */
+export function toLabelDateCode(
+  code: string | null | undefined,
+  format: DateCodeFormat,
+  render?: DateCodeRender
+): string | null {
+  const conv = toWeekConventionDateCode(code, render);
+  return format === "wwyy" ? swapDateCode(conv) : conv;
 }
 
 // ---------------------------------------------------------------------------
@@ -87,16 +178,22 @@ function yywwToDate(code: string | null | undefined, ref: Date = new Date()): Da
 }
 
 /** Canonical YYWW → a display format. "wwyy"/"yyww" behave like
- *  toLabelDateCode; "yymm"/"yymmdd" render the week's Thursday month/date
- *  (lossy — see above). Null-safe; invalid codes pass through unchanged. */
-export function toBrandDateCode(code: string | null | undefined, format: BrandDateCodeFormat): string | null {
+ *  toLabelDateCode (including the week convention); "yymm"/"yymmdd" render
+ *  the week's Thursday month/date (lossy — see above) and ignore the
+ *  convention (they render calendar dates, not weeks). Null-safe; invalid
+ *  codes pass through unchanged. */
+export function toBrandDateCode(
+  code: string | null | undefined,
+  format: BrandDateCodeFormat,
+  render?: DateCodeRender
+): string | null {
   if (format === "yymm" || format === "yymmdd") {
     const d = yywwToDate(code);
     if (!d) return code ?? null;
     const yymmdd = `${String(d.getUTCFullYear() % 100).padStart(2, "0")}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
     return format === "yymm" ? yymmdd.slice(0, 4) : yymmdd;
   }
-  return toLabelDateCode(code, format);
+  return toLabelDateCode(code, format, render);
 }
 
 export type DateCodeComparison = "equal" | "earlier" | "later" | null;

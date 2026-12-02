@@ -276,6 +276,54 @@ export const entities: Record<string, EntityConfig> = {
       { key: "lastUpdateDate", label: "admin.fields.lastUpdateDate" },
     ],
   },
+  brandConfigs: {
+    path: "brand-configs",
+    title: "admin.entities.brandConfigs.title",
+    pk: "id",
+    clientSearch: true,
+    fields: [
+      { key: "brand", label: "admin.fields.brand", type: "text", required: true },
+      { key: "barcodeTypes", label: "admin.fields.barcodeTypes", type: "json", hint: "admin.fields.barcodeTypesHint" },
+      { key: "outdatedLimitMonths", label: "admin.fields.outdatedLimitMonths", type: "number" },
+      {
+        key: "dateCodeFormat",
+        label: "admin.fields.dateCodeFormat",
+        type: "select",
+        options: [
+          { value: "wwyy", label: "wwyy" },
+          { value: "yyww", label: "yyww" },
+          { value: "yymm", label: "yymm" },
+          { value: "yymmdd", label: "yymmdd" },
+        ],
+      },
+      { key: "remark", label: "admin.fields.remark", type: "text" },
+    ],
+    extraColumns: [
+      { key: "createdDate", label: "admin.fields.createdDate" },
+      { key: "lastUpdateDate", label: "admin.fields.lastUpdateDate" },
+    ],
+  },
+  qrCodeProfiles: {
+    path: "qr-code-profiles",
+    title: "admin.entities.qrCodeProfiles.title",
+    pk: "id",
+    clientSearch: true,
+    fields: [
+      { key: "name", label: "admin.fields.name", type: "text", required: true },
+      { key: "brandConfigId", label: "admin.fields.brandConfig", type: "text", required: true, hint: "admin.fields.brandConfigHint" },
+      { key: "qrTemplate", label: "admin.fields.qrTemplate", type: "text", required: true },
+      { key: "qrTemplateConfig", label: "admin.fields.qrTemplateConfig", type: "json" },
+      { key: "qrType", label: "admin.fields.qrType", type: "text" },
+      { key: "qtyEncoding", label: "admin.fields.qtyEncoding", type: "text" },
+      { key: "dateCodeEncoding", label: "admin.fields.dateCodeEncoding", type: "text" },
+      { key: "priority", label: "admin.fields.priority", type: "number", defaultValue: 1 },
+      { key: "active", label: "admin.fields.active", type: "boolean", format: formatActive, defaultValue: true },
+    ],
+    extraColumns: [
+      { key: "createdDate", label: "admin.fields.createdDate" },
+      { key: "lastUpdateDate", label: "admin.fields.lastUpdateDate" },
+    ],
+  },
   "inventory-labels": {
     path: "inventory-labels",
     title: "admin.entities.inventoryLabels.title",
@@ -309,6 +357,8 @@ export const navSections: { title: string; links: { route: string; title: string
     title: "admin.nav.supplier",
     links: [
       { route: "/suppliers", title: "admin.navLinks.suppliers" },
+      { route: "/brand-configs", title: "admin.navLinks.brandConfigs" },
+      { route: "/qr-code-profiles", title: "admin.navLinks.qrCodeProfiles" },
       { route: "/date-code-periods", title: "admin.navLinks.dateCodePeriods" },
     ],
   },
