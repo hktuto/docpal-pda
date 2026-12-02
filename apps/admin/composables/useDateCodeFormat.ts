@@ -9,21 +9,25 @@
 // 2026-11-24-brand-datecode-display-design.md): brandFormats maps
 // parts.brand → display format; formatFor(brand) is the resolution rule
 // every per-brand display site should use.
-import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat } from "~/utils/dateCode";
+import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat, type DateCodeRender, type WeekConvention } from "~/utils/dateCode";
 
 const DEFAULT_FORMAT: DateCodeFormat = "wwyy";
 
 const format = ref<DateCodeFormat>(DEFAULT_FORMAT);
+const weekConvention = ref<WeekConvention>("iso");
 const brandFormats = ref<Record<string, BrandDateCodeFormat>>({});
 let loading: Promise<void> | null = null;
 
 function ensureLoaded(): Promise<void> {
   if (!loading) {
     loading = useApi()
-      .get<{ dateCodeFormat?: DateCodeFormat; dateCodeBrandFormats?: Record<string, BrandDateCodeFormat> }>("/config")
+      .get<{ dateCodeFormat?: DateCodeFormat; dateCodeWeekConvention?: WeekConvention; dateCodeBrandFormats?: Record<string, BrandDateCodeFormat> }>("/config")
       .then((cfg) => {
         if (cfg.dateCodeFormat === "wwyy" || cfg.dateCodeFormat === "yyww") {
           format.value = cfg.dateCodeFormat;
+        }
+        if (cfg.dateCodeWeekConvention === "iso" || cfg.dateCodeWeekConvention === "sunday") {
+          weekConvention.value = cfg.dateCodeWeekConvention;
         }
         if (cfg.dateCodeBrandFormats && typeof cfg.dateCodeBrandFormats === "object") {
           brandFormats.value = cfg.dateCodeBrandFormats;
@@ -45,9 +49,21 @@ export function useDateCodeFormat() {
     if (brand && brandFormats.value[brand]) return brandFormats.value[brand];
     return format.value;
   }
-  /** Canonical YYWW → the brand's display code (null-safe). */
-  function toDisplay(brand: string | null | undefined, code: string | null | undefined): string | null {
-    return toBrandDateCode(code, formatFor(brand));
+  /** Render context for direct toBrandDateCode/toLabelDateCode call sites. */
+  function dateCodeRender(exactDate?: string | null): DateCodeRender {
+    return { convention: weekConvention.value, exactDate };
   }
-  return { format: readonly(format), brandFormats: readonly(brandFormats), formatFor, toDisplay };
+  /** Canonical YYWW → the brand's display code (null-safe). The exact date,
+   *  when the payload carries one, wins for the Sunday convention. */
+  function toDisplay(brand: string | null | undefined, code: string | null | undefined, exactDate?: string | null): string | null {
+    return toBrandDateCode(code, formatFor(brand), dateCodeRender(exactDate));
+  }
+  return {
+    format: readonly(format),
+    weekConvention: readonly(weekConvention),
+    brandFormats: readonly(brandFormats),
+    formatFor,
+    dateCodeRender,
+    toDisplay,
+  };
 }

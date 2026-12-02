@@ -2900,6 +2900,12 @@ export default {
           wwyy: "WWYY（週-年，例如 3726）",
           yyww: "YYWW（年-週，例如 2637）"
         },
+        dateCodeWeekConvention: "週數計算方式",
+        dateCodeWeekConventionHint: "只影響畫面顯示及客戶標籤打印。ISO 由星期一開始一週；星期日模式由星期日開始，而且 1 月 1 日永遠屬於第 1 週。標準儲存及供應商標籤解碼仍使用 ISO。",
+        dateCodeWeekConventionValues: {
+          iso: "ISO（星期一開始）",
+          sunday: "星期日開始（1 月 1 日永遠為第 1 週）"
+        },
         goodsVerifySection: "每日盤點（查貨）",
         goodsVerifyMode: "盤點模式",
         goodsVerifyModeHint: "「一鍵確認」＝ PDA 操作員睇住貨架異動摘要一鍵確認（香港做法）。「回填數量」＝ PDA 操作員只見架位同產品，逐行回填實盤數量，管理員對照系統最新數量確認或駁回重新盤（其他倉做法）。",

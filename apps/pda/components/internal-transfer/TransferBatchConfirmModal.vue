@@ -64,7 +64,7 @@ const emit = defineEmits<{
   cancel: [];
 }>();
 
-const { dateCodeFormatFor } = useFlowSteps();
+const { dateCodeFormatFor, dateCodeRender } = useFlowSteps();
 const { t } = useI18n();
 
 const entryReviews = computed(() => {
@@ -86,7 +86,7 @@ function groupTitle(groupKey: string): string {
 }
 
 function splitLabel(split: InternalTransferBatchSplit): string {
-  const date = toBrandDateCode(split.dateCode, dateCodeFormatFor(split.brand));
+  const date = toBrandDateCode(split.dateCode, dateCodeFormatFor(split.brand), dateCodeRender());
   const source = split.sourceShelfCode ?? split.sourceBoxId ?? split.sourceType;
   return [`#${split.lineNumber ?? "—"}`, date, split.lotCode, source].filter(Boolean).join(" · ");
 }

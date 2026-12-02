@@ -6,6 +6,7 @@ import {
   swapDateCode,
   toCanonicalDateCode,
   toLabelDateCode,
+  toWeekConventionDateCode,
   outdatedThresholdRank,
   outdatedThresholdRankMonths,
   isOutdatedRank,
@@ -87,6 +88,55 @@ test("toLabelDateCode: inverse of toCanonicalDateCode", () => {
     assert.equal(toLabelDateCode(toCanonicalDateCode("3726", fmt), fmt), "3726");
     assert.equal(toCanonicalDateCode(toLabelDateCode("2637", fmt), fmt), "2637");
   }
+});
+
+test("Sunday convention: Jan 1 is week 1 on every weekday", () => {
+  const cases = [
+    ["2019-01-01", "1901"], // Tuesday
+    ["2020-01-01", "2001"], // Wednesday
+    ["2021-01-01", "2101"], // Friday
+    ["2022-01-01", "2201"], // Saturday
+    ["2023-01-01", "2301"], // Sunday
+    ["2024-01-01", "2401"], // Monday
+    ["2026-01-01", "2601"], // Thursday
+  ];
+  for (const [exactDate, expected] of cases) {
+    assert.equal(toWeekConventionDateCode("0001", { convention: "sunday", exactDate }), expected, exactDate);
+  }
+});
+
+test("Sunday convention: each following Sunday opens a new week", () => {
+  assert.equal(toWeekConventionDateCode("0001", { convention: "sunday", exactDate: "2026-01-03" }), "2601");
+  assert.equal(toWeekConventionDateCode("0001", { convention: "sunday", exactDate: "2026-01-04" }), "2602");
+  assert.equal(toWeekConventionDateCode("0001", { convention: "sunday", exactDate: "2022-01-01" }), "2201");
+  assert.equal(toWeekConventionDateCode("0001", { convention: "sunday", exactDate: "2022-01-02" }), "2202");
+  assert.equal(toWeekConventionDateCode("0001", { convention: "sunday", exactDate: "2023-01-08" }), "2302");
+});
+
+test("Sunday convention: calendar-year boundary and the possible week 54", () => {
+  // 2028 is a leap year starting Saturday; Dec 31 is the Sunday opening a
+  // one-day week 54. It never rolls into 2029, unlike an ISO week-year.
+  assert.equal(toWeekConventionDateCode("0001", { convention: "sunday", exactDate: "2028-12-30" }), "2853");
+  assert.equal(toWeekConventionDateCode("0001", { convention: "sunday", exactDate: "2028-12-31" }), "2854");
+  assert.equal(toWeekConventionDateCode("0001", { convention: "sunday", exactDate: "2029-01-01" }), "2901");
+});
+
+test("Sunday convention: exact date wins over the Monday-anchor fallback", () => {
+  // ISO week 40/2026 = Mon Sep 28 … Sun Oct 4. The Monday anchor stays in
+  // Sunday week 40, but the Sunday-produced lot opens Sunday week 41.
+  assert.equal(toWeekConventionDateCode("2640", { convention: "sunday" }), "2640");
+  assert.equal(
+    toWeekConventionDateCode("2640", { convention: "sunday", exactDate: "2026-10-04" }),
+    "2641"
+  );
+  assert.equal(
+    toLabelDateCode("2640", "wwyy", { convention: "sunday", exactDate: "2026-10-04" }),
+    "4126"
+  );
+  // Default/ISO rendering and invalid inputs remain untouched.
+  assert.equal(toWeekConventionDateCode("2640", { exactDate: "2026-10-04" }), "2640");
+  assert.equal(toWeekConventionDateCode("not-a-code", { convention: "sunday" }), "not-a-code");
+  assert.equal(toWeekConventionDateCode(null, { convention: "sunday" }), null);
 });
 
 test("outdated thresholds rank below recent codes", () => {

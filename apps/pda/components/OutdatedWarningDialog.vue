@@ -44,12 +44,12 @@ import { toLabelDateCode } from "~/utils/dateCode";
 // reveals the next queued warning and scanning continues.
 const { current } = useOutdatedWarningState();
 const { t } = useI18n();
-const { dateCodeFormat } = useFlowSteps();
+const { dateCodeFormat, dateCodeRender } = useFlowSteps();
 
 // The warning's date code is the canonical YYWW lot value from the backend —
 // render it in the label format (spec 2026-10-22).
 function labelDateCode(code: string | null): string {
-  return toLabelDateCode(code, dateCodeFormat.value) ?? "";
+  return toLabelDateCode(code, dateCodeFormat.value, dateCodeRender()) ?? "";
 }
 </script>
 

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   compareDateCodes,
   dateToDateCode,
+  toWeekConventionDateCode,
   parseDateCode,
   swapDateCode,
   toBrandDateCode,
@@ -112,6 +113,49 @@ describe('parseDateCode', () => {
     expect(parseDateCode('0326')).toBeNull(); // year 2003 implausible — a WWYY label (week 03 of 2026), not YYWW; skip rather than mis-compare
     expect(parseDateCode('26-37')).toBeNull();
     expect(parseDateCode('ABCD')).toBeNull();
+  });
+});
+
+describe('toWeekConventionDateCode (Sunday convention, spec 2026-12-02)', () => {
+  it('Jan 1 is week 1 on every weekday', () => {
+    const cases: Array<[string, string]> = [
+      ['2019-01-01', '1901'], // Tuesday
+      ['2020-01-01', '2001'], // Wednesday
+      ['2021-01-01', '2101'], // Friday
+      ['2022-01-01', '2201'], // Saturday
+      ['2023-01-01', '2301'], // Sunday
+      ['2024-01-01', '2401'], // Monday
+      ['2026-01-01', '2601'], // Thursday
+    ];
+    for (const [exactDate, expected] of cases) {
+      expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate })).toBe(expected);
+    }
+  });
+
+  it('each following Sunday opens a new week', () => {
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2026-01-03' })).toBe('2601');
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2026-01-04' })).toBe('2602');
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2022-01-02' })).toBe('2202');
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2023-01-08' })).toBe('2302');
+  });
+
+  it('calendar-year boundary and the possible week 54', () => {
+    // 2028 leap year starting Saturday; Dec 31 is the Sunday opening a
+    // one-day week 54 — it never rolls into 2029.
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2028-12-30' })).toBe('2853');
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2028-12-31' })).toBe('2854');
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2029-01-01' })).toBe('2901');
+  });
+
+  it('exact date wins over the Monday-anchor fallback; ISO passes through', () => {
+    // ISO week 40/2026 = Mon Sep 28 … Sun Oct 4; the Sunday-produced lot
+    // opens Sunday week 41, the anchor stays in week 40.
+    expect(toWeekConventionDateCode('2640', { convention: 'sunday' })).toBe('2640');
+    expect(toWeekConventionDateCode('2640', { convention: 'sunday', exactDate: '2026-10-04' })).toBe('2641');
+    expect(toLabelDateCode('2640', 'wwyy', { convention: 'sunday', exactDate: '2026-10-04' })).toBe('4126');
+    expect(toWeekConventionDateCode('2640', { exactDate: '2026-10-04' })).toBe('2640');
+    expect(toWeekConventionDateCode('not-a-code', { convention: 'sunday' })).toBe('not-a-code');
+    expect(toWeekConventionDateCode(null, { convention: 'sunday' })).toBeNull();
   });
 });
 

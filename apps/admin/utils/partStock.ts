@@ -1,5 +1,5 @@
 import type { PartAvailabilityStockRow } from "~/utils/flowApi";
-import { toBrandDateCode, type BrandDateCodeFormat } from "~/utils/dateCode";
+import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeRender } from "~/utils/dateCode";
 
 // Stock-lot table helpers shared by the picking/receiving part-availability
 // modals: client-side sorting and the combined location column (spec
@@ -44,11 +44,12 @@ export function sortStockRows(rows: PartAvailabilityStockRow[], key: StockSortKe
 // above) stays on the canonical value.
 export function formatStockLocation(
   r: PartAvailabilityStockRow,
-  resolveFormat: (brand?: string | null) => BrandDateCodeFormat
+  resolveFormat: (brand?: string | null) => BrandDateCodeFormat,
+  dateCodeRender?: (exactDate?: string | null) => DateCodeRender
 ): string {
   const parts = [
     r.shelfDisplayName ?? r.shelfCode,
-    toBrandDateCode(r.dateCode, resolveFormat(r.brand)) ?? "",
+    toBrandDateCode(r.dateCode, resolveFormat(r.brand), dateCodeRender?.(r.dateCodeExact)) ?? "",
     r.coo,
     r.cow,
   ].filter((p): p is string => !!p);

@@ -76,6 +76,7 @@ export interface PickingItemRow {
       shelfWarning: string | null;
       boxId: string | null;
       dateCode: string | null;
+      dateCodeExact?: string | null;
       lotCode: string | null;
       coo: string | null;
       cow: string | null;
@@ -113,6 +114,7 @@ export interface PickingItemRow {
     id: string;
     qty: number;
     dateCode: string | null;
+    dateCodeExact?: string | null;
     lotCode: string | null;
     coo: string | null;
     cow: string | null;
@@ -919,6 +921,7 @@ export interface PartAvailabilityStockRow {
   partNo: string;
   wclItemNo: string | null;
   dateCode: string | null;
+  dateCodeExact?: string | null;
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
@@ -1160,6 +1163,9 @@ export interface FlowConfigState {
     /** Label/upstream (receiving enclave) date-code format; canonical storage
      *  downstream of receiving is always YYWW (spec 2026-10-22). */
     dateCodeFormat: "wwyy" | "yyww";
+    /** Week convention for human/customer-facing rendering only; canonical
+     *  storage and supplier decode stay ISO (spec 2026-12-02). */
+    dateCodeWeekConvention?: "iso" | "sunday";
     /** Per-brand display date-code formats (spec 2026-11-24): parts.brand →
      *  "wwyy" | "yyww" | "yymm" | "yymmdd"; display-only, canonical storage
      *  stays YYWW. Optional — backends predating the key omit it (= {}). */

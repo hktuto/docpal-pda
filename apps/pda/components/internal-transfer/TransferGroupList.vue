@@ -105,7 +105,7 @@ const emit = defineEmits<{
   manual: [group: InternalTransferItemGroup, row: InternalTransferDateRow];
 }>();
 
-const { dateCodeFormatFor } = useFlowSteps();
+const { dateCodeFormatFor, dateCodeRender } = useFlowSteps();
 const { t } = useI18n();
 const expanded = ref(new Set<string>());
 
@@ -175,7 +175,7 @@ function dateRows(group: InternalTransferItemGroup): InternalTransferDateRow[] {
 }
 
 function dateRowLabel(row: InternalTransferDateRow): string {
-  return toBrandDateCode(row.dateCode, dateCodeFormatFor(row.brand)) || t("internalTransfer.batch.dateFifo");
+  return toBrandDateCode(row.dateCode, dateCodeFormatFor(row.brand), dateCodeRender()) || t("internalTransfer.batch.dateFifo");
 }
 
 function entryBatch(entry: InternalTransferBatchEntryInput): string {

@@ -13,7 +13,8 @@ import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { queryAll, type DbOrTx } from "./query.js";
 import { extractMoq, lookupCustItems } from "./custItemLookup.js";
-import { dateCodeRank } from "./dateCode.js";
+import { dateCodeRank, toWeekConventionDateCode } from "./dateCode.js";
+import { dateCodeWeekConvention } from "../config.js";
 import {
   printablePackages,
   packageBatch,
@@ -176,9 +177,13 @@ const TRANSFORMS: Record<string, (value: string) => string> = {
   upper: (v) => v.toUpperCase(),
 };
 
-/** Per-row value context: every catalog field resolved to a printable string. */
+/** Per-row value context: every catalog field resolved to a printable string.
+ *  values.date_code stays canonical ISO so slashDate/yymmdd transforms keep
+ *  their calendar-date semantics; only an UNTRANSFORMED [date_code] renders
+ *  the configured customer week convention, using exactDate when available. */
 interface MappedRowContext {
   values: Record<string, string>;
+  exactDate?: string | null;
 }
 
 const str = (v: string | number | null | undefined): string =>
@@ -204,7 +209,15 @@ export function renderExpression(
         throw new HTTPException(400, { message: `print_params_unknown_field: ${token.field}` });
       }
       const raw = row.values[token.field];
-      out += token.transform ? TRANSFORMS[token.transform](raw) : raw;
+      if (token.field === "date_code" && !token.transform) {
+        out +=
+          toWeekConventionDateCode(raw, {
+            convention: dateCodeWeekConvention(),
+            exactDate: row.exactDate,
+          }) ?? "";
+      } else {
+        out += token.transform ? TRANSFORMS[token.transform](raw) : raw;
+      }
     }
   }
   return out;
@@ -432,7 +445,12 @@ export async function buildMappedLabelPrintParams(
     cus_item_no: "",
   };
 
-  const rowContexts: { values: Record<string, string>; shippingBoxId: string | null; packageId: string | null }[] = [];
+  const rowContexts: {
+    values: Record<string, string>;
+    exactDate?: string | null;
+    shippingBoxId: string | null;
+    packageId: string | null;
+  }[] = [];
 
   if (ctx.match.labelType === "carton") {
     // One row per shipping box; single-part boxes expose that part's
@@ -464,6 +482,7 @@ export async function buildMappedLabelPrintParams(
       rowContexts.push({
         shippingBoxId: boxId,
         packageId: null,
+        exactDate: single?.pkg.dateCodeExact ?? null,
         values: mergeValues(
           base,
           itemValues(single?.item ?? null),
@@ -502,6 +521,7 @@ export async function buildMappedLabelPrintParams(
             rowContexts.push({
               shippingBoxId: null,
               packageId: pkg.id,
+              exactDate: pkg.dateCodeExact,
               values: mergeValues(base, itemValues(item), packageValues(pkg, moq), {
                 moq: String(moq),
                 mpq: str(resolvedMpqOf(key)),
@@ -516,6 +536,7 @@ export async function buildMappedLabelPrintParams(
           rowContexts.push({
             shippingBoxId: null,
             packageId: pkg.id,
+            exactDate: pkg.dateCodeExact,
             values: mergeValues(base, itemValues(item), packageValues(pkg, pkg.qty), {
               moq: str(resolvedMoqOf(key)),
               mpq: str(resolvedMpqOf(key)),
@@ -545,7 +566,7 @@ export async function buildMappedLabelPrintParams(
     };
     const params: Record<string, unknown> = {};
     for (const [param, expr] of Object.entries(printParams)) {
-      params[param] = renderExpression(expr, { values: rc.values }, seq);
+      params[param] = renderExpression(expr, { values: rc.values, exactDate: rc.exactDate }, seq);
     }
     rows.push({ shippingBoxId: rc.shippingBoxId, packageId: rc.packageId, params });
   }

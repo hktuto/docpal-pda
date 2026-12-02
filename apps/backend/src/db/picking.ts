@@ -841,6 +841,10 @@ export interface PickingPackageDetail {
   id: string;
   qty: number;
   dateCode: string | null;
+  /** Day-precision production date ("YYYY-MM-DD") recovered from the
+   *  effective lot code when the brand codec carries one (spec 2026-12-02).
+   *  Customer-print/Sunday renders use it instead of the week-anchor fallback. */
+  dateCodeExact: string | null;
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
@@ -1184,6 +1188,7 @@ export async function getPickingOrderDetail(
           SELECT
             pp.id, pp.picking_item_id AS "pickingItemId", pp.qty,
             pp.date_code AS "dateCode", pp.lot_code AS "lotCode", pp.coo, pp.cow,
+            NULL AS "dateCodeExact",
             pp.verified, pp.verify_verified AS "verifyVerified",
             pp.rescanned_qty AS "rescannedQty", pp.label_barcode AS "labelBarcode",
             pp.scanned_date_code AS "scannedDateCode", pp.scanned_lot_code AS "scannedLotCode",
@@ -1219,6 +1224,7 @@ export async function getPickingOrderDetail(
       SELECT
         pp.id, pp.qty,
         pp.date_code AS "dateCode", pp.lot_code AS "lotCode", pp.coo, pp.cow,
+        NULL AS "dateCodeExact",
         pp.verified, pp.verify_verified AS "verifyVerified",
         pp.rescanned_qty AS "rescannedQty", pp.label_barcode AS "labelBarcode",
         pp.scanned_date_code AS "scannedDateCode", pp.scanned_lot_code AS "scannedLotCode",
@@ -1249,6 +1255,13 @@ export async function getPickingOrderDetail(
       ORDER BY pp.created_date, pp.id
     `
   );
+
+  // Resolve once per package after both queries. The scanned lot code wins
+  // (same anchor rule as packageBatch); SQL supplies the nullable field so the
+  // query rows satisfy PickingPackageDetail before this enrichment.
+  for (const pkg of [...packages, ...orderScanRecord]) {
+    pkg.dateCodeExact = lotExactDate(pkg.partBrand, pkg.scannedLotCode ?? pkg.lotCode, dateCodePeriods);
+  }
 
   const orderPackScans = await queryAll<{ packageId: string; shippingBoxId: string | null; qty: number }>(
     db,

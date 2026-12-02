@@ -272,6 +272,11 @@ export interface ReceivingPickingAllocation {  id: string;
     shelfWarning: string | null;
     boxId: string | null;
     dateCode: string | null;
+    /** Day-precision production date ("YYYY-MM-DD") recovered from the lot
+     *  code when the brand codec carries one (spec 2026-12-02) — the Sunday
+     *  week-convention render uses it instead of the week-anchor fallback.
+     *  Optional — backends predating the key omit it. */
+    dateCodeExact?: string | null;
     lotCode: string | null;
     coo: string | null;
     cow: string | null;
@@ -585,6 +590,9 @@ export interface PickingAllocationLot {
   shelfWarning: string | null;
   boxId: string | null;
   dateCode: string | null;
+  /** Exact production date ("YYYY-MM-DD") for convention rendering when the
+   *  backend can recover it from the brand's lot code (spec 2026-12-02). */
+  dateCodeExact?: string | null;
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
@@ -642,6 +650,9 @@ export interface PickingPackage {
   id: string;
   qty: number;
   dateCode: string | null;
+  /** Exact production date ("YYYY-MM-DD") for convention rendering when the
+   *  backend can recover it from the brand's lot code (spec 2026-12-02). */
+  dateCodeExact?: string | null;
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
@@ -1807,6 +1818,11 @@ export interface FlowConfig {
    *  canonicalizes scanned label codes before comparing them against lots.
    *  Optional — backends predating the key omit it (= "wwyy"). */
   dateCodeFormat?: "wwyy" | "yyww";
+  /** Week-numbering convention for RENDERING date codes (spec 2026-12-02):
+   *  "iso" (default) = ISO Monday-start; "sunday" = Sunday-start, Jan 1
+   *  always week 1. Render-only — storage stays ISO. Optional — backends
+   *  predating the key omit it (= "iso"). */
+  dateCodeWeekConvention?: "iso" | "sunday";
   /** Per-brand display date-code formats (spec 2026-11-24):
    *  parts.brand → "wwyy" | "yyww" | "yymm" | "yymmdd"; display-only,
    *  canonical storage stays YYWW. Optional — backends predating the key
@@ -1961,6 +1977,8 @@ export interface StockSearchLot {
   description: string | null;
   brand: string;
   dateCode: string | null;
+  /** Exact production date for Sunday-convention rendering (spec 2026-12-02). */
+  dateCodeExact?: string | null;
   lotCode: string | null;
   coo: string | null;
   cow: string | null;

@@ -107,7 +107,7 @@ import type {
 } from "~/services/types";
 
 const { t } = useI18n();
-const { dateCodeFormat, dateCodeFormatFor } = useFlowSteps();
+const { dateCodeFormat, dateCodeFormatFor, dateCodeRender } = useFlowSteps();
 
 definePageMeta({ title: "meta.internalTransferDetail" });
 useHead({ title: t("internalTransfer.pda.detailTitle") });
@@ -272,7 +272,7 @@ function openManual(group: InternalTransferItemGroup, row: InternalTransferDateR
   };
   entryDialogLockGroup.value = true;
   entryDialogLockDate.value = true;
-  entryDialogDateDisplay.value = toBrandDateCode(row.dateCode, dateCodeFormatFor(row.brand)) ?? "";
+  entryDialogDateDisplay.value = toBrandDateCode(row.dateCode, dateCodeFormatFor(row.brand), dateCodeRender()) ?? "";
   entryDialogOpen.value = true;
 }
 

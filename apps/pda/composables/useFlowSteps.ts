@@ -1,5 +1,5 @@
 import type { FlowStep } from "~/services/types";
-import type { BrandDateCodeFormat, DateCodeFormat } from "~/utils/dateCode";
+import type { BrandDateCodeFormat, DateCodeFormat, DateCodeRender, WeekConvention } from "~/utils/dateCode";
 import { applyListTemplates } from "~/composables/useListTemplates";
 import { applyLegacyListTemplates, applyViewConfig } from "~/composables/useViewConfig";
 
@@ -59,6 +59,13 @@ const pickingShelfScan = ref<"off" | "require-match" | "require-any">("off");
 // enclave's label date-code format. Default "wwyy" — pages behave as before
 // until the first fetch resolves, and backends predating the key omit it.
 const dateCodeFormat = ref<DateCodeFormat>("wwyy");
+
+// Resolved dateCodeWeekConvention (GET /config dateCodeWeekConvention, spec
+// 2026-12-02-datecode-week-convention-design): the week-numbering convention
+// used when RENDERING date codes — "iso" (default) = ISO Monday-start;
+// "sunday" = Sunday-start, Jan 1 always week 1. Render-only; backends
+// predating the key omit it and keep "iso".
+const dateCodeWeekConvention = ref<WeekConvention>("iso");
 
 // Resolved per-brand display date-code formats (GET /config
 // dateCodeBrandFormats, spec 2026-11-24-brand-datecode-display-design.md):
@@ -121,6 +128,9 @@ async function loadFlowSteps(): Promise<void> {
       if (config.dateCodeFormat) {
         dateCodeFormat.value = config.dateCodeFormat;
       }
+      if (config.dateCodeWeekConvention) {
+        dateCodeWeekConvention.value = config.dateCodeWeekConvention;
+      }
       if (config.dateCodeBrandFormats) {
         dateCodeBrandFormats.value = config.dateCodeBrandFormats;
       }
@@ -160,12 +170,19 @@ export function useFlowSteps() {
     pickingAllocation: readonly(pickingAllocation),
     pickingShelfScan: readonly(pickingShelfScan),
     dateCodeFormat: readonly(dateCodeFormat),
+    dateCodeWeekConvention: readonly(dateCodeWeekConvention),
     dateCodeBrandFormats: readonly(dateCodeBrandFormats),
     /** Display date-code format for a brand: the per-brand override when
      *  configured, else the warehouse-wide format (spec 2026-11-24). */
     dateCodeFormatFor(brand?: string | null): BrandDateCodeFormat {
       if (brand && dateCodeBrandFormats.value[brand]) return dateCodeBrandFormats.value[brand];
       return dateCodeFormat.value;
+    },
+    /** Week-convention render context for toBrandDateCode/toLabelDateCode:
+     *  the resolved convention plus the row's exact date when the backend
+     *  payload carries one (spec 2026-12-02). */
+    dateCodeRender(exactDate?: string | null): DateCodeRender {
+      return { convention: dateCodeWeekConvention.value, exactDate };
     },
     pickingScanRecord: readonly(pickingScanRecord),
     labelingApplyMode: readonly(labelingApplyMode),

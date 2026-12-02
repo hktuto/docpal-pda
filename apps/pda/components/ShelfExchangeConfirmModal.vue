@@ -86,13 +86,13 @@ const emit = defineEmits<{
   cancel: [];
 }>();
 
-const { dateCodeFormatFor } = useFlowSteps();
+const { dateCodeFormatFor, dateCodeRender } = useFlowSteps();
 
 // The preview's date code is the canonical YYWW lot value from the backend —
 // render it in the label format, or the per-brand override when configured
 // (NCC reels print YYMM; spec 2026-11-24).
 function labelDateCode(code: string | null, brand?: string | null): string {
-  return toBrandDateCode(code, dateCodeFormatFor(brand)) ?? "";
+  return toBrandDateCode(code, dateCodeFormatFor(brand), dateCodeRender()) ?? "";
 }
 </script>
 

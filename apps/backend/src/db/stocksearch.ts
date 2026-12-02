@@ -9,6 +9,8 @@ import { userScopeFilter, type UserScopeEntry } from "./user-scope.js";
 import { outdatedStockYears } from "../config.js";
 import { dateCodeRank, outdatedThresholdRank } from "./dateCode.js";
 import { transferConsumedPackageQtySql } from "./internalTransferAvailability.js";
+import { lotExactDate } from "./lotExactDate.js";
+import { listDateCodePeriods } from "./dateCodePeriods.js";
 
 // Canonical YYWW date-code helpers (dateCodeRank / dateToDateCode / threshold
 // ranks) live in ./dateCode.ts — shared with the supplier outdated-scan check.
@@ -106,6 +108,9 @@ export interface StockSearchLotRow {
   description: string | null;
   brand: string;
   dateCode: string | null;
+  /** Exact production date recovered from lotCode for convention rendering
+   *  (KOA/NCC/COPAL/NIDEC; spec 2026-12-02); null when unavailable. */
+  dateCodeExact: string | null;
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
@@ -284,6 +289,13 @@ export async function searchStock(
   paging?: StockSearchPaging
 ): Promise<StockSearchResult | StockSearchPage> {
   const fromWhere = stockFromWhere(filters);
+  // Exact production dates ride the lot payload for the Sunday-convention
+  // render (spec 2026-12-02); periods are only consumed by KOA resolution.
+  const dateCodePeriods = await listDateCodePeriods(db);
+  const withExactDates = <T extends StockSearchLotRow>(rows: T[]): T[] => {
+    for (const row of rows) row.dateCodeExact = lotExactDate(row.brand, row.lotCode, dateCodePeriods);
+    return rows;
+  };
   if (paging?.page !== undefined) {
     const page = Math.max(1, paging.page);
     const pageSize = Math.min(200, Math.max(1, paging.pageSize ?? 50));
@@ -295,6 +307,7 @@ export async function searchStock(
             il.id AS "lotId",
             il.part_no AS "partNo",
             il.date_code AS "dateCode",
+            NULL AS "dateCodeExact",
             il.lot_code AS "lotCode",
             il.coo, il.cow,
             il.drawing_no AS "drawingNo",
@@ -318,7 +331,7 @@ export async function searchStock(
       ),
       queryAll<{ total: number }>(db, sql`SELECT COUNT(*)::int AS total ${fromWhere}`),
     ]);
-    return { rows, total: count[0]?.total ?? 0 };
+    return { rows: withExactDates(rows), total: count[0]?.total ?? 0 };
   }
   const rows = await queryAll<LotJoinRow>(
     db,
@@ -327,6 +340,7 @@ export async function searchStock(
         il.id AS "lotId",
         il.part_no AS "partNo",
         il.date_code AS "dateCode",
+        NULL AS "dateCodeExact",
         il.lot_code AS "lotCode",
         il.coo, il.cow,
         il.drawing_no AS "drawingNo",
@@ -349,6 +363,7 @@ export async function searchStock(
     `
   );
 
+  withExactDates(rows);
   const parts: StockSearchPartRow[] = [];
   const partIndexById = new Map<string, number>();
   const lots: StockSearchLotRow[] = [];

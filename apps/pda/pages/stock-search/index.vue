@@ -152,7 +152,7 @@ const { t } = useI18n();
 const route = useRoute();
 const warehouse = useWarehouse();
 const errorMessage = useErrorMessage();
-const { dateCodeFormatFor } = useFlowSteps();
+const { dateCodeFormatFor, dateCodeRender } = useFlowSteps();
 
 useHead({ title: t("stockSearch.title") });
 
@@ -376,7 +376,7 @@ function locationLabel(lot: StockSearchLot): string {
 function batchLabel(lot: StockSearchLot): string {
   // Lots store canonical YYWW — render the date code in the label format the
   // operators see on physical labels (spec 2026-10-22).
-  return [toBrandDateCode(lot.dateCode, dateCodeFormatFor(lot.brand)), lot.lotCode, lot.coo, lot.cow, lot.drawingNo]
+  return [toBrandDateCode(lot.dateCode, dateCodeFormatFor(lot.brand), dateCodeRender(lot.dateCodeExact)), lot.lotCode, lot.coo, lot.cow, lot.drawingNo]
     .filter(Boolean)
     .join(" / ");
 }

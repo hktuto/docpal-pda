@@ -491,3 +491,19 @@ test("parseFlowConfig: dateCodeFormat validation", () => {
   assert.throws(() => parseFlowConfig('{"dateCodeFormat":"yymm"}'), /dateCodeFormat must be "wwyy" or "yyww"/);
   assert.throws(() => parseFlowConfig('{"dateCodeFormat":1}'), /dateCodeFormat must be "wwyy" or "yyww"/);
 });
+
+test("parseFlowConfig: dateCodeWeekConvention defaults to iso and accepts sunday", () => {
+  assert.equal(parseFlowConfig(undefined).dateCodeWeekConvention, "iso");
+  assert.equal(parseFlowConfig("{}").dateCodeWeekConvention, "iso");
+  assert.equal(parseFlowConfig('{"dateCodeWeekConvention":"iso"}').dateCodeWeekConvention, "iso");
+  assert.equal(parseFlowConfig('{"dateCodeWeekConvention":"sunday"}').dateCodeWeekConvention, "sunday");
+  assert.equal(
+    mergeFlowConfigJson({ dateCodeWeekConvention: "sunday" }).dateCodeWeekConvention,
+    "sunday"
+  );
+});
+
+test("parseFlowConfig: dateCodeWeekConvention validation", () => {
+  assert.throws(() => parseFlowConfig('{"dateCodeWeekConvention":"monday"}'), /dateCodeWeekConvention must be one of iso \| sunday/);
+  assert.throws(() => parseFlowConfig('{"dateCodeWeekConvention":true}'), /dateCodeWeekConvention must be one of iso \| sunday/);
+});

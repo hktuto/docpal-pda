@@ -16,7 +16,7 @@ import {
 import { printOrderLabel } from "./labelPrintParams.js";
 import { getPickingOrderDetail } from "./picking.js";
 import type { LabelPrintRuleMatch } from "./labelPrint.js";
-import { _setPickingShelfScanForTests } from "../config.js";
+import { _setPickingShelfScanForTests, _setDateCodeWeekConventionForTests } from "../config.js";
 
 // Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
 // require-match default (2026-12-01) and scan without a shelf.
@@ -90,6 +90,30 @@ test("renderExpression: substitution, literals, transforms, seq counters, unknow
   assert.throws(() => renderExpression("[nope]", row, () => "1"), (e: unknown) =>
     e instanceof HTTPException && e.message.includes("nope")
   );
+});
+
+test("renderExpression: Sunday convention renders the bare [date_code], transforms stay canonical", () => {
+  const row = {
+    values: { date_code: "2640", lot_code: "LOT-1" },
+    exactDate: "2026-10-04", // Sunday of ISO week 40 — opens Sunday week 41
+  };
+  _setDateCodeWeekConventionForTests("sunday");
+  try {
+    assert.equal(renderExpression("[date_code]", row, () => "1"), "2641");
+    assert.equal(renderExpression("[date_code]-[lot_code]", row, () => "1"), "2641-LOT-1");
+  } finally {
+    _setDateCodeWeekConventionForTests("iso");
+  }
+  // Back under ISO: unchanged. Transformed fields keep their canonical
+  // Monday-anchor calendar semantics in both modes.
+  assert.equal(renderExpression("[date_code]", row, () => "1"), "2640");
+  _setDateCodeWeekConventionForTests("sunday");
+  try {
+    assert.equal(renderExpression("[date_code(slashDate)]", row, () => "1"), "2026/09/28");
+    assert.equal(renderExpression("[date_code(yymmdd)]", row, () => "1"), "260928");
+  } finally {
+    _setDateCodeWeekConventionForTests("iso");
+  }
 });
 
 test("parseMpq: K multiplier, plain digits, no match", () => {

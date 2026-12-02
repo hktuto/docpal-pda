@@ -9,7 +9,7 @@ import { buildDefaultLabelPrintParams, buildLinkedLabelPrintParams, printOrderLa
 import { getPickingOrderDetail } from "./picking.js";
 import type { LabelPrintRuleMatch } from "./labelPrint.js";
 import type { PickingItemDetail, PickingOrderDetail, PickingPackageDetail } from "./picking.js";
-import { _setPickingShelfScanForTests } from "../config.js";
+import { _setPickingShelfScanForTests, _setDateCodeWeekConventionForTests } from "../config.js";
 
 // Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
 // require-match default (2026-12-01) and scan without a shelf.
@@ -175,6 +175,41 @@ test("prefers pick-time scanned batch fields over the source snapshot", () => {
   assert.equal(rows[1].lotCode, "SCAN-LOT");
   assert.equal(rows[1].coo, "TW");
   assert.equal(rows[1].cow, "");
+});
+
+test("Sunday convention renders the visible dateCode but keeps trace/QR canonical", () => {
+  // p1: ISO week 40 2026, Sunday-produced (2026-10-04, exact date recovered
+  // from the lot codec) → Sunday week 41 visible; p2 has no exact date → the
+  // Monday-anchor fallback keeps 2640.
+  const sundayOrder = order({
+    items: [
+      item("i1", "PART-A", [
+        pkg("p1", 100, {
+          dateCode: "2640",
+          dateCodeExact: "2026-10-04",
+          lotCode: "LOT1",
+          shippingBoxId: "BOX-1",
+        }),
+        pkg("p2", 50, { dateCode: "2640", shippingBoxId: "BOX-1" }),
+      ], { wclItemNo: "WCL-A", brand: "KOA" }),
+    ],
+    boxes: [box("BOX-1", 2)],
+  });
+  _setDateCodeWeekConventionForTests("sunday");
+  try {
+    const rows = buildDefaultLabelPrintParams("item", sundayOrder);
+    // Visible batch fields follow the convention (exact date wins over anchor).
+    assert.equal(rows[0].dateCode, "2641");
+    assert.equal(rows[0].productionDate, "2641");
+    assert.equal(rows[1].dateCode, "2640"); // anchor fallback: 2640 Monday is Sunday week 40
+    // Trace/QR payloads stay canonical — they are compared back against the
+    // stored ISO codes (spec: scan-back compares raw strings).
+    assert.equal(rows[0].traceCode, "WCL-A|2640|LOT1|100");
+    assert.equal(rows[0].qrcode, "WCL-A|2640|LOT1|100");
+    assert.equal(rows[1].traceCode, "WCL-A|2640|50");
+  } finally {
+    _setDateCodeWeekConventionForTests("iso");
+  }
 });
 
 test("trace code joins part|dateCode|lotCode|qty, skipping empty segments", () => {

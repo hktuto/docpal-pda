@@ -1,5 +1,5 @@
 import type { PickingOrderDetail } from "~/utils/flowApi";
-import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat } from "~/utils/dateCode";
+import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat, type DateCodeRender } from "~/utils/dateCode";
 import type { CustItemLookupResult } from "~/utils/customLabelCsv";
 
 /**
@@ -55,6 +55,8 @@ export interface PickingScanExcelInput {
    *  The "original" column renders the brand override when the package's
    *  part is configured, else dateCodeFormat. Optional ({} = off). */
   dateCodeBrandFormats?: Record<string, BrandDateCodeFormat>;
+  /** Week-convention render context (spec 2026-12-02). */
+  dateCodeRender?: (exactDate?: string | null) => DateCodeRender;
   /** Boxes in display order — box_index is "position/total" by this order. */
   /** CUST_ITEM_NUMBER + MOQ per 物料號 (wcl_item_no), pre-resolved by the
    *  caller via POST /admin/cust-item-lookup. Empty/missing key → blank
@@ -67,7 +69,7 @@ export interface PickingScanExcelInput {
 export function buildPickingScanAoa(
   input: PickingScanExcelInput
 ): (string | number)[][] {
-  const { order, dateCodeFormat, dateCodeBrandFormats } = input;
+  const { order, dateCodeFormat, dateCodeBrandFormats, dateCodeRender } = input;
   const resolveFormat = (brand: string | null | undefined): BrandDateCodeFormat =>
     (brand && dateCodeBrandFormats?.[brand]) || dateCodeFormat;
   const rows: (string | number)[][] = [[...PICKING_SCAN_EXCEL_HEADERS]];
@@ -75,7 +77,7 @@ export function buildPickingScanAoa(
   const emit = (wcl: string, p: PickingPackage) => {
     const canonical = p.scannedDateCode ?? p.dateCode;
     const yyyymmdd = canonicalDateCodeToYyyymmdd(canonical) ?? "";
-    const original = canonical ? (toBrandDateCode(canonical, resolveFormat(p.partBrand)) ?? canonical) : "";
+    const original = canonical ? (toBrandDateCode(canonical, resolveFormat(p.partBrand), dateCodeRender?.(p.dateCodeExact)) ?? canonical) : "";
     const cust = wcl ? input.custItemByWcl?.[wcl] : undefined;
     rows.push([
       seq++,

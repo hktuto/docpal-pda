@@ -1,0 +1,46 @@
+import { describe, it, expect } from 'vitest';
+import { toLabelDateCode, toWeekConventionDateCode } from '../utils/dateCode';
+
+// Sunday week-convention render (spec 2026-12-02-datecode-week-convention-
+// design.md): Jan 1 always week 1, each following Sunday opens a new week,
+// week-year = the calendar year (week 54 possible). Render-only — storage
+// stays canonical ISO YYWW.
+
+describe('toWeekConventionDateCode (Sunday convention)', () => {
+  it('Jan 1 is week 1 on every weekday', () => {
+    const cases: Array<[string, string]> = [
+      ['2019-01-01', '1901'], // Tuesday
+      ['2020-01-01', '2001'], // Wednesday
+      ['2021-01-01', '2101'], // Friday
+      ['2022-01-01', '2201'], // Saturday
+      ['2023-01-01', '2301'], // Sunday
+      ['2024-01-01', '2401'], // Monday
+      ['2026-01-01', '2601'], // Thursday
+    ];
+    for (const [exactDate, expected] of cases) {
+      expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate })).toBe(expected);
+    }
+  });
+
+  it('each following Sunday opens a new week', () => {
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2026-01-03' })).toBe('2601');
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2026-01-04' })).toBe('2602');
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2022-01-02' })).toBe('2202');
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2023-01-08' })).toBe('2302');
+  });
+
+  it('calendar-year boundary and the possible week 54', () => {
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2028-12-30' })).toBe('2853');
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2028-12-31' })).toBe('2854');
+    expect(toWeekConventionDateCode('0001', { convention: 'sunday', exactDate: '2029-01-01' })).toBe('2901');
+  });
+
+  it('exact date wins over the Monday-anchor fallback; ISO passes through', () => {
+    expect(toWeekConventionDateCode('2640', { convention: 'sunday' })).toBe('2640');
+    expect(toWeekConventionDateCode('2640', { convention: 'sunday', exactDate: '2026-10-04' })).toBe('2641');
+    expect(toLabelDateCode('2640', 'wwyy', { convention: 'sunday', exactDate: '2026-10-04' })).toBe('4126');
+    expect(toWeekConventionDateCode('2640', { exactDate: '2026-10-04' })).toBe('2640');
+    expect(toWeekConventionDateCode('not-a-code', { convention: 'sunday' })).toBe('not-a-code');
+    expect(toWeekConventionDateCode(null, { convention: 'sunday' })).toBeNull();
+  });
+});

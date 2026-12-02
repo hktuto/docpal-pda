@@ -2904,6 +2904,12 @@ export default {
           wwyy: "WWYY (week-year, e.g. 3726)",
           yyww: "YYWW (year-week, e.g. 2637)"
         },
+        dateCodeWeekConvention: "Week-numbering convention",
+        dateCodeWeekConventionHint: "Display/customer-print rendering only. ISO starts weeks on Monday; Sunday starts weeks on Sunday and always places January 1 in week 1. Canonical storage and supplier-label decoding remain ISO.",
+        dateCodeWeekConventionValues: {
+          iso: "ISO — Monday start",
+          sunday: "Sunday start — January 1 is always week 1"
+        },
         goodsVerifySection: "Daily stocktake (goods verify)",
         goodsVerifyMode: "Stocktake mode",
         goodsVerifyModeHint: "\"One-press confirm\" = the PDA operator reviews the shelf movement summary and confirms with one press (the HK way). \"Count entry\" = the PDA operator sees only the shelf and products, keys in the physical count per line, and an admin compares against the system's live totals to confirm or send back for a re-count (other warehouses).",

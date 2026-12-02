@@ -12,7 +12,8 @@ import { queryAll, queryGet, type DbOrTx } from "./query.js";
 import { isUsablePrintParams, buildMappedLabelPrintParams, type MappedPrintOverride } from "./labelPrintMapping.js";
 import { getPickingOrderDetail, type PickingItemDetail, type PickingOrderDetail, type PickingPackageDetail } from "./picking.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
-import { dateCodeRank } from "./dateCode.js";
+import { dateCodeRank, toWeekConventionDateCode } from "./dateCode.js";
+import { dateCodeWeekConvention } from "../config.js";
 import { extractMoq, lookupCustItems } from "./custItemLookup.js";
 import type { UserScopeEntry } from "./user-scope.js";
 import { dynamicPrint } from "../print.js";
@@ -67,6 +68,22 @@ export function packageBatch(pkg: PickingPackageDetail): BatchFields {
     lotCode: str(pkg.scannedLotCode ?? pkg.lotCode),
     coo: str(pkg.scannedCoo ?? pkg.coo),
     cow: str(pkg.scannedCow ?? pkg.cow),
+  };
+}
+
+/** Batch fields for a CUSTOMER-PRINTED label. Unlike packageBatch/packageTrace
+ *  (which retain canonical ISO values for trace/QR payloads), only the visible
+ *  dateCode is rendered under the configured week convention. The package's
+ *  exact production date wins when its lot codec carries day precision. */
+export function packagePrintBatch(pkg: PickingPackageDetail): BatchFields {
+  const batch = packageBatch(pkg);
+  return {
+    ...batch,
+    dateCode:
+      toWeekConventionDateCode(batch.dateCode, {
+        convention: dateCodeWeekConvention(),
+        exactDate: pkg.dateCodeExact,
+      }) ?? "",
   };
 }
 
@@ -235,7 +252,7 @@ export function buildDefaultLinkedLabelPrintParams(
         params: {
           ...identity,
           ...partFields(single?.item ?? null),
-          ...batchFields(single ? packageBatch(single.pkg) : EMPTY_BATCH),
+          ...batchFields(single ? packagePrintBatch(single.pkg) : EMPTY_BATCH),
           qty: str(totalQty),
           quantity: str(totalQty),
           serialNo: box.id,
@@ -261,7 +278,7 @@ export function buildDefaultLinkedLabelPrintParams(
           params: {
             ...identity,
             ...partFields(item),
-            ...batchFields(packageBatch(pkg)),
+            ...batchFields(packagePrintBatch(pkg)),
             qty: str(pkg.qty),
             quantity: str(pkg.qty),
             serialNo: str(pkg.shippingBoxId),

@@ -107,14 +107,14 @@ import { toBrandDateCode } from "~/utils/dateCode";
 
 const statusLabel = useStatusLabel();
 const { t } = useI18n();
-const { dateCodeFormat, dateCodeFormatFor } = useFlowSteps();
+const { dateCodeFormat, dateCodeFormatFor, dateCodeRender } = useFlowSteps();
 
 // Allocation lots + picking packages store canonical YYWW — the date codes
 // render in the label format, or the per-brand override when the lot knows
 // its brand (spec 2026-11-24); the receiving order/items themselves stay in
 // the receiving enclave's label format and are not converted anywhere.
 function labelDateCode(code: string | null, brand?: string | null): string {
-  return toBrandDateCode(code, dateCodeFormatFor(brand)) || t('common.stateNone');
+  return toBrandDateCode(code, dateCodeFormatFor(brand), dateCodeRender()) || t('common.stateNone');
 }
 
 defineProps<{

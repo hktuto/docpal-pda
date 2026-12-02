@@ -119,9 +119,9 @@ const activeStep = computed(() =>
 const current = computed(() => props.steps[0] ?? null);
 
 // Date code renders in the label format (canonical YYWW stored source-side).
-const { dateCodeFormat, dateCodeFormatFor } = useFlowSteps();
+const { dateCodeFormat, dateCodeFormatFor, dateCodeRender } = useFlowSteps();
 function labelDateCode(code: string | null | undefined, brand?: string | null): string {
-  return code ? toBrandDateCode(code, dateCodeFormatFor(brand)) || code : "";
+  return code ? toBrandDateCode(code, dateCodeFormatFor(brand), dateCodeRender()) || code : "";
 }
 
 /** 7000 → "7K", 2600 → "2.6K", 800 → "800". */

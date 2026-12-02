@@ -6,6 +6,8 @@
 
 export interface DateCodeFields {
   dateCode?: string | null;
+  /** Exact production date from the lot codec, used only for week rendering. */
+  dateCodeExact?: string | null;
   lotCode?: string | null;
   coo?: string | null;
   cow?: string | null;

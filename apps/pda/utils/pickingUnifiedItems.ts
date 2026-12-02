@@ -9,7 +9,7 @@ import type { ScanQueueRow } from "~/composables/usePickingScanQueue";
 import type { PdaDetailCollapsedStyle } from "~/utils/viewConfig";
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
 import { normalizePartNo } from "~/utils/text";
-import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat } from "~/utils/dateCode";
+import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat, type DateCodeRender } from "~/utils/dateCode";
 import { IDENTITY_DETAIL_FIELDS, PICKING_GROUP_FIELDS } from "~/utils/viewConfig";
 
 type PickingItem = PickingOrderDetail["items"][number];
@@ -20,8 +20,10 @@ export interface UnifiedAllocation {
     lotCode: string | null;
     shelfCode: string | null;
     dateCode: string | null;
+    dateCodeExact?: string | null;
     coo: string | null;
     cow: string | null;
+    brand?: string | null;
   } | null;
   boxId: string | null;
   /** Internal-transfer promise (spec 2026-11-17): stock physically still on
@@ -55,6 +57,8 @@ export interface UnifiedCollapsedMetaArgs {
   /** Per-brand display overrides (GET /config dateCodeBrandFormats):
    *  parts.brand → format; {} = every brand uses dateCodeFormat. */
   dateCodeBrandFormats?: Record<string, BrandDateCodeFormat>;
+  /** Resolved week convention + the lot's exact date (spec 2026-12-02). */
+  dateCodeRender?: (exactDate?: string | null) => DateCodeRender;
 }
 
 export type TranslateFn = (key: string) => string;
@@ -92,7 +96,12 @@ export function unifiedCollapsedMeta(args: UnifiedCollapsedMetaArgs, t: Translat
     const chips = args.allocations.map(
       (a) =>
         `${formatCompactQtyUpper(a.qty)} ${
-          allocationChipLabel(a, t, (a.lot?.brand && args.dateCodeBrandFormats?.[a.lot.brand]) || args.dateCodeFormat)
+          allocationChipLabel(
+            a,
+            t,
+            (a.lot?.brand && args.dateCodeBrandFormats?.[a.lot.brand]) || args.dateCodeFormat,
+            args.dateCodeRender?.(a.lot?.dateCodeExact)
+          )
         }`
     );
 
@@ -109,10 +118,11 @@ export function unifiedCollapsedMeta(args: UnifiedCollapsedMetaArgs, t: Translat
 export function allocationChipLabel(
   a: UnifiedAllocation,
   t: TranslateFn,
-  format: DateCodeFormat | BrandDateCodeFormat = "wwyy"
+  format: DateCodeFormat | BrandDateCodeFormat = "wwyy",
+  render?: DateCodeRender
 ): string {
   if (a.lot) {
-    return [a.lot.lotCode, a.lot.shelfCode, toBrandDateCode(a.lot.dateCode, format), a.lot.coo, a.lot.cow]
+    return [a.lot.lotCode, a.lot.shelfCode, toBrandDateCode(a.lot.dateCode, format, render), a.lot.coo, a.lot.cow]
       .filter((v): v is string => !!v && v.trim() !== "")
       .join("-");
   }

@@ -151,7 +151,7 @@ const props = defineProps<{
 const { t } = useI18n();
 const statusLabel = useStatusLabel();
 const { viewConfig } = useViewConfig();
-const { dateCodeFormat, dateCodeFormatFor } = useFlowSteps();
+const { dateCodeFormat, dateCodeFormatFor, dateCodeRender } = useFlowSteps();
 
 // Collapsed meta line + expanded allocation rows are driven by
 // pdaViewConfig.pickingDetail (spec 2026-10-04): itemFields pick the
@@ -182,10 +182,10 @@ const showAllocSource = computed(() => detailConfig.value.expandedFields.include
 // expandedFields (all four by default); hidden when none are configured.
 // Lots + packages store canonical YYWW — the date code renders in the label
 // format (spec 2026-10-22); compare/match logic is untouched.
-function allocBatchLabel(lot: { dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null; brand?: string | null }): string {
+function allocBatchLabel(lot: { dateCode: string | null; dateCodeExact?: string | null; lotCode: string | null; coo: string | null; cow: string | null; brand?: string | null }): string {
   const fields = detailConfig.value.expandedFields;
   const parts: string[] = [];
-  if (fields.includes("date_code")) parts.push(toBrandDateCode(lot.dateCode, dateCodeFormatFor(lot.brand)) || t("common.noData"));
+  if (fields.includes("date_code")) parts.push(toBrandDateCode(lot.dateCode, dateCodeFormatFor(lot.brand), dateCodeRender(lot.dateCodeExact)) || t("common.noData"));
   if (fields.includes("lot_code")) parts.push(lot.lotCode || t("common.noData"));
   if (fields.includes("coo")) parts.push(lot.coo || t("common.noData"));
   if (fields.includes("cow")) parts.push(lot.cow || t("common.noData"));
@@ -288,8 +288,8 @@ function scannedQty(item: PickingItem) {
   return (item.packages ?? []).reduce((sum, p) => sum + p.qty, 0);
 }
 
-function formatLotFields(source: { dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null; brand?: string | null }): string {
-  return `${toBrandDateCode(source.dateCode, dateCodeFormatFor(source.brand)) || t('common.noData')} / ${source.lotCode || t('common.noData')} / ${source.coo || t('common.noData')} / ${source.cow || t('common.noData')}`;
+function formatLotFields(source: { dateCode: string | null; dateCodeExact?: string | null; lotCode: string | null; coo: string | null; cow: string | null; brand?: string | null }): string {
+  return `${toBrandDateCode(source.dateCode, dateCodeFormatFor(source.brand), dateCodeRender(source.dateCodeExact)) || t('common.noData')} / ${source.lotCode || t('common.noData')} / ${source.coo || t('common.noData')} / ${source.cow || t('common.noData')}`;
 }
 
 </script>

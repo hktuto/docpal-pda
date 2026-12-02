@@ -89,7 +89,7 @@ const apiBaseUrl = useRuntimeConfig().public.apiBaseUrl as string;
 const downloadingPickingList = ref(false);
 // Picked-scan Excel (picking_finished view): one row per package in scan
 // order — util builds the AOA, XLSX writes it client-side.
-const { format: dateCodeFormat, brandFormats } = useDateCodeFormat();
+const { format: dateCodeFormat, brandFormats, dateCodeRender } = useDateCodeFormat();
 const downloadingScanExcel = ref(false);
 async function downloadScanExcel() {
   if (!order.value || downloadingScanExcel.value) return;
@@ -100,7 +100,7 @@ async function downloadScanExcel() {
     // CUST_ITEM_NUMBER + MOQ per 物料號 — batched through the custom-label
     // lookup API (picking order customer chain → mtl_cross_references +
     // parts.moq). Fail-soft: lookup errors leave the columns blank.
-    const aoaInput = { order: order.value, dateCodeFormat: dateCodeFormat.value, dateCodeBrandFormats: brandFormats.value };
+    const aoaInput = { order: order.value, dateCodeFormat: dateCodeFormat.value, dateCodeBrandFormats: brandFormats.value, dateCodeRender };
     const wclKeys = [...new Set(
       [
         ...(order.value.items ?? []).filter((i) => i.status !== "cancelled").flatMap((i) => (i.packages ?? []).map(() => i.wclItemNo ?? i.partNo)),

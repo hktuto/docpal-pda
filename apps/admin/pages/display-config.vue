@@ -80,7 +80,9 @@ const roPreviewFallback = computed(() => formatReceivingOrderName(RO_SAMPLE_NO_I
 
 // Live per-brand preview: the sample canonical week code in each row's format.
 function brandPreview(format: BrandDateCodeFormat): string {
-  return toBrandDateCode(BRAND_PREVIEW_CODE, format) ?? "—";
+  return toBrandDateCode(BRAND_PREVIEW_CODE, format, {
+    convention: state.value?.config.dateCodeWeekConvention ?? "iso",
+  }) ?? "—";
 }
 
 async function load() {

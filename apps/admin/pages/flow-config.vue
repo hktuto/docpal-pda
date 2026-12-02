@@ -43,6 +43,7 @@ const suggestShelf = ref<"existing-stock" | "off">("existing-stock");
 const skipScan = ref(false);
 const pickingShelfScan = ref<"off" | "require-match" | "require-any">("off");
 const dateCodeFormat = ref<"wwyy" | "yyww">("wwyy");
+const dateCodeWeekConvention = ref<"iso" | "sunday">("iso");
 const goodsVerifyMode = ref<"confirm" | "count">("confirm");
 // Per-box packaging entries gate (spec 2026-11-23-packaging-per-box-entries):
 // carried inside steps.packaging like goods-verify's mode — the rebuilt steps
@@ -62,6 +63,11 @@ const pickingShelfScanOptions = computed<SearchableSelectOption[]>(() => [
 const dateCodeFormatOptions = computed<SearchableSelectOption[]>(() => [
   { value: "wwyy", label: t("admin.pages.flowConfig.dateCodeFormatValues.wwyy") },
   { value: "yyww", label: t("admin.pages.flowConfig.dateCodeFormatValues.yyww") },
+]);
+
+const dateCodeWeekConventionOptions = computed<SearchableSelectOption[]>(() => [
+  { value: "iso", label: t("admin.pages.flowConfig.dateCodeWeekConventionValues.iso") },
+  { value: "sunday", label: t("admin.pages.flowConfig.dateCodeWeekConventionValues.sunday") },
 ]);
 
 const goodsVerifyModeOptions = computed<SearchableSelectOption[]>(() => [
@@ -107,6 +113,7 @@ async function load() {
     skipScan.value = state.value.config.putAway.skipScan ?? false;
     pickingShelfScan.value = state.value.config.pickingShelfScan ?? "off";
     dateCodeFormat.value = state.value.config.dateCodeFormat ?? "wwyy";
+    dateCodeWeekConvention.value = state.value.config.dateCodeWeekConvention ?? "iso";
     goodsVerifyMode.value = state.value.config.goodsVerify?.mode ?? "confirm";
     packagingBoxEntries.value = !!state.value.config.steps.packaging?.boxEntries;
     labelingApplyMode.value = (state.value.config.steps as any).labeling?.applyMode ?? "labeling";
@@ -227,6 +234,7 @@ async function save() {
       pickingFromSubinventoryOrgs,
       pickingShelfScan: pickingShelfScan.value,
       dateCodeFormat: dateCodeFormat.value,
+      dateCodeWeekConvention: dateCodeWeekConvention.value,
     });
     saved.value = true;
     // Nav visibility (e.g. the CN receiving link) follows the saved steps.
@@ -384,6 +392,19 @@ onMounted(load);
           />
         </div>
         <p class="hint-text">{{ $t("admin.pages.flowConfig.dateCodeFormatHint") }}</p>
+        <div class="form-row">
+          <label for="fc-datecode-week-convention">{{ $t("admin.pages.flowConfig.dateCodeWeekConvention") }}</label>
+          <SearchableSelect
+            id="fc-datecode-week-convention"
+            v-model="dateCodeWeekConvention"
+            :options="dateCodeWeekConventionOptions"
+            :all-label="$t('admin.pages.flowConfig.dateCodeWeekConvention')"
+            :aria-label="$t('admin.pages.flowConfig.dateCodeWeekConvention')"
+            :multiple="false"
+            :show-all="false"
+          />
+        </div>
+        <p class="hint-text">{{ $t("admin.pages.flowConfig.dateCodeWeekConventionHint") }}</p>
       </div>
 
       <div class="card form-card">

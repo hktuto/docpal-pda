@@ -53,12 +53,12 @@ import { badgeClass } from "~/composables/useStatusBadge";
 import { toBrandDateCode } from "~/utils/dateCode";
 import type { PutBackTaskDetail } from "~/services/types";
 
-const { dateCodeFormatFor } = useFlowSteps();
+const { dateCodeFormatFor, dateCodeRender } = useFlowSteps();
 
 // Put-back items store canonical YYWW — render the per-brand display format
 // (spec 2026-11-24).
 function brandDateCode(item: { dateCode: string | null; brand?: string | null }): string | null {
-  return toBrandDateCode(item.dateCode, dateCodeFormatFor(item.brand));
+  return toBrandDateCode(item.dateCode, dateCodeFormatFor(item.brand), dateCodeRender());
 }
 
 definePageMeta({ title: "meta.putBackDetail" });

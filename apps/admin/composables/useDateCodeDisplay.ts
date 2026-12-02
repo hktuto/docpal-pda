@@ -55,7 +55,7 @@ export function useDateCodeDisplay() {
    *  values are already label format: use `format` for those (spec
    *  docs/superpowers/specs/2026-10-22-datecode-format-config-design.md). */
   function formatLabel(fields: DateCodeFields, brand?: string | null): string {
-    return format({ ...fields, dateCode: dcFormat.toDisplay(brand, fields.dateCode) });
+    return format({ ...fields, dateCode: dcFormat.toDisplay(brand, fields.dateCode, fields.dateCodeExact) });
   }
   return { template: readonly(template), format, formatLabel };
 }

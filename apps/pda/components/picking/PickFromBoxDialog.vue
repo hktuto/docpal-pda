@@ -76,12 +76,12 @@ const props = defineProps<{
 }>();
 
 const { t } = useI18n();
-const { dateCodeFormat, dateCodeFormatFor } = useFlowSteps();
+const { dateCodeFormat, dateCodeFormatFor, dateCodeRender } = useFlowSteps();
 
 // Allocation lots store canonical YYWW — render the date code in the label
 // format (spec 2026-10-22).
 function labelDateCode(code: string | null, brand?: string | null): string {
-  return toBrandDateCode(code, dateCodeFormatFor(brand)) || t('common.stateNone');
+  return toBrandDateCode(code, dateCodeFormatFor(brand), dateCodeRender()) || t('common.stateNone');
 }
 
 const emit = defineEmits<{
