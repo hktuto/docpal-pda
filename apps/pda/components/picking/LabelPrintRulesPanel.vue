@@ -232,6 +232,11 @@ function chunkByOf(ruleId: string): boolean {
 async function toggleExpand(match: LabelPrintRuleMatch): Promise<void> {
   const ruleId = match.ruleId;
   expanded.value = { ...expanded.value, [ruleId]: !expanded.value[ruleId] };
+  // Reserved print_params "chunkBy": "moq" (converter migration) defaults
+  // the toggle ON — the operator can still flip it off per print run.
+  if (chunkBy.value[ruleId] === undefined) {
+    chunkBy.value[ruleId] = match.printParams?.chunkBy === "moq";
+  }
   if (!expanded.value[ruleId] || partsByRule.value[ruleId]) return;
   loading.value = { ...loading.value, [ruleId]: true };
   try {

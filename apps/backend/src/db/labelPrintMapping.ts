@@ -78,11 +78,14 @@ const SEQ_SCOPES = new Set(["run", "package_id", "box_id"]);
 interface ExprToken {
   field: string;
   transform: string | null;
-  arg: string | null;
+  args: { value: string; literal: boolean }[];
 }
 
-/** "[field]" / "[field(transform)]" / "[field(transform,arg)]" tokens plus the
- *  literal text between them. Unknown syntax throws (validated at save time). */
+/** "[field]" / "[field(transform)]" / "[pipejoin('#',field,'lit',…)]" tokens
+ *  plus the literal text between them. Unknown syntax throws (validated at
+ *  save time). Paren contents are interpreted per field: `seq` takes a scope
+ *  name, `pipejoin` takes a quoted separator + quoted literals / field
+ *  names, every other field takes a transform name (no args). */
 function tokenizeExpression(expr: string): (ExprToken | string)[] {
   const out: (ExprToken | string)[] = [];
   let literal = "";
@@ -98,10 +101,28 @@ function tokenizeExpression(expr: string): (ExprToken | string)[] {
     if (close < 0) throw new Error(`unclosed "[" (position ${open})`);
     const inner = expr.slice(open + 1, close).trim();
     if (inner === "") throw new Error(`empty bracket (position ${open})`);
-    const m = inner.match(/^([a-zA-Z0-9_]+)(?:\(([a-zA-Z0-9_]+)(?:,([a-zA-Z0-9_]+))?\))?$/);
-    if (!m) throw new Error(`invalid expression "${inner}" (expected [field] or [field(transform,arg)])`);
+    const m = inner.match(/^([a-zA-Z0-9_]+)(?:\(([^\(\)]*)\))?$/);
+    if (!m) throw new Error(`invalid expression "${inner}" (expected [field] or [field(transform)])`);
+    const field = m[1];
+    let transform: string | null = null;
+    let args: { value: string; literal: boolean }[] = [];
+    if (m[2] !== undefined) {
+      if (field === "pipejoin") {
+        args = m[2].split(",").map((raw) => {
+          const t = raw.trim();
+          if (t.startsWith("'") && t.endsWith("'") && t.length >= 2) {
+            return { value: t.slice(1, -1), literal: true };
+          }
+          return { value: t, literal: false };
+        });
+      } else if (field === "seq") {
+        args = m[2].split(",").map((t) => ({ value: t.trim(), literal: false }));
+      } else {
+        transform = m[2].trim();
+      }
+    }
     out.push(literal);
-    out.push({ field: m[1], transform: m[2] ?? null, arg: m[3] ?? null });
+    out.push({ field, transform, args });
     literal = "";
     i = close + 1;
   }
@@ -138,18 +159,30 @@ export function validatePrintParams(printParams: unknown): PrintParamsValidation
     }
     for (const token of tokens) {
       if (typeof token === "string") continue;
-      const { field, transform, arg } = token;
+      const { field, transform, args } = token;
       if (field === "seq") {
-        if (!transform || !SEQ_SCOPES.has(transform)) {
+        if (args.length !== 1 || args[0].literal || !SEQ_SCOPES.has(args[0].value)) {
           errors.push(`${param}: [seq(...)] needs a scope run|package_id|box_id`);
-        } else if (arg !== null) {
-          errors.push(`${param}: [seq(${transform})] takes no extra argument`);
         }
         continue;
       }
-      if (!CATALOG_NAMES.has(field)) errors.push(`${param}: unknown field "${field}"`);
+      if (field !== "pipejoin" && !CATALOG_NAMES.has(field)) errors.push(`${param}: unknown field "${field}"`);
+      if (field === "pipejoin") {
+        // [pipejoin('#',field,'lit',…)] — quoted first arg = the separator;
+        // remaining args are field names or quoted literals, joined skipping
+        // empty field values.
+        if (args.length < 2 || !args[0].literal || args[0].value === "") {
+          errors.push(`${param}: [pipejoin(...)] needs a quoted separator + items`);
+        }
+        for (const a of args.slice(1)) {
+          if (!a.literal && !CATALOG_NAMES.has(a.value)) {
+            errors.push(`${param}: pipejoin: unknown field "${a.value}"`);
+          }
+        }
+        continue;
+      }
       if (transform !== null && !TRANSFORMS[transform]) errors.push(`${param}: unknown transform "${transform}"`);
-      if (transform !== null && arg !== null) errors.push(`${param}: transform "${transform}" takes no argument`);
+      if (args.length > 0) errors.push(`${param}: transform "${transform}" takes no argument`);
     }
   }
   return { ok: errors.length === 0, errors };
@@ -175,6 +208,9 @@ const TRANSFORMS: Record<string, (value: string) => string> = {
     return `${String(monday.getUTCFullYear()).slice(2)}${String(monday.getUTCMonth() + 1).padStart(2, "0")}${String(monday.getUTCDate()).padStart(2, "0")}`;
   },
   upper: (v) => v.toUpperCase(),
+  // "YYYY-MM-DD" → "YYYYMMDD" (e.g. the gd-rfdl-01 IQC date stamp); other
+  // values pass through.
+  yyyymmdd: (v) => (/^\d{4}-\d{2}-\d{2}/.test(v) ? v.replaceAll("-", "") : v),
 };
 
 /** Per-row value context: every catalog field resolved to a printable string.
@@ -203,7 +239,26 @@ export function renderExpression(
       out += token;
       continue;
     }
-    if (token.field === "seq") out += seq(token.transform!);
+    if (token.field === "seq") out += seq(token.args[0].value);
+    else if (token.field === "pipejoin") {
+      // [pipejoin('#',field,'lit',…)] — join the listed items with the quoted
+      // separator, skipping empty field values: the converters' QR
+      // composition convention (empty segments dropped, no stray separators;
+      // quoted literals like "P" always render).
+      const parts: string[] = [];
+      for (const a of token.args.slice(1)) {
+        if (a.literal) {
+          parts.push(a.value);
+          continue;
+        }
+        if (!(a.value in row.values)) {
+          throw new HTTPException(400, { message: `print_params_unknown_field: ${a.value}` });
+        }
+        const v = row.values[a.value];
+        if (v !== "") parts.push(v);
+      }
+      out += parts.join(token.args[0].value);
+    }
     else {
       if (!(token.field in row.values)) {
         throw new HTTPException(400, { message: `print_params_unknown_field: ${token.field}` });
@@ -391,25 +446,40 @@ function finalizeRows(
  *  `chunkBy: "moq"` switches item rows to cross-package MOQ chunking
  *  (gd-rfdl-01 semantics: one label per full MOQ, attached to the package
  *  completing its chunk, remainder prints none). */
+/** Reserved mapping key carrying the rule's default chunk mode (the
+ *  migration of the gd-rfdl-01 converter writes "chunkBy": "moq" so the
+ *  post-migration default matches the converter's always-chunk behavior;
+ *  the operator can still flip the toggle off per print run — D3). */
+const RESERVED_CHUNK_KEY = "chunkBy";
+
 export async function buildMappedLabelPrintParams(
   ctx: LabelPrintContext,
   opts: { chunkBy?: string | null; overrides?: MappedPrintOverride[] } = {}
 ): Promise<LabelPrintParamRow[]> {
   const { db, order } = ctx;
-  const printParams = ctx.match.printParams as Record<string, string> | null | undefined;
-  if (!printParams || typeof printParams !== "object") {
+  const rawParams = ctx.match.printParams as Record<string, string> | null | undefined;
+  if (!rawParams || typeof rawParams !== "object") {
     throw new HTTPException(400, { message: "print_params_required" });
   }
+  // Reserved key: default chunk mode when the request doesn't send one; not
+  // a printable param (stripped from the rendered rows).
+  const chunkDefault = rawParams[RESERVED_CHUNK_KEY] === "moq" ? "moq" : null;
+  const printParams: Record<string, string> = { ...rawParams };
+  delete printParams[RESERVED_CHUNK_KEY];
+  const effectiveChunkBy = opts.chunkBy || chunkDefault;
   const entries = await printablePackages(db, order);
   const keys = entries.map((e) => partKeyOf(e.item));
   const enrichment = await enrichPartContexts(db, order, keys);
 
   // Drawing no is per package (inventory-lot source), not per part key.
+  // Drawing no lookup keyed from ALL printable entries — item-bound packages
+  // live under order.items, reel (aggregate scan-record) packages don't; both
+  // are unified in `entries`.
   const lotIds = [
     ...new Set(
-      order.items.flatMap((i) =>
-        i.packages.filter((p) => p.sourceType === "inventory_lot").map((p) => p.sourceId)
-      )
+      entries
+        .filter((e) => e.pkg.sourceType === "inventory_lot")
+        .map((e) => e.pkg.sourceId)
     ),
   ];
   const lotRows = lotIds.length
@@ -507,7 +577,7 @@ export async function buildMappedLabelPrintParams(
     }
     for (const [key, members] of groups) {
       const enriched = enrichment.byKey.get(key);
-      if (opts.chunkBy === "moq") {
+      if (effectiveChunkBy === "moq") {
         const moq = resolvedMoqOf(key);
         // No usable MOQ → nothing prints for this part (same convention as
         // the custom-label CSV and gd-rfdl-01; the PDA hints and the

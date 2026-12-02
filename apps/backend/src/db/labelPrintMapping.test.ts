@@ -42,7 +42,7 @@ test("validatePrintParams: catalog fields, transforms and literals pass", () => 
     validatePrintParams({
       mpn: "[wcl_item_no]",
       qty: "[qty] PCS/箱",
-      qrcode1: "[cus_item_no]#P#[lot_code]#[qty]",
+      qrcode1: "[pipejoin('#',cus_item_no,'P',lot_code,qty)]",
       dateCode: "[date_code(slashDate)]",
       dlv: "[delivery_date(yymmdd)]",
       s1: "[seq(run)]",
@@ -61,7 +61,7 @@ test("validatePrintParams: unknown field / transform / seq scope / bad syntax fa
   });
   assert.ok(validatePrintParams({ a: "[qty(bogus)]" }).errors[0].includes('unknown transform "bogus"'));
   assert.ok(validatePrintParams({ a: "[seq]" }).errors[0].includes("needs a scope"));
-  assert.ok(validatePrintParams({ a: "[seq(run,extra)]" }).errors[0].includes("takes no extra argument"));
+  assert.ok(validatePrintParams({ a: "[seq(run,extra)]" }).errors[0].includes("needs a scope"));
   assert.ok(validatePrintParams({ a: "[unclosed" }).errors[0].includes("unclosed"));
   assert.deepEqual(validatePrintParams({ a: 5 }), { ok: false, errors: ["a: expression must be a string"] });
   assert.deepEqual(validatePrintParams(null), { ok: true, errors: [] });
@@ -81,7 +81,9 @@ test("renderExpression: substitution, literals, transforms, seq counters, unknow
   };
   assert.equal(renderExpression("[wcl_item_no]", row, () => "1"), "WCL-A");
   assert.equal(renderExpression("[qty] PCS/箱", row, () => "1"), "28000 PCS/箱");
-  assert.equal(renderExpression("[cus_item_no]#P#[lot_code]#[qty]", row, () => "1"), "#P#LOT-1#28000");
+  // pipejoin drops empty field segments, keeps quoted literals ("P").
+  assert.equal(renderExpression("[pipejoin('#',cus_item_no,'P',lot_code,qty)]", row, () => "1"), "P#LOT-1#28000");
+  assert.equal(renderExpression("[pipejoin('|',wcl_item_no,lot_code)]", row, () => "1"), "WCL-A|LOT-1");
   assert.equal(renderExpression("[delivery_date(yymmdd)]", row, () => "1"), "261202");
   // YYWW → slashDate (Monday of that ISO week; 2610 → 2026-03-02).
   assert.equal(renderExpression("[date_code(slashDate)]", row, () => "1"), "2026/03/02");
@@ -379,4 +381,134 @@ test("printOrderLabel: reuseLastPayload reprints the last payload without re-con
     sql`SELECT COUNT(*)::text AS count FROM label_prints WHERE picking_order_id = ${orderId}`
   );
   assert.equal(prints!.count, "2");
+});
+
+// ---------------------------------------------------------------------------
+// Converter migration parity (spec 2026-12-02, converter-migration phase):
+// the mappings the migration script writes (gd-rfdl-01 / yhft-ch-01) must
+// produce the SAME rows as the code converters they replace.
+// ---------------------------------------------------------------------------
+
+import { buildLinkedLabelPrintParams } from "./labelPrintParams.js";
+
+const GDRFDL_MAPPING_PARITY = {
+  chunkBy: "moq", // reserved key — same default as the always-chunk converter
+  custPartNo: "[cus_item_no]",
+  qty: "[moq]",
+  mpn: "[moq] PCS/箱",
+  lotNo: "[lot_code]",
+  orderNo: "[order_no]",
+  iqcDate: "[print_date(yyyymmdd)]",
+  // Byte parity with [custPartNo, "P", lotCode, qty].join("#") skipping empties.
+  qrcode1: "[pipejoin('#',cus_item_no,'P',lot_code,moq)]",
+  qrcode2: "[order_no]",
+};
+
+const YHFT_MAPPING_PARITY = {
+  company: "四川芯智热控技术有限公司",
+  supplier: "[customer_code]",
+  field: "物料代码:",
+  mpn: "[wcl_item_no]",
+  npm2: "[drawing_no]",
+  qty: "[qty] PCS",
+  dateCode: "[date_code(slashDate)]",
+  field3: "ROHS",
+  batch: "[lot_code]",
+  deliveryNum: "[order_no]",
+  barcode: "[drawing_no]",
+  partNo: "",
+  qrcode1: "[pipejoin('|',drawing_no,lot_code,order_no)]",
+  qrcode2: "[wcl_item_no]|[qty] PCS",
+};
+
+test("parity: gd-rfdl-01 converter ≡ its mapping (chunked item rows)", async () => {
+  const orderId = await moqWorld("SO-PARITY-1", "TE-PARITY-GD", [14000, 14000, 14000, 14000]);
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const converted = await buildLinkedLabelPrintParams({
+    db: client.db,
+    order,
+    match: {
+      ruleId: randomUUID(),
+      name: "gd",
+      labelType: "item",
+      printTemplateId: "gd-rfdl-01",
+      labelSource: "internal",
+    },
+  });
+  const mapped = await buildLinkedLabelPrintParams({
+    db: client.db,
+    order,
+    match: mappedMatch(GDRFDL_MAPPING_PARITY),
+  });
+  assert.equal(converted.length, mapped.length);
+  assert.equal(mapped.length, 2);
+  assert.deepEqual(mapped.map((r) => r.packageId), ["pkg-so-parity-1-2", "pkg-so-parity-1-4"]);
+  for (const [i, m] of mapped.entries()) {
+    // Same param keys (the mapped rows additionally carry show_tail_box —
+    // templates bind by name and ignore extras).
+    for (const key of Object.keys(converted[i].params)) {
+      assert.equal(m.params[key], converted[i].params[key], key);
+    }
+  }
+});
+
+test("parity: yhft-ch-01 converter ≡ its mapping (item rows)", async () => {
+  const wcl = "TE-PARITY-YHFT";
+  const orderId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand, description)
+    VALUES (${randomUUID()}, 'AMP-PARITY-YHFT', ${wcl}, 'YHFT', 'no codes')
+  `);
+  const lotId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO inventory_lots (id, org_id, sub_inventory_code, part_no, wcl_item_no, total_qty,
+                                allocated_qty, date_code, lot_code, drawing_no, coo)
+    VALUES (${lotId}, 2, 'STORE1', 'AMP-PARITY-YHFT', ${wcl}, 1000, 1000, '2610', 'LOT-Y1', 'DRAW-9', 'CN')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, status, allocation_status)
+    VALUES (${orderId}, 'SO-PARITY-2', 'picking_finished', 'allocated')
+  `);
+  const itemId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, allocated_qty, status)
+    VALUES (${itemId}, ${orderId}, 'AMP-PARITY-YHFT', 1000, 1000, 1000, 'picked')
+  `);
+  // Item-bound package: the yhft converter's drawing_no lookup only sees
+  // item-bound packages (its reel path leaves npm2 empty — known converter
+  // limitation; the mapping engine resolves reel packages' lots too).
+  await client.db.execute(sql`
+    INSERT INTO picking_packages
+      (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty,
+       date_code, lot_code, coo)
+    VALUES ('pkg-parity-yhft-1', ${itemId}, ${orderId}, ${wcl}, 'inventory_lot', ${lotId}, 1000,
+            '2610', 'LOT-Y1', 'CN')
+  `);
+
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const converted = await buildLinkedLabelPrintParams({
+    db: client.db,
+    order,
+    match: {
+      ruleId: randomUUID(),
+      name: "yhft",
+      labelType: "item",
+      printTemplateId: "yhft-ch-01",
+      labelSource: "internal",
+    },
+  });
+  const mapped = await buildLinkedLabelPrintParams({
+    db: client.db,
+    order,
+    match: mappedMatch(YHFT_MAPPING_PARITY),
+  });
+  assert.equal(converted.length, 1);
+  assert.equal(mapped.length, 1);
+  for (const key of Object.keys(converted[0].params)) {
+    assert.equal(mapped[0].params[key], converted[0].params[key], key);
+  }
+  // Spot-check the composed fields (drawing_no via the lot, slashDate date).
+  assert.equal(mapped[0].params.npm2, "DRAW-9");
+  assert.equal(mapped[0].params.dateCode, "2026/03/02");
+  assert.equal(mapped[0].params.qrcode1, "DRAW-9|LOT-Y1|SO-PARITY-2");
 });
