@@ -33,6 +33,18 @@
   available. The page bounces to the list when the detail comes back with
   `labelPrintingPending === false` (another operator or an admin override
   cleared the stage).
+- **Mapped-rule review (spec `2026-12-02-label-print-field-mapping`):** rules
+  whose match carries `printParams` (the admin 對照表 mapping) expand a
+  per-part review inside the shared print panel — qty / MOQ / MPQ per part
+  from `GET /picking-orders/:id/label-print-preview` (lazy on first expand,
+  master-resolved values), editable MOQ/MPQ cells, and the print-time
+  「按 MOQ 切件」 chunk toggle (disabled + hint when no usable MOQ; chunked
+  counts computed client-side and re-validated server-side at print). Print
+  sends `chunkBy` + per-part `overrides` (only values differing from the
+  master); the corrected values land in the `label_prints` payload, which the
+  labeling apply pairing + pack credit consume — never written back to
+  `parts`. Same editor body on the picking-finish prompt and the labeling
+  detail (shared panel).
 - **Finish printing** → `POST /picking-orders/:id/label-printing-finish`
   (`finishLabelPrinting`): 404 `picking_order_not_found`, 409
   `label_printing_not_pending` unless `picking_finished` + pending (the PDA
@@ -75,7 +87,8 @@
 - External label rules never enter this queue (nothing to print); they are
   handled by the labeling stage.
 - Reprinting after both stages are done lives on the picking detail page
-  ("Print labels" header action), not here.
+  ("Print labels" header action), not here; with `reuseLastPayload` it re-sends
+  the last recorded payload verbatim (a corrected print run survives reprints).
 
 ## Key files
 
@@ -87,7 +100,8 @@
 - `apps/pda/utils/labeling.ts` — `resolvePickingFinishRoute` (printing wins),
   `isLabelPrintingNotPending`, `finishLabelPrintingOrAlreadyDone`.
 - `apps/pda/components/picking/LabelPrintRulesPanel.vue` — shared per-rule
-  print rows (reused unchanged).
+  print rows + the mapped-rule review editor (reused unchanged across the
+  picking-finish prompt / label-printing detail / labeling detail).
 - `apps/pda/pages/index.vue` — home tile (`v-if="flowSteps['label-printing']"`).
 - `apps/pda/composables/useFlowSteps.ts` — `"label-printing": true` default.
 - `apps/pda/pages/picking/unified/[id].vue` + `apps/pda/pages/picking/[id].vue`

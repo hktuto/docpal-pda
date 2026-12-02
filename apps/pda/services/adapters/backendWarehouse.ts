@@ -14,6 +14,8 @@ import type {
   PickingOrderDetail,
   PickingWorkLock,
   LabelPrintRuleMatch,
+  MappedPartSummary,
+  PrintLabelOverride,
   LabelingApplyEntry,
   LabelingVerifyResult,
   PrintPickingLabelResult,
@@ -280,6 +282,11 @@ export function createBackendWarehouseService(
       );
       return res.matches;
     },
+    async getMappedLabelPreview(orderId: string, ruleId: string): Promise<{ parts: MappedPartSummary[] }> {
+      return client.get<{ parts: MappedPartSummary[] }>(`/picking-orders/${orderId}/label-print-preview`, {
+        ruleId,
+      });
+    },
     async getLabelingApplyList(orderId: string): Promise<{ labels: LabelingApplyEntry[]; unapplied: number }> {
       return client.get(`/labeling/${orderId}/apply-list`);
     },
@@ -290,19 +297,29 @@ export function createBackendWarehouseService(
       orderId: string,
       ruleId: string,
       printer?: { serviceId: string; deviceKey: string },
-      inlinePackageId?: string
+      inlinePackageId?: string,
+      overrides?: { chunkBy?: string; overrides?: PrintLabelOverride[]; reuseLastPayload?: boolean }
     ): Promise<PrintPickingLabelResult> {
       return client.post<PrintPickingLabelResult>(`/picking-orders/${orderId}/label-print`, {
         ruleId,
         ...printer,
         ...(inlinePackageId ? { inlinePackageId } : {}),
+        ...(overrides?.chunkBy ? { chunkBy: overrides.chunkBy } : {}),
+        ...(overrides?.overrides?.length ? { overrides: overrides.overrides } : {}),
+        ...(overrides?.reuseLastPayload ? { reuseLastPayload: true } : {}),
       });
     },
     // Auto labeling machine (spec 2026-11-12): create the pending print job;
     // the machine claims it when the operator presses its physical button.
-    async createAutoLabelingJob(orderId: string, ruleId: string): Promise<AutoLabelingJob> {
+    async createAutoLabelingJob(
+      orderId: string,
+      ruleId: string,
+      overrides?: { chunkBy?: string; overrides?: PrintLabelOverride[] }
+    ): Promise<AutoLabelingJob> {
       return client.post<AutoLabelingJob>(`/picking-orders/${orderId}/auto-labeling-job`, {
         ruleId,
+        ...(overrides?.chunkBy ? { chunkBy: overrides.chunkBy } : {}),
+        ...(overrides?.overrides?.length ? { overrides: overrides.overrides } : {}),
       });
     },
     async getAutoLabelingJob(orderId: string): Promise<AutoLabelingJob | null> {

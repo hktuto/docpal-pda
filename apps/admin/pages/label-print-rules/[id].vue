@@ -4,6 +4,11 @@ import type { RuleConditions } from "~/components/RuleConditionsEditor.vue";
 // Label print rule edit page: left = edit form (PATCH), right = match preview
 // that tests the CURRENT DRAFT conditions against picking orders. No
 // auto-refresh — the preview only queries when the Test button is clicked.
+// The form also carries the print_params mapping (對照表, spec
+// docs/superpowers/specs/2026-12-02-label-print-field-mapping-design.md):
+// param name → expression with [field] placeholders; rows are picked from
+// the server field catalog, validated at save time, and previewable as
+// rendered rows + a rendered label image against a real order.
 const route = useRoute();
 const api = useApi();
 const { t } = useI18n();
@@ -23,6 +28,8 @@ const form = reactive({
   priority: "",
   active: true,
   remark: "",
+  // 對照表 rows: [{ param, expr }] — null mapping on the rule = no rows.
+  printParams: [] as { param: string; expr: string }[],
 });
 
 const saving = ref(false);
@@ -56,6 +63,8 @@ async function load() {
     form.priority = rule.value.priority != null ? String(rule.value.priority) : "";
     form.active = !!rule.value.active;
     form.remark = rule.value.remark ?? "";
+    const params = rule.value.printParams && typeof rule.value.printParams === "object" ? rule.value.printParams : {};
+    form.printParams = Object.entries(params).map(([param, expr]) => ({ param, expr: String(expr) }));
   } catch (e: any) {
     error.value = e.message;
   } finally {
@@ -92,6 +101,19 @@ async function save() {
     error.value = t("admin.pages.labelPrintRules.requiredFields");
     return;
   }
+  // 對照表: at least one row → all rows need a param name; send null when
+  // empty (code-converter fallback). The server re-validates the grammar +
+  // field names (400 print_params_invalid shows inline).
+  const paramRows = form.printParams
+    .map((r) => ({ param: r.param.trim(), expr: r.expr }))
+    .filter((r) => r.param !== "" || r.expr.trim() !== "");
+  if (paramRows.some((r) => r.param === "")) {
+    error.value = t("admin.pages.labelPrintRules.mappingParamRequired");
+    return;
+  }
+  const printParams = paramRows.length
+    ? Object.fromEntries(paramRows.map((r) => [r.param, r.expr]))
+    : null;
   const priorityRaw = form.priority.trim();
   const priority = priorityRaw === "" ? undefined : Number(priorityRaw);
   if (priority !== undefined && !Number.isFinite(priority)) {
@@ -106,6 +128,7 @@ async function save() {
       labelSource: form.labelSource,
       conditions,
       printTemplateId: form.printTemplateId.trim(),
+      printParams,
       // NOT NULL column — a blank field keeps the server value instead of sending null.
       ...(priority !== undefined && { priority }),
       active: form.active,
@@ -157,6 +180,114 @@ async function testMatch() {
     testing.value = false;
   }
 }
+
+// ---- print_params mapping editor (對照表) ----
+
+interface CatalogField {
+  name: string;
+  group: string;
+  description: string;
+}
+const catalog = ref<CatalogField[]>([]);
+
+onMounted(async () => {
+  try {
+    const res = await api.get<{ fields: CatalogField[] }>("/admin/label-print-rules/field-catalog");
+    catalog.value = res.fields;
+  } catch {
+    catalog.value = [];
+  }
+});
+
+const catalogGroups = computed(() => {
+  const groups = new Map<string, CatalogField[]>();
+  for (const f of catalog.value) {
+    const list = groups.get(f.group) ?? (groups.set(f.group, []), groups.get(f.group)!);
+    list.push(f);
+  }
+  return [...groups.entries()];
+});
+
+function addParamRow() {
+  form.printParams.push({ param: "", expr: "" });
+}
+
+function removeParamRow(i: number) {
+  form.printParams.splice(i, 1);
+}
+
+/** Field picker: append `[name]` to the row's expression. */
+function insertField(i: number, name: string) {
+  if (!name) return;
+  const row = form.printParams[i];
+  row.expr = row.expr ? `${row.expr}[${name}]` : `[${name}]`;
+}
+
+// ---- mapping preview (data rows + rendered label image) ----
+const mappingOrderId = ref("");
+const mappingChunk = ref(false);
+const mappingTesting = ref(false);
+const mappingError = ref("");
+const mappingRows = ref<Record<string, unknown>[] | null>(null); // null = not run
+const mappingParams = ref<string[]>([]);
+const mappingImage = ref("");
+const imagePath = ref("");
+
+function useFirstMatchedOrder() {
+  const first = previewRows.value?.[0]?.id;
+  if (first) mappingOrderId.value = first;
+}
+
+const canPreviewMapping = computed(
+  () => !mappingTesting.value && mappingOrderId.value.trim() !== "" && form.printParams.length > 0
+);
+
+async function previewMapping() {
+  mappingError.value = "";
+  mappingImage.value = "";
+  imagePath.value = "";
+  const params = form.printParams
+    .map((r) => ({ param: r.param.trim(), expr: r.expr }))
+    .filter((r) => r.param !== "");
+  if (params.length === 0) {
+    mappingError.value = t("admin.pages.labelPrintRules.mappingParamRequired");
+    return;
+  }
+  mappingTesting.value = true;
+  try {
+    const res = await api.post<{ rows: { shippingBoxId: string | null; packageId: string | null; params: Record<string, unknown> }[] }>(
+      "/admin/label-print-rules/preview-params",
+      {
+        orderId: mappingOrderId.value.trim(),
+        labelType: form.labelType || "item",
+        chunkBy: mappingChunk.value ? "moq" : undefined,
+        printParams: Object.fromEntries(params.map((r) => [r.param, r.expr])),
+      }
+    );
+    mappingRows.value = res.rows.map((r) => r.params);
+    mappingParams.value = [...new Set(res.rows.flatMap((r) => Object.keys(r.params)))];
+    // Image preview: render the first row against the upstream template.
+    if (res.rows[0]) {
+      try {
+        const img = await api.post<{ previewImageUrl?: string; imagePath?: string }>("/print/preview", {
+          templateId: form.printTemplateId.trim(),
+          outputMode: "png",
+          params: res.rows[0].params,
+        });
+        mappingImage.value = img.previewImageUrl ?? "";
+        imagePath.value = img.imagePath ?? "";
+      } catch {
+        // Image preview is best-effort (needs the print service up).
+      }
+    }
+  } catch (e: any) {
+    mappingRows.value = null;
+    mappingParams.value = [];
+    mappingError.value = e.message;
+  } finally {
+    mappingTesting.value = false;
+  }
+}
 </script>
 
 <template>
@@ -204,6 +335,44 @@ async function testMatch() {
             <label for="lpr-template">{{ $t("admin.fields.printTemplateId") }}<span class="req"> *</span></label>
             <input id="lpr-template" v-model="form.printTemplateId" type="text" />
             <p class="hint">{{ $t("admin.fields.printTemplateIdHint") }}</p>
+          </div>
+          <div class="form-row">
+            <label>{{ $t("admin.pages.labelPrintRules.mappingTitle") }}</label>
+            <p class="hint">{{ $t("admin.pages.labelPrintRules.mappingHint") }}</p>
+            <div v-for="(row, i) in form.printParams" :key="i" class="mapping-row">
+              <input
+                v-model="row.param"
+                type="text"
+                class="mapping-row__param"
+                :placeholder="$t('admin.pages.labelPrintRules.mappingParamPlaceholder')"
+              />
+              <input
+                v-model="row.expr"
+                type="text"
+                class="mapping-row__expr"
+                :placeholder="$t('admin.pages.labelPrintRules.mappingExprPlaceholder')"
+              />
+              <select
+                class="mapping-row__picker"
+                :aria-label="$t('admin.pages.labelPrintRules.mappingFieldPicker')"
+                @change="insertField(i, ($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''"
+              >
+                <option value="">{{ $t("admin.pages.labelPrintRules.mappingFieldPicker") }}</option>
+                <optgroup
+                  v-for="[group, fields] in catalogGroups"
+                  :key="group"
+                  :label="group"
+                >
+                  <option v-for="f in fields" :key="f.name" :value="f.name">{{ f.name }}</option>
+                </optgroup>
+              </select>
+              <button type="button" class="btn btn-sm" @click="removeParamRow(i)">×</button>
+            </div>
+            <div>
+              <button type="button" class="btn" @click="addParamRow">
+                {{ $t("admin.pages.labelPrintRules.mappingAddRow") }}
+              </button>
+            </div>
           </div>
           <div class="form-row">
             <label for="lpr-priority">{{ $t("admin.fields.priority") }}</label>
@@ -274,6 +443,62 @@ async function testMatch() {
             </table>
           </div>
         </template>
+
+        <!-- Mapping preview: rendered rows + label image against one order
+             (spec 2026-12-02-label-print-field-mapping, D7 — no silent
+             blanks). Uses the DRAFT print params + labelType + chunkBy. -->
+        <h2 class="panel-title" style="margin-top: 1rem">{{ $t("admin.pages.labelPrintRules.mappingPreviewTitle") }}</h2>
+        <div class="preview-controls">
+          <input
+            v-model="mappingOrderId"
+            type="text"
+            :placeholder="$t('admin.pages.labelPrintRules.mappingOrderPlaceholder')"
+            @keyup.enter="canPreviewMapping && previewMapping()"
+          />
+          <button class="btn" :disabled="previewRows?.length === 0" @click="useFirstMatchedOrder">
+            {{ $t("admin.pages.labelPrintRules.mappingUseFirst") }}
+          </button>
+        </div>
+        <div class="preview-controls">
+          <label class="mapping-chunk-toggle">
+            <input type="checkbox" v-model="mappingChunk" />
+            {{ $t("admin.pages.labelPrintRules.mappingChunkToggle") }}
+          </label>
+          <button class="btn btn-primary" :disabled="!canPreviewMapping" @click="previewMapping">
+            {{ mappingTesting ? $t("admin.pages.labelPrintRules.testing") : $t("admin.pages.labelPrintRules.mappingPreviewBtn") }}
+          </button>
+        </div>
+        <div v-if="mappingError" class="error-banner">{{ mappingError }}</div>
+        <template v-else-if="mappingRows">
+          <p v-if="mappingRows.length === 0" class="muted">{{ $t("admin.pages.labelPrintRules.mappingEmptyPreview") }}</p>
+          <template v-else>
+            <p class="muted preview-summary">{{ $t("admin.pages.labelPrintRules.mappingRowCount", { count: mappingRows.length }) }}</p>
+            <div class="table-wrap">
+              <table class="data">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th v-for="p in mappingParams" :key="p">{{ p }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(row, i) in mappingRows.slice(0, 20)" :key="i">
+                    <td>{{ i + 1 }}</td>
+                    <td v-for="p in mappingParams" :key="p">{{ String(row[p] ?? "") }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p v-if="mappingRows.length > 20" class="muted preview-summary">
+              {{ $t("admin.pages.labelPrintRules.mappingCapped", { shown: 20, total: mappingRows.length }) }}
+            </p>
+            <div v-if="mappingImage || imagePath" class="mapping-image">
+              <p class="hint">{{ $t("admin.pages.labelPrintRules.mappingImageNote") }}</p>
+              <img v-if="mappingImage" :src="mappingImage" alt="label preview" class="mapping-img" />
+              <p v-else class="muted">{{ imagePath }}</p>
+            </div>
+          </template>
+        </template>
       </section>
     </div>
   </div>
@@ -316,5 +541,46 @@ async function testMatch() {
 }
 .bool-input {
   width: auto;
+}
+.mapping-row {
+  display: flex;
+  gap: 0.375rem;
+  margin-bottom: 0.375rem;
+}
+.mapping-row__param {
+  width: 9rem;
+  flex: none;
+}
+.mapping-row__expr {
+  flex: 1;
+  min-width: 0;
+}
+.mapping-row__picker {
+  width: 8rem;
+  flex: none;
+}
+.mapping-row__param,
+.mapping-row__expr,
+.mapping-row__picker {
+  padding: 0.375rem 0.5rem;
+  border: 1px solid #dde3e9;
+  border-radius: 0.375rem;
+}
+.mapping-chunk-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.8125rem;
+}
+.mapping-chunk-toggle input {
+  width: auto;
+}
+.mapping-image {
+  margin-top: 0.625rem;
+}
+.mapping-img {
+  max-width: 100%;
+  border: 1px solid #dde3e9;
+  border-radius: 0.375rem;
 }
 </style>

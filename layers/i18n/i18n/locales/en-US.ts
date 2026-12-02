@@ -734,7 +734,14 @@ export default {
       autoMachineNote: "Auto labeling machine",
       autoSubmit: "Submit to machine",
       autoSubmitted: "Submitted",
-      autoLoadHint: "Job submitted — please load the material and press START on the auto labeling machine"
+      autoLoadHint: "Job submitted — please load the material and press START on the auto labeling machine",
+      mappingExpand: "Review MOQ / qty",
+      mappingCollapse: "Hide review",
+      mappingLoading: "Loading…",
+      mappingEmpty: "This rule has no printable parts.",
+      chunkToggle: "Chunk by MOQ (one label per full MOQ)",
+      chunkNoMoqHint: "No usable MOQ — enter one to enable.",
+      mappingQty: "{qty} pcs total"
     },
     itemsSection: {
       title: "Items",
@@ -3186,7 +3193,23 @@ export default {
         colCustomer: "Customer",
         colLocation: "Org / Sub-inv",
         colType: "Type",
-        colStatus: "Status"
+        colStatus: "Status",
+        mappingTitle: "Print params mapping",
+        mappingHint: "Leave empty = built-in conversion. Syntax: [field], [field(transform)] or literal text; unknown fields are rejected on save.",
+        mappingParamPlaceholder: "Param name (e.g. qrcode1)",
+        mappingExprPlaceholder: "e.g. [wcl_item_no] or [qty] PCS/箱",
+        mappingFieldPicker: "Insert field…",
+        mappingAddRow: "Add param",
+        mappingParamRequired: "Every row needs a param name (or clear the row).",
+        mappingPreviewTitle: "Mapping preview",
+        mappingOrderPlaceholder: "Picking order ID…",
+        mappingUseFirst: "Use first matched order",
+        mappingChunkToggle: "Chunk by MOQ",
+        mappingPreviewBtn: "Preview mapping",
+        mappingEmptyPreview: "No printable rows for this order.",
+        mappingRowCount: "{count} rows (showing first 20)",
+        mappingCapped: "showing first {shown} of {total} rows",
+        mappingImageNote: "Sample render (first row; needs the print service up):"
       },
       dateCodePeriods: {
         directions: {

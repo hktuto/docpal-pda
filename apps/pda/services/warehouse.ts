@@ -14,6 +14,8 @@ import type {
   PickingOrderDetail,
   PickingWorkLock,
   LabelPrintRuleMatch,
+  MappedPartSummary,
+  PrintLabelOverride,
   LabelingApplyEntry,
   LabelingVerifyResult,
   PrintPickingLabelResult,
@@ -115,6 +117,10 @@ export interface WarehouseService {
   // Label-print rules matching a finished picking order (spec 2026-10-27;
   // first-match-wins per label type, at most one carton/item_box/item match).
   getPickingLabelPrintRules(orderId: string): Promise<LabelPrintRuleMatch[]>;
+  // Print-page preview for a MAPPED rule (spec 2026-12-02-label-print-
+  // field-mapping): per-part qty / resolved MOQ/MPQ / label counts under both
+  // chunk modes — the data the print-page editor shows for review/edit.
+  getMappedLabelPreview(orderId: string, ruleId: string): Promise<{ parts: MappedPartSummary[] }>;
   // Label apply + verify (spec 2026-11-28-labeling-apply-verify): the printed
   // inner labels with apply state + the pack-gate unapplied count.
   getLabelingApplyList(orderId: string): Promise<{ labels: LabelingApplyEntry[]; unapplied: number }>;
@@ -129,11 +135,18 @@ export interface WarehouseService {
     orderId: string,
     ruleId: string,
     printer?: { serviceId: string; deviceKey: string },
-    inlinePackageId?: string
+    inlinePackageId?: string,
+    // Print-time chunk mode + MOQ/MPQ overrides (spec 2026-12-02) — mapped
+    // rules only; absent → code-converter behavior unchanged.
+    overrides?: { chunkBy?: string; overrides?: PrintLabelOverride[]; reuseLastPayload?: boolean }
   ): Promise<PrintPickingLabelResult>;
   // Auto labeling machine (spec 2026-11-12): create the pending print job
   // for an auto_machine rule; the machine claims it at its physical button.
-  createAutoLabelingJob(orderId: string, ruleId: string): Promise<AutoLabelingJob>;
+  createAutoLabelingJob(
+    orderId: string,
+    ruleId: string,
+    overrides?: { chunkBy?: string; overrides?: PrintLabelOverride[] }
+  ): Promise<AutoLabelingJob>;
   getAutoLabelingJob(orderId: string): Promise<AutoLabelingJob | null>;
   scanPickingItem(
     itemId: string,

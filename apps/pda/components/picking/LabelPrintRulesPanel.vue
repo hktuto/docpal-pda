@@ -15,7 +15,7 @@
         <span class="match-meta">
           {{ $t(`picking.printLabels.labelTypes.${match.labelType}`) }} · {{ match.printTemplateId }}
         </span>
-        <span class="match-meta">{{ $t('picking.printLabels.labelsCount', { count: match.labelCount }) }}</span>
+        <span class="match-meta">{{ $t('picking.printLabels.labelsCount', { count: liveCount(match) }) }}</span>
         <span v-if="match.labelSource === 'external'" class="match-meta match-external">
           {{ $t('picking.printLabels.externalNote') }}
         </span>
@@ -25,6 +25,74 @@
         <span v-if="match.labelSource === 'auto_machine' && stateOf(match.ruleId) === 'printed'" class="match-meta match-auto">
           {{ $t('picking.printLabels.autoLoadHint') }}
         </span>
+        <!-- Mapped rule (對照表, spec 2026-12-02): MOQ/MPQ review + chunk
+             toggle before printing. Collapsed by default; the per-part rows
+             load lazily on first expand. -->
+        <button
+          v-if="isMapped(match)"
+          class="btn btn--small match-expand"
+          @click="toggleExpand(match)"
+        >
+          {{ expandedOf(match.ruleId)
+            ? $t('picking.printLabels.mappingCollapse')
+            : $t('picking.printLabels.mappingExpand') }}
+        </button>
+      </div>
+      <!-- Mapped-rule editor: per-part qty / MOQ / MPQ + chunk mode. -->
+      <div v-if="isMapped(match) && expandedOf(match.ruleId)" class="mapping-editor">
+        <div v-if="loadingOf(match.ruleId)" class="mapping-loading">
+          <InlineSpinner /> {{ $t('picking.printLabels.mappingLoading') }}
+        </div>
+        <template v-else-if="partsOf(match.ruleId).length">
+          <label class="mapping-chunk">
+            <input
+              type="checkbox"
+              :disabled="!hasUsableMoq(match.ruleId)"
+              :checked="chunkByOf(match.ruleId)"
+              @change="chunkBy.value[match.ruleId] = ($event.target as HTMLInputElement).checked"
+            />
+            {{ $t('picking.printLabels.chunkToggle') }}
+          </label>
+          <p v-if="!hasUsableMoq(match.ruleId)" class="mapping-hint">
+            {{ $t('picking.printLabels.chunkNoMoqHint') }}
+          </p>
+          <div
+            v-for="part in partsOf(match.ruleId)"
+            :key="part.partKey"
+            class="mapping-part"
+          >
+            <div class="mapping-part-head">
+              <span class="mapping-part-name">{{ part.wclItemNo || part.partNo }}</span>
+              <span class="mapping-part-qty">{{ $t('picking.printLabels.mappingQty', { qty: part.qty }) }}</span>
+            </div>
+            <div class="mapping-part-inputs">
+              <label>
+                MOQ
+                <input
+                  type="number"
+                  inputmode="numeric"
+                  min="0"
+                  v-model.number="editOf(match.ruleId, part.partKey).moq"
+                  :placeholder="part.moq != null ? String(part.moq) : '—'"
+                />
+              </label>
+              <label>
+                MPQ
+                <input
+                  type="number"
+                  inputmode="numeric"
+                  min="0"
+                  v-model.number="editOf(match.ruleId, part.partKey).mpq"
+                  :placeholder="part.mpq != null ? String(part.mpq) : '—'"
+                />
+              </label>
+              <span class="mapping-part-count">
+                {{ $t('picking.printLabels.labelsCount', { count: partCount(match, part) }) }}
+              </span>
+            </div>
+          </div>
+        </template>
+        <p v-else class="mapping-hint">{{ $t('picking.printLabels.mappingEmpty') }}</p>
       </div>
       <!-- External labels are provided by the customer — info row only,
            never printable (spec 2026-10-30). Auto-machine labels create a
@@ -73,7 +141,12 @@ import {
   waitForPrintJob,
   type PrinterInfo,
 } from "~/utils/print";
-import type { LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
+import type {
+  LabelPrintRuleMatch,
+  MappedPartSummary,
+  PickingOrderDetail,
+  PrintLabelOverride,
+} from "~/services/types";
 
 const props = defineProps<{
   order: PickingOrderDetail;
@@ -112,6 +185,110 @@ type RowState = "idle" | "printing" | "printed" | "failed";
 const rowStates = ref<Record<string, RowState>>({});
 const printingAll = ref(false);
 
+// ---------------------------------------------------------------------------
+// Mapped-rule editor (spec 2026-12-02-label-print-field-mapping): lazy per-
+// part preview + editable MOQ/MPQ + print-time chunk mode. Only rules whose
+// match carries printParams get the editor; overrides are sent at print
+// time and recorded in the payload — the parts master is never written back.
+// ---------------------------------------------------------------------------
+
+function isMapped(match: LabelPrintRuleMatch): boolean {
+  return (
+    match.labelSource !== "external" &&
+    !!match.printParams &&
+    typeof match.printParams === "object" &&
+    Object.keys(match.printParams).length > 0
+  );
+}
+
+const expanded = ref<Record<string, boolean>>({});
+const loading = ref<Record<string, boolean>>({});
+const partsByRule = ref<Record<string, MappedPartSummary[]>>({});
+// Per rule → per part edited values ("" = untouched → use the master value).
+const edits = ref<Record<string, Record<string, { moq: number | null; mpq: number | null }>>>({});
+const chunkBy = ref<Record<string, boolean>>({});
+
+function expandedOf(ruleId: string): boolean {
+  return !!expanded.value[ruleId];
+}
+
+function loadingOf(ruleId: string): boolean {
+  return !!loading.value[ruleId];
+}
+
+function partsOf(ruleId: string): MappedPartSummary[] {
+  return partsByRule.value[ruleId] ?? [];
+}
+
+function editOf(ruleId: string, partKey: string): { moq: number | null; mpq: number | null } {
+  const byRule = edits.value[ruleId] ?? (edits.value[ruleId] = {});
+  return byRule[partKey] ?? (byRule[partKey] = { moq: null, mpq: null });
+}
+
+function chunkByOf(ruleId: string): boolean {
+  return !!chunkBy.value[ruleId];
+}
+
+async function toggleExpand(match: LabelPrintRuleMatch): Promise<void> {
+  const ruleId = match.ruleId;
+  expanded.value = { ...expanded.value, [ruleId]: !expanded.value[ruleId] };
+  if (!expanded.value[ruleId] || partsByRule.value[ruleId]) return;
+  loading.value = { ...loading.value, [ruleId]: true };
+  try {
+    const res = await warehouse.getMappedLabelPreview(props.order.id, ruleId);
+    partsByRule.value = { ...partsByRule.value, [ruleId]: res.parts };
+  } catch (e) {
+    showToast(getErrorMessage(e));
+  } finally {
+    loading.value = { ...loading.value, [ruleId]: false };
+  }
+}
+
+/** Effective MOQ for a part: page edit → master-resolved value → null. */
+function effectiveMoq(ruleId: string, part: MappedPartSummary): number | null {
+  const edited = edits.value[ruleId]?.[part.partKey]?.moq;
+  return edited != null && edited > 0 ? edited : part.moq;
+}
+
+function hasUsableMoq(ruleId: string): boolean {
+  return partsOf(ruleId).some((p) => {
+    const edited = edits.value[ruleId]?.[p.partKey]?.moq;
+    return (edited != null && edited > 0) || (p.moq != null && p.moq > 0);
+  });
+}
+
+/** Label count for one part under the rule's current chunk mode + edits. */
+function partCount(match: LabelPrintRuleMatch, part: MappedPartSummary): number {
+  if (chunkByOf(match.ruleId)) {
+    const moq = effectiveMoq(match.ruleId, part);
+    return moq && moq > 0 ? Math.floor(part.qty / moq) : 0;
+  }
+  return part.plainCount;
+}
+
+/** Live rule label count: mapped + expanded rules compute from the editor;
+ *  everything else keeps the backend-converted count. */
+function liveCount(match: LabelPrintRuleMatch): number {
+  if (!isMapped(match) || !partsByRule.value[match.ruleId]) return match.labelCount;
+  return partsOf(match.ruleId).reduce((sum, p) => sum + partCount(match, p), 0);
+}
+
+/** Overrides = edited values that DIFFER from the master-resolved ones. */
+function overridesFor(ruleId: string): PrintLabelOverride[] {
+  const parts = partsOf(ruleId);
+  const byRule = edits.value[ruleId] ?? {};
+  const out: PrintLabelOverride[] = [];
+  for (const part of parts) {
+    const edited = byRule[part.partKey];
+    if (!edited) continue;
+    const override: PrintLabelOverride = { partKey: part.partKey };
+    if (edited.moq != null && edited.moq > 0 && edited.moq !== part.moq) override.moq = edited.moq;
+    if (edited.mpq != null && edited.mpq > 0 && edited.mpq !== part.mpq) override.mpq = edited.mpq;
+    if (override.moq !== undefined || override.mpq !== undefined) out.push(override);
+  }
+  return out;
+}
+
 function stateOf(ruleId: string): RowState {
   return rowStates.value[ruleId] ?? "idle";
 }
@@ -126,7 +303,9 @@ const allPrinted = computed(() =>
   printableMatches.value.every((m) => stateOf(m.ruleId) === "printed")
 );
 
-/** Clear per-row print state (the modal calls this each time it opens). */
+/** Clear per-row print state (the modal calls this each time it opens).
+ *  The mapped-rule editor state is kept — re-opening the prompt after a
+ *  partial print keeps the operator's MOQ corrections. */
 function reset(): void {
   rowStates.value = {};
   printingAll.value = false;
@@ -136,13 +315,22 @@ async function printMatch(match: LabelPrintRuleMatch): Promise<void> {
   if (stateOf(match.ruleId) === "printing") return;
   rowStates.value = { ...rowStates.value, [match.ruleId]: "printing" };
   try {
+    const mappedOpts = isMapped(match)
+      ? { chunkBy: chunkByOf(match.ruleId) ? "moq" : undefined, overrides: overridesFor(match.ruleId) }
+      : undefined;
     if (match.labelSource === "auto_machine") {
       // Auto labeling machine (spec 2026-11-12): no print-service call — the
       // backend records a pending job; the machine claims it at its physical
       // button after the operator loads the material.
-      await warehouse.createAutoLabelingJob(props.order.id, match.ruleId);
+      await warehouse.createAutoLabelingJob(props.order.id, match.ruleId, mappedOpts);
     } else {
-      const { jobs } = await warehouse.printPickingLabel(props.order.id, match.ruleId, selectedPrinter.value);
+      const { jobs } = await warehouse.printPickingLabel(
+        props.order.id,
+        match.ruleId,
+        selectedPrinter.value,
+        undefined,
+        mappedOpts
+      );
       for (const job of jobs) {
         await waitForPrintJob(job.jobId);
       }
@@ -210,6 +398,7 @@ defineExpose({ printAll, reset, printingAll, allPrinted });
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 0.75rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -248,5 +437,99 @@ defineExpose({ printAll, reset, printingAll, allPrinted });
 .match-print--failed {
   background: var(--danger);
   border-color: var(--danger);
+}
+
+.match-expand {
+  align-self: flex-start;
+  margin-top: 0.25rem;
+}
+
+.mapping-editor {
+  width: 100%;
+  border-top: 1px dashed var(--border);
+  margin-top: 0.25rem;
+  padding-top: 0.5rem;
+}
+
+.mapping-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  padding: 0.25rem 0;
+}
+
+.mapping-chunk {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.8125rem;
+  padding: 0.25rem 0;
+}
+
+.mapping-chunk input {
+  width: auto;
+}
+
+.mapping-hint {
+  color: var(--muted);
+  font-size: 0.75rem;
+  margin: 0.125rem 0 0.25rem;
+}
+
+.mapping-part {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.5rem;
+  margin-top: 0.375rem;
+}
+
+.mapping-part-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.mapping-part-name {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.mapping-part-qty {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}
+
+.mapping-part-inputs {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.375rem;
+}
+
+.mapping-part-inputs label {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.mapping-part-inputs input {
+  width: 5rem;
+  padding: 0.25rem 0.375rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.mapping-part-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
 }
 </style>

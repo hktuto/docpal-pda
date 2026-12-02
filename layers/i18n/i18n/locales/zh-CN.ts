@@ -733,7 +733,14 @@ export default {
       autoMachineNote: "自动贴标机",
       autoSubmit: "提交到机器",
       autoSubmitted: "已提交",
-      autoLoadHint: "已提交打印任务——请装载材料并按自动贴标机的开始键"
+      autoLoadHint: "已提交打印任务——请装载材料并按自动贴标机的开始键",
+      mappingExpand: "检查 MOQ / 数量",
+      mappingCollapse: "收起检查",
+      mappingLoading: "加载中…",
+      mappingEmpty: "此规则没有可打印的物料。",
+      chunkToggle: "按 MOQ 切件（每够一个 MOQ 出一张）",
+      chunkNoMoqHint: "无可用 MOQ——输入 MOQ 后可用。",
+      mappingQty: "共 {qty} 件"
     },
     itemsSection: {
       title: "明细",
@@ -3182,7 +3189,23 @@ export default {
         colCustomer: "客户",
         colLocation: "Org / 子库",
         colType: "类型",
-        colStatus: "状态"
+        colStatus: "状态",
+        mappingTitle: "打印参数对照表",
+        mappingHint: "留空 = 用程序内置转换。语法：[field]、[field(transform)] 或纯文字；未知字段保存时会被拒绝。",
+        mappingParamPlaceholder: "参数名（例如 qrcode1）",
+        mappingExprPlaceholder: "例如 [wcl_item_no] 或 [qty] PCS/箱",
+        mappingFieldPicker: "插入字段…",
+        mappingAddRow: "新增参数",
+        mappingParamRequired: "每行参数都需要名称（或清空整行）。",
+        mappingPreviewTitle: "对照表预览",
+        mappingOrderPlaceholder: "拣货单 ID…",
+        mappingUseFirst: "用首个匹配订单",
+        mappingChunkToggle: "按 MOQ 切件",
+        mappingPreviewBtn: "预览对照表",
+        mappingEmptyPreview: "此订单没有可打印的行。",
+        mappingRowCount: "共 {count} 行（显示前 20 行）",
+        mappingCapped: "只显示前 {shown} 行（共 {total} 行）",
+        mappingImageNote: "样板图（首行，需打印服务在线）："
       },
       dateCodePeriods: {
         directions: {
