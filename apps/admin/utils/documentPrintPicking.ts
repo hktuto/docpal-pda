@@ -181,39 +181,40 @@ function buildDefaultRows(groups: PickingListGroup[]): (string | number)[][] {
 /** One row per allocation (default): the line columns sit on the first
  *  allocation row, continuations carry only allocation info. Mirrors
  *  render/sz.ts pushAllocRows. */
-/** One row per allocation: every row repeats the line's own columns (the
- *  operator reads each allocation row standalone, no blank continuation).
- *  Mirrors render/sz.ts pushAllocRows. */
+/** One row per allocation (CR-080 follow-up 2026-12-03): NO line-total row
+ *  — after the split every row's qty IS that allocation's qty (Allocated
+ *  Qty), Item/Picked stay blank; identity columns repeat. Mirrors
+ *  render/sz.ts pushAllocRows. */
 function buildSzPerRowRows(groups: PickingListGroup[]): (string | number)[][] {
   const rows: (string | number)[][] = [];
   for (const [groupIdx, group] of groups.entries()) {
     for (const line of group.lines) {
-      const lineBase: (string | number)[] = [
+      const identity: (string | number)[] = [
         group.partNo,
         line.orderNo ?? "",
         line.lineNumber ?? "",
         line.custPoNo ?? "",
         line.custPartNo ?? "",
-        line.qty,
-        line.allocatedQty,
-        line.pickedQty,
       ];
       if (line.allocs.length === 0) {
-        rows.push([...lineBase, "(no allocation)", "", ""]);
+        rows.push([...identity, line.qty, line.allocatedQty, line.pickedQty, "(no allocation)", "", ""]);
         continue;
       }
       let allocSum = 0;
       for (const a of line.allocs) {
         allocSum += a.qty;
         rows.push([
-          ...lineBase,
+          ...identity,
+          "",
+          a.qty,
+          "",
           szAllocSummary(a),
           a.kind === "lot" ? (a.lotCode ?? "") : "",
           a.kind === "lot" ? [a.coo ?? "", a.cow ?? ""].join(" / ") : "",
         ]);
       }
       if (line.qty > allocSum) {
-        rows.push([...lineBase, `UNALLOCATED (${line.qty - allocSum})`, "", ""]);
+        rows.push([...identity, "", "", "", `UNALLOCATED (${line.qty - allocSum})`, "", ""]);
       }
     }
     if (groupIdx < groups.length - 1) {

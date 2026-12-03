@@ -464,6 +464,21 @@ test("GET picking-list: itemOrder=partNo orders rows like the admin detail flat 
       { partNo: "RK73H2ATTD1372F", qty: 30 },
     ],
   });
+  // Same-transaction items share created_date, and the uuidv7 tie-break is
+  // arbitrary within one millisecond — stamp distinct created_dates so the
+  // line-order assertion is deterministic.
+  await client.db.execute(sql`
+    UPDATE picking_items SET created_date = '2026-12-03 10:00:00+08'
+    WHERE picking_order_id = ${orderId} AND part_no = 'RK73H2BTTD1004F'
+  `);
+  await client.db.execute(sql`
+    UPDATE picking_items SET created_date = '2026-12-03 10:01:00+08'
+    WHERE picking_order_id = ${orderId} AND part_no = 'RK73H1JTTD3302F'
+  `);
+  await client.db.execute(sql`
+    UPDATE picking_items SET created_date = '2026-12-03 10:02:00+08'
+    WHERE picking_order_id = ${orderId} AND part_no = 'RK73H2ATTD1372F'
+  `);
   _setPickingListForTests({ itemOrder: "partNo" });
   try {
     const res = await req(`/admin/picking-orders/${orderId}/picking-list-document`);
@@ -569,11 +584,12 @@ test("GET picking-list: SZ per-row merges Source/Shelf/DateCode into a tooltip-f
     const data = rows
       .slice(8)
       .filter((r) => r[0] !== "Generated At" && !r.every((c) => c === ""));
-    // One row per allocation, and the line's own columns REPEAT on every
-    // row (no blank continuations) — allocation order is shelf asc.
+    // One row per allocation: identity columns repeat, and there is NO
+    // line-total row — every row's qty IS that allocation's qty (Allocated
+    // Qty), Item/Picked stay blank — allocation order is shelf asc.
     assert.deepEqual(data.map((r) => r.slice(0, 11)), [
-      ["RK73H2ATTD1372F", "", "", "", "", 150, 150, 0, "A0405BOX-SR-1-2601HK x 100", "LOT-SRX", "HK / CN"],
-      ["RK73H2ATTD1372F", "", "", "", "", 150, 150, 0, "W-01-01BOX-SR-2-2602HK x 50", "LOT-SRY", "HK / CN"],
+      ["RK73H2ATTD1372F", "", "", "", "", "", 100, "", "A0405BOX-SR-1-2601HK x 100", "LOT-SRX", "HK / CN"],
+      ["RK73H2ATTD1372F", "", "", "", "", "", 50, "", "W-01-01BOX-SR-2-2602HK x 50", "LOT-SRY", "HK / CN"],
     ]);
   } finally {
     process.env.WAREHOUSE_CODE = "hk";

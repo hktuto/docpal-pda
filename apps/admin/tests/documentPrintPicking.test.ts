@@ -193,7 +193,9 @@ describe("pickingListDocToPrintDoc — SZ warehouse variant", () => {
     // Lines are NOT merged: one row per line, each with its own order_no +
     // customer refs (blank when the line has no order_no).
     expect(d.table.rows).toEqual([
-      ["WCL-1", "CUST-ORD-7", 1, "PO-CUST-ORD-7", "CP-WCL-1", 10, 10, 0, "Receiving RB-9 x 10", "", ""],
+      // Per-allocation rows carry NO line totals — the row's qty IS that
+      // allocation's qty (Allocated Qty); Item/Picked stay blank.
+      ["WCL-1", "CUST-ORD-7", 1, "PO-CUST-ORD-7", "CP-WCL-1", "", 10, "", "Receiving RB-9 x 10", "", ""],
       ["WCL-1", "", 2, "", "", 5, 0, 0, "(no allocation)", "", ""],
     ]);
     // The SZ xlsx has no totals row.

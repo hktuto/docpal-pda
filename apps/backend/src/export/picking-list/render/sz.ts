@@ -53,21 +53,25 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     return `Receiving ${a.receivingBatchNo ?? ""} x ${a.qty}`.trim();
   };
 
-  /** One row per allocation: every row repeats the line's own columns (the
-   *  operator reads each allocation row standalone, no blank continuation). */
-  const pushAllocRows = (base: (string | number)[], line: PickingListLine) => {
+  /** One row per allocation (CR-080 follow-up 2026-12-03): NO line-total
+   *  row — after the split every row's qty IS that allocation's qty
+   *  (Allocated Qty), Item/Picked stay blank; identity columns repeat. */
+  const pushAllocRows = (identity: (string | number)[], line: PickingListLine) => {
     let allocSum = 0;
     for (const a of line.allocs) {
       allocSum += a.qty;
       aoa.push([
-        ...base,
+        ...identity,
+        "",
+        a.qty,
+        "",
         allocSummary(a),
         a.kind === "lot" ? (a.lotCode ?? "") : "",
         a.kind === "lot" ? [a.coo ?? "", a.cow ?? ""].join(" / ") : "",
       ]);
     }
     if (line.qty > allocSum) {
-      aoa.push([...base, `UNALLOCATED (${line.qty - allocSum})`, "", ""]);
+      aoa.push([...identity, "", "", "", `UNALLOCATED (${line.qty - allocSum})`, "", ""]);
     }
   };
 
@@ -101,22 +105,20 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
   const sameRow = doc.dateCodeLayout === "same-row";
   for (const [groupIdx, group] of doc.groups.entries()) {
     for (const line of group.lines) {
-      const lineBase: (string | number)[] = [
+      const lineIdentity: (string | number)[] = [
         group.partNo,
         line.orderNo ?? "",
         line.lineNumber ?? "",
         line.custPoNo ?? "",
         line.custPartNo ?? "",
-        line.qty,
-        line.allocatedQty,
-        line.pickedQty,
       ];
+      const lineQtys: (string | number)[] = [line.qty, line.allocatedQty, line.pickedQty];
       if (sameRow) {
-        pushSameRow(lineBase, line);
+        pushSameRow([...lineIdentity, ...lineQtys], line);
       } else if (line.allocs.length > 0) {
-        pushAllocRows(lineBase, line);
+        pushAllocRows(lineIdentity, line);
       } else {
-        aoa.push([...lineBase, "(no allocation)", "", ""]);
+        aoa.push([...lineIdentity, ...lineQtys, "(no allocation)", "", ""]);
       }
     }
     if (groupIdx < doc.groups.length - 1) aoa.push([]); // blank separator between part blocks
