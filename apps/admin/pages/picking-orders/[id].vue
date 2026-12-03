@@ -20,10 +20,32 @@ const flow = useFlowApi();
 
 // Picking-list download options (flow config key pickingList, spec
 // 2026-12-15-sz-picking-per-line-and-picking-list-options-design.md):
-// dateCodeLayoutOption shows the 分行/同行 picker next to the download
-// button; the choice rides ?dateCodes= on the xlsx + document endpoints.
+// with dateCodeLayoutOption on, the 下載揀貨清單 button ITSELF opens a
+// dropdown (分行 / 同行); the chosen layout rides ?dateCodes= on the xlsx
+// + document endpoints and drives the 列印 dialog too.
 const pickingListDateCodeOption = ref(false);
 const dateCodeLayout = ref<"per-row" | "same-row">("per-row");
+const dlMenuOpen = ref(false);
+const dlMenuRef = ref<HTMLElement | null>(null);
+
+function onDlDocumentClick(event: MouseEvent) {
+  if (dlMenuRef.value && !dlMenuRef.value.contains(event.target as Node)) {
+    dlMenuOpen.value = false;
+  }
+}
+watch(dlMenuOpen, (open) => {
+  if (open) document.addEventListener("click", onDlDocumentClick);
+  else document.removeEventListener("click", onDlDocumentClick);
+});
+onBeforeUnmount(() => document.removeEventListener("click", onDlDocumentClick));
+
+/** Menu item click: remember the choice (列印 follows it) + download. */
+function downloadWithLayout(layout: "per-row" | "same-row") {
+  dlMenuOpen.value = false;
+  dateCodeLayout.value = layout;
+  void downloadPickingList();
+}
+
 onMounted(async () => {
   try {
     const cfg = await useApi().get<{ pickingList?: { dateCodeLayoutOption?: boolean } }>("/config");
@@ -253,18 +275,28 @@ const {
       <h1>{{ order?.orderNo ?? ""}}</h1>
       <OutdatedWarningChip class="head-chip" :count="order?.outdatedWarningCount ?? 0" order-kind="picking" />
       <div class="head-actions">
-        <button class="btn" :disabled="downloadingPickingList" @click="downloadPickingList">
+        <!-- 下載揀貨清單 itself opens the date-code layout dropdown when the
+             option is on (flow config pickingList.dateCodeLayoutOption, spec
+             2026-12-15): 分行 = one row per allocation/date code (current),
+             同行 = the whole line collapsed into one row. The choice rides
+             ?dateCodes= on the xlsx + PNG-print document endpoints and also
+             drives the 列印 dialog. -->
+        <div v-if="pickingListDateCodeOption" ref="dlMenuRef" class="picking-list-dl">
+          <button class="btn" :disabled="downloadingPickingList" @click="dlMenuOpen = !dlMenuOpen">
+            {{ $t("admin.pages.pickingOrders.downloadPickingList") }} ▾
+          </button>
+          <div v-if="dlMenuOpen" class="picking-list-dl__menu">
+            <button type="button" class="picking-list-dl__item" @click="downloadWithLayout('per-row')">
+              {{ $t("admin.pages.pickingOrders.dateCodeLayoutPerRow") }}
+            </button>
+            <button type="button" class="picking-list-dl__item" @click="downloadWithLayout('same-row')">
+              {{ $t("admin.pages.pickingOrders.dateCodeLayoutSameRow") }}
+            </button>
+          </div>
+        </div>
+        <button v-else class="btn" :disabled="downloadingPickingList" @click="downloadPickingList">
           {{ $t("admin.pages.pickingOrders.downloadPickingList") }}
         </button>
-        <select
-          v-if="pickingListDateCodeOption"
-          v-model="dateCodeLayout"
-          class="datecode-layout-select"
-          :aria-label="$t('admin.pages.pickingOrders.dateCodeLayout')"
-        >
-          <option value="per-row">{{ $t("admin.pages.pickingOrders.dateCodeLayoutPerRow") }}</option>
-          <option value="same-row">{{ $t("admin.pages.pickingOrders.dateCodeLayoutSameRow") }}</option>
-        </select>
         <button
           v-if="order && order.status === 'picking_finished'"
           class="btn"
@@ -360,11 +392,38 @@ const {
 </template>
 
 <style scoped>
-.datecode-layout-select {
-  padding: 0.3125rem 0.5rem;
-  border: 1px solid #b6c2cd;
+/* 下載揀貨清單 split dropdown (same pattern as DataTable's column menu). */
+.picking-list-dl {
+  position: relative;
+}
+.picking-list-dl__menu {
+  background: #fff;
+  border: 1px solid var(--border, #d7dee5);
+  border-radius: var(--radius, 0.375rem);
+  box-shadow: 0 6px 18px #0f172024;
+  min-width: 13.75rem;
+  padding: 0.375rem;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.25rem);
+  z-index: 30;
+}
+.picking-list-dl__item {
+  background: #fff;
+  border: none;
   border-radius: 0.25rem;
+  color: #52606d;
+  cursor: pointer;
+  display: block;
   font-size: 0.8125rem;
+  padding: 0.375rem 0.625rem;
+  text-align: left;
+  white-space: nowrap;
+  width: 100%;
+}
+.picking-list-dl__item:hover {
+  background: var(--brand-teal-soft, #ecf6f4);
+  color: var(--brand-teal-dark, #0b5cab);
 }
 .head-chip {
   margin-right: auto;
