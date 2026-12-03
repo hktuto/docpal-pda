@@ -12,6 +12,7 @@ import { inArray, sql } from "drizzle-orm";
 import type { AppDb } from "../../db.js";
 import { queryAll, queryGet } from "../../db/query.js";
 import { partsMasterByWcl } from "../../db/partsMaster.js";
+import type { PickingListItemOrder } from "../../config.js";
 import type { PickingListAlloc, PickingListDocument } from "./model.js";
 
 interface OrderHeadRow {
@@ -40,6 +41,7 @@ interface ItemRow {
   pickedQty: number;
   lineNumber: number | null;
   orderNo: string | null; // additional_data->>'order_no' (upstream passthrough)
+  createdDate: string; // row ordering anchor (same tiebreaks as the SQL)
 }
 
 interface AllocRow {
@@ -57,7 +59,15 @@ interface AllocRow {
   receivingBatchNo: string | null;
 }
 
-export async function loadPickingListDocument(db: AppDb, id: string): Promise<PickingListDocument> {
+/** itemOrder "partNo" reorders the items to the admin detail flat view's
+ *  order (part_no, created_date, id — spec
+ *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md);
+ *  "line" (default) keeps the SQL's created_date order. */
+export async function loadPickingListDocument(
+  db: AppDb,
+  id: string,
+  opts: { itemOrder?: PickingListItemOrder } = {}
+): Promise<PickingListDocument> {
   const head = await queryGet<OrderHeadRow>(
     db,
     sql`
@@ -90,7 +100,8 @@ export async function loadPickingListDocument(db: AppDb, id: string): Promise<Pi
         pm.part_no AS "mfrPartNo",
         pi.qty, pi.allocated_qty AS "allocatedQty", pi.picked_qty AS "pickedQty",
         pi.line_number AS "lineNumber",
-        pi.additional_data->>'order_no' AS "orderNo"
+        pi.additional_data->>'order_no' AS "orderNo",
+        pi.created_date::text AS "createdDate"
       FROM picking_items pi
       -- picking_items.part_no IS the wcl_item_no; the manufacturer's part_no
       -- comes from the deduplicated parts master (one row per wcl_item_no —
@@ -101,6 +112,15 @@ export async function loadPickingListDocument(db: AppDb, id: string): Promise<Pi
       ORDER BY pi.created_date, pi.id
     `
   );
+  if (opts.itemOrder === "partNo") {
+    items.sort(
+      (a, b) =>
+        a.partNo.localeCompare(b.partNo) ||
+        a.createdDate.localeCompare(b.createdDate) ||
+        a.id.localeCompare(b.id)
+    );
+  }
+
   const itemIds = items.map((i) => i.id);
 
   const allocations = itemIds.length

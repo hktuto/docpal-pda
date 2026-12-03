@@ -468,6 +468,9 @@ export interface FlowConfig {
    *  posts order-level reel scans (POST /picking-orders/:id/scan-reel),
    *  one package row per scan with per-part room checks. */
   pickingScanRecord: "item" | "aggregate";
+  /** Admin picking-list download options (spec
+   *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md). */
+  pickingList: PickingListConfig;
   /** Label/upstream (receiving enclave) date-code format; canonical storage
    *  downstream of receiving is always YYWW. Default "wwyy" (spec
    *  2026-10-22-datecode-format-config-design.md). */
@@ -529,7 +532,31 @@ export interface PdaDetailViewConfig {
   collapsedStyle?: PdaDetailCollapsedStyle;
   itemFields: string[];
   expandedFields: string[];
+  /** pickingDetail only: the PDA picking detail/scan pages' merge-by-part
+   *  row grouping default (spec 2026-12-15-sz-picking-per-line-and-picking-
+   *  list-options-design.md). true (default) = one row per part no; false =
+   *  one row per order line (不合拼). The user can still toggle per session. */
+  mergeByPart?: boolean;
 }
+
+/** Admin picking-list download options (flow-config key "pickingList").
+ *  itemOrder "line" keeps the current created-date row order; "partNo"
+ *  orders rows like the admin detail flat view (part_no, created_date, id).
+ *  dateCodeLayoutOption shows the 同行/分行 date-code picker next to the
+ *  admin download button; the chosen layout rides ?dateCodes= per download. */
+export interface PickingListConfig {
+  itemOrder: "line" | "partNo";
+  dateCodeLayoutOption: boolean;
+}
+
+export const PICKING_LIST_ITEM_ORDERS = ["line", "partNo"] as const;
+export type PickingListItemOrder = (typeof PICKING_LIST_ITEM_ORDERS)[number];
+
+/** Rendering option carried on the picking-list document (route-stamped
+ *  from ?dateCodes=; default "per-row"). "same-row" collapses a line's
+ *  allocations into its single product row (SZ layout only). */
+export type PickingListDateCodeLayout = "per-row" | "same-row";
+export const PICKING_LIST_DATE_CODE_LAYOUTS: readonly PickingListDateCodeLayout[] = ["per-row", "same-row"];
 
 /** Fully resolved PDA view config (resolved onto GET /config as viewConfig). */
 export interface PdaViewConfig {
@@ -612,6 +639,7 @@ export function defaultPdaViewConfig(): PdaViewConfig {
       collapsedStyle: "allocations",
       itemFields: ["wcl_item_no", "qty", "picked_qty"],
       expandedFields: ["allocated_qty", "shelf_code", "box_id", "date_code", "lot_code", "coo", "cow", "source"],
+      mergeByPart: true,
     },
     putAwayDetail: {
       itemFields: ["wcl_item_no", "expected_qty", "remaining_qty", "suggested_shelf"],
@@ -659,6 +687,7 @@ function defaultFlowConfig(): FlowConfig {
     // room checks — the scan record is the truth of what ships. Warehouses
     // on the legacy per-line flow opt out with pickingScanRecord: "item".
     pickingScanRecord: "aggregate",
+    pickingList: { itemOrder: "line", dateCodeLayoutOption: false },
     dateCodeFormat: "wwyy",
     dateCodeWeekConvention: "iso",
   };
@@ -864,6 +893,7 @@ function validatePdaViewConfig(value: unknown): PdaViewConfigOverrides {
         collapsedStyle?: PdaDetailCollapsedStyle;
         itemFields?: string[];
         expandedFields?: string[];
+        mergeByPart?: boolean;
       } = {};
       for (const [slot, slotValue] of Object.entries(sectionValue as Record<string, unknown>)) {
         if (slot === "defaultGrouping") {
@@ -893,6 +923,14 @@ function validatePdaViewConfig(value: unknown): PdaViewConfigOverrides {
             }
           }
           detail[slot] = slotValue as string[];
+        } else if (slot === "mergeByPart") {
+          if (section !== "pickingDetail") {
+            throw new Error(`[config] ${at}: unknown key "mergeByPart"`);
+          }
+          if (typeof slotValue !== "boolean") {
+            throw new Error(`[config] ${at}.mergeByPart must be a boolean`);
+          }
+          detail.mergeByPart = slotValue;
         } else {
           throw new Error(`[config] ${at}: unknown key "${slot}"`);
         }
@@ -1035,6 +1073,27 @@ export function mergeFlowConfigJson(parsed: unknown): FlowConfig {
         throw new Error(`[config] flow config.dateCodeWeekConvention must be one of ${WEEK_CONVENTIONS.join(" | ")}`);
       }
       cfg.dateCodeWeekConvention = value as WeekConvention;
+      continue;
+    }
+    if (key === "pickingList") {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error("[config] flow config.pickingList must be an object");
+      }
+      for (const [slot, slotValue] of Object.entries(value as Record<string, unknown>)) {
+        if (slot === "itemOrder") {
+          if (typeof slotValue !== "string" || !(PICKING_LIST_ITEM_ORDERS as readonly string[]).includes(slotValue)) {
+            throw new Error('[config] flow config.pickingList.itemOrder must be "line" or "partNo"');
+          }
+          cfg.pickingList.itemOrder = slotValue as PickingListItemOrder;
+        } else if (slot === "dateCodeLayoutOption") {
+          if (typeof slotValue !== "boolean") {
+            throw new Error("[config] flow config.pickingList.dateCodeLayoutOption must be a boolean");
+          }
+          cfg.pickingList.dateCodeLayoutOption = slotValue;
+        } else {
+          throw new Error(`[config] flow config.pickingList: unknown key "${slot}"`);
+        }
+      }
       continue;
     }
     if (key === "pdaViewConfig") {
@@ -1252,6 +1311,12 @@ export function pickingShelfScan(): PickingShelfScanMode {
 }
 
 /** Picking scan-record mode (2026-11-19 aggregate scan-record spec). */
+/** Admin picking-list download options (spec
+ *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md). */
+export function pickingListConfig(): PickingListConfig {
+  return flowConfig.pickingList;
+}
+
 export function pickingScanRecord(): "item" | "aggregate" {
   return flowConfig.pickingScanRecord;
 }
@@ -1365,6 +1430,11 @@ export function _setAllowedOrgIdsForTests(orgs: number[]): void {
 /** Test-only override for the outdated-stock age threshold. */
 export function _setOutdatedStockYearsForTests(years: number): void {
   flowConfig.outdatedStockYears = years;
+}
+
+/** Test-only override for the picking-list download options. */
+export function _setPickingListForTests(partial: Partial<PickingListConfig>): void {
+  flowConfig.pickingList = { ...flowConfig.pickingList, ...partial };
 }
 
 /** Test-only override for the picking shelf-scan mode. */

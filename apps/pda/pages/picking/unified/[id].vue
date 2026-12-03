@@ -34,6 +34,7 @@
         :actionable="actionable"
         :removing-scans="removingScans"
         :collapsed-style="collapsedStyle"
+        :merge-by-part="mergeByPart"
         @remove-queue="session.removeGroup"
         @remove-scan="removeScan"
       />
@@ -56,6 +57,18 @@
           @click="toggleGuided"
         >
           {{ guidedMode ? $t('picking.guided.exit') : $t('picking.guided.start') }}
+        </button>
+        <!-- Merge-by-part display toggle (spec 2026-12-15): only shown when a
+             part spans >1 order line — otherwise both views are identical. -->
+        <button
+          v-if="hasDuplicatePartLines && !guidedMode"
+          type="button"
+          class="btn btn--small"
+          :class="mergeByPart ? 'btn--ghost' : 'btn--primary'"
+          :aria-pressed="mergeByPart"
+          @click="toggleMergeByPart"
+        >
+          {{ $t('picking.itemsSection.mergePartNo') }}
         </button>
         <!-- Carton picker (spec 2026-11-28): hidden for orders with no carton
              allocations (shelf-lot orders) — the dialog lists the order's
@@ -187,6 +200,7 @@ import PickingUnifiedItems from "~/components/picking/PickingUnifiedItems.vue";
 import GuidedPickView from "~/components/picking/GuidedPickView.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import { useGuidedPicking, partProgress } from "~/composables/useGuidedPicking";
+import { attachOrderScanRecords } from "~/utils/pickingUnifiedItems";
 import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
 import LabelPrintPrompt from "~/components/picking/LabelPrintPrompt.vue";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
@@ -246,6 +260,28 @@ const scanBlock = ref<{ raw: string; reason: string } | null>(null);
 // row per scan, per-part room checks (2026-11-19 spec).
 const aggregateScan = computed(() => pickingScanRecord.value === "aggregate");
 const { viewConfig } = useViewConfig();
+
+// Merge-by-part row grouping (spec 2026-12-15-sz-picking-per-line-and-
+// picking-list-options-design.md): the default follows the flow config
+// (pdaViewConfig.pickingDetail.mergeByPart); the footer toggle switches per
+// session. null = follow the config (the /config load may land late).
+const mergeByPartOverride = ref<boolean | null>(null);
+const mergeByPart = computed(
+  () => mergeByPartOverride.value ?? viewConfig.value.pickingDetail.mergeByPart !== false
+);
+function toggleMergeByPart() {
+  mergeByPartOverride.value = !mergeByPart.value;
+}
+/** The toggle only changes something when a part spans >1 order line. */
+const hasDuplicatePartLines = computed(() => {
+  const seen = new Set<string>();
+  for (const i of orderItems.value) {
+    const key = normalizePartNo(i.partNo);
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+});
 
 useHead({ title: t("picking.detail.title") });
 
@@ -364,37 +400,19 @@ function toggleGuided() {
 
 const orderItems = computed(() => order.value?.items ?? []);
 /** Display-only items: aggregate order-level reel scans (unbound packages)
- *  are attached to the first line of their part so the unified page renders
- *  them (qty counters, unboxed list, add-to-box / remove-scan actions) —
- *  the component's group totals come from here. The underlying order data
- *  (completion math in usePickingScanSession) stays untouched. */
-const displayItems = computed(() => {
-  const items = order.value?.items ?? [];
-  const record = order.value?.orderScanRecord ?? [];
-  if (record.length === 0) return items;
-  const byPart = new Map<string, typeof record>();
-  for (const r of record) {
-    // A record row may carry the bare part no, the wcl item no, or both —
-    // index it under EVERY identity it decoded so the part match is by the
-    // label's part no even when the wcl no (KOA*…) normalizes differently.
-    for (const k of reelRecordPartKeys(r)) {
-      const list = byPart.get(k) ?? [];
-      list.push(r);
-      byPart.set(k, list);
-    }
-  }
-  const attachedParts = new Set<string>();
-  return items.map((i) => {
-    const partKey = normalizePartNo(i.partNo);
-    const extra = byPart.get(partKey);
-    if (!extra || attachedParts.has(partKey)) return i;
-    // Attach ONCE per part (the first line) — every line of the part shares
-    // the same order-level scan record; per-line duplication would multiply
-    // the group's unboxed list and qty totals.
-    attachedParts.add(partKey);
-    return { ...i, packages: [...(i.packages ?? []), ...extra] };
-  });
-});
+ *  are attached to the order lines so the unified page renders them (qty
+ *  counters, unboxed list, remove-scan actions) — see
+ *  `attachOrderScanRecords` in utils/pickingUnifiedItems.ts (merged view:
+ *  once per part on the first line; unmerged view: water-fill across the
+ *  part's lines). The underlying order data (completion math in
+ *  usePickingScanSession) stays untouched. */
+const displayItems = computed(() =>
+  attachOrderScanRecords(
+    order.value?.items ?? [],
+    order.value?.orderScanRecord ?? [],
+    mergeByPart.value
+  )
+);
 const orderPartNos = computed(() => orderItems.value.map((i) => i.partNo));
 
 // Symbology scope: the order brands' whitelist while picking; WIDENED to no

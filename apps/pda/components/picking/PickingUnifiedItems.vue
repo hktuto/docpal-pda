@@ -54,6 +54,17 @@
           </div>
         </template>
 
+        <!-- Unmerged rows carry their own order line / line no (the upstream
+             order no rides additionalData) so the operator can tell
+             same-part lines apart. -->
+        <div v-if="mergeByPart === false" class="merged-line unmerged-line">
+          {{ $t('picking.itemsSection.line') }} {{ group.items[0]!.lineNumber ?? '—' }}
+          <template v-if="group.items[0]!.shipmentNumber">
+            ({{ $t('picking.itemsSection.shipment') }} {{ group.items[0]!.shipmentNumber }})
+          </template>
+          <template v-if="unmergedOrderNo(group.items[0]!)"> · {{ unmergedOrderNo(group.items[0]!) }}</template>
+        </div>
+
         <!-- Aggregate scan-record breakdown (pickingScanRecord=aggregate):
              scanned totals grouped by date / lot code — "is the scan right"
              view; per-line allocations are irrelevant here. -->
@@ -192,6 +203,12 @@ const props = defineProps<{
   /** Per-package spinner for the remove-scan (undo confirmed scan) action. */
   removingScans: Record<string, boolean>;
   collapsedStyle: PdaDetailCollapsedStyle;
+  /** Merge same-part order lines into one row (default true; flow-config
+   *  pdaViewConfig.pickingDetail.mergeByPart + session toggle, spec
+   *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md).
+   *  false = one row per order line (不合拼) — order-level aggregate records
+   *  are pre-attached by the page's water-fill displayItems in this mode. */
+  mergeByPart?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -274,9 +291,16 @@ function toGroup(key: string, items: PickingItem[], queuedByItem: Record<string,
   };
 }
 
-// One row per part no, aggregating the quantities of all order lines
-// carrying that part (expanded detail still lists every line).
+// Merged (default): one row per part no, aggregating the quantities of all
+// order lines carrying that part (expanded detail still lists every line).
+// Unmerged (mergeByPart=false): one row per order line — order-level records
+// arrive pre-attached by the page's displayItems, so no unbound re-attach.
 const displayGroups = computed<ItemGroup[]>(() => {
+  if (props.mergeByPart === false) {
+    return props.items.map((item) =>
+      toGroup(`item:${item.id}`, [item], queuedQtyByItem.value, [])
+    );
+  }
   const groups = new Map<string, PickingItem[]>();
   for (const item of props.items) {
     const key = normalizePartNo(item.partNo);
@@ -335,6 +359,13 @@ function scanBreakdown(group: ItemGroup): { key: string; qty: number; label: str
 
 function scannedQty(item: PickingItem) {
   return (item.packages ?? []).reduce((sum, p) => sum + p.qty, 0);
+}
+
+/** Upstream customer order no passthrough (additional_data.order_no) for the
+ *  unmerged per-line sub-caption; empty when absent. */
+function unmergedOrderNo(item: PickingItem): string {
+  const v = item.additionalData?.order_no;
+  return typeof v === "string" ? v : "";
 }
 
 // ------------------------------------------------------------------
@@ -431,6 +462,11 @@ function formatLotFields(source: { dateCode: string | null; dateCodeExact?: stri
   padding: 0.35rem 0;
   border-bottom: 1px dashed var(--muted-light, #e5e7eb);
   margin-bottom: 0.35rem;
+}
+
+.unmerged-line {
+  font-weight: 400;
+  margin-top: 0.25rem;
 }
 
 .unboxed-packages,

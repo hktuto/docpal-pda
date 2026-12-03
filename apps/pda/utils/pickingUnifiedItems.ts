@@ -8,7 +8,7 @@ import type { PickingOrderDetail } from "~/services/types";
 import type { ScanQueueRow } from "~/composables/usePickingScanQueue";
 import type { PdaDetailCollapsedStyle } from "~/utils/viewConfig";
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
-import { normalizePartNo } from "~/utils/text";
+import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
 import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat, type DateCodeRender } from "~/utils/dateCode";
 import { IDENTITY_DETAIL_FIELDS, PICKING_GROUP_FIELDS } from "~/utils/viewConfig";
 
@@ -175,4 +175,83 @@ export function pendingScanGroups(items: PickingItem[], queueRows: ScanQueueRow[
     }
   }
   return [...groups.values()];
+}
+
+/** Unmerged-display record distribution (spec
+ *  docs/superpowers/specs/2026-12-15-sz-picking-per-line-and-picking-list-
+ *  options-design.md): order-level aggregate scan records (unbound
+ *  `orderScanRecord` rows) fill their part's lines in display order by
+ *  remaining need (line qty − its own bound scans). A record that spans a
+ *  line boundary clones with the assigned qty on every line it feeds, so
+ *  per-line scanned counters read naturally; records matching more than one
+ *  decoded identity attach only once. Display-only — crediting and the
+ *  per-part completion math stay untouched.
+ *
+ *  Merged view (mergeByPart=true, the default) attaches every part's
+ *  records to its FIRST line instead (`attachOrderScanRecords`). */
+export function attachOrderScanRecords(
+  items: PickingItem[],
+  record: PickingItem["packages"],
+  mergeByPart: boolean
+): PickingItem[] {
+  if (record.length === 0) return items;
+  const byPart = new Map<string, PickingItem["packages"]>();
+  for (const r of record) {
+    // A record row may carry the bare part no, the wcl item no, or both —
+    // index it under EVERY identity it decoded so the part match is by the
+    // label's part no even when the wcl no (KOA*…) normalizes differently.
+    for (const k of reelRecordPartKeys(r)) {
+      const list = byPart.get(k) ?? [];
+      list.push(r);
+      byPart.set(k, list);
+    }
+  }
+  if (!mergeByPart) {
+    const out = [...items];
+    // Records attached under another decoded identity (a record indexed under
+    // BOTH the bare part no and the wcl item no) never attach twice.
+    const usedRecords = new Set<string>();
+    for (const [partKey, recs] of byPart) {
+      const lineIdxs = out
+        .map((i, idx) => (normalizePartNo(i.partNo) === partKey ? idx : -1))
+        .filter((idx) => idx >= 0);
+      if (lineIdxs.length === 0) continue;
+      // Water-fill queue: each record keeps its own remaining qty while the
+      // part's lines take what they need in display order.
+      const queue = recs
+        .filter((r) => !usedRecords.has(r.id))
+        .map((rec) => ({ rec, remaining: rec.qty }));
+      for (const li of lineIdxs) {
+        const line = out[li]!;
+        let lineRemaining = line.qty - (line.packages ?? []).reduce((s, p) => s + p.qty, 0);
+        const clones: PickingItem["packages"] = [];
+        while (lineRemaining > 0 && queue.length > 0) {
+          const head = queue[0]!;
+          const take = Math.min(head.remaining, lineRemaining);
+          if (take > 0) {
+            clones.push({ ...head.rec, qty: take });
+            usedRecords.add(head.rec.id);
+            lineRemaining -= take;
+            head.remaining -= take;
+          }
+          if (head.remaining <= 0) queue.shift();
+        }
+        if (clones.length > 0) {
+          out[li] = { ...line, packages: [...(line.packages ?? []), ...clones] };
+        }
+      }
+    }
+    return out;
+  }
+  const attachedParts = new Set<string>();
+  return items.map((i) => {
+    const partKey = normalizePartNo(i.partNo);
+    const extra = byPart.get(partKey);
+    if (!extra || attachedParts.has(partKey)) return i;
+    // Attach ONCE per part (the first line) — every line of the part shares
+    // the same order-level scan record; per-line duplication would multiply
+    // the group's unboxed list and qty totals.
+    attachedParts.add(partKey);
+    return { ...i, packages: [...(i.packages ?? []), ...extra] };
+  });
 }

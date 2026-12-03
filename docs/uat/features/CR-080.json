@@ -1,0 +1,14 @@
+{
+ "id": "CR-080",
+ "dateRaised": "2026-12-15",
+ "raisedBy": "SZ user (via Sean)",
+ "app": "PDA / Admin",
+ "functionId": "PDA-014",
+ "feature": "SZ picking 不合拼 parts + picking-list row order + date-code 同行/分行 download option (SZ only). (1) The PDA picking detail + unified scan pages' merge-by-part grouping now defaults from flow config pdaViewConfig.pickingDetail.mergeByPart (SZ=false = one row per order line, 不合拼, in the admin detail flat view's item-no order); the session merge toggle stays on both pages. The unified page water-fills order-level aggregate scan records across the part's lines display-only when unmerged (per-line scanned counters stay readable; crediting/finish math unchanged). (2) The SZ picking-list download/print rows can follow the admin detail order (pickingList.itemOrder=partNo) instead of the line-entry order. (3) With pickingList.dateCodeLayoutOption=true, the admin Download-picking-list button gains a 分行/同行 picker — 分行 keeps one row per allocation/date code, 同行 collapses each order line into ONE row (locations/date codes/lot codes comma-joined) — riding ?dateCodes=per-row|same-row on both the xlsx and PNG-print document endpoints.",
+ "owner": "dev",
+ "priority": "Should have",
+ "reason": "SZ users picking the printed list want the PDA and the download to show one row per order line (matching the admin detail view) rather than parts merged, and want to choose whether a line's multiple date-code allocations print on one row or separate rows.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-15-sz-picking-per-line-and-picking-list-options-design.md. All three changes are flow-config-gated (other warehouses unchanged); the SZ rollout needs the flow-config keys applied (pdaViewConfig.pickingDetail.mergeByPart=false + pickingList.itemOrder=partNo + pickingList.dateCodeLayoutOption=true) after deploy. Verified: backend suite 702/703 (1 pre-existing stocksearch failure on master), PDA 524/524, admin 88/88, vue-tsc error counts equal to master baseline."
+}

@@ -1,4 +1,6 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { db } from "../../db.js";
 import { loadPickingListDocument } from "../../export/picking-list/data.js";
 import { enrichCustRefs } from "../../export/picking-list/custRefs.js";
@@ -6,6 +8,7 @@ import "../../export/picking-list/render/default.js"; // registers the default r
 import "../../export/picking-list/render/sz.js"; // registers the warehouse-scoped SZ variant
 import { resolveRenderer } from "../../export/registry.js";
 import { exportWarehouseCode } from "../../export/warehouse.js";
+import { pickingListConfig, type PickingListDateCodeLayout } from "../../config.js";
 import type { PickingListDocument } from "../../export/picking-list/model.js";
 
 // Admin picking-list download (spec
@@ -25,8 +28,20 @@ import type { PickingListDocument } from "../../export/picking-list/model.js";
 
 export const adminPickingListRoute = new Hono();
 
+/** ?dateCodes= rendering option (default "per-row" = current layout; spec
+ *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md). */
+function dateCodeLayoutParam(c: Context): PickingListDateCodeLayout {
+  const raw = c.req.query("dateCodes");
+  if (raw === undefined || raw === "" || raw === "per-row") return "per-row";
+  if (raw === "same-row") return "same-row";
+  throw new HTTPException(400, { message: `invalid dateCodes "${raw}" — use per-row | same-row` });
+}
+
 adminPickingListRoute.get("/picking-orders/:id/picking-list", async (c) => {
-  const doc = await loadPickingListDocument(db, c.req.param("id"));
+  const doc = await loadPickingListDocument(db, c.req.param("id"), {
+    itemOrder: pickingListConfig().itemOrder,
+  });
+  doc.dateCodeLayout = dateCodeLayoutParam(c);
   const warehouse = exportWarehouseCode();
   // SZ layout prints customer PO / part refs from the DocPal oracle API.
   if (warehouse === "sz") await enrichCustRefs(doc);
@@ -45,7 +60,10 @@ adminPickingListRoute.get("/picking-orders/:id/picking-list", async (c) => {
 });
 
 adminPickingListRoute.get("/picking-orders/:id/picking-list-document", async (c) => {
-  const doc = await loadPickingListDocument(db, c.req.param("id"));
+  const doc = await loadPickingListDocument(db, c.req.param("id"), {
+    itemOrder: pickingListConfig().itemOrder,
+  });
+  doc.dateCodeLayout = dateCodeLayoutParam(c);
   const warehouse = exportWarehouseCode();
   // SZ layout prints customer PO / part refs from the DocPal oracle API.
   if (warehouse === "sz") await enrichCustRefs(doc);

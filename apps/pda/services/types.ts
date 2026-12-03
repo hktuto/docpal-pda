@@ -1890,7 +1890,7 @@ export interface PdaViewConfigDto {
     itemFields?: string[];
     expandedFields?: string[];
   };
-  pickingDetail?: { itemFields?: string[]; expandedFields?: string[] };
+  pickingDetail?: { itemFields?: string[]; expandedFields?: string[]; mergeByPart?: boolean };
   putAwayDetail?: { itemFields?: string[]; expandedFields?: string[] };
 }
 

@@ -1155,7 +1155,7 @@ export interface FlowConfigState {
     pdaViewConfig?: {
       lists?: Record<string, { title?: string; meta?: string[]; chip?: string }>;
       receivingDetail?: { defaultGrouping?: string; itemFields?: string[]; expandedFields?: string[] };
-      pickingDetail?: { itemFields?: string[]; expandedFields?: string[] };
+      pickingDetail?: { itemFields?: string[]; expandedFields?: string[]; mergeByPart?: boolean };
       putAwayDetail?: { itemFields?: string[]; expandedFields?: string[] };
     };
     /** Picking shelf-scan mode ("off" | "require-match" | "require-any"). */
@@ -1170,6 +1170,10 @@ export interface FlowConfigState {
      *  "wwyy" | "yyww" | "yymm" | "yymmdd"; display-only, canonical storage
      *  stays YYWW. Optional — backends predating the key omit it (= {}). */
     dateCodeBrandFormats?: Record<string, "wwyy" | "yyww" | "yymm" | "yymmdd">;
+    /** Admin picking-list download options (spec 2026-12-15): item order +
+     *  whether the 同行/分行 date-code picker shows at download. Optional —
+     *  backends predating the key omit it (= defaults). */
+    pickingList?: { itemOrder?: "line" | "partNo"; dateCodeLayoutOption?: boolean };
   };
   /** Raw warehouse_config row value (partial JSON as stored). */
   stored: Record<string, unknown>;
@@ -1231,9 +1235,13 @@ function cnAuthHeaders(): Record<string, string> {
  *  same contract as the picking-list xlsx route. Plain fetch (not the
  *  useApi client) so the print dialog can call it like the other document
  *  helpers. */
-export async function getPickingListDocument(orderId: string): Promise<PickingListDocument> {
+export async function getPickingListDocument(
+  orderId: string,
+  opts: { dateCodes?: "per-row" | "same-row" } = {}
+): Promise<PickingListDocument> {
+  const qs = opts.dateCodes === "same-row" ? "?dateCodes=same-row" : "";
   const res = await fetch(
-    `${cnApiBaseUrl()}/admin/picking-orders/${encodeURIComponent(orderId)}/picking-list-document`,
+    `${cnApiBaseUrl()}/admin/picking-orders/${encodeURIComponent(orderId)}/picking-list-document${qs}`,
     { headers: cnAuthHeaders() }
   );
   if (!res.ok) {

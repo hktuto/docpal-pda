@@ -43,6 +43,10 @@ export interface PdaDetailViewConfig {
   collapsedStyle?: PdaDetailCollapsedStyle;
   itemFields: string[];
   expandedFields: string[];
+  /** pickingDetail only (mirrors apps/backend/src/config.ts): the picking
+   *  detail/scan pages' merge-by-part row grouping default (spec
+   *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md). */
+  mergeByPart?: boolean;
 }
 
 export interface PdaViewConfig {
@@ -119,6 +123,7 @@ export const DEFAULT_PDA_VIEW_CONFIG: PdaViewConfig = {
     collapsedStyle: "allocations",
     itemFields: ["wcl_item_no", "qty", "picked_qty"],
     expandedFields: ["allocated_qty", "shelf_code", "box_id", "date_code", "lot_code", "coo", "cow", "source"],
+    mergeByPart: true,
   },
   putAwayDetail: {
     itemFields: ["wcl_item_no", "expected_qty", "remaining_qty", "suggested_shelf"],

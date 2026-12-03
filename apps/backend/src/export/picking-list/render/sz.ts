@@ -41,6 +41,8 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     "COO / COW",
   ]);
 
+  /** One row per allocation (default, spec-same as v1): the line columns sit
+   *  on the first allocation row, continuations carry only allocation info. */
   const pushAllocRows = (base: (string | number)[], blank: (string | number)[], line: PickingListLine) => {
     let allocSum = 0;
     let first = true;
@@ -73,6 +75,42 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     }
   };
 
+  /** dateCodes=same-row (spec 2026-12-15): the whole line collapses into ONE
+   *  row — each allocation column carries an element-aligned ", "-joined
+   *  list (element i of every column belongs to allocation i); the
+   *  UNALLOCATED shortfall (if any) rides as the last Source element. */
+  const pushSameRow = (base: (string | number)[], line: PickingListLine) => {
+    if (line.allocs.length === 0) {
+      aoa.push([...base, "(no allocation)", "", "", "", ""]);
+      return;
+    }
+    let allocSum = 0;
+    const source: string[] = [];
+    const location: string[] = [];
+    const dateCode: string[] = [];
+    const lotCode: string[] = [];
+    const cooCow: string[] = [];
+    for (const a of line.allocs) {
+      allocSum += a.qty;
+      if (a.kind === "lot") {
+        source.push("Shelf");
+        location.push([a.shelfCode ?? "", a.boxId ?? ""].filter(Boolean).join(" / "));
+        dateCode.push(a.dateCode ?? "");
+        lotCode.push(a.lotCode ?? "");
+        cooCow.push([a.coo ?? "", a.cow ?? ""].join(" / "));
+      } else {
+        source.push(`Receiving ${a.receivingBatchNo ?? ""}`.trim());
+        location.push("(dock)");
+        dateCode.push("");
+        lotCode.push("");
+        cooCow.push("");
+      }
+    }
+    if (line.qty > allocSum) source.push(`UNALLOCATED (${line.qty - allocSum})`);
+    aoa.push([...base, source.join(", "), location.join(", "), dateCode.join(", "), lotCode.join(", "), cooCow.join(", ")]);
+  };
+
+  const sameRow = doc.dateCodeLayout === "same-row";
   for (const [groupIdx, group] of doc.groups.entries()) {
     for (const line of group.lines) {
       const lineBase: (string | number)[] = [
@@ -86,7 +124,9 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
         line.pickedQty,
       ];
       const blankBase: (string | number)[] = ["", "", "", "", "", "", "", ""];
-      if (line.allocs.length > 0) {
+      if (sameRow) {
+        pushSameRow(lineBase, line);
+      } else if (line.allocs.length > 0) {
         pushAllocRows(lineBase, blankBase, line);
       } else {
         aoa.push([...lineBase, "(no allocation)", "", "", "", ""]);

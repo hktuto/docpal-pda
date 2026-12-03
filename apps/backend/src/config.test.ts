@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FLOW_STEPS, parseFlowConfig, mergeFlowConfigJson, applyFlowConfig, cnReceiving, pdaViewConfig, _resetFlowConfigForTests } from "./config.js";
+import { FLOW_STEPS, parseFlowConfig, mergeFlowConfigJson, applyFlowConfig, cnReceiving, pdaViewConfig, pickingListConfig, _resetFlowConfigForTests } from "./config.js";
 
 // FLOW_CONFIG parsing/validation (spec 2026-08-10-flow-config-design.md).
 // Pure unit tests — no database.
@@ -387,6 +387,39 @@ test("parseFlowConfig: pdaViewConfig pickingDetail collapsedStyle", () => {
   assert.deepEqual(cfg.pdaViewConfig.pickingDetail, { collapsedStyle: "fields" });
 });
 
+test("parseFlowConfig: pdaViewConfig pickingDetail mergeByPart (spec 2026-12-15)", () => {
+  // Merge-by-part default stays unset (undefined = default true downstream).
+  assert.equal(parseFlowConfig("{}").pdaViewConfig.pickingDetail, undefined);
+  const cfg = parseFlowConfig('{"pdaViewConfig":{"pickingDetail":{"mergeByPart":false}}}');
+  assert.deepEqual(cfg.pdaViewConfig.pickingDetail, { mergeByPart: false });
+  // pickingDetail-only: receivingDetail/putAwayDetail reject it.
+  assert.throws(() => parseFlowConfig('{"pdaViewConfig":{"receivingDetail":{"mergeByPart":false}}}'), /receivingDetail: unknown key "mergeByPart"/);
+  assert.throws(() => parseFlowConfig('{"pdaViewConfig":{"putAwayDetail":{"mergeByPart":false}}}'), /putAwayDetail: unknown key "mergeByPart"/);
+  assert.throws(() => parseFlowConfig('{"pdaViewConfig":{"pickingDetail":{"mergeByPart":"no"}}}'), /pickingDetail.mergeByPart must be a boolean/);
+});
+
+test("parseFlowConfig: pickingList defaults + validation (spec 2026-12-15)", () => {
+  const cfg = parseFlowConfig("{}");
+  assert.deepEqual(cfg.pickingList, { itemOrder: "line", dateCodeLayoutOption: false });
+
+  const custom = parseFlowConfig('{"pickingList":{"itemOrder":"partNo","dateCodeLayoutOption":true}}');
+  assert.deepEqual(custom.pickingList, { itemOrder: "partNo", dateCodeLayoutOption: true });
+
+  assert.throws(() => parseFlowConfig('{"pickingList":"x"}'), /pickingList must be an object/);
+  assert.throws(() => parseFlowConfig('{"pickingList":{"itemOrder":"bogus"}}'), /pickingList.itemOrder must be "line" or "partNo"/);
+  assert.throws(() => parseFlowConfig('{"pickingList":{"dateCodeLayoutOption":"yes"}}'), /pickingList.dateCodeLayoutOption must be a boolean/);
+  assert.throws(() => parseFlowConfig('{"pickingList":{"bogus":1}}'), /pickingList: unknown key "bogus"/);
+});
+
+test("pickingListConfig accessor: merge over defaults", () => {
+  try {
+    applyFlowConfig(mergeFlowConfigJson({ pickingList: { itemOrder: "partNo" } }));
+    assert.deepEqual(pickingListConfig(), { itemOrder: "partNo", dateCodeLayoutOption: false });
+  } finally {
+    _resetFlowConfigForTests();
+  }
+});
+
 test("pdaViewConfig accessor: resolution defaults", () => {
   try {
     applyFlowConfig(mergeFlowConfigJson({}));
@@ -406,6 +439,7 @@ test("pdaViewConfig accessor: resolution defaults", () => {
     assert.deepEqual(view.lists["stock-search"], { title: "[wcl_item_no]", meta: ["[part_no]"], chip: "none" });
     assert.equal(view.receivingDetail.defaultGrouping, "invoice");
     assert.equal(view.pickingDetail.collapsedStyle, "allocations");
+    assert.equal(view.pickingDetail.mergeByPart, true);
     assert.deepEqual(view.pickingDetail.itemFields, ["wcl_item_no", "qty", "picked_qty"]);
     assert.deepEqual(view.putAwayDetail.itemFields, ["wcl_item_no", "expected_qty", "remaining_qty", "suggested_shelf"]);
   } finally {

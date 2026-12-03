@@ -80,6 +80,16 @@ const labelingApplyModeOptions = computed<SearchableSelectOption[]>(() => [
   { value: "inline", label: t("admin.pages.flowConfig.labelingApplyModes.inline") },
 ]);
 
+// Picking-list download options (spec 2026-12-15-sz-picking-per-line-and-
+// picking-list-options-design.md): the xlsx/print row order and whether the
+// 同行/分行 date-code picker shows next to the download button.
+const pickingListItemOrder = ref<"line" | "partNo">("line");
+const pickingListDateCodeOption = ref(false);
+const pickingListItemOrderOptions = computed<SearchableSelectOption[]>(() => [
+  { value: "line", label: t("admin.pages.flowConfig.pickingListItemOrders.line") },
+  { value: "partNo", label: t("admin.pages.flowConfig.pickingListItemOrders.partNo") },
+]);
+
 const suggestShelfOptions = computed<SearchableSelectOption[]>(() => [
   { value: "existing-stock", label: t("admin.pages.flowConfig.suggestShelfOn") },
   { value: "off", label: t("admin.pages.flowConfig.suggestShelfOff") },
@@ -114,6 +124,8 @@ async function load() {
     pickingShelfScan.value = state.value.config.pickingShelfScan ?? "off";
     dateCodeFormat.value = state.value.config.dateCodeFormat ?? "wwyy";
     dateCodeWeekConvention.value = state.value.config.dateCodeWeekConvention ?? "iso";
+    pickingListItemOrder.value = state.value.config.pickingList?.itemOrder ?? "line";
+    pickingListDateCodeOption.value = state.value.config.pickingList?.dateCodeLayoutOption ?? false;
     goodsVerifyMode.value = state.value.config.goodsVerify?.mode ?? "confirm";
     packagingBoxEntries.value = !!state.value.config.steps.packaging?.boxEntries;
     labelingApplyMode.value = (state.value.config.steps as any).labeling?.applyMode ?? "labeling";
@@ -235,6 +247,10 @@ async function save() {
       pickingShelfScan: pickingShelfScan.value,
       dateCodeFormat: dateCodeFormat.value,
       dateCodeWeekConvention: dateCodeWeekConvention.value,
+      pickingList: {
+        itemOrder: pickingListItemOrder.value,
+        dateCodeLayoutOption: pickingListDateCodeOption.value,
+      },
     });
     saved.value = true;
     // Nav visibility (e.g. the CN receiving link) follows the saved steps.
@@ -288,6 +304,28 @@ onMounted(load);
           />
         </div>
         <p class="hint-text">{{ $t("admin.pages.flowConfig.pickingShelfScanHint") }}</p>
+      </div>
+
+      <div class="card form-card">
+        <h2>{{ $t("admin.pages.flowConfig.pickingListSection") }}</h2>
+        <div class="form-row">
+          <label for="fc-pl-item-order">{{ $t("admin.pages.flowConfig.pickingListItemOrder") }}</label>
+          <SearchableSelect
+            id="fc-pl-item-order"
+            v-model="pickingListItemOrder"
+            :options="pickingListItemOrderOptions"
+            :all-label="$t('admin.pages.flowConfig.pickingListItemOrder')"
+            :aria-label="$t('admin.pages.flowConfig.pickingListItemOrder')"
+            :multiple="false"
+            :show-all="false"
+          />
+        </div>
+        <p class="hint-text">{{ $t("admin.pages.flowConfig.pickingListItemOrderHint") }}</p>
+        <label class="check-row">
+          <input v-model="pickingListDateCodeOption" type="checkbox" />
+          {{ $t("admin.pages.flowConfig.pickingListDateCodeOption") }}
+        </label>
+        <p class="hint-text">{{ $t("admin.pages.flowConfig.pickingListDateCodeOptionHint") }}</p>
       </div>
 
       <div class="card form-card">

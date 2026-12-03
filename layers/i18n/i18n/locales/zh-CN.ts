@@ -2233,6 +2233,9 @@ export default {
           overriddenHint: "拣货时扫描值覆写了来源数据",
         },
         downloadPickingList: "下载拣货清单",
+        dateCodeLayout: "Date code 显示方式",
+        dateCodeLayoutPerRow: "Date code 分行显示",
+        dateCodeLayoutSameRow: "Date code 同行显示（整行一行）",
         downloadScanExcel: "下载拣货扫描 Excel",
         printPng: "打印",
         pickingListError: "拣货清单下载失败",
@@ -2884,6 +2887,15 @@ export default {
         receivingCnStepHint: "客户收货 (CN) 取代标准收货流程。启用后 PDA 上架会读取 CN 任务；使用 CN 收货的仓库请同时停用标准「收货」步骤。",
         pickingSection: "拣货分配",
         allowDockStock: "允许分配收货区库存（上架前）",
+        pickingListSection: "拣货清单下载",
+        pickingListItemOrder: "明细排序",
+        pickingListItemOrderHint: "partNo：跟 admin 拣货单明细页一样按 item no 排序；line：跟单据入行次序（现状）。",
+        pickingListItemOrders: {
+          line: "单据行次序（现状）",
+          partNo: "Item no 排序（同 admin 明细页）"
+        },
+        pickingListDateCodeOption: "下载时显示 date code 同行/分行选项",
+        pickingListDateCodeOptionHint: "开启后，「下载拣货清单」旁边会多一个选择：date code 分行显示（现状）或同行显示（一条行完全合并成一行，location／date code／lot code 用逗号分隔）。",
         pickingShelfScan: "拣货时扫描货架",
         pickingShelfScanHint: "require-match：必须先扫描货架/箱号，且零件在该货架必须有库存（扫描时检查）；require-any：必须扫描货架，接受任何零件（该货架无库存时确认会失败）。两者都从已扫描的货架扣减库存。",
         pickingShelfScanModes: {
@@ -3049,6 +3061,8 @@ export default {
           allocations: "分配（需求 + 来源）",
           fields: "配置的行字段"
         },
+        pdaMergeByPart: "默认合并同部件号行",
+        pdaMergeByPartHint: "关闭后，PDA 拣货明细同扫描页默认每条订单行一行（不合并）；用户仍可自行切换。",
         pdaRowFields: "行字段（折叠）",
         pdaExpandedFields: "展开字段",
         pdaDetailHint: "勾选的字段按显示顺序渲染——用箭头调整顺序。行字段组成折叠的项目行（WCL 货号／部件号固定为行标题）；展开字段在操作员展开项目时显示。两个列表都至少需要勾选一个字段。",

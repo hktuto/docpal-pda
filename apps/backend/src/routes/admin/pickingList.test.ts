@@ -17,7 +17,7 @@ import { queryGet } from "../../db/query.js";
 import { confirmReceivingArrival } from "../../db/receiving.js";
 import { insertReceivingOrder, insertPickingOrder } from "../../db/test-fixtures.js";
 import { allocateAll } from "../../db/allocate.js";
-import { _setPickingShelfScanForTests } from "../../config.js";
+import { _setPickingListForTests, _setPickingShelfScanForTests } from "../../config.js";
 
 // Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
 // require-match default (2026-12-01) and scan without a shelf.
@@ -445,4 +445,121 @@ test("GET picking-list: WAREHOUSE_CODE=sz renders the per-line SZ layout", async
   } finally {
     process.env.WAREHOUSE_CODE = "hk";
   }
+});
+
+// --- itemOrder + dateCodes options (spec
+// 2026-12-15-sz-picking-per-line-and-picking-list-options-design.md) ---------
+
+test("GET picking-list: itemOrder=partNo orders rows like the admin detail flat view", async () => {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM picking_orders`);
+  // Insert alphabetically DESCENDING part nos (created_date order would keep
+  // this order) — the partNo ordering must reverse them.
+  const orderId = randomUUID();
+  await insertPickingOrder(client.db, orderId, {
+    order: { orderNo: "SO-PLIST-ORDER", customerCode: "ACME", orgId: 2, subInventoryCode: "STORE1" },
+    items: [
+      { partNo: "RK73H2BTTD1004F", qty: 10 },
+      { partNo: "RK73H1JTTD3302F", qty: 20 },
+      { partNo: "RK73H2ATTD1372F", qty: 30 },
+    ],
+  });
+  _setPickingListForTests({ itemOrder: "partNo" });
+  try {
+    const res = await req(`/admin/picking-orders/${orderId}/picking-list-document`);
+    assert.equal(res.status, 200);
+    const doc = await res.json();
+    assert.deepEqual(
+      doc.groups.map((g: { partNo: string }) => g.partNo),
+      ["RK73H1JTTD3302F", "RK73H2ATTD1372F", "RK73H2BTTD1004F"]
+    );
+  } finally {
+    _setPickingListForTests({ itemOrder: "line" });
+  }
+
+  // Default (line order) keeps the created-date sequence.
+  const res2 = await req(`/admin/picking-orders/${orderId}/picking-list-document`);
+  const doc2 = await res2.json();
+  assert.deepEqual(
+    doc2.groups.map((g: { partNo: string }) => g.partNo),
+    ["RK73H2BTTD1004F", "RK73H1JTTD3302F", "RK73H2ATTD1372F"]
+  );
+});
+
+test("GET picking-list: ?dateCodes=same-row collapses each SZ line into one row", async () => {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM picking_orders`);
+  // W-01-01 is outside the demo layout — the lot FK requires the shelf row.
+  await client.db.execute(sql`
+    INSERT INTO shelves (id, code, created_date, last_update_date)
+    VALUES ('SHELF-SR-2', 'W-01-01', now(), now())
+    ON CONFLICT (code) DO NOTHING
+  `);
+  // Two shelf lots on DIFFERENT shelves AND different date codes — per-row
+  // mode prints one allocation row each; same-row mode joins them onto the
+  // line's single product row.
+  await client.db.execute(sql`
+    INSERT INTO inventory_lots (id, part_no, shelf_code, box_id, date_code, lot_code, coo, cow, org_id, sub_inventory_code, total_qty, created_date, last_update_date)
+    VALUES ('LOT-SR-1', 'RK73H2ATTD1372F', 'A0405', 'BOX-SR-1', '2601', 'LOT-SRX', 'HK', 'CN', 2, 'STORE1', 100, now(), now())
+  `);
+  await client.db.execute(sql`
+    INSERT INTO inventory_lots (id, part_no, shelf_code, box_id, date_code, lot_code, coo, cow, org_id, sub_inventory_code, total_qty, created_date, last_update_date)
+    VALUES ('LOT-SR-2', 'RK73H2ATTD1372F', 'W-01-01', 'BOX-SR-2', '2602', 'LOT-SRY', 'HK', 'CN', 2, 'STORE1', 100, now(), now())
+  `);
+  const orderId = randomUUID();
+  await insertPickingOrder(client.db, orderId, {
+    order: { orderNo: "SO-PLIST-SR", customerCode: "ACME", orgId: 2, subInventoryCode: "STORE1" },
+    items: [{ partNo: "RK73H2ATTD1372F", qty: 150 }],
+  });
+  await allocateAll(client.db);
+
+  process.env.WAREHOUSE_CODE = "sz";
+  try {
+    const res = await req(`/admin/picking-orders/${orderId}/picking-list?dateCodes=same-row`);
+    assert.equal(res.status, 200);
+    const rows = sheetRows(await res.arrayBuffer());
+    const data = rows
+      .slice(8)
+      .filter((r) => r[0] !== "Generated At" && !r.every((c) => c === ""));
+    // ONE product row: locations, date codes, lot codes, COO/COW joined
+    // element-aligned (allocation order = shelf asc, so 2601 first).
+    assert.equal(data.length, 1);
+    assert.deepEqual(data[0]!.slice(0, 13), [
+      "RK73H2ATTD1372F", "", "", "", "", 150, 150, 0,
+      "Shelf, Shelf",
+      "A0405 / BOX-SR-1, W-01-01 / BOX-SR-2",
+      "2601, 2602",
+      "LOT-SRX, LOT-SRY",
+      "HK / CN, HK / CN",
+    ]);
+  } finally {
+    process.env.WAREHOUSE_CODE = "hk";
+  }
+});
+
+test("GET picking-list: per-row stays the default and ?dateCodes=bogus is rejected", async () => {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM picking_orders`);
+  const orderId = randomUUID();
+  await insertPickingOrder(client.db, orderId, {
+    order: { orderNo: "SO-PLIST-DC", customerCode: "ACME", orgId: 2, subInventoryCode: "STORE1" },
+    items: [{ partNo: "RK73H2ATTD1372F", qty: 10 }],
+  });
+
+  const bad = await req(`/admin/picking-orders/${orderId}/picking-list?dateCodes=bogus`);
+  assert.equal(bad.status, 400);
+  assert.match(await bad.text(), /invalid dateCodes/);
+  const badDoc = await req(`/admin/picking-orders/${orderId}/picking-list-document?dateCodes=bogus`);
+  assert.equal(badDoc.status, 400);
+
+  // Default document stamps per-row.
+  const res = await req(`/admin/picking-orders/${orderId}/picking-list-document`);
+  assert.equal(res.status, 200);
+  const doc = await res.json();
+  assert.equal(doc.dateCodeLayout, "per-row");
+
+  // Explicit same-row on the document endpoint stamps it through (the PNG
+  // print renders client-side from this field).
+  const res2 = await req(`/admin/picking-orders/${orderId}/picking-list-document?dateCodes=same-row`);
+  assert.equal((await res2.json()).dateCodeLayout, "same-row");
 });

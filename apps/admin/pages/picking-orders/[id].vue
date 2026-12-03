@@ -18,6 +18,21 @@ const { t } = useI18n();
 const orderId = route.params.id as string;
 const flow = useFlowApi();
 
+// Picking-list download options (flow config key pickingList, spec
+// 2026-12-15-sz-picking-per-line-and-picking-list-options-design.md):
+// dateCodeLayoutOption shows the 分行/同行 picker next to the download
+// button; the choice rides ?dateCodes= on the xlsx + document endpoints.
+const pickingListDateCodeOption = ref(false);
+const dateCodeLayout = ref<"per-row" | "same-row">("per-row");
+onMounted(async () => {
+  try {
+    const cfg = await useApi().get<{ pickingList?: { dateCodeLayoutOption?: boolean } }>("/config");
+    pickingListDateCodeOption.value = !!cfg.pickingList?.dateCodeLayoutOption;
+  } catch {
+    // Config unavailable → keep the picker hidden (current behavior).
+  }
+});
+
 const order = ref<PickingOrderDetail | null>(null);
 const loading = ref(true);
 const error = ref("");
@@ -134,7 +149,7 @@ const printOpen = ref(false);
 async function buildPrintDoc() {
   const { getPickingListDocument } = await import("~/utils/flowApi");
   const { pickingListDocToPrintDoc } = await import("~/utils/documentPrintPicking");
-  return pickingListDocToPrintDoc(await getPickingListDocument(orderId));
+  return pickingListDocToPrintDoc(await getPickingListDocument(orderId, { dateCodes: dateCodeLayout.value }));
 }
 
 async function downloadPickingList() {
@@ -143,9 +158,14 @@ async function downloadPickingList() {
   error.value = "";
   try {
     const token = localStorage.getItem("admin_token");
-    const res = await fetch(`${apiBaseUrl}/admin/picking-orders/${orderId}/picking-list`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-    });
+    const res = await fetch(
+      `${apiBaseUrl}/admin/picking-orders/${orderId}/picking-list${
+        dateCodeLayout.value === "same-row" ? "?dateCodes=same-row" : ""
+      }`,
+      {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      }
+    );
     if (!res.ok) throw new Error((await res.text()).trim() || `Request failed (${res.status})`);
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -236,6 +256,15 @@ const {
         <button class="btn" :disabled="downloadingPickingList" @click="downloadPickingList">
           {{ $t("admin.pages.pickingOrders.downloadPickingList") }}
         </button>
+        <select
+          v-if="pickingListDateCodeOption"
+          v-model="dateCodeLayout"
+          class="datecode-layout-select"
+          :aria-label="$t('admin.pages.pickingOrders.dateCodeLayout')"
+        >
+          <option value="per-row">{{ $t("admin.pages.pickingOrders.dateCodeLayoutPerRow") }}</option>
+          <option value="same-row">{{ $t("admin.pages.pickingOrders.dateCodeLayoutSameRow") }}</option>
+        </select>
         <button
           v-if="order && order.status === 'picking_finished'"
           class="btn"
@@ -331,6 +360,12 @@ const {
 </template>
 
 <style scoped>
+.datecode-layout-select {
+  padding: 0.3125rem 0.5rem;
+  border: 1px solid #b6c2cd;
+  border-radius: 0.25rem;
+  font-size: 0.8125rem;
+}
 .head-chip {
   margin-right: auto;
   margin-left: 0.75rem;

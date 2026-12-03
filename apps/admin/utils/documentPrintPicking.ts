@@ -44,6 +44,11 @@ export interface PickingListDocument {
   };
   generatedAt: string; // ISO timestamp, set by data assembly
   groups: PickingListGroup[]; // items already merged by part_no, first-seen order
+  // Rendering option stamped by the backend route from ?dateCodes=
+  // (default "per-row"): "same-row" collapses a line's allocations into its
+  // single SZ product row (spec 2026-12-15-sz-picking-per-line-and-picking-
+  // list-options-design.md). The default (HK) layout ignores it.
+  dateCodeLayout?: "per-row" | "same-row";
   // Instance warehouse (WAREHOUSE_CODE env, attached by the route — NOT part
   // of the semantic document). Client-side renderers (the admin PNG print)
   // branch on it to mirror the warehouse-scoped xlsx layout ("sz" = per-line
@@ -163,7 +168,10 @@ function buildDefaultRows(groups: PickingListGroup[]): (string | number)[][] {
   return rows;
 }
 
-function buildSzRows(groups: PickingListGroup[]): (string | number)[][] {
+/** One row per allocation (default): the line columns sit on the first
+ *  allocation row, continuations carry only allocation info. Mirrors
+ *  render/sz.ts pushAllocRows. */
+function buildSzPerRowRows(groups: PickingListGroup[]): (string | number)[][] {
   const rows: (string | number)[][] = [];
   const blankBase: (string | number)[] = ["", "", "", "", "", "", "", "", ""];
   for (const [groupIdx, group] of groups.entries()) {
@@ -212,13 +220,72 @@ function buildSzRows(groups: PickingListGroup[]): (string | number)[][] {
   return rows;
 }
 
+/** dateCodeLayout "same-row" (spec 2026-12-15): the whole line collapses
+ *  into ONE row — each allocation column carries an element-aligned
+ *  ", "-joined list (element i of every column belongs to allocation i);
+ *  the UNALLOCATED shortfall (if any) rides as the last Source element.
+ *  Mirrors render/sz.ts pushSameRow. */
+function buildSzSameRowRows(groups: PickingListGroup[]): (string | number)[][] {
+  const rows: (string | number)[][] = [];
+  for (const [groupIdx, group] of groups.entries()) {
+    for (const line of group.lines) {
+      const lineBase: (string | number)[] = [
+        group.partNo,
+        line.orderNo ?? "",
+        line.lineNumber ?? "",
+        line.custPoNo ?? "",
+        line.custPartNo ?? "",
+        line.qty,
+        line.allocatedQty,
+        line.pickedQty,
+      ];
+      if (line.allocs.length === 0) {
+        rows.push([...lineBase, "(no allocation)", "", "", "", ""]);
+        continue;
+      }
+      let allocSum = 0;
+      const source: string[] = [];
+      const location: string[] = [];
+      const dateCode: string[] = [];
+      const lotCode: string[] = [];
+      const cooCow: string[] = [];
+      for (const a of line.allocs) {
+        allocSum += a.qty;
+        if (a.kind === "lot") {
+          source.push("Shelf");
+          location.push([a.shelfCode ?? "", a.boxId ?? ""].filter(Boolean).join(" / "));
+          dateCode.push(a.dateCode ?? "");
+          lotCode.push(a.lotCode ?? "");
+          cooCow.push([a.coo ?? "", a.cow ?? ""].join(" / "));
+        } else {
+          source.push(`Receiving ${a.receivingBatchNo ?? ""}`.trim());
+          location.push("(dock)");
+          dateCode.push("");
+          lotCode.push("");
+          cooCow.push("");
+        }
+      }
+      if (line.qty > allocSum) source.push(`UNALLOCATED (${line.qty - allocSum})`);
+      rows.push([...lineBase, source.join(", "), location.join(", "), dateCode.join(", "), lotCode.join(", "), cooCow.join(", ")]);
+    }
+    if (groupIdx < groups.length - 1) {
+      rows.push(SZ_COLUMN_HEADERS.map(() => "")); // blank separator between part blocks
+    }
+  }
+  return rows;
+}
+
+function buildSzRows(groups: PickingListGroup[], sameRow: boolean): (string | number)[][] {
+  return sameRow ? buildSzSameRowRows(groups) : buildSzPerRowRows(groups);
+}
+
 export function pickingListDocToPrintDoc(doc: PickingListDocument): PrintDocument {
   const { head } = doc;
   const isSz = doc.warehouse === "sz";
   const colHeaders = isSz ? SZ_COLUMN_HEADERS : PICKING_COLUMN_HEADERS;
   const colWidths = isSz ? SZ_COLUMN_WIDTHS : PICKING_COLUMN_WIDTHS;
   const colWidthSum = colWidths.reduce((s, w) => s + w, 0);
-  const rows = isSz ? buildSzRows(doc.groups) : buildDefaultRows(doc.groups);
+  const rows = isSz ? buildSzRows(doc.groups, doc.dateCodeLayout === "same-row") : buildDefaultRows(doc.groups);
   const totalsPad: (string | number)[] = ["", "", "", ""];
 
   return {

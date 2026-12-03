@@ -2235,6 +2235,9 @@ export default {
           overriddenHint: "Pick-time scan overrode the source value",
         },
         downloadPickingList: "Download picking list",
+        dateCodeLayout: "Date-code display",
+        dateCodeLayoutPerRow: "Date codes on separate rows",
+        dateCodeLayoutSameRow: "Date codes on one row (line collapsed)",
         downloadScanExcel: "Download pick scan Excel",
         printPng: "Print",
         pickingListError: "Picking list download failed",
@@ -2888,6 +2891,15 @@ export default {
         receivingCnStepHint: "Customer Receiving (CN) replaces the standard receiving flow. When on, the PDA put-away reads CN tasks; warehouses using CN receiving should also disable the standard Receiving step.",
         pickingSection: "Picking allocation",
         allowDockStock: "Allow allocation from receiving dock stock (before put-away)",
+        pickingListSection: "Picking-list download",
+        pickingListItemOrder: "Item ordering",
+        pickingListItemOrderHint: "partNo: rows sort like the admin picking-order detail (by item no); line: order-entry sequence (current behavior).",
+        pickingListItemOrders: {
+          line: "Order-line sequence (current)",
+          partNo: "Item-no order (same as admin detail)"
+        },
+        pickingListDateCodeOption: "Show the date-code same-row/separate-rows picker at download",
+        pickingListDateCodeOptionHint: "When on, the Download picking-list button gains a picker: separate rows per date code (current) or one collapsed row per order line (locations / date codes / lot codes comma-joined).",
         pickingShelfScan: "Shelf scan when picking",
         pickingShelfScanHint: "require-match: the operator must scan the shelf/box first and the item must have stock there (checked at scan time); require-any: shelf scan required, any item accepted (confirm fails when the part has no stock there). Both deduct from the scanned shelf.",
         pickingShelfScanModes: {
@@ -3053,6 +3065,8 @@ export default {
           allocations: "Allocations (required + sources)",
           fields: "Configured row fields"
         },
+        pdaMergeByPart: "Merge same-part lines by default",
+        pdaMergeByPartHint: "Off: the PDA picking detail + scan pages show one row per order line by default (no merging); users can still toggle it per session.",
         pdaRowFields: "Row fields (collapsed)",
         pdaExpandedFields: "Expanded fields",
         pdaDetailHint: "Checked fields render in the order shown — use the arrows to reorder. Row fields form the collapsed item row (WCL item no / part no is always the row title); expanded fields appear when the worker expands the item. Both lists need at least one field.",

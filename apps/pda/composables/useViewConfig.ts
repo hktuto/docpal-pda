@@ -37,12 +37,13 @@ export function applyViewConfig(resolved: PdaViewConfigDto | undefined): void {
     if (typeof l.chip === "string" && l.chip.trim()) next.lists[key].chip = l.chip;
   }
   const detail = (
-    section: { itemFields?: string[]; expandedFields?: string[] } | undefined,
-    target: { itemFields: string[]; expandedFields: string[] }
+    section: { itemFields?: string[]; expandedFields?: string[]; mergeByPart?: boolean } | undefined,
+    target: { itemFields: string[]; expandedFields: string[]; mergeByPart?: boolean }
   ) => {
     if (!section) return;
     if (Array.isArray(section.itemFields) && section.itemFields.length > 0) target.itemFields = section.itemFields;
     if (Array.isArray(section.expandedFields) && section.expandedFields.length > 0) target.expandedFields = section.expandedFields;
+    if (typeof section.mergeByPart === "boolean") target.mergeByPart = section.mergeByPart;
   };
   if (resolved.receivingDetail?.defaultGrouping) {
     next.receivingDetail.defaultGrouping = resolved.receivingDetail.defaultGrouping as PdaDetailGrouping;

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   allocationChipLabel,
+  attachOrderScanRecords,
   pendingScanGroups,
   unifiedCollapsedMeta,
   type UnifiedAllocation,
@@ -230,5 +231,76 @@ describe('pendingScanGroups', () => {
     ]);
     expect(groups).toHaveLength(1);
     expect(groups[0].keys).toEqual(['row-1']);
+  });
+});
+
+// --- attachOrderScanRecords (spec 2026-12-15-sz-picking-per-line-and-
+// --- picking-list-options-design.md) ---------------------------------------
+
+type Pkg = PickingOrderDetail['items'][number]['packages'][number];
+type PickingTestItem = PickingOrderDetail['items'][number];
+
+function pkg(id: string, qty: number, over: Partial<Pkg> = {}): Pkg {
+  return { id, qty, partNo: 'A', dateCode: null, lotCode: null, coo: null, cow: null, shippingBoxId: null, verified: false, ...over } as unknown as Pkg;
+}
+
+function pickItem(id: string, partNo: string, qty: number, over: Partial<PickingTestItem> = {}): PickingTestItem {
+  return {
+    id, partNo, wclItemNo: partNo, brand: null, qty, pickedQty: 0, allocatedQty: 0,
+    lineId: null, lineNumber: null, shipmentNumber: null, status: 'picking',
+    additionalData: null, allocations: [], packages: [],
+    ...over,
+  } as unknown as PickingTestItem;
+}
+
+describe('attachOrderScanRecords (unmerged display)', () => {
+  it('merged view attaches all of a part\u2019s records to its first line', () => {
+    const items = [pickItem('i1', 'A', 10), pickItem('i2', 'A', 20), pickItem('i3', 'B', 5)];
+    const record = [pkg('p1', 12), pkg('p2', 3)];
+    const out = attachOrderScanRecords(items, record, true);
+    expect(out[0]!.packages!.map((p) => p.id)).toEqual(['p1', 'p2']);
+    expect(out[1]!.packages).toEqual([]);
+    expect(out[2]!.packages).toEqual([]);
+  });
+
+  it('unmerged view water-fills records across the part\u2019s lines by remaining need', () => {
+    // Lines 10/20/30, records 15 + 20: line1 gets 10 (split of p1), line2
+    // gets 5 (rest of p1) + 15 (split of p2), line3 gets 5 (rest of p2).
+    const items = [pickItem('i1', 'A', 10), pickItem('i2', 'A', 20), pickItem('i3', 'A', 30)];
+    const record = [pkg('p1', 15), pkg('p2', 20)];
+    const out = attachOrderScanRecords(items, record, false);
+    expect(out[0]!.packages!.map((p) => [p.id, p.qty])).toEqual([['p1', 10]]);
+    expect(out[1]!.packages!.map((p) => [p.id, p.qty])).toEqual([['p1', 5], ['p2', 15]]);
+    expect(out[2]!.packages!.map((p) => [p.id, p.qty])).toEqual([['p2', 5]]);
+    // Total displayed scanned = total record qty.
+    const total = out.reduce((s, i) => s + i.packages!.reduce((a, p) => a + p.qty, 0), 0);
+    expect(total).toBe(35);
+  });
+
+  it('unmerged view keeps bound scans on their own line and fills the rest', () => {
+    const items = [
+      pickItem('i1', 'A', 10, { packages: [pkg('own1', 4)] }),
+      pickItem('i2', 'A', 10),
+    ];
+    const record = [pkg('p1', 9)];
+    const out = attachOrderScanRecords(items, record, false);
+    expect(out[0]!.packages!.map((p) => [p.id, p.qty])).toEqual([['own1', 4], ['p1', 6]]);
+    expect(out[1]!.packages!.map((p) => [p.id, p.qty])).toEqual([['p1', 3]]);
+  });
+
+  it('attaches a record only once even when it decodes to two identities of the same order', () => {
+    // The record decodes to both the bare part no and the wcl item no, and
+    // the order carries lines under BOTH identities as separate parts.
+    const items = [pickItem('i1', 'A1', 10), pickItem('i2', 'B1', 10)];
+    const record = [pkg('p1', 10, { partNo: 'A1', scannedWclItemNo: 'B1' } as unknown as Partial<Pkg>)];
+    const out = attachOrderScanRecords(items, record, false);
+    const attached = out.flatMap((i) => i.packages!.map((p) => p.id));
+    expect(attached.filter((id) => id === 'p1')).toHaveLength(1);
+  });
+
+  it('returns items unchanged with no records', () => {
+    const items = [pickItem('i1', 'A', 10)];
+    expect(attachOrderScanRecords(items, [], false)).toBe(items);
+    expect(attachOrderScanRecords(items, [], true)).toBe(items);
   });
 });

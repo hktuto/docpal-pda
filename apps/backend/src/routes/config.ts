@@ -9,6 +9,7 @@ import {
   dateCodeWeekConvention,
   goodsVerify,
   isStepEnabled,
+  pickingListConfig,
   labelingApplyMode,
   pdaListTemplates,
   pdaViewConfig,
@@ -50,6 +51,10 @@ configRoute.get("/config", async (c) => {
       viewConfig: pdaViewConfig(),
       pickingShelfScan: pickingShelfScan(),
       pickingScanRecord: pickingScanRecord(),
+      // Admin picking-list download options (item order + whether the
+      // 同行/分行 date-code picker shows at download; spec
+      // 2026-12-15-sz-picking-per-line-and-picking-list-options-design.md).
+      pickingList: pickingListConfig(),
       dateCodeFormat: dateCodeFormat(),
       dateCodeBrandFormats: dateCodeBrandFormats(),
       dateCodeWeekConvention: dateCodeWeekConvention(),

@@ -2233,6 +2233,9 @@ export default {
           overriddenHint: "揀貨時掃描值覆寫了來源數據",
         },
         downloadPickingList: "下載揀貨清單",
+        dateCodeLayout: "Date code 顯示方式",
+        dateCodeLayoutPerRow: "Date code 分行顯示",
+        dateCodeLayoutSameRow: "Date code 同行顯示（整行一行）",
         downloadScanExcel: "下載揀貨掃描 Excel",
         printPng: "列印",
         pickingListError: "揀貨清單下載失敗",
@@ -2884,6 +2887,15 @@ export default {
         receivingCnStepHint: "客戶收貨 (CN) 取代標準收貨流程。啟用後 PDA 上架會讀取 CN 任務；使用 CN 收貨的倉庫請同時停用標準「收貨」步驟。",
         pickingSection: "執貨分配",
         allowDockStock: "允許分配收貨區存貨（上架前）",
+        pickingListSection: "揀貨清單下載",
+        pickingListItemOrder: "明細排序",
+        pickingListItemOrderHint: "partNo：跟 admin 揀貨單明細頁一樣按 item no 排序；line：跟單據入行次序（現狀）。",
+        pickingListItemOrders: {
+          line: "單據行次序（現狀）",
+          partNo: "Item no 排序（同 admin 明細頁）"
+        },
+        pickingListDateCodeOption: "下載時顯示 date code 同行/分行選項",
+        pickingListDateCodeOptionHint: "開啟後，「下載揀貨清單」旁邊會多一個選擇：date code 分行顯示（現狀）或同行顯示（一條行完全合做一行，location／date code／lot code 用逗號分隔）。",
         pickingShelfScan: "執貨時掃描貨架",
         pickingShelfScanHint: "require-match：必須先掃描貨架/箱號，且零件在該貨架必須有存貨（掃描時檢查）；require-any：必須掃描貨架，接受任何零件（該貨架無存貨時確認會失敗）。兩者都從已掃描的貨架扣減存貨。",
         pickingShelfScanModes: {
@@ -3049,6 +3061,8 @@ export default {
           allocations: "分配（需求 + 來源）",
           fields: "設定的行欄位"
         },
+        pdaMergeByPart: "預設合拼同部件號行",
+        pdaMergeByPartHint: "關閉後，PDA 揀貨明細同掃描頁預設每條訂單行一行（不合拼）；用戶仍可自行切換。",
         pdaRowFields: "行欄位（摺疊）",
         pdaExpandedFields: "展開欄位",
         pdaDetailHint: "勾選的欄位按顯示順序渲染——用箭頭調整順序。行欄位組成摺疊的項目行（WCL 貨號／部件號固定為行標題）；展開欄位在操作員展開項目時顯示。兩個列表都至少需要勾選一個欄位。",

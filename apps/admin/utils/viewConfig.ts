@@ -42,6 +42,9 @@ export interface PdaDetailViewConfig {
   collapsedStyle?: PdaDetailCollapsedStyle;
   itemFields: string[];
   expandedFields: string[];
+  /** pickingDetail only (mirrors apps/backend/src/config.ts): the PDA picking
+   *  detail/scan pages' merge-by-part row grouping default. */
+  mergeByPart?: boolean;
 }
 
 export interface PdaViewConfig {
@@ -120,6 +123,7 @@ export const DEFAULT_PDA_VIEW_CONFIG: PdaViewConfig = {
     collapsedStyle: "allocations",
     itemFields: ["wcl_item_no", "qty", "picked_qty"],
     expandedFields: ["allocated_qty", "shelf_code", "box_id", "date_code", "lot_code", "coo", "cow", "source"],
+    mergeByPart: true,
   },
   putAwayDetail: {
     itemFields: ["wcl_item_no", "expected_qty", "remaining_qty", "suggested_shelf"],
@@ -169,6 +173,9 @@ export function resolvePdaViewConfig(
     }
     if (Array.isArray(section.itemFields) && section.itemFields.length > 0) resolved[page].itemFields = section.itemFields;
     if (Array.isArray(section.expandedFields) && section.expandedFields.length > 0) resolved[page].expandedFields = section.expandedFields;
+    if (page === "pickingDetail" && typeof (section as Partial<PdaDetailViewConfig>).mergeByPart === "boolean") {
+      resolved.pickingDetail.mergeByPart = (section as Partial<PdaDetailViewConfig>).mergeByPart;
+    }
   }
   return resolved;
 }
@@ -196,6 +203,9 @@ export function pdaViewConfigOverrides(draft: PdaViewConfig): PdaViewConfigOverr
     }
     if (cur.itemFields.join("\n") !== def.itemFields.join("\n")) diff.itemFields = cur.itemFields;
     if (cur.expandedFields.join("\n") !== def.expandedFields.join("\n")) diff.expandedFields = cur.expandedFields;
+    if (page === "pickingDetail" && (cur as PdaDetailViewConfig).mergeByPart !== (def as PdaDetailViewConfig).mergeByPart) {
+      diff.mergeByPart = (cur as PdaDetailViewConfig).mergeByPart;
+    }
     if (Object.keys(diff).length > 0) out[page] = diff;
   }
   return out;

@@ -469,6 +469,12 @@ onMounted(load);
           </select>
         </div>
 
+        <div v-if="detailPage === 'pickingDetail'" class="form-row">
+          <label for="pda-merge-by-part">{{ $t("admin.pages.pdaViewConfig.pdaMergeByPart") }}</label>
+          <input id="pda-merge-by-part" v-model="pdaView.pickingDetail.mergeByPart" type="checkbox" />
+          <span class="hint-text">{{ $t("admin.pages.pdaViewConfig.pdaMergeByPartHint") }}</span>
+        </div>
+
         <div class="field-editor">
           <div class="field-editor__col">
             <h3>{{ $t("admin.pages.pdaViewConfig.pdaRowFields") }}</h3>

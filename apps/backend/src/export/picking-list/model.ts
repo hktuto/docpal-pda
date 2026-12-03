@@ -20,6 +20,11 @@ export interface PickingListDocument {
   };
   generatedAt: string; // ISO timestamp, set by data assembly
   groups: PickingListGroup[]; // items already merged by part_no, first-seen order
+  // Rendering option stamped by the route from ?dateCodes= (default
+  // "per-row"). NOT semantic data — data assembly ignores it; renderers
+  // branch on it. "same-row" = a line's allocations collapse into its single
+  // product row (SZ layout; the default renderer ignores the option).
+  dateCodeLayout?: "per-row" | "same-row";
 }
 
 export interface PickingListGroup {

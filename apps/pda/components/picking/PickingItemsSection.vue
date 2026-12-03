@@ -6,7 +6,7 @@
       class="btn btn--small merge-toggle"
       :class="{ 'merge-toggle--active': mergeByPart }"
       :aria-pressed="mergeByPart"
-      @click="mergeByPart = !mergeByPart"
+      @click="toggleMergeByPart"
     >
       {{ $t('picking.itemsSection.mergePartNo') }}
     </button>
@@ -192,10 +192,20 @@ function allocBatchLabel(lot: { dateCode: string | null; dateCodeExact?: string 
   return parts.join(" / ");
 }
 
-// Merge view (default): one row per part no, aggregating the quantities of
-// all order lines carrying that part (expanded detail still lists every
-// line). Toggleable per session — no persistence.
-const mergeByPart = ref(true);
+// Merge view: one row per part no, aggregating the quantities of all order
+// lines carrying that part (expanded detail still lists every line).
+// Toggleable per session — the INITIAL state follows the flow config
+// (pdaViewConfig.pickingDetail.mergeByPart, spec 2026-12-15-sz-picking-per-
+// line-and-picking-list-options-design.md): null = follow the config (the
+// /config load may still land after mount), a boolean = user choice.
+const mergeByPartOverride = ref<boolean | null>(null);
+const mergeByPart = computed(
+  () => mergeByPartOverride.value ?? detailConfig.value.mergeByPart !== false
+);
+
+function toggleMergeByPart() {
+  mergeByPartOverride.value = !mergeByPart.value;
+}
 
 type PickingAllocation = NonNullable<PickingItem["allocations"]>[number];
 type PickingPackage = NonNullable<PickingItem["packages"]>[number];

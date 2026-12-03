@@ -521,6 +521,16 @@
   lines concatenated, one blank separator between part blocks. It never
   recomputes allocations — the operator uses
   the explicit Re-allocate action first if the sheet might be stale.
+  Warehouse scoping (spec
+  `docs/superpowers/specs/2026-12-15-sz-picking-per-line-and-picking-list-options-design.md`):
+  the SZ instance renders a per-line layout instead (one product row per
+  order line, cust PO/part refs — `render/sz.ts`), and the flow-config
+  `pickingList` key adds `itemOrder` (`"line"` created-date order default |
+  `"partNo"` = the admin detail flat view's item-no order) plus
+  `dateCodeLayoutOption` — when on, the download button gains a 分行/同行
+  date-code picker whose choice rides `?dateCodes=per-row|same-row` on both
+  picking-list endpoints (xlsx + the PNG print document;
+  `same-row` = one collapsed row per line, allocation cells comma-joined).
 - Admin picking-detail items table view toggle: the items table has two
   modes — "By line" (the original one row per order line, with the per-row
   availability search + per-allocation remove actions) and "By part no"
@@ -716,7 +726,12 @@
   in the fixed bottom bar (`unified-footer`) next to the OCR button and
   appears the moment every item is picked into a box.
 - `components/picking/PickingUnifiedItems.vue` — the single item list:
-  one row per part no (same-part lines merged), collapsed meta line +
+  one row per part no (same-part lines merged) or one row per order line
+  (`mergeByPart` prop — default follows `pdaViewConfig.pickingDetail.
+  mergeByPart`, footer toggle per session; spec
+  `2026-12-15-sz-picking-per-line-and-picking-list-options-design.md` — the
+  page water-fills order-level aggregate records across the part's lines
+  display-only when unmerged), collapsed meta line +
   expanded pending/line-breakdown/unboxed/boxed/planned-allocation views;
   collapsed fields and allocation rows gated by `pdaViewConfig.pickingDetail`.
 - `composables/usePickingScanSession.ts` — extracted scan-session state +
@@ -748,7 +763,10 @@
   (totals; expanded detail lists every line as a summary and merges the
   allocations, summing rows fed by the same source, plus the unboxed/boxed
   package lists) and the **Merge part no** toggle (`mergeByPart`, session
-  state only) switches back to per-line,
+  state only) switches back to per-line — the toggle's DEFAULT follows
+  `pdaViewConfig.pickingDetail.mergeByPart` (spec
+  `2026-12-15-sz-picking-per-line-and-picking-list-options-design.md`; SZ
+  sets `false` = 不合拼),
   `components/picking/PickingBoxesSection.vue` (incl. the per-box
   **Scan item into box** cross-order toggle),
   `components/picking/PickingIssueBanner.vue` — detail sub-views.
