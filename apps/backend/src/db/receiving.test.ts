@@ -386,6 +386,18 @@ test("parseQrRaw: COPAL new-layout reels — spec token, lowercase ohm, resCode 
   assert.equal(ft63.serialNo, "609090084RR8J05741448C");
   assert.equal(ft63.dateCode, "3726"); // 60909 = 2026-09-09 → ISO week 37
 
+  // Sub-kiloohm trimmers print the resistance WITHOUT the K (real HK scans
+  // 2026-12-03, matched=false before the K-optional fix): 500 ohm(52) →
+  // ST-32ETA 52, 100 ohm(101) → ST-4ETB 101.
+  const st32 = parse("205786002501                ST-32 ETA           500  ohm(52)        1000  1000  C6W      6091000000 AA        C");
+  assert.equal(st32.partNo, "ST-32ETA52");
+  assert.equal(st32.qty, 1000);
+  assert.equal(st32.dateCode, "3726"); // 60910 = 2026-09-10 → ISO week 37
+  const st4 = parse("205111002101                ST-4 ETB            100  ohm(101)       1000  1000  C6J      6092300000 AA        C");
+  assert.equal(st4.partNo, "ST-4ETB101");
+  assert.equal(st4.qty, 1000);
+  assert.equal(st4.dateCode, "3926"); // 60923 = 2026-09-23 → ISO week 39
+
   // Old-layout reels keep parsing (uppercase OHM, no spec token).
   const old = parse("202821003111                FT-63 ES            1K  OHM(102)        1000  1413  C6F      607020289RR8J05662768C");
   assert.equal(old.partNo, "FT-63ES102");

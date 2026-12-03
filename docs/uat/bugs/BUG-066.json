@@ -1,0 +1,14 @@
+{
+ "id": "BUG-066",
+ "dateFound": "2026-12-03",
+ "functionId": "PDA-006",
+ "description": "COPAL sub-kiloohm trimmer reel labels fail to decode: the resistance is printed WITHOUT the K on sub-1K values (\"500 ohm(52)\", \"100 ohm(101)\"), but the COPAL/NIDEC QR template's ohm-spec group required \"\\d+K ohm(...)\" — a literal K. HK scan_events showed matched=false (no template) for ST-32 ETA 500 ohm(52) and ST-4 ETB 100 ohm(101) reels while SM-42 / FT-63 (K-form) labels decoded fine.",
+ "reproSteps": "1. Scan a COPAL sub-kiloohm reel (e.g. 205786002501 ... ST-32 ETA ... 500 ohm(52) ... on HK). 2. /scan/decode returns matched:false, the PDA falls back to local OCR and the scan fails. 3. The same raw for a K-form label (SM-42 TW 1K ohm(102)) decodes normally.",
+ "severity": "Major",
+ "status": "Ready for retest",
+ "retestResult": "",
+ "owner": "dev",
+ "closedDate": "",
+ "tester": "",
+ "remarks": "Fixed 2026-12-03: K made optional (\\d+[Kk]?) in COPAL_TEMPLATE (src/db/seed-supplier-profiles.ts + scripts/sql/restore-supplier-profiles-whhk.sql + new_seed/test-qr-templates.mjs kept in sync) with regression tests (template.test.ts, receiving.test.ts) using the two real HK raws. Live qr_code_profiles rows (COPAL-19915 / NIDEC-19915) updated on HK/SZ/SH prod via scripts/fix-copal-subkiloohm.mjs; verified against HK DB: ST-32ETA52 / ST-4ETB101 / SM-42TW102 / SM-42TB503 / FT-63ES103 / CFS-0402MC all decode matched=true. Backends must be restarted to drop the old in-process decode cache. Note: an earlier same-day window (HK ~03:03 HKT) also showed SM-42/FT-63 matched=false before the brand-profile cutover finished populating the brand rows — resolved by that cutover, not by this fix."
+}

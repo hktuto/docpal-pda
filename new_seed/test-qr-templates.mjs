@@ -190,14 +190,16 @@ const TEMPLATES = {
   // separate resCode group, appended to the itemId by parseQrRaw (parts.part_no
   // stores it, e.g. "SM-3 TW" + 104 → SM-3TW 104). Updated 2026-10-28:
   // lowercase "ohm", 3-digit resistance (100K), optional numeric spec token;
-  // the serial's 5-digit YMMDD prefix is the lotCode group, decoded to WWYY
-  // by dateCodeEncoding "ymmdd".
+  // 2026-12-03: the K is optional — sub-kiloohm trimmers print without it
+  // ("500 ohm(52)" → ST-32ETA 52, "100 ohm(101)" → ST-4ETB 101). The serial's
+  // 5-digit YMMDD prefix is the lotCode group, decoded to WWYY by
+  // dateCodeEncoding "ymmdd".
   COPAL: {
     qtyEncoding: null,
     dateCodeEncoding: "ymmdd",
     qrType: null,
     template:
-      "^\\d{12}\\s+(?<itemId>[A-Z0-9][A-Z0-9 ./-]*?)(?:\\s{2,}\\d{1,2})?(?:\\s{2,}\\d+K\\s+[Oo][Hh][Mm]\\((?<resCode>\\d+)\\))?\\s+(?<qty>\\d+)\\s+\\d+\\s+\\S+\\s+(?<serialNo>(?<lotCode>\\d{5})?\\S*).*$",
+      "^\\d{12}\\s+(?<itemId>[A-Z0-9][A-Z0-9 ./-]*?)(?:\\s{2,}\\d{1,2})?(?:\\s{2,}\\d+[Kk]?\\s+[Oo][Hh][Mm]\\((?<resCode>\\d+)\\))?\\s+(?<qty>\\d+)\\s+\\d+\\s+\\S+\\s+(?<serialNo>(?<lotCode>\\d{5})?\\S*).*$",
   },
   // Restored from RegPattern Id=173 (SII). $-delimited reel QR:
   // 1$MPN$qty$lot$MPN-repeat$yyyymm$serial — itemId = field 4 (old Primary_Key).

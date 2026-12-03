@@ -99,13 +99,38 @@ test("matches a WCL-keyed target via the template group (2026-11-03 house rule)"
   assert.equal(result.parsed.itemId, "SR732ERTTDR200F");
 });
 
+// Inline copy of the COPAL template (keep in sync with
+// src/db/seed-supplier-profiles.ts COPAL_TEMPLATE — 2026-12-03 the K is
+// optional: sub-kiloohm trimmers print "500 ohm(52)" / "100 ohm(101)").
+const copal = row({
+  supplierCode: "19915",
+  qrTemplate: String.raw`^\d{12}\s+(?<itemId>[A-Z0-9][A-Z0-9 ./()-]*?)(?:\s{2,}\d{1,2})?(?:\s{2,}\d+[Kk]?\s+[Oo][Hh][Mm]\((?<resCode>\d+)\))?\s+(?<qty>\d+)\s+\d+\s+\S+\s+(?<serialNo>(?<lotCode>\d{5})?\S*).*$`,
+  dateCodeEncoding: "ymmdd",
+  brands: ["COPAL", "NIDEC"],
+});
+
+test("parses COPAL sub-kiloohm reels — resistance without the K (500 ohm(52), 100 ohm(101))", () => {
+  // Real HK scans 2026-12-03 (scan_events matched=false before the fix):
+  // sub-kiloohm trimmers print the resistance WITHOUT the K. The resCode is
+  // appended to the itemId (ST-32ETA 52 / ST-4ETB 101 in the parts master);
+  // the two-brand profile never derives a wclItemNo.
+  const st32 = decode({ raw: "205786002501                ST-32 ETA           500  ohm(52)        1000  1000  C6W      6091000000 AA        C", targets: ["ST-32ETA 52"] }, [copal]);
+  assert.equal(st32.matched, true);
+  assert.equal(st32.parsed.itemId, "ST-32ETA52");
+  assert.equal(st32.parsed.qty, 1000);
+  assert.equal(st32.parsed.lotCode, "60910");
+  assert.equal(st32.parsed.dateCode, "3726"); // 60910 = 2026-09-10 → ISO week 37
+  assert.equal(st32.parsed.wclItemNo, undefined);
+
+  const st4 = decode({ raw: "205111002101                ST-4 ETB            100  ohm(101)       1000  1000  C6J      6092300000 AA        C", targets: ["ST-4ETB 101"] }, [copal]);
+  assert.equal(st4.matched, true);
+  assert.equal(st4.parsed.itemId, "ST-4ETB101");
+  assert.equal(st4.parsed.qty, 1000);
+  assert.equal(st4.parsed.lotCode, "60923");
+  assert.equal(st4.parsed.dateCode, "3926"); // 60923 = 2026-09-23 → ISO week 39
+});
+
 test("parses COPAL new-layout reels (lowercase ohm, 3-digit K, spec token) and appends resCode to the itemId", () => {
-  const copal = row({
-    supplierCode: "19915",
-    qrTemplate: String.raw`^\d{12}\s+(?<itemId>[A-Z0-9][A-Z0-9 ./()-]*?)(?:\s{2,}\d{1,2})?(?:\s{2,}\d+K\s+[Oo][Hh][Mm]\((?<resCode>\d+)\))?\s+(?<qty>\d+)\s+\d+\s+\S+\s+(?<serialNo>(?<lotCode>\d{5})?\S*).*$`,
-    dateCodeEncoding: "ymmdd",
-    brands: ["COPAL", "NIDEC"],
-  });
   // Switch label (no OHM spec): the "03" spec token must not become the qty;
   // the serial's 5-digit YMMDD prefix is the lot/date code.
   const sw = decode(

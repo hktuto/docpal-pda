@@ -64,7 +64,9 @@ const NCC_TEMPLATE = String.raw`^(?=.{28}$|.{32}$)(?<itemId>\d{6}(?=.{22}$)|\d{1
 // The model may be followed by an optional short numeric spec token (03/01/10
 // — turns/positions, not part of the part no) and/or the resistance spec
 // "\d+K ohm(resCode)" — "ohm" prints lowercase on newer reels and the
-// resistance can be 3 digits (100K). For OHM-spec trimmer parts the resCode
+// resistance can be 3 digits (100K). Sub-kiloohm trimmers print without the
+// K ("500 ohm(52)", "100 ohm(101)" — ST-32ETA 52 / ST-4ETB 101 reels,
+// 2026-12-03), so the K itself is optional. For OHM-spec trimmer parts the resCode
 // (104 of SM-3TW 104) is appended to the itemId by the parser so the scan
 // matches parts.part_no, which stores the resistance code.
 // The serial field leads with a 5-digit YMMDD date code (61013 = 2026-10-13)
@@ -73,7 +75,7 @@ const NCC_TEMPLATE = String.raw`^(?=.{28}$|.{32}$)(?<itemId>\d{6}(?=.{22}$)|\d{1
 // The model may print parentheses (CHS-04TB(34), DP1120Z(COLORCAP) — 22
 // COPAL/NIDEC names in the parts master; 2026-11-06 BUG-040 widened the
 // itemId class for it, re-validated vs the same 54 real raws: no field changes).
-const COPAL_TEMPLATE = String.raw`^\d{12}\s+(?<itemId>[A-Z0-9][A-Z0-9 ./()-]*?)(?:\s{2,}\d{1,2})?(?:\s{2,}\d+K\s+[Oo][Hh][Mm]\((?<resCode>\d+)\))?\s+(?<qty>\d+)\s+\d+\s+\S+\s+(?<serialNo>(?<lotCode>\d{5})?\S*).*$`;
+const COPAL_TEMPLATE = String.raw`^\d{12}\s+(?<itemId>[A-Z0-9][A-Z0-9 ./()-]*?)(?:\s{2,}\d{1,2})?(?:\s{2,}\d+[Kk]?\s+[Oo][Hh][Mm]\((?<resCode>\d+)\))?\s+(?<qty>\d+)\s+\d+\s+\S+\s+(?<serialNo>(?<lotCode>\d{5})?\S*).*$`;
 
 // SII/ABLIC: $-delimited reel QR, e.g.
 //   1$S-5743NBH1A-M3T4U$3000$VM3F6XA1761-0367$S-5743NBH1A-M3T4U$202607$67352039027
