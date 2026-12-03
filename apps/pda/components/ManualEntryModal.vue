@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import CountrySelect from "~/components/CountrySelect.vue";
+import SearchableSelect from "~/components/SearchableSelect.vue";
 import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import type { ParsedFields } from "~/utils/parseOcrScan";
@@ -13,9 +14,13 @@ import { isUnknownCommitOutcome } from "~/utils/commitOutcome";
 // parent commits them through the flow's own scan endpoint — the modal only
 // owns the fields and the two modes.
 //
-// Part No: searchable dropdown (input + datalist) over the parent's candidate
-// list; free text when no candidates (manual-receiving). A product QR scan
-// (hardware or camera) fills the part + empty batch fields via /scan/decode —
+// Part No: searchable dropdown (SearchableSelect, like ad-hoc-put-away) over
+// the parent's candidate list; free text when no candidates (manual-receiving,
+// where the parts-master search needs the typed input). A product QR scan
+// (hardware or camera) fills the part and the label's batch fields via
+// /scan/decode — a different part resets the previous label's date/lot/qty
+// (they belong to the old label), the same part refreshes only the fields
+// the label carries —
 // in scan mode it also credits one box (parsed qty, else QTY/盒); an
 // unresolved scan credits one box of the selected part.
 //
@@ -44,6 +49,9 @@ const props = defineProps<{
   commit: (payload: ManualEntryPayload & { clientScanId?: string }) => Promise<void>;
   /** Single 數量 field instead of the box-count / per-box-scan modes. */
   simpleQty?: boolean;
+  /** Brand pre-selected on open (e.g. the parent page's current brand).
+   *  Read once per open; the operator can still change it in the modal. */
+  initialBrand?: string;
   /** CN scan only: freeze request IDs and enable uncertain-outcome retry. */
   idempotent?: boolean;
   reconcileRequest?: (clientScanId: string) => Promise<boolean>;
@@ -93,11 +101,51 @@ let nextUid = 1;
 // a brand, else from the parts master (normalized compare: the order item's
 // part_no can normalize differently from the master's, e.g. AMP(...) vs
 // TE-AMP(...)).
+function queuePartSearch(q: string) {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => void searchParts(q), 300);
+}
+
+async function searchParts(q: string) {
+  try {
+    const parts = await warehouse.getParts({ search: q, brand: brand.value || undefined });
+    remoteParts.value = parts.map((p) => ({
+      // The field is WCL Part No: the picked value IS the wcl item no
+      // (fallback partNo when the master row has none) — the flows'
+      // servers match part_no/wcl_item_no interchangeably and the
+      // manual-receipt commit re-resolves the canonical partNo.
+      value: p.wclItemNo || p.partNo,
+      // Label = the wcl item no only (no description) — the dropdown shows
+      // exactly what the field stores.
+      label: p.wclItemNo || p.partNo,
+      brand: p.brand ?? "",
+    }));
+    // Reverse-fill: picking a part sets the brand dropdown (the reverse
+    // direction of brand → part filtering).
+    const normQ = normalizePartNo(q);
+    const exact = parts.find(
+      (p) =>
+        normalizePartNo(p.wclItemNo || p.partNo) === normQ ||
+        normalizePartNo(p.partNo) === normQ
+    );
+    if (exact?.brand && brand.value !== exact.brand) brand.value = exact.brand;
+  } catch {
+    remoteParts.value = [];
+  }
+}
+
+/** Free-entry mode: the select's search box drives the debounced server-side
+ *  search while typing (the old typed input's behavior, fed via @query). */
+function onPartQuery(q: string) {
+  const trimmed = q.trim();
+  if (trimmed.length < 2) return; // short queries stay local-filtered
+  queuePartSearch(trimmed);
+}
+
 watch(
   [() => partNo.value, () => brand.value],
-  ([value, b], [prevValue]) => {
+  ([value], [prevValue]) => {
     if (value === prevValue) return; // brand changed → candidate filter handles it
-    clearTimeout(searchTimer);
     const q = value.trim();
     if (q.length < 2) {
       remoteParts.value = [];
@@ -109,30 +157,7 @@ watch(
       (i) => i.brand && (normalizePartNo(i.value) === normQ || normalizePartNo(i.label) === normQ)
     );
     if (local?.brand && brand.value !== local.brand) brand.value = local.brand;
-    searchTimer = setTimeout(async () => {
-      try {
-        const parts = await warehouse.getParts({ search: q, brand: b || undefined });
-        remoteParts.value = parts.map((p) => ({
-          // The field is WCL Part No: the picked value IS the wcl item no
-          // (fallback partNo when the master row has none) — the flows'
-          // servers match part_no/wcl_item_no interchangeably and the
-          // manual-receipt commit re-resolves the canonical partNo.
-          value: p.wclItemNo || p.partNo,
-          label: [p.wclItemNo, p.description].filter(Boolean).join(" · ") || p.partNo,
-          brand: p.brand ?? "",
-        }));
-        // Reverse-fill: picking a part sets the brand dropdown (the reverse
-        // direction of brand → part filtering).
-        const exact = parts.find(
-          (p) =>
-            normalizePartNo(p.wclItemNo || p.partNo) === normQ ||
-            normalizePartNo(p.partNo) === normQ
-        );
-        if (exact?.brand && brand.value !== exact.brand) brand.value = exact.brand;
-      } catch {
-        remoteParts.value = [];
-      }
-    }, 300);
+    queuePartSearch(q);
   }
 );
 
@@ -208,7 +233,7 @@ watch(
   (open) => {
     if (open) {
       mode.value = "boxes";
-      brand.value = "";
+      brand.value = props.initialBrand ?? "";
       brandPartSet.value = null;
       partTouched.value = false;
       partNo.value = props.items.length === 1 ? props.items[0].value : "";
@@ -388,7 +413,9 @@ async function handleModalScan(raw: string): Promise<boolean> {
   if (!value || committing.value || scanning.value || checking.value || pendingRequest.value) return false;
   let parsed: ParsedFields | null = null;
   try {
-    parsed = (await parseRawValue(value)).parsed;
+    // Pass the modal's selected brand as decode context — brand-scoped QR
+    // templates (e.g. koa) only resolve when their brand is in the hint.
+    parsed = (await parseRawValue(value, undefined, brand.value ? [brand.value] : undefined)).parsed;
   } catch {
     parsed = null;
   }
@@ -425,11 +452,27 @@ async function handleModalScan(raw: string): Promise<boolean> {
       const master = await warehouse.lookupAdHocPutAwayPart(scannedPart);
       if (master?.wclItemNo) resolved = master.wclItemNo;
     } catch { /* unknown part — keep the scanned identity */ }
+    // Scan truth (label carries it) + stale-data guard: a scan of a
+    // DIFFERENT part means the previous label's batch data is no longer
+    // valid — reset date/lot to the new label's values (or empty) and take
+    // the new label's per-box qty, so a second scan can never commit the
+    // first label's date/lot. A scan of the SAME part (next box/reel)
+    // refreshes only the fields the label itself carries, so values the
+    // operator pre-typed for fields the label lacks survive.
+    const partChanged = partNo.value !== resolved;
     partNo.value = resolved;
-    if (!dateCode.value && parsed?.dateCode) dateCode.value = parsed.dateCode;
+    partTouched.value = false;
+    if (partChanged) {
+      dateCode.value = parsed?.dateCode ?? "";
+      lotCode.value = parsed?.lotCode ?? "";
+      qtyPerBox.value = parsed?.qty && parsed.qty > 0 ? parsed.qty : null;
+    } else {
+      if (parsed?.dateCode) dateCode.value = parsed.dateCode;
+      if (parsed?.lotCode) lotCode.value = parsed.lotCode;
+      if (!qtyPerBox.value && parsed?.qty && parsed.qty > 0) qtyPerBox.value = parsed.qty;
+    }
     if (!coo.value && parsed?.coo) coo.value = parsed.coo;
     if (!cow.value && parsed?.cow) cow.value = parsed.cow;
-    if (!qtyPerBox.value && parsed?.qty && parsed.qty > 0) qtyPerBox.value = parsed.qty;
     if (mode.value !== "scan") return true;
     const qty = parsed?.qty && parsed.qty > 0 ? parsed.qty : Number(qtyPerBox.value);
     if (!Number.isInteger(qty) || qty <= 0) {
@@ -507,33 +550,45 @@ async function onCameraScan() {
         </button>
       </div>
 
-      <label v-if="brandOptions.length" class="modal__field">
+      <div v-if="brandOptions.length" class="modal__field">
         <span>{{ $t("manualEntry.brand") }}</span>
-        <select v-model="brand" class="modal__input">
-          <option value="">{{ $t("manualEntry.allBrands") }}</option>
-          <option v-for="b in brandOptions" :key="b" :value="b">{{ b }}</option>
-        </select>
-      </label>
-
-      <label class="modal__field">
-        <span>{{ $t("manualEntry.partNo") }}</span>
-        <input
-          v-model="partNo"
-          class="modal__input"
-          :class="{ 'modal__input--error': partTouched && !partFilled }"
-          type="text"
-          :list="visibleItems.length || remoteParts.length ? 'manual-entry-parts' : undefined"
-          :placeholder="$t('manualEntry.partNoPlaceholder')"
-          autocomplete="off"
-          @focus="focusedField = 'partNo'"
-          @blur="focusedField = null; partTouched = true"
+        <SearchableSelect
+          v-model="brand"
+          :options="brandOptions.map((b) => ({ value: b, label: b }))"
+          :all-label="$t('manualEntry.allBrands')"
+          :aria-label="$t('manualEntry.brand')"
         />
-        <datalist v-if="visibleItems.length || remoteParts.length" id="manual-entry-parts">
-          <option v-for="opt in (items.length ? visibleItems : remoteParts)" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-        </datalist>
+      </div>
+
+      <div v-if="items.length" class="modal__field">
+        <span>{{ $t("manualEntry.partNo") }}</span>
+        <SearchableSelect
+          v-model="partNo"
+          :options="visibleItems"
+          :all-label="$t('manualEntry.partNoPlaceholder')"
+          :aria-label="$t('manualEntry.partNo')"
+        />
         <span v-if="partTouched && !partFilled" class="modal__error">{{ $t("manualEntry.partNoRequired") }}</span>
-        <span v-else class="modal__hint">{{ items.length ? $t("manualEntry.partNoHint") : $t("manualEntry.partNoScanHint") }}</span>
-      </label>
+        <span v-else class="modal__hint">{{ $t("manualEntry.partNoHint") }}</span>
+      </div>
+
+      <!-- Free-entry mode: searchable select with free text — the search box
+           drives the debounced GET /parts?search= (see onPartQuery), and a
+           value that matches no option can still be committed via the
+           使用「…」 row. -->
+      <div v-else class="modal__field">
+        <span>{{ $t("manualEntry.partNo") }}</span>
+        <SearchableSelect
+          v-model="partNo"
+          :options="remoteParts"
+          free-text
+          :all-label="$t('manualEntry.partNoPlaceholder')"
+          :aria-label="$t('manualEntry.partNo')"
+          @query="onPartQuery"
+        />
+        <span v-if="partTouched && !partFilled" class="modal__error">{{ $t("manualEntry.partNoRequired") }}</span>
+        <span v-else class="modal__hint">{{ $t("manualEntry.partNoScanHint") }}</span>
+      </div>
 
       <label class="modal__field">
         <span>{{ $t("manualEntry.dateCode") }}</span>
@@ -572,7 +627,9 @@ async function onCameraScan() {
         <input v-model.number="qtyPerBox" class="modal__input" type="number" inputmode="numeric" min="1" step="1" />
       </label>
 
-      <template v-if="mode === 'boxes' && !simpleQty">
+      <!-- simpleQty: the 數量 field IS the total — no box math, no scan records,
+           no 總數 echo. -->
+      <template v-if="!simpleQty && mode === 'boxes'">
         <label class="modal__field">
           <span>{{ $t("manualEntry.boxCount") }}</span>
           <input v-model.number="boxCount" class="modal__input" type="number" inputmode="numeric" min="1" step="1" />
@@ -582,7 +639,7 @@ async function onCameraScan() {
         </p>
       </template>
 
-      <template v-else>
+      <template v-else-if="!simpleQty">
         <p class="modal__hint">{{ $t("manualEntry.scanHint") }}</p>
         <div v-if="groupedRecords.length" class="records">
           <div v-for="row in groupedRecords" :key="row.part" class="records__row">
@@ -608,7 +665,9 @@ async function onCameraScan() {
         <button v-else class="btn" @click="close">{{ $t("manualEntry.finish") }}</button>
       </div>
 
-      <ScanFab v-if="mode === 'scan'" :loading="scanning" @click="onCameraScan" />
+      <!-- Camera scan also fills fields in simpleQty mode (no scan-mode
+           tabs there, but the operator may still scan instead of typing). -->
+      <ScanFab v-if="mode === 'scan' || simpleQty" :loading="scanning" @click="onCameraScan" />
       </fieldset>
     </div>
   </div>
@@ -739,5 +798,17 @@ async function onCameraScan() {
 :deep(.scan-fab) {
   position: static;
   align-self: center;
+}
+/* Keep the SearchableSelect dropdown panels inside the narrow modal card
+   (the component's default max-content panel is wider than the card) and
+   wrap long part names instead of overflowing. */
+.manual-fields :deep(.ssel-panel) {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+.manual-fields :deep(.ssel-item),
+.manual-fields :deep(.ssel-item-label) {
+  white-space: normal;
 }
 </style>

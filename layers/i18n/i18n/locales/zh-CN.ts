@@ -983,6 +983,7 @@ export default {
     duplicateScan: "此标签已扫描过",
     searchPlaceholder: "搜索…",
     noMatch: "无匹配项",
+    useTypedValue: "使用「{value}」",
     shelfClear: "清除货架",
     shelfSelected: "已选择货架 {shelf}",
     locationRequired: "请为所有明细选择位置",

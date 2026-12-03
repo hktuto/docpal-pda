@@ -156,6 +156,7 @@
       v-model="manualEntryOpen"
       :items="[]"
       simple-qty
+      :initial-brand="selectedBrand"
       :commit="commitManualEntry"
     />
   </div>

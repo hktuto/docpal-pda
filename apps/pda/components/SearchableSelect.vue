@@ -11,15 +11,37 @@ const props = withDefaults(
     ariaLabel?: string;
     multiple?: boolean;
     disabled?: boolean;
+    /** Allow committing a typed value that matches no option (free entry).
+     *  Emits `query` while typing so the parent can search server-side. */
+    freeText?: boolean;
   }>(),
-  { multiple: false, disabled: false }
+  { multiple: false, disabled: false, freeText: false }
 );
 const model = defineModel<string>({ default: "" });
+const emit = defineEmits<{ (e: "query", q: string): void }>();
 
 const open = ref(false);
 const query = ref("");
 const rootRef = ref<HTMLElement | null>(null);
 const searchRef = ref<HTMLInputElement | null>(null);
+
+// Free-entry mode: forward the search-box text so the parent can refresh the
+// options list (e.g. debounced GET /parts?search=).
+watch(
+  () => query.value,
+ (q) => {
+    if (props.freeText) emit("query", q);
+  }
+);
+
+/** The typed text as a pickable value, when it matches no existing option. */
+const freeMatch = computed(() => {
+  if (!props.freeText) return null;
+  const q = query.value.trim();
+  if (!q) return null;
+  if (props.options.some((o) => o.value === q || o.label === q)) return null;
+  return q;
+});
 
 const isAll = computed(() => model.value === "");
 const buttonLabel = computed(() => {
@@ -33,6 +55,45 @@ const filtered = computed(() => {
   return props.options.filter(
     (o) => o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q)
   );
+});
+
+/** Relevance: exact match < prefix < includes (earlier position = closer).
+ *  Ties keep the original option order (stable sort on the index). */
+function matchScore(o: SearchableSelectOption, q: string): number {
+  const lv = o.label.toLowerCase();
+  const vv = o.value.toLowerCase();
+  if (lv === q || vv === q) return 0;
+  if (lv.startsWith(q) || vv.startsWith(q)) return 1;
+  const li = lv.indexOf(q);
+  const vi = vv.indexOf(q);
+  if (li === -1 && vi === -1) return Number.MAX_SAFE_INTEGER;
+  const idx = li === -1 ? vi : vi === -1 ? li : Math.min(li, vi);
+  return 2 + idx;
+}
+
+/** Split a label into plain/highlighted segments around the query. */
+function highlightSegments(text: string, q: string): { text: string; hit: boolean }[] {
+  const lower = text.toLowerCase();
+  if (!q || !lower.includes(q)) return [{ text, hit: false }];
+  const segments: { text: string; hit: boolean }[] = [];
+  let from = 0;
+  for (let idx = lower.indexOf(q); idx !== -1; idx = lower.indexOf(q, from)) {
+    if (idx > from) segments.push({ text: text.slice(from, idx), hit: false });
+    segments.push({ text: text.slice(idx, idx + q.length), hit: true });
+    from = idx + q.length;
+  }
+  if (from < text.length) segments.push({ text: text.slice(from), hit: false });
+  return segments;
+}
+
+/** Options in relevance order, each with its highlight segments. */
+const ranked = computed(() => {
+  const q = query.value.trim().toLowerCase();
+  if (!q) return props.options.map((o) => ({ o, hits: highlightSegments(o.label, "") }));
+  return [...filtered.value]
+    .map((o, idx) => ({ o, idx, score: matchScore(o, q) }))
+    .sort((a, b) => a.score - b.score || a.idx - b.idx)
+    .map((r) => ({ o: r.o, hits: highlightSegments(r.o.label, q) }));
 });
 
 function toggle() {
@@ -91,16 +152,19 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
           <span v-if="isAll" class="ssel-check">✓</span>
         </div>
         <label
-          v-for="o in filtered"
-          :key="o.value"
+          v-for="r in ranked"
+          :key="r.o.value"
           class="ssel-item"
-          :class="{ selected: model === o.value }"
-          @click="pick(o.value)"
+          :class="{ selected: model === r.o.value }"
+          @click="pick(r.o.value)"
         >
-          <span class="ssel-item-label">{{ o.label }}</span>
-          <span v-if="model === o.value" class="ssel-check">✓</span>
+          <span class="ssel-item-label"><span v-for="(seg, i) in r.hits" :key="i" :class="{ 'ssel-hit': seg.hit }">{{ seg.text }}</span></span>
+          <span v-if="model === r.o.value" class="ssel-check">✓</span>
         </label>
-        <div v-if="filtered.length === 0" class="ssel-item muted">{{ $t('adHocPutAway.noMatch') }}</div>
+        <div v-if="freeMatch" class="ssel-item" @click="pick(freeMatch)">
+          {{ $t('adHocPutAway.useTypedValue', { value: freeMatch }) }}
+        </div>
+        <div v-if="filtered.length === 0 && !freeMatch" class="ssel-item muted">{{ $t('adHocPutAway.noMatch') }}</div>
       </div>
     </div>
   </div>
@@ -192,6 +256,10 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.ssel-hit {
+  font-weight: 700;
+  color: var(--primary);
 }
 .ssel-item.muted {
   color: var(--muted);

@@ -984,6 +984,7 @@ export default {
     duplicateScan: "This label has already been scanned",
     searchPlaceholder: "Search…",
     noMatch: "No match",
+    useTypedValue: "Use “{value}”",
     shelfClear: "Clear shelf",
     shelfSelected: "Shelf {shelf} selected",
     locationRequired: "Please select a location for all items",
