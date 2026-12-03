@@ -115,7 +115,7 @@ const BLANK_ROW: (string | number)[] = PICKING_COLUMN_HEADERS.map(() => "");
 // SZ layout (apps/backend/src/export/picking-list/render/sz.ts): one product
 // row per picking item — same-part lines are NOT merged — each carrying
 // Part No / WCL Item No / Order No / Line No.
-const SZ_COLUMN_WIDTHS = [26, 18, 8, 16, 18, 10, 12, 10, 18, 16, 12, 12, 12];
+const SZ_COLUMN_WIDTHS = [26, 18, 8, 16, 18, 10, 12, 10, 32, 12, 12];
 const SZ_COLUMN_HEADERS = [
   "WCL Item No",
   "Order No",
@@ -125,12 +125,22 @@ const SZ_COLUMN_HEADERS = [
   "Item Qty",
   "Allocated Qty",
   "Picked Qty",
-  "Source",
-  "Location (Shelf)",
-  "Date Code",
+  "Allocation",
   "Lot Code",
   "COO / COW",
 ];
+
+/** The admin allocation-tooltip summary (mirrors render/sz.ts allocSummary):
+ *  `{shelf}{box}-{dateCode}{coo} x {qty}`; receiving (dock) sources print
+ *  `Receiving {batch} x {qty}`. */
+function szAllocSummary(a: PickingListAlloc): string {
+  if (a.kind === "lot") {
+    const loc = [a.shelfCode ?? "", a.boxId ?? ""].filter(Boolean).join("");
+    const dc = [a.dateCode ?? "", a.coo ?? ""].join("");
+    return `${loc}-${dc} x ${a.qty}`;
+  }
+  return `Receiving ${a.receivingBatchNo ?? ""} x ${a.qty}`.trim();
+}
 
 function buildDefaultRows(groups: PickingListGroup[]): (string | number)[][] {
   const rows: (string | number)[][] = [];
@@ -171,9 +181,11 @@ function buildDefaultRows(groups: PickingListGroup[]): (string | number)[][] {
 /** One row per allocation (default): the line columns sit on the first
  *  allocation row, continuations carry only allocation info. Mirrors
  *  render/sz.ts pushAllocRows. */
+/** One row per allocation: every row repeats the line's own columns (the
+ *  operator reads each allocation row standalone, no blank continuation).
+ *  Mirrors render/sz.ts pushAllocRows. */
 function buildSzPerRowRows(groups: PickingListGroup[]): (string | number)[][] {
   const rows: (string | number)[][] = [];
-  const blankBase: (string | number)[] = ["", "", "", "", "", "", "", "", ""];
   for (const [groupIdx, group] of groups.entries()) {
     for (const line of group.lines) {
       const lineBase: (string | number)[] = [
@@ -187,30 +199,21 @@ function buildSzPerRowRows(groups: PickingListGroup[]): (string | number)[][] {
         line.pickedQty,
       ];
       if (line.allocs.length === 0) {
-        rows.push([...lineBase, "(no allocation)", "", "", "", ""]);
+        rows.push([...lineBase, "(no allocation)", "", ""]);
         continue;
       }
       let allocSum = 0;
-      let first = true;
       for (const a of line.allocs) {
-        const base = first ? lineBase : blankBase;
-        first = false;
         allocSum += a.qty;
-        if (a.kind === "lot") {
-          rows.push([
-            ...base,
-            "Shelf",
-            a.shelfCode ?? "",
-            a.dateCode ?? "",
-            a.lotCode ?? "",
-            [a.coo ?? "", a.cow ?? ""].join(" / "),
-          ]);
-        } else {
-          rows.push([...base, `Receiving ${a.receivingBatchNo ?? ""}`.trim(), "(dock)", "", "", ""]);
-        }
+        rows.push([
+          ...lineBase,
+          szAllocSummary(a),
+          a.kind === "lot" ? (a.lotCode ?? "") : "",
+          a.kind === "lot" ? [a.coo ?? "", a.cow ?? ""].join(" / ") : "",
+        ]);
       }
       if (line.qty > allocSum) {
-        rows.push([...blankBase, `UNALLOCATED (${line.qty - allocSum})`, "", "", "", ""]);
+        rows.push([...lineBase, `UNALLOCATED (${line.qty - allocSum})`, "", ""]);
       }
     }
     if (groupIdx < groups.length - 1) {
@@ -220,10 +223,9 @@ function buildSzPerRowRows(groups: PickingListGroup[]): (string | number)[][] {
   return rows;
 }
 
-/** dateCodeLayout "same-row" (spec 2026-12-15): the whole line collapses
- *  into ONE row — each allocation column carries an element-aligned
- *  ", "-joined list (element i of every column belongs to allocation i);
- *  the UNALLOCATED shortfall (if any) rides as the last Source element.
+/** dateCodeLayout "same-row": the whole line collapses into ONE row — the
+ *  Allocation cell carries the comma-joined per-allocation summaries
+ *  (UNALLOCATED shortfall last); Lot Code / COO-COW join element-aligned.
  *  Mirrors render/sz.ts pushSameRow. */
 function buildSzSameRowRows(groups: PickingListGroup[]): (string | number)[][] {
   const rows: (string | number)[][] = [];
@@ -240,33 +242,26 @@ function buildSzSameRowRows(groups: PickingListGroup[]): (string | number)[][] {
         line.pickedQty,
       ];
       if (line.allocs.length === 0) {
-        rows.push([...lineBase, "(no allocation)", "", "", "", ""]);
+        rows.push([...lineBase, "(no allocation)", "", ""]);
         continue;
       }
       let allocSum = 0;
-      const source: string[] = [];
-      const location: string[] = [];
-      const dateCode: string[] = [];
+      const summary: string[] = [];
       const lotCode: string[] = [];
       const cooCow: string[] = [];
       for (const a of line.allocs) {
         allocSum += a.qty;
+        summary.push(szAllocSummary(a));
         if (a.kind === "lot") {
-          source.push("Shelf");
-          location.push([a.shelfCode ?? "", a.boxId ?? ""].filter(Boolean).join(" / "));
-          dateCode.push(a.dateCode ?? "");
           lotCode.push(a.lotCode ?? "");
           cooCow.push([a.coo ?? "", a.cow ?? ""].join(" / "));
         } else {
-          source.push(`Receiving ${a.receivingBatchNo ?? ""}`.trim());
-          location.push("(dock)");
-          dateCode.push("");
           lotCode.push("");
           cooCow.push("");
         }
       }
-      if (line.qty > allocSum) source.push(`UNALLOCATED (${line.qty - allocSum})`);
-      rows.push([...lineBase, source.join(", "), location.join(", "), dateCode.join(", "), lotCode.join(", "), cooCow.join(", ")]);
+      if (line.qty > allocSum) summary.push(`UNALLOCATED (${line.qty - allocSum})`);
+      rows.push([...lineBase, summary.join(", "), lotCode.join(", "), cooCow.join(", ")]);
     }
     if (groupIdx < groups.length - 1) {
       rows.push(SZ_COLUMN_HEADERS.map(() => "")); // blank separator between part blocks

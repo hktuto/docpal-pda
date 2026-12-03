@@ -11,7 +11,7 @@
 
 import ExcelJS from "exceljs";
 import { registerRenderer } from "../../registry.js";
-import type { PickingListDocument, PickingListLine } from "../model.js";
+import type { PickingListAlloc, PickingListDocument, PickingListLine } from "../model.js";
 import { orderLink, orderLinkQrPng } from "../../orderLink.js";
 
 async function render(doc: PickingListDocument): Promise<{ fileName: string; buffer: Buffer }> {
@@ -34,80 +34,68 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     "Item Qty",
     "Allocated Qty",
     "Picked Qty",
-    "Source",
-    "Location (Shelf)",
-    "Date Code",
+    "Allocation",
     "Lot Code",
     "COO / COW",
   ]);
 
-  /** One row per allocation (default, spec-same as v1): the line columns sit
-   *  on the first allocation row, continuations carry only allocation info. */
-  const pushAllocRows = (base: (string | number)[], blank: (string | number)[], line: PickingListLine) => {
+  /** The admin allocation-tooltip summary (CR-080 follow-up 2026-12-15):
+   *  `{shelf}{box}-{dateCode}{coo} x {qty}` — the date code + COO render
+   *  through the dateCodeDisplayTemplate order (`[date_code][coo]` by
+   *  default), mirroring 批次 {shelf}{box}-{dc} without the 批次 prefix.
+   *  Receiving (dock) sources print `Receiving {batch} x {qty}`. */
+  const allocSummary = (a: PickingListAlloc): string => {
+    if (a.kind === "lot") {
+      const loc = [a.shelfCode ?? "", a.boxId ?? ""].filter(Boolean).join("");
+      const dc = [a.dateCode ?? "", a.coo ?? ""].join("");
+      return `${loc}-${dc} x ${a.qty}`;
+    }
+    return `Receiving ${a.receivingBatchNo ?? ""} x ${a.qty}`.trim();
+  };
+
+  /** One row per allocation: every row repeats the line's own columns (the
+   *  operator reads each allocation row standalone, no blank continuation). */
+  const pushAllocRows = (base: (string | number)[], line: PickingListLine) => {
     let allocSum = 0;
-    let first = true;
     for (const a of line.allocs) {
-      const b = first ? base : blank;
-      first = false;
       allocSum += a.qty;
-      if (a.kind === "lot") {
-        aoa.push([
-          ...b,
-          "Shelf",
-          a.shelfCode ?? "",
-          a.dateCode ?? "",
-          a.lotCode ?? "",
-          [a.coo ?? "", a.cow ?? ""].join(" / "),
-        ]);
-      } else {
-        aoa.push([
-          ...b,
-          `Receiving ${a.receivingBatchNo ?? ""}`.trim(),
-          "(dock)",
-          "",
-          "",
-          "",
-        ]);
-      }
+      aoa.push([
+        ...base,
+        allocSummary(a),
+        a.kind === "lot" ? (a.lotCode ?? "") : "",
+        a.kind === "lot" ? [a.coo ?? "", a.cow ?? ""].join(" / ") : "",
+      ]);
     }
     if (line.qty > allocSum) {
-      aoa.push([...blank, `UNALLOCATED (${line.qty - allocSum})`, "", "", "", ""]);
+      aoa.push([...base, `UNALLOCATED (${line.qty - allocSum})`, "", ""]);
     }
   };
 
-  /** dateCodes=same-row (spec 2026-12-15): the whole line collapses into ONE
-   *  row — each allocation column carries an element-aligned ", "-joined
-   *  list (element i of every column belongs to allocation i); the
-   *  UNALLOCATED shortfall (if any) rides as the last Source element. */
+  /** dateCodes=same-row: the whole line collapses into ONE row — the
+   *  Allocation cell carries the comma-joined per-allocation summaries
+   *  (UNALLOCATED shortfall last); Lot Code / COO-COW join element-aligned. */
   const pushSameRow = (base: (string | number)[], line: PickingListLine) => {
     if (line.allocs.length === 0) {
-      aoa.push([...base, "(no allocation)", "", "", "", ""]);
+      aoa.push([...base, "(no allocation)", "", ""]);
       return;
     }
     let allocSum = 0;
-    const source: string[] = [];
-    const location: string[] = [];
-    const dateCode: string[] = [];
+    const summary: string[] = [];
     const lotCode: string[] = [];
     const cooCow: string[] = [];
     for (const a of line.allocs) {
       allocSum += a.qty;
+      summary.push(allocSummary(a));
       if (a.kind === "lot") {
-        source.push("Shelf");
-        location.push([a.shelfCode ?? "", a.boxId ?? ""].filter(Boolean).join(" / "));
-        dateCode.push(a.dateCode ?? "");
         lotCode.push(a.lotCode ?? "");
         cooCow.push([a.coo ?? "", a.cow ?? ""].join(" / "));
       } else {
-        source.push(`Receiving ${a.receivingBatchNo ?? ""}`.trim());
-        location.push("(dock)");
-        dateCode.push("");
         lotCode.push("");
         cooCow.push("");
       }
     }
-    if (line.qty > allocSum) source.push(`UNALLOCATED (${line.qty - allocSum})`);
-    aoa.push([...base, source.join(", "), location.join(", "), dateCode.join(", "), lotCode.join(", "), cooCow.join(", ")]);
+    if (line.qty > allocSum) summary.push(`UNALLOCATED (${line.qty - allocSum})`);
+    aoa.push([...base, summary.join(", "), lotCode.join(", "), cooCow.join(", ")]);
   };
 
   const sameRow = doc.dateCodeLayout === "same-row";
@@ -123,13 +111,12 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
         line.allocatedQty,
         line.pickedQty,
       ];
-      const blankBase: (string | number)[] = ["", "", "", "", "", "", "", ""];
       if (sameRow) {
         pushSameRow(lineBase, line);
       } else if (line.allocs.length > 0) {
-        pushAllocRows(lineBase, blankBase, line);
+        pushAllocRows(lineBase, line);
       } else {
-        aoa.push([...lineBase, "(no allocation)", "", "", "", ""]);
+        aoa.push([...lineBase, "(no allocation)", "", ""]);
       }
     }
     if (groupIdx < doc.groups.length - 1) aoa.push([]); // blank separator between part blocks
@@ -154,9 +141,7 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     10, // Item Qty
     12, // Allocated Qty
     10, // Picked Qty
-    18, // Source
-    16, // Location (Shelf)
-    12, // Date Code
+    32, // Allocation (shelf-box-dccoo x qty)
     12, // Lot Code
     12, // COO / COW
   ];
@@ -170,7 +155,7 @@ async function render(doc: PickingListDocument): Promise<{ fileName: string; buf
     base64: (await orderLinkQrPng(orderLink("picking", head.orderId))).toString("base64"),
     extension: "png",
   });
-  ws.addImage(qrId, { tl: { col: 11, row: 0 }, ext: { width: 80, height: 80 }, editAs: "oneCell" });
+  ws.addImage(qrId, { tl: { col: 9, row: 0 }, ext: { width: 80, height: 80 }, editAs: "oneCell" });
   ws.getCell(7, 1).value = "Scan to open in PDA";
 
   const buf = Buffer.from(await wb.xlsx.writeBuffer());

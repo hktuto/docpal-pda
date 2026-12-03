@@ -521,16 +521,59 @@ test("GET picking-list: ?dateCodes=same-row collapses each SZ line into one row"
     const data = rows
       .slice(8)
       .filter((r) => r[0] !== "Generated At" && !r.every((c) => c === ""));
-    // ONE product row: locations, date codes, lot codes, COO/COW joined
-    // element-aligned (allocation order = shelf asc, so 2601 first).
+    // ONE product row: the Allocation cell carries the tooltip-format
+    // summaries ({shelf}{box}-{dc}{coo} x {qty}), comma-joined in allocation
+    // order (shelf asc, so 2601 first); Lot Code / COO-COW join alongside.
     assert.equal(data.length, 1);
-    assert.deepEqual(data[0]!.slice(0, 13), [
+    assert.deepEqual(data[0]!.slice(0, 11), [
       "RK73H2ATTD1372F", "", "", "", "", 150, 150, 0,
-      "Shelf, Shelf",
-      "A0405 / BOX-SR-1, W-01-01 / BOX-SR-2",
-      "2601, 2602",
+      "A0405BOX-SR-1-2601HK x 100, W-01-01BOX-SR-2-2602HK x 50",
       "LOT-SRX, LOT-SRY",
       "HK / CN, HK / CN",
+    ]);
+  } finally {
+    process.env.WAREHOUSE_CODE = "hk";
+  }
+});
+
+test("GET picking-list: SZ per-row merges Source/Shelf/DateCode into a tooltip-format Allocation cell", async () => {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM picking_orders`);
+  await client.db.execute(sql`
+    INSERT INTO shelves (id, code, created_date, last_update_date)
+    VALUES ('SHELF-SR-2', 'W-01-01', now(), now())
+    ON CONFLICT (code) DO NOTHING
+  `);
+  await client.db.execute(sql`
+    INSERT INTO inventory_lots (id, part_no, shelf_code, box_id, date_code, lot_code, coo, cow, org_id, sub_inventory_code, total_qty, created_date, last_update_date)
+    VALUES ('LOT-SR-1', 'RK73H2ATTD1372F', 'A0405', 'BOX-SR-1', '2601', 'LOT-SRX', 'HK', 'CN', 2, 'STORE1', 100, now(), now())
+  `);
+  await client.db.execute(sql`
+    INSERT INTO inventory_lots (id, part_no, shelf_code, box_id, date_code, lot_code, coo, cow, org_id, sub_inventory_code, total_qty, created_date, last_update_date)
+    VALUES ('LOT-SR-2', 'RK73H2ATTD1372F', 'W-01-01', 'BOX-SR-2', '2602', 'LOT-SRY', 'HK', 'CN', 2, 'STORE1', 100, now(), now())
+  `);
+  const orderId = randomUUID();
+  await insertPickingOrder(client.db, orderId, {
+    order: { orderNo: "SO-PLIST-PR", customerCode: "ACME", orgId: 2, subInventoryCode: "STORE1" },
+    items: [{ partNo: "RK73H2ATTD1372F", qty: 150 }],
+  });
+  await allocateAll(client.db);
+
+  process.env.WAREHOUSE_CODE = "sz";
+  try {
+    const res = await req(`/admin/picking-orders/${orderId}/picking-list`);
+    assert.equal(res.status, 200);
+    const rows = sheetRows(await res.arrayBuffer());
+    // Merged header: Source / Location / Date Code collapse into Allocation.
+    assert.deepEqual(rows[7]!.slice(8), ["Allocation", "Lot Code", "COO / COW"]);
+    const data = rows
+      .slice(8)
+      .filter((r) => r[0] !== "Generated At" && !r.every((c) => c === ""));
+    // One row per allocation, and the line's own columns REPEAT on every
+    // row (no blank continuations) — allocation order is shelf asc.
+    assert.deepEqual(data.map((r) => r.slice(0, 11)), [
+      ["RK73H2ATTD1372F", "", "", "", "", 150, 150, 0, "A0405BOX-SR-1-2601HK x 100", "LOT-SRX", "HK / CN"],
+      ["RK73H2ATTD1372F", "", "", "", "", 150, 150, 0, "W-01-01BOX-SR-2-2602HK x 50", "LOT-SRY", "HK / CN"],
     ]);
   } finally {
     process.env.WAREHOUSE_CODE = "hk";
