@@ -152,9 +152,16 @@ export const devLabRoute = new Hono()
         barcodeTypes: string[] | null;
       }>(
         db,
+        // qr_type lives on the QR profile since the brand-profile cutover
+        // (supplier columns are a deprecated override): pin → supplier → brand
         sql`SELECT sp.supplier_code AS "supplierCode", COALESCE(sp.name, s.name) AS "supplierName",
-                   sp.brands, sp.qr_type AS "qrType", sp.barcode_types AS "barcodeTypes"
-            FROM supplier_profiles sp LEFT JOIN suppliers s ON s.code = sp.supplier_code
+                   sp.brands, sp.barcode_types AS "barcodeTypes",
+                   COALESCE(pinp.qr_type, sp.qr_type,
+                     (SELECT p.qr_type FROM qr_code_profiles p JOIN brand_config bc ON bc.id = p.brand_config_id
+                      WHERE p.active AND bc.brand = ANY(sp.brands) ORDER BY p.priority LIMIT 1)) AS "qrType"
+            FROM supplier_profiles sp
+            LEFT JOIN suppliers s ON s.code = sp.supplier_code
+            LEFT JOIN qr_code_profiles pinp ON pinp.id = sp.qr_profile_id
             ORDER BY sp.supplier_code`
       ),
       queryAll<{ brand: string }>(db, sql`SELECT DISTINCT brand FROM parts ORDER BY brand`),
@@ -204,7 +211,7 @@ export const devLabRoute = new Hono()
   // Build the raw label for a supplier and feed it through the REAL decoder
   // so a generated label provably matches what the PDA scan path reads.
   .post("/dev/lab/label", async (c) => {
-    let body: LabLabelInput & { supplierCode?: string };
+    let body: LabLabelInput & { supplierCode?: string; brand?: string };
     try {
       body = await c.req.json();
     } catch {
@@ -214,8 +221,21 @@ export const devLabRoute = new Hono()
     if (!LAB_BUILDERS[supplierCode])
       return c.json({ error: `no builder for supplier "${supplierCode}" — use raw-text mode` }, 400);
     const [templates, periods] = await Promise.all([listScanTemplates(db), listDateCodePeriods(db)]);
-    const row = templates.find((t) => t.supplierCode === supplierCode);
-    if (!row?.qrTemplate) return c.json({ error: `supplier "${supplierCode}" has no qr_template` }, 404);
+    // Same precedence as the decode path: pinned/supplier template first, then
+    // the brand's qr_code_profiles (supplier QR columns are a deprecated
+    // override and are NULL after the brand-profile cutover).
+    const supplierRow = templates.find((t) => t.supplierCode === supplierCode);
+    const brandList = body.brand ? [body.brand] : (supplierRow?.brands ?? []);
+    const row =
+      supplierRow?.qrTemplate ? supplierRow
+      : templates.find(
+          (t) => t.source === "brand" && t.qrTemplate && t.brands?.some((b) => brandList.includes(b))
+        );
+    if (!row?.qrTemplate)
+      return c.json(
+        { error: `supplier "${supplierCode}" has no qr_template and no brand profile covers brand ${brandList.join("/") || "(none)"}` },
+        404
+      );
     const fmt = dateCodeFormat();
     let raw: string;
     try {
