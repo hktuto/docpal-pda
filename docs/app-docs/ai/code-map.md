@@ -22,12 +22,12 @@ Page and component locations mapped to source files.
 | Receiving list | `/receiving` | `pages/receiving/index.vue` |
 | Receiving detail | `/receiving/:id` | `pages/receiving/[id].vue` or equivalent |
 | CN receiving scan list (收貨掃描 — CN orders at `scanning` with progress; `cnReceiving` flag on) | `/receiving-cn-scan` | `pages/receiving-cn-scan/index.vue` |
-| CN receiving scan detail (shared multi-user pool, part-only groups, revision-gated detail, idempotent scans + CN manual entry, atomic group corrections, terminal SSE) | `/receiving-cn-scan/:id` | `pages/receiving-cn-scan/[id].vue` (+ `utils/cnScanGroups.ts`, `utils/cnReceivingScan.ts`, `utils/clientRequestId.ts`, `utils/commitOutcome.ts`; CN-only retry mode in `components/ManualEntryModal.vue`) |
+| CN receiving scan detail (shared multi-user pool, part-only groups with 已掃描 (N件) scan-count badges, revision-gated detail, idempotent scans + CN manual entry, atomic group corrections, terminal SSE) | `/receiving-cn-scan/:id` | `pages/receiving-cn-scan/[id].vue` (+ `utils/cnScanGroups.ts`, `utils/cnReceivingScan.ts`, `utils/clientRequestId.ts`, `utils/commitOutcome.ts`; CN-only retry mode in `components/ManualEntryModal.vue`) |
 | Manual receiving (手動收貨 — local staging of order-no chips + scanned labels, one-call commit via `POST /receiving-cn/manual-receipts`; home tile gated by the `cnReceiving` flag) | `/manual-receiving` | `pages/manual-receiving/index.vue` (dedup/qty helpers `utils/manualReceiving.ts`) |
 | Put-away list (dual-source: standard tasks, or CN tasks when the `cnReceiving` flag from `useFlowSteps` is on) | `/put-away` | `pages/put-away/index.vue` |
 | Put-away detail (dual-source: standard flow, or CN local-staging flow — sticky shelf, sticky-footer batch confirm via `completeCnPutAwayTask`; flag from `useFlowSteps`) | `/put-away/:id` | `pages/put-away/[id].vue` or equivalent |
 | Pack queue | `/pack` | `pages/pack/index.vue` (derived order queue with pack progress) |
-| Pack order | `/pack/:id` | `pages/pack/[id].vue` (work-lock, current-box switcher, single scan stream → `scanPack`, per-box contents + move, box-per-item selection bar → `boxPerItem`, per-box outer label) |
+| Pack order | `/pack/:id` | `pages/pack/[id].vue` (work-lock, current-box switcher, single scan stream → `scanPack` (box-per-item mode toggle posts `newBox`), per-box contents + move, box-per-item selection bar → `boxPerItem`, per-box outer label) |
 | Packaging list (打包 — verified orders awaiting the weight/box/pallet confirm; `packaging` step on) | `/packaging` | `pages/packaging/index.vue` (+ `utils/packaging.ts` not pending detector) |
 | Packaging detail (weight + boxes/pallets toggle + confirm) | `/packaging/:orderId` | `pages/packaging/[orderId].vue` |
 | Goods verify queue | `/goods-verify` | `pages/goods-verify/index.vue` |

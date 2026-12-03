@@ -69,7 +69,18 @@ Consequences: (1) the same raw scans **once per order** — a repeat is 409
 pick-time anchor (they are recorded as scanned, never a rejection reason); the
 raw-equality physical-label gate still attributes the exact package when the
 stored pick-time raw matches; (3) the box's COO is judged by what the scan
+
 carries.
+
+**Box per item (2026-12 operator request) — two entrances:** (a) the
+**mode** (`每件一箱模式`, persisted in localStorage): scans post
+`{newBox: true}` and `scanPack` creates a fresh box per scan inside the same
+transaction — no current box needed, mutually exclusive with `boxId` (400
+`box_id_not_allowed_with_new_box`), and a rejected match leaves no orphan
+empty box; (b) a **batch split** for already-scanned rows:
+`POST /pack-orders/:id/box-per-item {scanIds}` — one new box per selected
+scan, one transaction, credits untouched, the package pointer follows its
+scan (same last-write-wins as a scan move).
 
 **Completion is operator-confirmed (2026-11-21):** all units packed is only
 READY — the page shows a confirm action (`POST /pack-orders/:id/complete`)
