@@ -25,25 +25,23 @@ const flow = useFlowApi();
 // + document endpoints and drives the 列印 dialog too.
 const pickingListDateCodeOption = ref(false);
 const dateCodeLayout = ref<"per-row" | "same-row">("per-row");
-const dlMenuOpen = ref(false);
-const dlMenuRef = ref<HTMLElement | null>(null);
 
-function onDlDocumentClick(event: MouseEvent) {
-  if (dlMenuRef.value && !dlMenuRef.value.contains(event.target as Node)) {
-    dlMenuOpen.value = false;
-  }
-}
-watch(dlMenuOpen, (open) => {
-  if (open) document.addEventListener("click", onDlDocumentClick);
-  else document.removeEventListener("click", onDlDocumentClick);
-});
-onBeforeUnmount(() => document.removeEventListener("click", onDlDocumentClick));
+/** The 下載揀貨清單 / 列印 split-dropdown items (same two choices). */
+const dateCodeLayoutItems = computed(() => [
+  { value: "per-row", label: t("admin.pages.pickingOrders.dateCodeLayoutPerRow") },
+  { value: "same-row", label: t("admin.pages.pickingOrders.dateCodeLayoutSameRow") },
+]);
 
-/** Menu item click: remember the choice (列印 follows it) + download. */
-function downloadWithLayout(layout: "per-row" | "same-row") {
-  dlMenuOpen.value = false;
-  dateCodeLayout.value = layout;
+/** 下載揀貨清單 menu click: remember the choice + download. */
+function downloadWithLayout(layout: string | number) {
+  dateCodeLayout.value = layout === "same-row" ? "same-row" : "per-row";
   void downloadPickingList();
+}
+
+/** 列印 menu click: remember the choice + open the print dialog. */
+function printWithLayout(layout: string | number) {
+  dateCodeLayout.value = layout === "same-row" ? "same-row" : "per-row";
+  printOpen.value = true;
 }
 
 onMounted(async () => {
@@ -281,19 +279,13 @@ const {
              同行 = the whole line collapsed into one row. The choice rides
              ?dateCodes= on the xlsx + PNG-print document endpoints and also
              drives the 列印 dialog. -->
-        <div v-if="pickingListDateCodeOption" ref="dlMenuRef" class="picking-list-dl">
-          <button class="btn" :disabled="downloadingPickingList" @click="dlMenuOpen = !dlMenuOpen">
-            {{ $t("admin.pages.pickingOrders.downloadPickingList") }} ▾
-          </button>
-          <div v-if="dlMenuOpen" class="picking-list-dl__menu">
-            <button type="button" class="picking-list-dl__item" @click="downloadWithLayout('per-row')">
-              {{ $t("admin.pages.pickingOrders.dateCodeLayoutPerRow") }}
-            </button>
-            <button type="button" class="picking-list-dl__item" @click="downloadWithLayout('same-row')">
-              {{ $t("admin.pages.pickingOrders.dateCodeLayoutSameRow") }}
-            </button>
-          </div>
-        </div>
+        <SplitDropdownButton
+          v-if="pickingListDateCodeOption"
+          :label="$t('admin.pages.pickingOrders.downloadPickingList')"
+          :items="dateCodeLayoutItems"
+          :disabled="downloadingPickingList"
+          @select="downloadWithLayout"
+        />
         <button v-else class="btn" :disabled="downloadingPickingList" @click="downloadPickingList">
           {{ $t("admin.pages.pickingOrders.downloadPickingList") }}
         </button>
@@ -305,7 +297,14 @@ const {
         >
           {{ $t("admin.pages.pickingOrders.downloadScanExcel") }}
         </button>
-        <button class="btn" :disabled="!order" @click="printOpen = true">
+        <SplitDropdownButton
+          v-if="pickingListDateCodeOption"
+          :label="$t('admin.pages.pickingOrders.printPng')"
+          :items="dateCodeLayoutItems"
+          :disabled="!order"
+          @select="printWithLayout"
+        />
+        <button v-else class="btn" :disabled="!order" @click="printOpen = true">
           {{ $t("admin.pages.pickingOrders.printPng") }}
         </button>
         <button
@@ -392,39 +391,6 @@ const {
 </template>
 
 <style scoped>
-/* 下載揀貨清單 split dropdown (same pattern as DataTable's column menu). */
-.picking-list-dl {
-  position: relative;
-}
-.picking-list-dl__menu {
-  background: #fff;
-  border: 1px solid var(--border, #d7dee5);
-  border-radius: var(--radius, 0.375rem);
-  box-shadow: 0 6px 18px #0f172024;
-  min-width: 13.75rem;
-  padding: 0.375rem;
-  position: absolute;
-  right: 0;
-  top: calc(100% + 0.25rem);
-  z-index: 30;
-}
-.picking-list-dl__item {
-  background: #fff;
-  border: none;
-  border-radius: 0.25rem;
-  color: #52606d;
-  cursor: pointer;
-  display: block;
-  font-size: 0.8125rem;
-  padding: 0.375rem 0.625rem;
-  text-align: left;
-  white-space: nowrap;
-  width: 100%;
-}
-.picking-list-dl__item:hover {
-  background: var(--brand-teal-soft, #ecf6f4);
-  color: var(--brand-teal-dark, #0b5cab);
-}
 .head-chip {
   margin-right: auto;
   margin-left: 0.75rem;
