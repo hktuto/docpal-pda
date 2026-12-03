@@ -315,7 +315,7 @@ export interface WarehouseService {
   unlockPackOrder(id: string): void;
   scanPack(
     orderId: string,
-    input: { raw: string; boxId: string; identity?: PackScanIdentity; qty?: number }
+    input: { raw: string; boxId?: string; newBox?: boolean; identity?: PackScanIdentity; qty?: number }
   ): Promise<PackScanResult>;
   // Unshipped boxes with ≥1 package (any order) — the box switcher list.
   listShippingBoxes(): Promise<ShippingBoxListRow[]>;

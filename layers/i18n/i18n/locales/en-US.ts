@@ -257,7 +257,9 @@ export default {
     noMoveTargets: "No other box of this order",
     movedTo: "Moved to box {box}",
     movedOut: "Moved out of the box",
-    boxPerItem: "Box per item",
+    boxPerItemMode: "Box-per-item mode",
+    boxPerItemModeHint: "Every scan opens its own new box automatically",
+    boxPerItemApply: "Box selected scans",
     boxPerItemSelectAll: "Select all scans",
     boxPerItemSelected: "{n} scans selected",
     boxPerItemClear: "Clear",
@@ -441,8 +443,11 @@ export default {
     status: {
       unresolved: "Unresolved",
       ok: "Scanned {qty}",
+      okScans: "Scanned ({count} pcs) {qty}",
       warning: "Qty mismatch {scanned}/{expected}",
+      warningScans: "Qty mismatch ({count} pcs) {scanned}/{expected}",
       partial: "Scanned {scanned}/{expected}",
+      partialScans: "Scanned ({count} pcs) {scanned}/{expected}",
       error: "Flagged"
     },
     reasons: {

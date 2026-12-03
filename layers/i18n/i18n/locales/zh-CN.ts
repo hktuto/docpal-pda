@@ -213,7 +213,9 @@ export default {
     noMoveTargets: "本订单没有其他箱",
     movedTo: "已移动到箱 {box}",
     movedOut: "已移出箱子",
-    boxPerItem: "每件一箱",
+    boxPerItemMode: "每件一箱模式",
+    boxPerItemModeHint: "每扫一件，自动开一个新箱",
+    boxPerItemApply: "已选逐件分箱",
     boxPerItemSelectAll: "全选扫描",
     boxPerItemSelected: "已选 {n} 个扫描",
     boxPerItemClear: "清除",
@@ -440,8 +442,11 @@ export default {
     status: {
       unresolved: "未扫描",
       ok: "已扫描 {qty}",
+      okScans: "已扫描 ({count}件) {qty}",
       warning: "数量不符 {scanned}/{expected}",
+      warningScans: "数量不符 ({count}件) {scanned}/{expected}",
       partial: "已扫描 {scanned}/{expected}",
+      partialScans: "已扫描 ({count}件) {scanned}/{expected}",
       error: "已标记"
     },
     reasons: {

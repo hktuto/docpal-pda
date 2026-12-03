@@ -79,18 +79,20 @@ packRoute.delete("/pack-orders/:id/lock", async (c) => {
 });
 
 // The pack scan: { raw, boxId, identity (client POST /scan/decode result),
-// qty? } — the server matches against pick truth, credits rescanned_qty and
-// writes shipping_box_id atomically (one tx; 409s per the spec's rejection
-// list).
+// qty?, newBox? } — the server matches against pick truth, credits
+// rescanned_qty and writes shipping_box_id atomically (one tx; 409s per the
+// spec's rejection list). newBox = box-per-item mode: a fresh box is created
+// for THIS scan inside the same tx (boxId must be absent then).
 packRoute.post("/pack-orders/:orderId/scan", async (c) => {
-  const body = await readJson<{ raw?: string; boxId?: string; identity?: ScanIdentity; qty?: number }>(c);
+  const body = await readJson<{ raw?: string; boxId?: string; newBox?: boolean; identity?: ScanIdentity; qty?: number }>(c);
   const raw = body.raw?.trim();
   if (!raw) throw new HTTPException(400, { message: "raw_required" });
-  if (!body.boxId) throw new HTTPException(400, { message: "box_id_required" });
+  if (!body.boxId && !body.newBox) throw new HTTPException(400, { message: "box_id_required" });
   const result = await scanPack(db, {
     orderId: c.req.param("orderId"),
     raw,
     boxId: body.boxId,
+    newBox: body.newBox === true,
     identity: body.identity,
     qty: body.qty,
     actorId: actorFrom(c).id,

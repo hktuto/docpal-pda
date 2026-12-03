@@ -14,10 +14,11 @@
       credited qty) — the double-check display.
    5. Box cards with contents; per package: move to another box / out of
       the box; per box: print outer label, (empty boxes: delete).
-   6. Box per item（每件一箱）— tick scan rows (per-box checkboxes) or
-      「全選掃描」in the selection bar, then「每件一箱」creates one new box
-      per selected scan in one transaction (credits untouched; the package
-      pointer follows its scan).
+   6. Box per item（每件一箱模式）— a toggle under the box actions: when ON,
+      every scan creates its own fresh box server-side (one scan, one box;
+      no current-box needed; persists via localStorage). For already-scanned
+      rows, the selection bar above the box list still offers 全選掃描 +
+      已選逐件分箱 (one new box per selected scan, one transaction).
    7. Completion — when every package is packed the scan reports
       `orderComplete`, the lock releases, the order leaves the queue; the
       page shows the done state.

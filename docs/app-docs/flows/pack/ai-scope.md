@@ -19,11 +19,16 @@
 - Box switching is a list dialog over `GET /shipping-boxes` (no QR).
 - Corrections: `POST /packages/:id/move` (boxId or null),
   `POST /pack-scans/:id/move` + `DELETE /pack-scans/:id` (per scan row).
-- Box per item（每件一箱，2026-12）: checkboxes on the box-card scan rows +
-  a selection bar (全選掃描 / 每件一箱) → `POST
-  /pack-orders/:id/box-per-item {scanIds}` — one new box per selected scan
-  in one transaction (`boxPerItem` in `src/db/pack.ts`); credits untouched,
-  the package pointer follows its scan (same last-write-wins as scan move).
+- Box per item（每件一箱，2026-12）: a MODE toggle on the pack page
+  (`pack_box_per_item` localStorage) — scans post `newBox: true` and
+  `scanPack` creates a fresh box per scan inside the same tx (mutually
+  exclusive with `boxId`, 400 `box_id_not_allowed_with_new_box`; a rejected
+  match leaves no orphan empty box). For already-scanned rows: checkboxes
+  on the box-card scan rows + a selection bar (全選掃描 /
+  已選逐件分箱) → `POST /pack-orders/:id/box-per-item {scanIds}` — one new
+  box per selected scan in one transaction (`boxPerItem` in
+  `src/db/pack.ts`); credits untouched, the package pointer follows its
+  scan (same last-write-wins as scan move).
 - Outer label: `POST /shipping-boxes/:id/print-carton` with a carton rule
   from `GET /picking-orders/:id/label-print-rules` (carton rules are filtered
   out of the picking-finish prompt).

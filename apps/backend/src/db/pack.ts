@@ -764,7 +764,12 @@ export async function scanPack(
   input: {
     orderId: string;
     raw: string;
-    boxId: string;
+    /** Target box — required unless newBox (box-per-item mode). */
+    boxId?: string;
+    /** Box-per-item mode (operator request 2026-12): create a FRESH box for
+     *  this scan inside the same tx — one scan, one box, no orphan empty box
+     *  when the match later rejects. Mutually exclusive with boxId. */
+    newBox?: boolean;
     identity?: ScanIdentity;
     qty?: number;
     actorId: string;
@@ -806,12 +811,33 @@ export async function scanPack(
         ? lockHeldResponse(order.workingBy, holder?.name ?? null)
         : new HTTPException(409, { message: "pack_lock_required" });
     }
-    const box = await queryGet<{ id: string; shippedAt: Date | null }>(
-      tx,
-      sql`SELECT id, shipped_at AS "shippedAt" FROM shipping_boxes WHERE id = ${input.boxId}`
-    );
-    if (!box) throw new HTTPException(404, { message: "box_not_found" });
-    if (box.shippedAt) throw new HTTPException(409, { message: "box_already_shipped" });
+    if (input.newBox && input.boxId) {
+      throw new HTTPException(400, { message: "box_id_not_allowed_with_new_box" });
+    }
+    const at0 = now();
+    let box: { id: string; shippedAt: Date | null } | undefined;
+    if (input.newBox) {
+      const id = await nextBoxId(tx, "S");
+      await queryRun(
+        tx,
+        sql`INSERT INTO shipping_boxes (id, picking_order_id, created_date, last_update_date)
+            VALUES (${id}, ${order.id}, ${at0}, ${at0})`
+      );
+      box = { id, shippedAt: null };
+      await emitEvent(tx, {
+        type: "packing.box_created",
+        topics: ["/pack-orders", "/shipping-orders"],
+        data: { boxId: id, orderId: order.id, actorId: input.actorId },
+      });
+    } else {
+      if (!input.boxId) throw new HTTPException(400, { message: "box_id_required" });
+      box = await queryGet<{ id: string; shippedAt: Date | null }>(
+        tx,
+        sql`SELECT id, shipped_at AS "shippedAt" FROM shipping_boxes WHERE id = ${input.boxId}`
+      );
+      if (!box) throw new HTTPException(404, { message: "box_not_found" });
+      if (box.shippedAt) throw new HTTPException(409, { message: "box_already_shipped" });
+    }
 
     // 2. Scan fields.
     const parsed = input.identity?.parsed ?? {};

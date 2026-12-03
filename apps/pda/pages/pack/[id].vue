@@ -121,7 +121,7 @@
           @click="applyBoxPerItem"
         >
           <template v-if="applyingBoxPerItem"><InlineSpinner /> {{ $t('pack.applying') }}</template>
-          <template v-else>{{ $t('pack.boxPerItem') }}</template>
+          <template v-else>{{ $t('pack.boxPerItemApply') }}</template>
         </button>
       </div>
       <div class="box-actions">
@@ -133,6 +133,13 @@
           {{ $t('pack.importBox') }}
         </button>
       </div>
+      <!-- Box-per-item mode: when on, EVERY scan creates its own fresh box
+           server-side (one scan, one box) — no need to pick a box first. -->
+      <label class="box-per-item-mode" :class="{ 'box-per-item-mode--on': boxPerItemMode }">
+        <input v-model="boxPerItemMode" type="checkbox" />
+        <span class="box-per-item-mode__label">{{ $t('pack.boxPerItemMode') }}</span>
+        <span v-if="boxPerItemMode" class="box-per-item-mode__hint">{{ $t('pack.boxPerItemModeHint') }}</span>
+      </label>
       <EmptyState v-if="orderBoxes.length === 0">{{ $t('pack.noBoxesYet') }}</EmptyState>
       <div v-else class="list-panel">
         <div
@@ -705,8 +712,16 @@ async function submitScanMove(boxId: string) {
 }
 
 // ------------------------------------------------------------------
-// Box per item (operator request): tick scans → one new box per scan.
+// Box per item (operator request 2026-12): a MODE — when on, every scan
+// creates its own fresh box server-side (scanPack newBox:true). Persisted
+// so it survives page navigation. The selection bar below still splits
+// already-scanned rows.
 // ------------------------------------------------------------------
+
+const boxPerItemMode = ref(import.meta.client ? localStorage.getItem("pack_box_per_item") === "1" : false);
+watch(boxPerItemMode, (v) => {
+  if (import.meta.client) localStorage.setItem("pack_box_per_item", v ? "1" : "0");
+});
 
 const selectedScanIds = ref(new Set<string>());
 const applyingBoxPerItem = ref(false);
@@ -890,7 +905,8 @@ async function handleScan(rawValue: string): Promise<boolean> {
   const raw = rawValue.trim();
   if (!raw || scanning.value) return false;
   if (heldByOther.value) return false;
-  if (!currentBoxId.value) {
+  const modeOn = boxPerItemMode.value;
+  if (!modeOn && !currentBoxId.value) {
     showToast(t("pack.noBoxSelected"));
     openImportBox();
     return false;
@@ -898,13 +914,17 @@ async function handleScan(rawValue: string): Promise<boolean> {
   scanning.value = true;
   try {
     const decoded = await decodeLabel(warehouse, raw, {});
-    const result = await warehouse.scanPack(orderId, {
-      raw,
-      boxId: currentBoxId.value,
-      identity: { parsed: decoded.parsed },
-    });
+    const result = await warehouse.scanPack(
+      orderId,
+      modeOn
+        ? { raw, newBox: true, identity: { parsed: decoded.parsed } }
+        : { raw, boxId: currentBoxId.value!, identity: { parsed: decoded.parsed } }
+    );
     const qty = result.credited.reduce((sum, c) => sum + c.qty, 0);
     showToast(t("pack.credited", { qty, box: result.boxId }));
+    // Box-per-item scan: keep the fresh box current — a mode toggle-off
+    // continues from it.
+    if (modeOn) currentBoxId.value = result.boxId;
     await load();
     return true;
   } catch (e) {
@@ -1123,6 +1143,31 @@ usePageHeader({
   display: flex;
   align-items: center;
   cursor: pointer;
+}
+
+/* Box-per-item mode toggle (Chrome 101 — no :has, bind the class). */
+.box-per-item-mode {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 0.5rem 0.75rem;
+  margin: 0 0 10px;
+  cursor: pointer;
+}
+.box-per-item-mode--on {
+  border: 1px solid var(--accent, #0d9488);
+  background: var(--primary-soft, #ecfdf5);
+}
+.box-per-item-mode__label {
+  font-weight: 600;
+}
+.box-per-item-mode__hint {
+  font-size: 0.8125rem;
+  color: var(--muted);
 }
 .box-card--current {
   border-color: var(--accent, #0d9488);

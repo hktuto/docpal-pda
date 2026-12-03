@@ -297,6 +297,46 @@ test("scan: duplicate raw rejects (pack_scan_duplicate); scan rows move between 
   assert.equal(again.credited[0].qty, 100);
 });
 
+// --- scan: box-per-item mode (newBox) -------------------------------------------
+
+test("scan: newBox mode — each scan creates its own fresh box in the same tx", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  const p0 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
+  const p1 = await queryGet<{ partNo: string; qty: number }>(
+    client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[1]}`);
+
+  const r1 = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-MODE-1", newBox: true, identity: identity(p0!.partNo, p0!.qty), actorId: fx.actorId });
+  const r2 = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-MODE-2", newBox: true, identity: identity(p1!.partNo, p1!.qty), actorId: fx.actorId });
+  // Two DIFFERENT fresh boxes, neither is the fixture box, creator = the order.
+  assert.notEqual(r1.boxId, r2.boxId);
+  assert.notEqual(r1.boxId, fx.boxId);
+  for (const [r, packageId] of [[r1, fx.packageIds[0]], [r2, fx.packageIds[1]]] as const) {
+    const row = await queryGet<{ creator: string | null }>(
+      client.db, sql`SELECT picking_order_id AS creator FROM shipping_boxes WHERE id = ${r.boxId}`);
+    assert.equal(row!.creator, fx.orderId);
+    assert.equal((await pkgOf(packageId)).shippingBoxId, r.boxId);
+  }
+  assert.equal((await pkgOf(fx.packageIds[0])).rescannedQty, p0!.qty);
+  assert.equal((await pkgOf(fx.packageIds[1])).rescannedQty, p1!.qty);
+
+  // Mutually exclusive with boxId.
+  const conflict = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-MODE-3", newBox: true, boxId: fx.boxId, identity: identity(p0!.partNo, 1), actorId: fx.actorId })
+  );
+  assert.equal(conflict.status, 400);
+  assert.equal(conflict.message, "box_id_not_allowed_with_new_box");
+
+  // A rejected scan (bad part) leaves NO orphan empty box behind.
+  const boxesBefore = (await listShippingBoxes(client.db)).length;
+  const bad = await catchHttp(
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-MODE-BAD", newBox: true, identity: identity("NO-SUCH-PART", 1), actorId: fx.actorId })
+  );
+  assert.equal(bad.status, 409);
+  assert.equal((await listShippingBoxes(client.db)).length, boxesBefore);
+});
+
 // --- box per item ---------------------------------------------------------------
 
 test("box per item: one new box per selected scan; credits untouched; unknown scan 404s", async () => {

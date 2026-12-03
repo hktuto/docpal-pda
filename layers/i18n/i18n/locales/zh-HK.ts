@@ -213,7 +213,9 @@ export default {
     noMoveTargets: "本訂單冇其他箱",
     movedTo: "已移動到箱 {box}",
     movedOut: "已移出箱",
-    boxPerItem: "每件一箱",
+    boxPerItemMode: "每件一箱模式",
+    boxPerItemModeHint: "每掃一件，自動開一個新箱",
+    boxPerItemApply: "已選逐件分箱",
     boxPerItemSelectAll: "全選掃描",
     boxPerItemSelected: "已選 {n} 個掃描",
     boxPerItemClear: "清除",
@@ -440,8 +442,11 @@ export default {
     status: {
       unresolved: "未掃描",
       ok: "已掃描 {qty}",
+      okScans: "已掃描 ({count}件) {qty}",
       warning: "數量不符 {scanned}/{expected}",
+      warningScans: "數量不符 ({count}件) {scanned}/{expected}",
       partial: "已掃描 {scanned}/{expected}",
+      partialScans: "已掃描 ({count}件) {scanned}/{expected}",
       error: "已標記"
     },
     reasons: {

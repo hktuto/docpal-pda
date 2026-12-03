@@ -732,11 +732,12 @@ export function createBackendWarehouseService(
     },
     async scanPack(
       orderId: string,
-      input: { raw: string; boxId: string; identity?: PackScanIdentity; qty?: number }
+      input: { raw: string; boxId?: string; newBox?: boolean; identity?: PackScanIdentity; qty?: number }
     ): Promise<PackScanResult> {
       return client.post<PackScanResult>(`/pack-orders/${orderId}/scan`, {
         raw: input.raw,
         boxId: input.boxId,
+        ...(input.newBox ? { newBox: true } : {}),
         identity: input.identity,
         ...(input.qty === undefined ? {} : { qty: input.qty }),
       });
