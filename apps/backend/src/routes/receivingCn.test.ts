@@ -10,7 +10,7 @@ import { sql } from "drizzle-orm";
 import { setupTestDb, reseed, TEST_DATABASE_URL, type TestDb } from "../db/test-helper.js";
 import { _setCnReceivingForTests, _resetFlowConfigForTests } from "../config.js";
 import { queryAll, queryGet } from "../db/query.js";
-import { nextCnBrandedNo } from "../db/receivingCn.js";
+import { deriveCnManualOrgSub, nextCnBrandedNo } from "../db/receivingCn.js";
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
 
@@ -50,6 +50,27 @@ async function seedOrgInfoPairs() {
     );
   }
 }
+
+test("deriveCnManualOrgSub: default po-prefix rules (hk) vs the SH override", async () => {
+  const previous = process.env.WAREHOUSE_CODE;
+  try {
+    delete process.env.WAREHOUSE_CODE;
+    assert.deepEqual(deriveCnManualOrgSub("329063176T3"), { orgId: 14, subInventoryCode: "GZSZ" });
+    assert.deepEqual(deriveCnManualOrgSub("319000001T1"), { orgId: 7, subInventoryCode: "SZSZ1" });
+    assert.deepEqual(deriveCnManualOrgSub("311000001T1"), { orgId: 7, subInventoryCode: "STORE1" });
+
+    process.env.WAREHOUSE_CODE = "sh";
+    // Every order lands in 5/SHSH1 on SH — the prefix table is skipped.
+    assert.deepEqual(deriveCnManualOrgSub("329063176T3"), { orgId: 5, subInventoryCode: "SHSH1" });
+    assert.deepEqual(deriveCnManualOrgSub("311000001T1"), { orgId: 5, subInventoryCode: "SHSH1" });
+
+    process.env.WAREHOUSE_CODE = "sz"; // other warehouses keep the prefix rules
+    assert.deepEqual(deriveCnManualOrgSub("329063176T3"), { orgId: 14, subInventoryCode: "GZSZ" });
+  } finally {
+    if (previous === undefined) delete process.env.WAREHOUSE_CODE;
+    else process.env.WAREHOUSE_CODE = previous;
+  }
+});
 
 const VALID_BODY = {
   orders: [

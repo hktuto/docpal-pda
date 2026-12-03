@@ -749,7 +749,14 @@ const MANUAL_ORG_SUB_RULES: { prefixes: string[]; orgId: number; subInventoryCod
   { prefixes: ["349", "347"], orgId: 12, subInventoryCode: "BJSZ" },
 ];
 
+/** SH instance override (WAREHOUSE_CODE=sh): every manual-receipt item lands
+ *  in 5/SHSH1 regardless of the po_no prefix — the po-prefix table below
+ *  carries the CN warehouses' pairs, which mean different org/sub pairs on
+ *  the SH org tree. Same env reading as cnNumberPrefix() in this file. */
 export function deriveCnManualOrgSub(poNo: string): { orgId: number; subInventoryCode: string } {
+  if ((process.env.WAREHOUSE_CODE ?? "").toLowerCase() === "sh") {
+    return { orgId: 5, subInventoryCode: "SHSH1" };
+  }
   for (const rule of MANUAL_ORG_SUB_RULES) {
     if (rule.prefixes.some((p) => poNo.startsWith(p))) {
       return { orgId: rule.orgId, subInventoryCode: rule.subInventoryCode };
