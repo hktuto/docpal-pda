@@ -62,3 +62,10 @@ docs/uat/UAT-Test-Tracking.xlsx
 
 # Excel lock files (left behind while a workbook is open)
 ~$*.xls*
+
+# Scratch/temp scripts left behind by agent sessions
+apps/pda/t.mjs
+apps/backend/scripts/.verify-brand-profiles-tmp.mjs
+
+# Local backup dumps (agent session leftovers)
+/backup/
