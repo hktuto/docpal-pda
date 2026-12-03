@@ -1756,6 +1756,7 @@ export default {
       mustBeNumber: "{label}必須是數字",
       invalidJson: "{label} 必須是有效的 JSON",
       allStatuses: "全部狀態",
+      includeCompleted: "包括已完成",
       all: "全部",
       orgIdInteger: "Org ID 必須是整數",
       downloadPendingTitle: "格式待定 — 將於後續版本提供",

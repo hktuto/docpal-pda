@@ -1078,6 +1078,46 @@ test("orders list: synced order row (kind order) + unmatched workflow in pending
   assert.notEqual(body.pending[0].batchNo, orderBatchNo);
 });
 
+test("orders list: ?status= any-of filter on order rows; hides pending placeholders", async () => {
+  await reseed(client);
+  const token = await login("admin", "DocPalAdmin2026!");
+  await seedCnOrderByBatch("CN-20261010-AAAAAA");
+  await seedCnOrderByBatch("CN-20261010-CCCCCC");
+  await client.db.execute(
+    sql`UPDATE receiving_orders_cn SET status = 'clear' WHERE batch_no IN ('CN-20261010-AAAAAA', 'CN-20261010-CCCCCC')`
+  );
+  // A running upload placeholder (no synced order yet).
+  await client.db.execute(
+    sql`INSERT INTO receiving_cn_workflows (id, phase, invoice_no, supplier, filename,
+             docpal_document_id, docpal_process_id, docpal_business_key, status, payload, created_by)
+        VALUES ('wf-filter', 'excel', 'TE20261010-9', 'TE', 'TE.xls', 'doc-7', 'proc-7', 'bk-7',
+                'workflow_running', '{}'::jsonb, 'admin')`
+  );
+
+  // No filter → both orders + the placeholder.
+  const all = await app.request("/admin/receiving-cn/orders", { headers: { Authorization: `Bearer ${token}` } });
+  const allBody = (await all.json()) as { total: number; pending: unknown[] };
+  assert.equal(allBody.total, 2);
+  assert.equal(allBody.pending.length, 1);
+
+  // Single status: only the matching order rows, placeholder hidden.
+  const inHand = await app.request("/admin/receiving-cn/orders?status=clear", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const inHandBody = (await inHand.json()) as { total: number; rows: { batchNo: string }[]; pending: unknown[] };
+  assert.equal(inHandBody.total, 2);
+  assert.deepEqual(inHandBody.rows.map((r) => r.batchNo).sort(), ["CN-20261010-AAAAAA", "CN-20261010-CCCCCC"]);
+  assert.equal(inHandBody.pending.length, 0);
+
+  // Any-of (comma-joined): unknown statuses simply match nothing.
+  const none = await app.request("/admin/receiving-cn/orders?status=in_hand,pending", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const noneBody = (await none.json()) as { total: number; pending: unknown[] };
+  assert.equal(noneBody.total, 0);
+  assert.equal(noneBody.pending.length, 0);
+});
+
 test("orders list: legacy workflow (no batch_no) matched to its order via invoice_no fallback", async () => {
   await reseed(client);
   const token = await login("admin", "DocPalAdmin2026!");

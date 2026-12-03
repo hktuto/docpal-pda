@@ -76,11 +76,16 @@ adminReceivingCnRoute.get("/receiving-cn", async (c) => {
 // supplier). Registered BEFORE /receiving-cn/:id — Hono's param route would
 // otherwise capture the literal "orders".
 adminReceivingCnRoute.get("/receiving-cn/orders", async (c) => {
+  const repeated = c.req.queries("status");
+  const single = c.req.query("status");
   return c.json(
     await listCnOrders(db, {
       page: Number(c.req.query("page") ?? 1),
       pageSize: Number(c.req.query("pageSize") ?? 20),
       search: c.req.query("search"),
+      // Any-of order-status filter (repeatable ?status= params, or one
+      // comma-joined value).
+      status: repeated ?? (single ? single.split(",").map((s) => s.trim()).filter(Boolean) : undefined),
     }),
     200
   );

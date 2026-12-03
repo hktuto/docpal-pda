@@ -16,10 +16,20 @@ const deliveryDateTo = ref("");
 const selected = ref<Set<string>>(new Set());
 
 const STATUSES = ["pending", "allocated", "skip", "picking", "picking_finished", "issue", "shipped", "cancelled"];
+// Fully-done statuses (shipped/cancelled) live behind the "include completed"
+// checkbox: unchecked, the dropdown only offers the in-flight statuses and an
+// empty filter means "not completed yet" (sent as an explicit any-of list);
+// checking it adds the completed statuses to the dropdown and empty = all.
+const COMPLETED_STATUSES = ["shipped", "cancelled"];
+const ACTIVE_STATUSES = STATUSES.filter((s) => !COMPLETED_STATUSES.includes(s));
+const includeCompleted = ref(false);
 const ORDER_TYPES = ["invoice", "tn", "vmi"];
 
 const statusOptions = computed<SearchableSelectOption[]>(() =>
-  STATUSES.map((s) => ({ value: s, label: t(`status.picking.${s}`) }))
+  (includeCompleted.value ? STATUSES : ACTIVE_STATUSES).map((s) => ({
+    value: s,
+    label: t(`status.picking.${s}`),
+  }))
 );
 
 const orderTypeOptions = computed<SearchableSelectOption[]>(() =>
@@ -122,6 +132,12 @@ useUrlQueryState({
     parse: (raw) => raw.split(",").filter(Boolean),
     serialize: (v) => v.join(","),
   },
+  includeCompleted: {
+    state: includeCompleted,
+    defaultValue: false,
+    parse: (raw) => raw === "1",
+    serialize: (v: boolean) => (v ? "1" : ""),
+  },
   q: { state: search, defaultValue: "" },
   deliveryDateFrom: { state: deliveryDateFrom, defaultValue: "" },
   deliveryDateTo: { state: deliveryDateTo, defaultValue: "" },
@@ -136,7 +152,12 @@ let loadSeq = 0;
 function queryParams(pageIndex: number, pageSize: number) {
   const sort = sorting.value[0];
   return {
-    status: status.value.length ? status.value : undefined,
+    // Unchecked + empty selection still excludes completed statuses.
+    status: status.value.length
+      ? status.value
+      : includeCompleted.value
+        ? undefined
+        : ACTIVE_STATUSES,
     type: orderTypes.value.length ? orderTypes.value : undefined,
     search: search.value.trim() || undefined,
     deliveryDateFrom: deliveryDateFrom.value || undefined,
@@ -179,6 +200,15 @@ function resetPageAndLoad() {
     load();
   }
 }
+
+// Unchecking prunes any completed status left in the selection (the status
+// watcher then reloads; otherwise reload directly).
+watch(includeCompleted, (on) => {
+  if (on) return;
+  const pruned = status.value.filter((s) => !COMPLETED_STATUSES.includes(s));
+  if (pruned.length !== status.value.length) status.value = pruned;
+  else resetPageAndLoad();
+});
 
 watch(status, resetPageAndLoad);
 watch(orderTypes, resetPageAndLoad);
@@ -300,6 +330,10 @@ const {
         :all-label="$t('admin.common.allStatuses')"
         :aria-label="$t('admin.pages.pickingOrders.status')"
       />
+      <label class="filter-check">
+        <input v-model="includeCompleted" type="checkbox" />
+        {{ $t("admin.common.includeCompleted") }}
+      </label>
       <SearchableSelect
         v-model="orderTypes"
         :options="orderTypeOptions"
@@ -401,6 +435,18 @@ const {
   border: 1px solid #b6c2cd;
   border-radius: 0.25rem;
   font-size: 0.875rem;
+}
+.filter-check {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  white-space: nowrap;
+  font-size: 0.875rem;
+  padding-bottom: 0.25rem;
+}
+/* don't inherit the flex:1 the search/date inputs get */
+.filter-check input {
+  flex: none;
 }
 .filter-type {
   width: 11.25rem;

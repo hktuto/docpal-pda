@@ -1394,12 +1394,16 @@ export interface ListCnOrdersResult {
  */
 export async function listCnOrders(
   db: AppDb,
-  { page = 1, pageSize = 20, search }: { page?: number; pageSize?: number; search?: string } = {}
+  { page = 1, pageSize = 20, search, status }: { page?: number; pageSize?: number; search?: string; status?: string[] } = {}
 ): Promise<ListCnOrdersResult> {
   const safePage = Number.isInteger(page) && page > 0 ? page : 1;
   const safePageSize = Number.isInteger(pageSize) && pageSize > 0 ? Math.min(pageSize, 200) : 20;
   const term = search?.trim();
   const like = term ? `%${term}%` : null;
+  // Any-of order-status filter (repeated ?status= params). Only applies to
+  // the synced order rows — upload placeholders have no order status, so a
+  // status filter hides them entirely.
+  const statuses = status?.map((s) => s.trim()).filter(Boolean) ?? [];
   const rows = await queryAll<CnOrderListRow & { totalCount: number }>(
     db,
     sql`SELECT ro.batch_no AS "batchNo",
@@ -1423,12 +1427,16 @@ export async function listCnOrders(
         ${like ? sql`AND (ro.batch_no ILIKE ${like}
                     OR wf.invoice_no ILIKE ${like}
                     OR wf.supplier ILIKE ${like})` : sql``}
+        ${statuses.length ? sql`AND ro.status IN (${sql.join(statuses.map((s) => sql`${s}`), sql`, `)})` : sql``}
         ORDER BY ro.created_date DESC, ro.id
         LIMIT ${safePageSize} OFFSET ${(safePage - 1) * safePageSize}`
   );
-  const pending = await queryAll<Omit<CnPendingOrderRow, "kind" | "status"> & { status: string }>(
-    db,
-    sql`SELECT wf.id,
+  // Upload placeholders have no order status — a status filter hides them.
+  const pending = statuses.length
+    ? []
+    : await queryAll<Omit<CnPendingOrderRow, "kind" | "status"> & { status: string }>(
+        db,
+        sql`SELECT wf.id,
                COALESCE(batch_no, invoice_no) AS "batchNo",
                invoice_no AS "invoiceNo", supplier, status, error,
                docpal_business_key AS "docpalBusinessKey", created_date AS "createdDate"
@@ -1442,7 +1450,7 @@ export async function listCnOrders(
                       OR wf.invoice_no ILIKE ${like}
                       OR wf.supplier ILIKE ${like})` : sql``}
         ORDER BY created_date DESC, id`
-  );
+      );
   return {
     rows: rows.map(({ totalCount: _t, ...row }) => ({ ...row, kind: "order" as const })),
     total: rows[0]?.totalCount ?? 0,

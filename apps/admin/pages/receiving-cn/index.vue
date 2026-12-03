@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { CnOrderRow, CnPendingRow } from "~/utils/flowApi";
 import type { AdminColumnDef } from "~/composables/useAdminTable";
+import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 // CN receiving orders (synced receiving_orders_cn rows), with uploads whose
 // DocPal workflow is still running merged on top as non-clickable pending
@@ -14,6 +15,25 @@ const rows = ref<CnMergedRow[]>([]);
 const loading = ref(false);
 const error = ref("");
 const search = ref("");
+const status = ref<string[]>([]);
+
+// Order statuses (scanning renders inline via cnOrderStatusLabel). Fully-done
+// `clear` lives behind the "include completed" checkbox: unchecked, the
+// dropdown only offers the in-flight statuses and an empty filter means "not
+// completed yet" (sent as an explicit any-of list); checking it adds `clear`
+// to the dropdown and empty = everything. A status filter also hides the
+// upload placeholder rows (they have no order status).
+const STATUSES = ["pending", "scanning", "in_hand", "clear"];
+const COMPLETED_STATUSES = ["clear"];
+const ACTIVE_STATUSES = STATUSES.filter((s) => !COMPLETED_STATUSES.includes(s));
+const includeCompleted = ref(false);
+
+const statusOptions = computed<SearchableSelectOption[]>(() =>
+  (includeCompleted.value ? STATUSES : ACTIVE_STATUSES).map((s) => ({
+    value: s,
+    label: cnOrderStatusLabel(s, t, locale.value),
+  }))
+);
 
 const anyVerifyPending = computed(() => rows.value.some((r) => r.kind === "order" && r.verifyPending));
 
@@ -61,6 +81,18 @@ const pageSize = computed({
 
 // URL query params keep search/pagination across navigation.
 useUrlQueryState({
+  status: {
+    state: status,
+    defaultValue: [] as string[],
+    parse: (raw) => raw.split(",").map((s) => s.trim()).filter(Boolean),
+    serialize: (v: string[]) => v.join(","),
+  },
+  includeCompleted: {
+    state: includeCompleted,
+    defaultValue: false,
+    parse: (raw) => raw === "1",
+    serialize: (v: boolean) => (v ? "1" : ""),
+  },
   search: { state: search, defaultValue: "" },
   page: { state: page, defaultValue: 1, parse: parsePositiveInt(1) },
   pageSize: { state: pageSize, defaultValue: 50, parse: parsePositiveInt(50) },
@@ -82,6 +114,12 @@ async function load(opts: { background?: boolean } = {}) {
   try {
     const res = await flow.listCnOrders({
       search: search.value.trim() || undefined,
+      // Unchecked + empty selection still excludes completed statuses.
+      status: status.value.length
+        ? status.value
+        : includeCompleted.value
+          ? undefined
+          : ACTIVE_STATUSES,
       page: pagination.value.pageIndex + 1,
       pageSize: pagination.value.pageSize,
     });
@@ -144,6 +182,17 @@ watch(search, () => {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(resetPageAndLoad, 300);
 });
+
+// Unchecking prunes any completed status left in the selection (the status
+// watcher then reloads; otherwise reload directly).
+watch(includeCompleted, (on) => {
+  if (on) return;
+  const pruned = status.value.filter((s) => !COMPLETED_STATUSES.includes(s));
+  if (pruned.length !== status.value.length) status.value = pruned;
+  else resetPageAndLoad();
+});
+
+watch(status, resetPageAndLoad);
 
 onMounted(load);
 
@@ -217,6 +266,16 @@ function putAwayStatusClass(s: string): string {
     </div>
 
     <div class="filters">
+      <SearchableSelect
+        v-model="status"
+        :options="statusOptions"
+        :all-label="$t('admin.common.allStatuses')"
+        :aria-label="$t('admin.pages.receivingCn.status')"
+      />
+      <label class="filter-check">
+        <input v-model="includeCompleted" type="checkbox" />
+        {{ $t("admin.common.includeCompleted") }}
+      </label>
       <input v-model="search" :placeholder="$t('admin.pages.receivingCn.searchPlaceholder')" />
     </div>
 
@@ -308,9 +367,20 @@ function putAwayStatusClass(s: string): string {
   gap: 0.625rem;
   margin-bottom: 0.75rem;
 }
-.filters input {
+.filters > input {
   flex: 1;
   max-width: 24rem;
+}
+.filter-check {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  white-space: nowrap;
+  font-size: 0.875rem;
+}
+/* don't inherit the flex:1 the search input gets */
+.filter-check input {
+  flex: none;
 }
 .hint-text {
   margin: 0 0 0.5rem;

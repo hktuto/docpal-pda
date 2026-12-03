@@ -1757,6 +1757,7 @@ export default {
       mustBeNumber: "{label} must be a number",
       invalidJson: "{label} must be valid JSON",
       allStatuses: "All statuses",
+      includeCompleted: "Include completed",
       all: "All",
       orgIdInteger: "Org ID must be an integer",
       downloadPendingTitle: "Format pending — available in a later update",

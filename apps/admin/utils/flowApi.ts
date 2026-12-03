@@ -1813,9 +1813,14 @@ export function useFlowApi() {
     // The list merges still-running workflow uploads (pending[]) above the
     // paged order rows; total counts order rows only. `search` ILIKE-matches
     // batch no / 編號 / supplier across both rows and pending.
-    listCnOrders: (params: { page?: number; pageSize?: number; search?: string } = {}) => {
+    listCnOrders: (
+      params: { page?: number; pageSize?: number; search?: string; status?: string[] } = {}
+    ) => {
       const qs = new URLSearchParams();
       if (params.search) qs.set("search", params.search);
+      // Any-of status filter — repeated params (the backend matches any of
+      // the listed statuses).
+      for (const s of params.status ?? []) qs.append("status", s);
       if (params.page !== undefined) qs.set("page", String(params.page));
       if (params.pageSize !== undefined) qs.set("pageSize", String(params.pageSize));
       const s = qs.toString();

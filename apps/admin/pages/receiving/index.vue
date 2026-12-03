@@ -13,10 +13,29 @@ const search = ref("");
 const selected = ref<Set<string>>(new Set());
 
 const STATUSES = ["pending", "in_hand", "provisional_received", "clear"];
+// Fully-done statuses live behind the "include completed" checkbox: unchecked,
+// the dropdown only offers the in-flight statuses and an empty filter means
+// "not completed yet" (sent as an explicit any-of list); checking it adds the
+// completed statuses to the dropdown and empty = everything.
+const COMPLETED_STATUSES = ["clear"];
+const ACTIVE_STATUSES = STATUSES.filter((s) => !COMPLETED_STATUSES.includes(s));
+const includeCompleted = ref(false);
 
 const statusOptions = computed<SearchableSelectOption[]>(() =>
-  STATUSES.map((s) => ({ value: s, label: t(`status.receiving.${s}`) }))
+  (includeCompleted.value ? STATUSES : ACTIVE_STATUSES).map((s) => ({
+    value: s,
+    label: t(`status.receiving.${s}`),
+  }))
 );
+
+// Unchecking prunes any completed status left in the selection (the status
+// watcher then reloads; otherwise reload directly).
+watch(includeCompleted, (on) => {
+  if (on) return;
+  const pruned = status.value.filter((s) => !COMPLETED_STATUSES.includes(s));
+  if (pruned.length !== status.value.length) status.value = pruned;
+  else resetPageAndLoad();
+});
 
 // accessors resolve the derived display values used for rendering (sorting is
 // server-side — `sort`/`dir` query params keyed by the column key).
@@ -99,6 +118,12 @@ useUrlQueryState({
     parse: (raw) => raw.split(",").map((s) => s.trim()).filter(Boolean),
     serialize: (v: string[]) => v.join(","),
   },
+  includeCompleted: {
+    state: includeCompleted,
+    defaultValue: false,
+    parse: (raw) => raw === "1",
+    serialize: (v: boolean) => (v ? "1" : ""),
+  },
   q: { state: search, defaultValue: "" },
   page: { state: page, defaultValue: 1, parse: parsePositiveInt(1) },
   pageSize: { state: pageSize, defaultValue: 50, parse: parsePositiveInt(50) },
@@ -110,7 +135,12 @@ async function load() {
   try {
     const sort = sorting.value[0];
     const res = await flow.listReceivingOrders({
-      status: status.value.length ? status.value : undefined,
+      // Unchecked + empty selection still excludes completed statuses.
+      status: status.value.length
+        ? status.value
+        : includeCompleted.value
+          ? undefined
+          : ACTIVE_STATUSES,
       search: search.value.trim() || undefined,
       // Orders with no invoices are hidden (upstream placeholders).
       hasInvoices: true,
@@ -228,6 +258,10 @@ const {
         :all-label="$t('admin.common.allStatuses')"
         :aria-label="$t('admin.pages.receiving.status')"
       />
+      <label class="filter-check">
+        <input v-model="includeCompleted" type="checkbox" />
+        {{ $t("admin.common.includeCompleted") }}
+      </label>
       <input v-model="search" :placeholder="$t('admin.pages.receiving.searchPlaceholder')" />
       <UserScopeFilterButton @saved="load" />
     </div>
@@ -277,8 +311,19 @@ const {
   gap: 0.625rem;
   margin-bottom: 0.75rem;
 }
-.filters input {
+.filters > input {
   flex: 1;
+}
+.filter-check {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  white-space: nowrap;
+  font-size: 0.875rem;
+}
+/* don't inherit the flex:1 the search input gets */
+.filter-check input {
+  flex: none;
 }
 .head-actions {
   display: flex;
