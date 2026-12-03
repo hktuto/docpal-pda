@@ -27,49 +27,63 @@
         </template>
       </section>
 
-      <!-- Matched lot (step complete) -->
-      <section v-if="preview" class="section">
-        <p class="section__label">{{ $t("shelfExchange.matchedItem") }}</p>
-        <div class="shelf-exchange__card">
-          <div class="shelf-exchange__row">
-            <span>{{ $t("shelfExchange.fields.partNo") }}</span>
-            <strong>{{ preview.partNo }}</strong>
+      <!-- Scanned-items list (batch mode — each label scan appends a row) -->
+      <section v-if="items.length" class="section">
+        <p class="section__label">
+          {{ $t("shelfExchange.itemsTitle") }}（{{ items.length }}）
+        </p>
+        <div class="shelf-exchange__card" v-for="(item, index) in items" :key="item.lotId">
+          <div class="shelf-exchange__item-head">
+            <strong>{{ item.partNo }}</strong>
+            <button
+              type="button"
+              class="btn btn--small"
+              :disabled="previewing || committing"
+              @click="removeItem(index)"
+            >
+              ✕
+            </button>
           </div>
-          <div v-if="preview.wclItemNo" class="shelf-exchange__row">
+          <div v-if="item.wclItemNo" class="shelf-exchange__row">
             <span>{{ $t("shelfExchange.fields.wclItemNo") }}</span>
-            <strong>{{ preview.wclItemNo }}</strong>
+            <strong>{{ item.wclItemNo }}</strong>
           </div>
-          <div v-if="preview.dateCode" class="shelf-exchange__row">
+          <div v-if="item.dateCode" class="shelf-exchange__row">
             <span>{{ $t("shelfExchange.fields.dateCode") }}</span>
-            <strong>{{ preview.dateCode }}</strong>
+            <strong>{{ item.dateCode }}</strong>
           </div>
-          <div v-if="preview.lotCode" class="shelf-exchange__row">
+          <div v-if="item.lotCode" class="shelf-exchange__row">
             <span>{{ $t("shelfExchange.fields.lotCode") }}</span>
-            <strong>{{ preview.lotCode }}</strong>
+            <strong>{{ item.lotCode }}</strong>
           </div>
-          <div v-if="preview.coo" class="shelf-exchange__row">
+          <div v-if="item.coo" class="shelf-exchange__row">
             <span>{{ $t("shelfExchange.fields.coo") }}</span>
-            <strong>{{ preview.coo }}</strong>
+            <strong>{{ item.coo }}</strong>
           </div>
-          <div v-if="preview.cow" class="shelf-exchange__row">
+          <div v-if="item.cow" class="shelf-exchange__row">
             <span>{{ $t("shelfExchange.fields.cow") }}</span>
-            <strong>{{ preview.cow }}</strong>
+            <strong>{{ item.cow }}</strong>
           </div>
           <div class="shelf-exchange__row">
             <span>{{ $t("shelfExchange.fields.qty") }}</span>
-            <strong>{{ preview.qty }}</strong>
-          </div>
-          <div class="shelf-exchange__row">
-            <span>{{ $t("shelfExchange.fields.available") }}</span>
-            <strong>{{ preview.availableQty }}</strong>
+            <strong>{{ item.qty }}</strong>
           </div>
         </div>
       </section>
 
-      <!-- Target shelf -->
+      <!-- Target shelf / next item -->
       <section class="section">
-        <template v-if="preview && !targetShelf">
+        <template v-if="items.length && !targetShelf">
           <p class="section__label">{{ $t("shelfExchange.stepTarget") }}</p>
+          <p class="section__label shelf-exchange__hint">{{ $t("shelfExchange.stepMore") }}</p>
+          <button
+            type="button"
+            class="btn"
+            :disabled="previewing || committing"
+            @click="manualEntryOpen = true"
+          >
+            {{ $t("manualEntry.title") }}
+          </button>
         </template>
         <template v-else-if="targetShelf">
           <div class="shelf-exchange__banner">
@@ -99,7 +113,10 @@
     <ScanFab :loading="previewing || committing" @click="openScan" />
 
     <ShelfExchangeConfirmModal
-      :preview="confirmPreview"
+      :open="confirmOpen"
+      :items="items"
+      :source-shelf-code="confirmSourceShelf"
+      :target-shelf-code="confirmTargetShelf"
       :committing="committing"
       @confirm="confirm"
       @cancel="cancelConfirm"
@@ -133,10 +150,11 @@ import ShelfExchangeConfirmModal from "~/components/ShelfExchangeConfirmModal.vu
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import type { Shelf, ShelfExchangePreview } from "~/services/types";
 
-// Shelf exchange (spec 2026-10-12-shelf-exchange-design.md): scan-driven
-// shelf→shelf stock move. Step state machine — source shelf (banner) →
-// item label (preview resolves the source lot server-side) → target shelf
-// (confirm dialog opens) → commit.
+// Shelf exchange (spec 2026-10-12 + 2026-12-03 batch design): scan-driven
+// shelf→shelf stock move with an accumulating item list. Step state machine —
+// source shelf (banner) → item labels appended to the list (preview resolves
+// each source lot server-side) → target shelf (confirm dialog opens with the
+// whole list) → one atomic batch commit.
 definePageMeta({ title: "meta.shelfExchange" });
 
 const { t } = useI18n();
@@ -147,24 +165,24 @@ const loading = ref(true);
 const error = ref<string | null>(null);
 const shelves = ref<Shelf[]>([]);
 const sourceShelf = ref("");
-const preview = ref<ShelfExchangePreview | null>(null);
+const items = ref<ShelfExchangePreview[]>([]);
 const targetShelf = ref("");
 const previewing = ref(false);
 const committing = ref(false);
-const confirmPreview = ref<
-  (ShelfExchangePreview & { sourceShelfCode: string; targetShelfCode: string }) | null
->(null);
+const confirmSourceShelf = ref("");
+const confirmTargetShelf = ref("");
+const confirmOpen = ref(false);
 
 // Scanner setup — useHardwareScanner manages its own lifecycle and beeps:
 // the handler returns false on a rejected scan (error buzz), true otherwise
 // (success beep). Scanning is disabled while the confirm dialog is open.
 useHardwareScanner({
-  enabled: () => !confirmPreview.value && !committing.value && !manualEntryOpen.value,
+  enabled: () => !confirmOpen.value && !committing.value && !manualEntryOpen.value,
   onScan: handleHardwareScan,
 });
 
 // Manual entry (spec 2026-11-25-manual-entry-receiving-design): key the item
-// label in when the product has no QR — committed through the same server
+// label in when the product has no QR — resolved through the same server
 // preview as a label scan. Identity rides both keys; the backend resolves
 // the lot on the source shelf.
 const manualEntryOpen = ref(false);
@@ -213,9 +231,9 @@ function findShelf(code: string): Shelf | undefined {
 
 function clearSource() {
   sourceShelf.value = "";
-  preview.value = null;
+  items.value = [];
   targetShelf.value = "";
-  confirmPreview.value = null;
+  confirmOpen.value = false;
 }
 
 // Hardware scan handler — routed by the step state machine. Returns false on
@@ -224,8 +242,8 @@ function clearSource() {
 async function handleHardwareScan(code: string) {
   const shelf = findShelf(code);
   if (shelf) {
-    if (preview.value) {
-      // Item matched — this scan is the target shelf.
+    if (items.value.length) {
+      // Items queued — this scan is the target shelf.
       if (shelf.code === sourceShelf.value) {
         showToast(t("shelfExchange.errors.same_shelf"));
         return false;
@@ -234,7 +252,7 @@ async function handleHardwareScan(code: string) {
       openConfirm();
       return true;
     }
-    // Awaiting the item — (re)set the source shelf.
+    // Awaiting the first item — (re)set the source shelf.
     sourceShelf.value = shelf.code;
     showToast(t("shelfExchange.sourceSelected", { shelf: shelf.code }));
     return true;
@@ -299,8 +317,12 @@ async function openScan() {
 }
 
 // Resolve + validate the source lot server-side (step 3 feedback: 409s surface
-// here, before the target shelf is scanned). Returns success — the caller
-// owns the beep (hardware path: the scanner composable; camera path: below).
+// here, before the target shelf is scanned), then append it to the queued
+// list. A label resolving to a lot that is already queued MERGES its qty into
+// the existing row — capped at the lot's available qty (the preview's
+// lot-level available is still fully unallocated: queued rows have not moved
+// yet). Returns success — the caller owns the beep (hardware path: the
+// scanner composable; camera path: below).
 async function previewItem(label: {
   partNo: string;
   wclItemNo: string | null;
@@ -312,14 +334,24 @@ async function previewItem(label: {
 }): Promise<boolean> {
   previewing.value = true;
   try {
-    preview.value = await warehouse.previewShelfExchange({
+    const preview = await warehouse.previewShelfExchange({
       sourceShelfCode: sourceShelf.value,
       ...label,
     });
-    showToast(t("shelfExchange.itemMatched", { partNo: preview.value.partNo }));
+    const existing = items.value.find((i) => i.lotId === preview.lotId);
+    if (existing) {
+      if (existing.qty + preview.qty > preview.availableQty) {
+        showToast(t("shelfExchange.errors.insufficient_available_qty"));
+        return false;
+      }
+      existing.qty += preview.qty;
+      showToast(t("shelfExchange.itemQtyMerged", { partNo: preview.partNo }));
+      return true;
+    }
+    items.value.push(preview);
+    showToast(t("shelfExchange.itemMatched", { partNo: preview.partNo }));
     return true;
   } catch (err) {
-    preview.value = null;
     targetShelf.value = "";
     showToast(toastMessage(err));
     return false;
@@ -328,47 +360,53 @@ async function previewItem(label: {
   }
 }
 
-function openConfirm() {
-  if (!preview.value || !targetShelf.value) return;
-  confirmPreview.value = {
-    ...preview.value,
-    sourceShelfCode: sourceShelf.value,
-    targetShelfCode: targetShelf.value,
-  };
+function removeItem(index: number) {
+  items.value.splice(index, 1);
+  if (!items.value.length) targetShelf.value = "";
 }
 
-// Cancel closes the dialog; the matched item stays so a mis-scanned target
-// can be retried without rescanning the label.
+function openConfirm() {
+  if (!items.value.length || !targetShelf.value) return;
+  confirmSourceShelf.value = sourceShelf.value;
+  confirmTargetShelf.value = targetShelf.value;
+  confirmOpen.value = true;
+}
+
+// Cancel closes the dialog; the queued list stays so a mis-scanned target
+// can be retried without rescanning the labels.
 function cancelConfirm() {
-  confirmPreview.value = null;
+  confirmOpen.value = false;
   targetShelf.value = "";
 }
 
 async function confirm() {
-  if (!preview.value || !targetShelf.value) return;
+  if (!items.value.length || !targetShelf.value) return;
   committing.value = true;
   try {
-    await warehouse.commitShelfExchange({
+    const result = await warehouse.commitShelfExchangeBatch({
       sourceShelfCode: sourceShelf.value,
       targetShelfCode: targetShelf.value,
-      lotId: preview.value.lotId,
-      qty: preview.value.qty,
+      items: items.value.map((i) => ({ lotId: i.lotId, qty: i.qty })),
     });
     playScanSuccess();
     showToast(
-      t("shelfExchange.moveDone", {
-        qty: preview.value.qty,
-        partNo: preview.value.partNo,
+      t("shelfExchange.batchDone", {
+        count: result.items.length,
+        qty: result.totalQty,
         shelf: targetShelf.value,
       })
     );
-    // Source shelf stays selected for the next item; clear item + target.
-    confirmPreview.value = null;
-    preview.value = null;
+    // Source shelf stays selected for the next item; clear list + target.
+    confirmOpen.value = false;
+    items.value = [];
     targetShelf.value = "";
   } catch (err) {
     playScanError();
     showToast(toastMessage(err));
+    // All-or-nothing failure — keep the list so the offending row can be
+    // removed and the batch retried.
+    confirmOpen.value = false;
+    targetShelf.value = "";
   } finally {
     committing.value = false;
   }
@@ -406,6 +444,18 @@ function toastMessage(err: unknown): string {
   padding: 0.75rem 1rem;
   display: grid;
   gap: 0.35rem;
+  margin-bottom: 0.5rem;
+}
+
+.shelf-exchange__item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+}
+
+.shelf-exchange__hint {
+  margin-top: 0.25rem;
 }
 
 .shelf-exchange__row {

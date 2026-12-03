@@ -216,6 +216,37 @@ export interface ShelfExchangeCommitInput {
   actorId: string;
 }
 
+export interface ShelfExchangeBatchItemInput {
+  lotId: string;
+  qty: number;
+}
+
+export interface ShelfExchangeBatchCommitInput {
+  sourceShelfCode: string;
+  targetShelfCode: string;
+  items: ShelfExchangeBatchItemInput[];
+  actorId: string;
+}
+
+export interface ShelfExchangeBatchItemResult {
+  /** The pinned source lot id the PDA queued. */
+  lotId: string;
+  /** shelf_exchanges audit row id for this move. */
+  id: string;
+  partNo: string;
+  qty: number;
+  sourceRemaining: number;
+  targetTotal: number;
+}
+
+export interface ShelfExchangeBatchCommitResult {
+  sourceShelfCode: string;
+  targetShelfCode: string;
+  items: ShelfExchangeBatchItemResult[];
+  /** Sum of the moved qty across all items. */
+  totalQty: number;
+}
+
 export interface ShelfExchangeCommitResult {
   id: string;
   sourceShelfCode: string;
@@ -226,15 +257,181 @@ export interface ShelfExchangeCommitResult {
   targetTotal: number;
 }
 
+/** Lock a source lot FOR UPDATE (no row → undefined — callers decide the
+ *  error, drift vs unknown lotId both surface as no_stock_at_location). */
+async function lockShelfExchangeLot(db: AppDb, lotId: string): Promise<ResolvedLot | undefined> {
+  const rows = await db.execute<ResolvedLot>(
+    sql`SELECT il.id, il.part_no AS "partNo", il.wcl_item_no AS "wclItemNo",
+               il.date_code AS "dateCode", il.lot_code AS "lotCode", il.coo, il.cow,
+               il.drawing_no AS "drawingNo", il.shelf_code AS "shelfCode",
+               il.org_id AS "orgId",
+               il.sub_inventory_code AS "subInventoryCode",
+               il.total_qty AS "totalQty", il.allocated_qty AS "allocatedQty",
+               (il.total_qty - il.allocated_qty) AS "availableQty"
+        FROM inventory_lots il WHERE il.id = ${lotId} FOR UPDATE`
+  );
+  return Array.from(rows as Iterable<ResolvedLot>)[0];
+}
+
+async function assertShelfExists(db: AppDb, code: string): Promise<void> {
+  const shelf = await db.execute<{ code: string }>(
+    sql`SELECT code FROM shelves WHERE code = ${code}`
+  );
+  if (!Array.from(shelf).length) {
+    throw new HTTPException(404, { message: "shelf_not_found" });
+  }
+}
+
+/**
+ * One lot's move inside an open transaction. The caller holds the FOR
+ * UPDATE lock on `source` and has validated: the lot still sits on
+ * `sourceShelfCode`, its available qty covers `qty`, and the target shelf
+ * exists. Decrement the source lot; find-or-create the target lot on the
+ * unique-lot index key (nullable columns need IS NOT DISTINCT FROM;
+ * box_id NULL — the target is a shelf, not a box) and total_qty += qty —
+ * merge semantics, matching put-away/ad-hoc; insert the shelf_exchanges
+ * audit row + two MOVE ledger rows.
+ */
+async function moveLotInTx(
+  db: AppDb,
+  args: {
+    sourceShelfCode: string;
+    targetShelfCode: string;
+    source: ResolvedLot;
+    qty: number;
+    actorId: string;
+  }
+): Promise<{ exchangeId: string; targetLotId: string; sourceRemaining: number; targetTotal: number }> {
+  const { sourceShelfCode, targetShelfCode, source, qty, actorId } = args;
+  const lotId = source.id;
+
+  // Decrement the source lot.
+  await db
+    .update(inventoryLots)
+    .set({ totalQty: sql`${inventoryLots.totalQty} - ${qty}`, lastUpdateDate: now() })
+    .where(eq(inventoryLots.id, lotId));
+
+  // Find-or-create the target lot on the unique-lot index key (nullable
+  // columns need IS NOT DISTINCT FROM; box_id NULL — the target is a
+  // shelf, not a box).
+  const existing = await db.execute<{ id: string }>(
+    sql`SELECT il.id FROM inventory_lots il
+        WHERE il.part_no = ${source.partNo}
+          AND il.date_code IS NOT DISTINCT FROM ${source.dateCode}
+          AND il.coo IS NOT DISTINCT FROM ${source.coo}
+          AND il.cow IS NOT DISTINCT FROM ${source.cow}
+          AND il.shelf_code = ${targetShelfCode}
+          AND il.box_id IS NULL
+          AND il.org_id IS NOT DISTINCT FROM ${source.orgId}
+          AND il.sub_inventory_code IS NOT DISTINCT FROM ${source.subInventoryCode}
+        LIMIT 1`
+  );
+  let targetLotId = Array.from(existing as Iterable<{ id: string }>)[0]?.id;
+  if (targetLotId) {
+    await db
+      .update(inventoryLots)
+      .set({ totalQty: sql`${inventoryLots.totalQty} + ${qty}`, lastUpdateDate: now() })
+      .where(eq(inventoryLots.id, targetLotId));
+  } else {
+    targetLotId = newId();
+    await db.insert(inventoryLots).values({
+      id: targetLotId,
+      partNo: source.partNo,
+      wclItemNo: source.wclItemNo,
+      dateCode: source.dateCode,
+      lotCode: source.lotCode,
+      coo: source.coo,
+      cow: source.cow,
+      drawingNo: source.drawingNo,
+      shelfCode: targetShelfCode,
+      orgId: source.orgId,
+      subInventoryCode: source.subInventoryCode,
+      totalQty: qty,
+      allocatedQty: 0,
+    });
+  }
+
+  // Audit row.
+  const exchangeId = newId();
+  await db.insert(shelfExchanges).values({
+    id: exchangeId,
+    sourceShelfCode,
+    targetShelfCode,
+    sourceLotId: lotId,
+    targetLotId,
+    partNo: source.partNo,
+    wclItemNo: source.wclItemNo,
+    qty,
+    dateCode: source.dateCode,
+    lotCode: source.lotCode,
+    coo: source.coo,
+    cow: source.cow,
+    orgId: source.orgId,
+    subInventoryCode: source.subInventoryCode,
+    actorId,
+  });
+
+  // Two MOVE ledger rows: −qty at the source shelf, +qty at the target.
+  const at = now();
+  await db.insert(inventoryTransactions).values([
+    {
+      id: newId(),
+      inventoryLotId: lotId,
+      partNo: source.partNo,
+      shelfCode: sourceShelfCode,
+      txnType: "MOVE",
+      qtyType: "on_hand",
+      qtyDelta: -qty,
+      dateCode: source.dateCode,
+      lotCode: source.lotCode,
+      coo: source.coo,
+      cow: source.cow,
+      referenceType: "shelf_exchange",
+      referenceId: exchangeId,
+      actorId,
+      txnReason: "shelf exchange",
+      txnAt: at,
+    },
+    {
+      id: newId(),
+      inventoryLotId: targetLotId,
+      partNo: source.partNo,
+      shelfCode: targetShelfCode,
+      txnType: "MOVE",
+      qtyType: "on_hand",
+      qtyDelta: qty,
+      dateCode: source.dateCode,
+      lotCode: source.lotCode,
+      coo: source.coo,
+      cow: source.cow,
+      referenceType: "shelf_exchange",
+      referenceId: exchangeId,
+      actorId,
+      txnReason: "shelf exchange",
+      txnAt: at,
+    },
+  ]);
+
+  const totals = await db.execute<{ sourceRemaining: number; targetTotal: number }>(
+    sql`SELECT (SELECT total_qty FROM inventory_lots WHERE id = ${lotId}) AS "sourceRemaining",
+               (SELECT total_qty FROM inventory_lots WHERE id = ${targetLotId}) AS "targetTotal"`
+  );
+  const t = Array.from(totals as Iterable<{ sourceRemaining: number; targetTotal: number }>)[0];
+
+  return {
+    exchangeId,
+    targetLotId,
+    sourceRemaining: t?.sourceRemaining ?? source.totalQty - qty,
+    targetTotal: t?.targetTotal ?? qty,
+  };
+}
+
 /**
  * Commit a shelf exchange. Single transaction:
  * 1. Re-validate the pinned lot (still on the source shelf, enough
  *    unallocated stock — availability can drift between preview and commit).
  * 2. Validate the target shelf exists and differs from the source.
- * 3. Source lot total_qty -= qty; find-or-create the target lot on the
- *    unique-lot index key (box_id NULL, org/sub-inventory from the source)
- *    and total_qty += qty — merge semantics, matching put-away/ad-hoc.
- * 4. Insert the shelf_exchanges audit row + two MOVE ledger rows.
+ * 3. Move the qty (moveLotInTx).
  */
 export async function commitShelfExchange(
   db: AppDb,
@@ -249,17 +446,7 @@ export async function commitShelfExchange(
   }
 
   return db.transaction(async (tx): Promise<ShelfExchangeCommitResult> => {
-    const sourceRows = await tx.execute<ResolvedLot>(
-      sql`SELECT il.id, il.part_no AS "partNo", il.wcl_item_no AS "wclItemNo",
-                 il.date_code AS "dateCode", il.lot_code AS "lotCode", il.coo, il.cow,
-                 il.drawing_no AS "drawingNo", il.shelf_code AS "shelfCode",
-                 il.org_id AS "orgId",
-                 il.sub_inventory_code AS "subInventoryCode",
-                 il.total_qty AS "totalQty", il.allocated_qty AS "allocatedQty",
-                 (il.total_qty - il.allocated_qty) AS "availableQty"
-          FROM inventory_lots il WHERE il.id = ${lotId} FOR UPDATE`
-    );
-    const source = Array.from(sourceRows as Iterable<ResolvedLot>)[0];
+    const source = await lockShelfExchangeLot(tx, lotId);
     if (!source || source.shelfCode !== sourceShelfCode) {
       // The lot moved (or vanished) between preview and commit.
       throw new HTTPException(409, { message: "no_stock_at_location" });
@@ -267,135 +454,117 @@ export async function commitShelfExchange(
     if (source.totalQty < qty || source.totalQty - source.allocatedQty < qty) {
       throw new HTTPException(409, { message: "insufficient_available_qty" });
     }
+    await assertShelfExists(tx, targetShelfCode);
 
-    const targetShelf = await tx.execute<{ code: string }>(
-      sql`SELECT code FROM shelves WHERE code = ${targetShelfCode}`
-    );
-    if (!Array.from(targetShelf).length) {
-      throw new HTTPException(404, { message: "shelf_not_found" });
-    }
-
-    // Decrement the source lot.
-    await tx
-      .update(inventoryLots)
-      .set({ totalQty: sql`${inventoryLots.totalQty} - ${qty}`, lastUpdateDate: now() })
-      .where(eq(inventoryLots.id, lotId));
-
-    // Find-or-create the target lot on the unique-lot index key (nullable
-    // columns need IS NOT DISTINCT FROM; box_id NULL — the target is a
-    // shelf, not a box).
-    const existing = await tx.execute<{ id: string }>(
-      sql`SELECT il.id FROM inventory_lots il
-          WHERE il.part_no = ${source.partNo}
-            AND il.date_code IS NOT DISTINCT FROM ${source.dateCode}
-            AND il.coo IS NOT DISTINCT FROM ${source.coo}
-            AND il.cow IS NOT DISTINCT FROM ${source.cow}
-            AND il.shelf_code = ${targetShelfCode}
-            AND il.box_id IS NULL
-            AND il.org_id IS NOT DISTINCT FROM ${source.orgId}
-            AND il.sub_inventory_code IS NOT DISTINCT FROM ${source.subInventoryCode}
-          LIMIT 1`
-    );
-    let targetLotId = Array.from(existing as Iterable<{ id: string }>)[0]?.id;
-    if (targetLotId) {
-      await tx
-        .update(inventoryLots)
-        .set({ totalQty: sql`${inventoryLots.totalQty} + ${qty}`, lastUpdateDate: now() })
-        .where(eq(inventoryLots.id, targetLotId));
-    } else {
-      targetLotId = newId();
-      await tx.insert(inventoryLots).values({
-        id: targetLotId,
-        partNo: source.partNo,
-        wclItemNo: source.wclItemNo,
-        dateCode: source.dateCode,
-        lotCode: source.lotCode,
-        coo: source.coo,
-        cow: source.cow,
-        drawingNo: source.drawingNo,
-        shelfCode: targetShelfCode,
-        orgId: source.orgId,
-        subInventoryCode: source.subInventoryCode,
-        totalQty: qty,
-        allocatedQty: 0,
-      });
-    }
-
-    // Audit row.
-    const exchangeId = newId();
-    await tx.insert(shelfExchanges).values({
-      id: exchangeId,
+    const moved = await moveLotInTx(tx, {
       sourceShelfCode,
       targetShelfCode,
-      sourceLotId: lotId,
-      targetLotId,
-      partNo: source.partNo,
-      wclItemNo: source.wclItemNo,
+      source,
       qty,
-      dateCode: source.dateCode,
-      lotCode: source.lotCode,
-      coo: source.coo,
-      cow: source.cow,
-      orgId: source.orgId,
-      subInventoryCode: source.subInventoryCode,
       actorId,
     });
 
-    // Two MOVE ledger rows: −qty at the source shelf, +qty at the target.
-    const at = now();
-    await tx.insert(inventoryTransactions).values([
-      {
-        id: newId(),
-        inventoryLotId: lotId,
-        partNo: source.partNo,
-        shelfCode: sourceShelfCode,
-        txnType: "MOVE",
-        qtyType: "on_hand",
-        qtyDelta: -qty,
-        dateCode: source.dateCode,
-        lotCode: source.lotCode,
-        coo: source.coo,
-        cow: source.cow,
-        referenceType: "shelf_exchange",
-        referenceId: exchangeId,
-        actorId,
-        txnReason: "shelf exchange",
-        txnAt: at,
-      },
-      {
-        id: newId(),
-        inventoryLotId: targetLotId,
-        partNo: source.partNo,
-        shelfCode: targetShelfCode,
-        txnType: "MOVE",
-        qtyType: "on_hand",
-        qtyDelta: qty,
-        dateCode: source.dateCode,
-        lotCode: source.lotCode,
-        coo: source.coo,
-        cow: source.cow,
-        referenceType: "shelf_exchange",
-        referenceId: exchangeId,
-        actorId,
-        txnReason: "shelf exchange",
-        txnAt: at,
-      },
-    ]);
-
-    const totals = await tx.execute<{ sourceRemaining: number; targetTotal: number }>(
-      sql`SELECT (SELECT total_qty FROM inventory_lots WHERE id = ${lotId}) AS "sourceRemaining",
-                 (SELECT total_qty FROM inventory_lots WHERE id = ${targetLotId}) AS "targetTotal"`
-    );
-    const t = Array.from(totals as Iterable<{ sourceRemaining: number; targetTotal: number }>)[0];
-
     return {
-      id: exchangeId,
+      id: moved.exchangeId,
       sourceShelfCode,
       targetShelfCode,
       partNo: source.partNo,
       qty,
-      sourceRemaining: t?.sourceRemaining ?? source.totalQty - qty,
-      targetTotal: t?.targetTotal ?? qty,
+      sourceRemaining: moved.sourceRemaining,
+      targetTotal: moved.targetTotal,
+    };
+  });
+}
+
+/**
+ * Commit a batch of shelf exchanges in ONE transaction (spec
+ * 2026-12-03-shelf-exchange-batch-design.md): the PDA accumulates scanned
+ * labels on a source shelf, then moves the whole list on one target-shelf
+ * confirm. All-or-nothing — every lot is locked (deterministic id order,
+ * no deadlock between concurrent batches) and validated (shelf match,
+ * aggregated available qty) BEFORE any write, so a bad row rolls the
+ * whole batch back. Duplicate lotIds are summed server-side — the PDA
+ * merges client-side too, but the server must not double-decrement. Two
+ * source lots with the same batch key merge into one target lot (the
+ * second find-or-create sees the first's row inside the transaction).
+ */
+export async function commitShelfExchangeBatch(
+  db: AppDb,
+  input: ShelfExchangeBatchCommitInput
+): Promise<ShelfExchangeBatchCommitResult> {
+  const { sourceShelfCode, targetShelfCode, actorId } = input;
+  if (sourceShelfCode === targetShelfCode) {
+    throw new HTTPException(400, { message: "same_shelf" });
+  }
+  if (!Array.isArray(input.items) || input.items.length === 0) {
+    throw new HTTPException(400, { message: "items_required" });
+  }
+  const aggregated = new Map<string, number>();
+  for (const item of input.items) {
+    if (!item?.lotId) {
+      throw new HTTPException(400, { message: "lotId is required" });
+    }
+    if (!Number.isInteger(item.qty) || item.qty <= 0) {
+      throw new HTTPException(400, { message: "qty must be a positive integer" });
+    }
+    aggregated.set(item.lotId, (aggregated.get(item.lotId) ?? 0) + item.qty);
+  }
+
+  return db.transaction(async (tx): Promise<ShelfExchangeBatchCommitResult> => {
+    const ids = [...aggregated.keys()];
+    const lotRows = await tx.execute<ResolvedLot>(
+      sql`SELECT il.id, il.part_no AS "partNo", il.wcl_item_no AS "wclItemNo",
+                 il.date_code AS "dateCode", il.lot_code AS "lotCode", il.coo, il.cow,
+                 il.drawing_no AS "drawingNo", il.shelf_code AS "shelfCode",
+                 il.org_id AS "orgId",
+                 il.sub_inventory_code AS "subInventoryCode",
+                 il.total_qty AS "totalQty", il.allocated_qty AS "allocatedQty",
+                 (il.total_qty - il.allocated_qty) AS "availableQty"
+          FROM inventory_lots il
+          WHERE il.id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})
+          ORDER BY il.id FOR UPDATE`
+    );
+    const lots = new Map(
+      Array.from(lotRows as Iterable<ResolvedLot>).map((lot) => [lot.id, lot])
+    );
+
+    // Validate everything before any write.
+    for (const [lotId, qty] of aggregated) {
+      const lot = lots.get(lotId);
+      if (!lot || lot.shelfCode !== sourceShelfCode) {
+        throw new HTTPException(409, { message: "no_stock_at_location" });
+      }
+      if (lot.totalQty < qty || lot.totalQty - lot.allocatedQty < qty) {
+        throw new HTTPException(409, { message: "insufficient_available_qty" });
+      }
+    }
+    await assertShelfExists(tx, targetShelfCode);
+
+    const results: ShelfExchangeBatchItemResult[] = [];
+    for (const [lotId, qty] of aggregated) {
+      const source = lots.get(lotId)!;
+      const moved = await moveLotInTx(tx, {
+        sourceShelfCode,
+        targetShelfCode,
+        source,
+        qty,
+        actorId,
+      });
+      results.push({
+        lotId,
+        id: moved.exchangeId,
+        partNo: source.partNo,
+        qty,
+        sourceRemaining: moved.sourceRemaining,
+        targetTotal: moved.targetTotal,
+      });
+    }
+
+    return {
+      sourceShelfCode,
+      targetShelfCode,
+      items: results,
+      totalQty: results.reduce((sum, r) => sum + r.qty, 0),
     };
   });
 }

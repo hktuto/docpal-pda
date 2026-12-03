@@ -2161,3 +2161,27 @@ export interface ShelfExchangeResult {
   sourceRemaining: number;
   targetTotal: number;
 }
+
+/** POST /shelf-exchange/batch request item — one queued (previewed) lot. */
+export interface ShelfExchangeBatchItem {
+  lotId: string;
+  qty: number;
+}
+
+/** POST /shelf-exchange/batch response — one result per source lot. */
+export interface ShelfExchangeBatchItemResult {
+  lotId: string;
+  id: string;
+  partNo: string;
+  qty: number;
+  sourceRemaining: number;
+  targetTotal: number;
+}
+
+/** POST /shelf-exchange/batch response — the whole list moves atomically. */
+export interface ShelfExchangeBatchResult {
+  sourceShelfCode: string;
+  targetShelfCode: string;
+  items: ShelfExchangeBatchItemResult[];
+  totalQty: number;
+}

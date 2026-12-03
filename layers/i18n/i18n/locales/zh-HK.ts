@@ -997,6 +997,10 @@ export default {
     clear: "清除",
     sourceSelected: "已選擇源貨架 {shelf}",
     itemMatched: "已在源貨架匹配 {partNo}",
+    itemQtyMerged: "同款貨品數量已合併（{partNo}）",
+    batchDone: "已將 {count} 項共 {qty} 件移動到 {shelf}",
+    itemsTitle: "已掃描清單",
+    stepMore: "繼續掃描商品加入清單，或掃描目標貨架",
     moveDone: "已將 {qty} 件 {partNo} 移動到 {shelf}",
     fields: {
       partNo: "料號",
@@ -1017,6 +1021,7 @@ export default {
       coo: "原產地",
       cow: "原產國",
       qty: "數量",
+      totalQty: "總數量",
       confirm: "移動",
       committing: "移動中…",
     },

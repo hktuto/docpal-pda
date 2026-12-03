@@ -89,6 +89,8 @@ import type {
   AdHocPutAwayLocation,
   ShelfExchangePreview,
   ShelfExchangeResult,
+  ShelfExchangeBatchItem,
+  ShelfExchangeBatchResult,
 } from "../types";
 import type { WarehouseService, BugReportInput } from "../warehouse";
 import { createApiClient, ApiError } from "../apiClient";
@@ -959,6 +961,13 @@ export function createBackendWarehouseService(
       qty: number;
     }): Promise<ShelfExchangeResult> {
       return client.post("/shelf-exchange", input);
+    },
+    async commitShelfExchangeBatch(input: {
+      sourceShelfCode: string;
+      targetShelfCode: string;
+      items: ShelfExchangeBatchItem[];
+    }): Promise<ShelfExchangeBatchResult> {
+      return client.post("/shelf-exchange/batch", input);
     },
     async reportBug(input: BugReportInput): Promise<{ id: string }> {
       return client.post("/bug-reports", input);

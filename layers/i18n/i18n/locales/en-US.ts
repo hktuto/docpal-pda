@@ -998,6 +998,10 @@ export default {
     clear: "Clear",
     sourceSelected: "Source shelf {shelf} selected",
     itemMatched: "Matched {partNo} on the source shelf",
+    itemQtyMerged: "Qty merged into the queued {partNo} row",
+    batchDone: "Moved {count} item(s), {qty} pcs in total, to {shelf}",
+    itemsTitle: "Scanned items",
+    stepMore: "Keep scanning labels to add more, or scan the target shelf",
     moveDone: "Moved {qty} pcs of {partNo} to {shelf}",
     fields: {
       partNo: "Part",
@@ -1018,6 +1022,7 @@ export default {
       coo: "COO",
       cow: "COW",
       qty: "Qty",
+      totalQty: "Total qty",
       confirm: "Move",
       committing: "Moving…",
     },

@@ -3,12 +3,16 @@ import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
-import { previewShelfExchange, commitShelfExchange } from "./shelfExchange.js";
+import {
+  previewShelfExchange,
+  commitShelfExchange,
+  commitShelfExchangeBatch,
+} from "./shelfExchange.js";
 import { inventoryLots } from "./schema/inventory.js";
 import { inventoryTransactions } from "./schema/audit.js";
 import { shelfExchanges } from "./schema/shelfExchange.js";
 import { shelves, parts, subInventories } from "./schema/master.js";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 // Shelf exchange tests (spec 2026-10-12-shelf-exchange-design.md).
 
@@ -96,7 +100,8 @@ beforeEach(async () => {
 afterEach(async () => {
   await db.delete(inventoryTransactions).where(eq(inventoryTransactions.referenceType, "shelf_exchange"));
   await db.delete(shelfExchanges);
-  await db.delete(inventoryLots).where(eq(inventoryLots.partNo, TEST_PART_NO));
+  // Batch-commit tests use an extra part (PART-SX-B2).
+  await db.delete(inventoryLots).where(inArray(inventoryLots.partNo, [TEST_PART_NO, "PART-SX-B2"]));
 });
 
 test("shelf exchange — preview", async () => {
@@ -501,5 +506,229 @@ test("shelf exchange — commit", async () => {
       409,
       "no_stock_at_location"
     );
+  });
+});
+
+test("shelf exchange — batch commit", async () => {
+  await test("moves multiple lots in one call; audit + 2×2 ledger rows", async () => {
+    await insertLot({ id: "lot-sxb-1", shelfCode: SOURCE_SHELF, qty: 50 });
+    await insertLot({
+      id: "lot-sxb-2",
+      shelfCode: SOURCE_SHELF,
+      qty: 30,
+      partNo: "PART-SX-B2",
+      wclItemNo: "WCL-SX-B2",
+    });
+
+    const result = await commitShelfExchangeBatch(db, {
+      sourceShelfCode: SOURCE_SHELF,
+      targetShelfCode: TARGET_SHELF,
+      items: [
+        { lotId: "lot-sxb-1", qty: 20 },
+        { lotId: "lot-sxb-2", qty: 10 },
+      ],
+      actorId: await actorId(),
+    });
+
+    assert.equal(result.totalQty, 30);
+    assert.equal(result.items.length, 2);
+    assert.deepEqual(
+      result.items.map((i) => [i.lotId, i.qty, i.sourceRemaining]),
+      [
+        ["lot-sxb-1", 20, 30],
+        ["lot-sxb-2", 10, 20],
+      ]
+    );
+
+    const lots = await db.select().from(inventoryLots);
+    const src1 = lots.find((l) => l.id === "lot-sxb-1")!;
+    const src2 = lots.find((l) => l.id === "lot-sxb-2")!;
+    assert.equal(src1.totalQty, 30);
+    assert.equal(src2.totalQty, 20);
+    // Per-lot target lots (different parts → different merge keys).
+    const tgt1 = lots.find((l) => l.shelfCode === TARGET_SHELF && l.partNo === TEST_PART_NO)!;
+    const tgt2 = lots.find((l) => l.shelfCode === TARGET_SHELF && l.partNo === "PART-SX-B2")!;
+    assert.equal(tgt1.totalQty, 20);
+    assert.equal(tgt2.totalQty, 10);
+
+    // One audit row + two ledger rows per item.
+    const audits = await db.select().from(shelfExchanges);
+    assert.equal(audits.length, 2);
+    const txns = await db
+      .select()
+      .from(inventoryTransactions)
+      .where(eq(inventoryTransactions.referenceType, "shelf_exchange"));
+    assert.equal(txns.length, 4);
+  });
+
+  await test("duplicate lotId entries aggregate; 409 when the sum exceeds available", async () => {
+    await insertLot({ id: "lot-sxb-dup", shelfCode: SOURCE_SHELF, qty: 100 });
+
+    // Same lot twice → summed qty moves once (no double-decrement).
+    const result = await commitShelfExchangeBatch(db, {
+      sourceShelfCode: SOURCE_SHELF,
+      targetShelfCode: TARGET_SHELF,
+      items: [
+        { lotId: "lot-sxb-dup", qty: 10 },
+        { lotId: "lot-sxb-dup", qty: 15 },
+      ],
+      actorId: await actorId(),
+    });
+    assert.equal(result.totalQty, 25);
+    assert.equal(result.items.length, 1);
+    const lot = await db.select().from(inventoryLots).where(eq(inventoryLots.id, "lot-sxb-dup"));
+    assert.equal(lot[0].totalQty, 75);
+
+    // Aggregated qty over the lot's available → nothing moves.
+    await insertLot({ id: "lot-sxb-cap", shelfCode: SOURCE_SHELF, qty: 30, allocatedQty: 25 });
+    await assertHttpError(
+      commitShelfExchangeBatch(db, {
+        sourceShelfCode: SOURCE_SHELF,
+        targetShelfCode: TARGET_SHELF,
+        items: [
+          { lotId: "lot-sxb-cap", qty: 3 },
+          { lotId: "lot-sxb-cap", qty: 3 },
+        ],
+        actorId: await actorId(),
+      }),
+      409,
+      "insufficient_available_qty"
+    );
+    const capped = await db.select().from(inventoryLots).where(eq(inventoryLots.id, "lot-sxb-cap"));
+    assert.equal(capped[0].totalQty, 30);
+  });
+
+  await test("two source lots with the same batch key merge into one target lot", async () => {
+    // Same part + batch fields, split across two source lots.
+    await insertLot({ id: "lot-sxb-m1", shelfCode: SOURCE_SHELF, qty: 50 });
+    await insertLot({ id: "lot-sxb-m2", shelfCode: SOURCE_SHELF, qty: 40 });
+
+    const result = await commitShelfExchangeBatch(db, {
+      sourceShelfCode: SOURCE_SHELF,
+      targetShelfCode: TARGET_SHELF,
+      items: [
+        { lotId: "lot-sxb-m1", qty: 20 },
+        { lotId: "lot-sxb-m2", qty: 10 },
+      ],
+      actorId: await actorId(),
+    });
+
+    // Both merge into ONE target lot (30 total).
+    const lots = await db.select().from(inventoryLots);
+    const targets = lots.filter((l) => l.shelfCode === TARGET_SHELF);
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0].totalQty, 30);
+    // Each item's targetTotal reflects the running merge.
+    assert.deepEqual(
+      result.items.map((i) => [i.lotId, i.targetTotal]),
+      [
+        ["lot-sxb-m1", 20],
+        ["lot-sxb-m2", 30],
+      ]
+    );
+  });
+
+  await test("atomic failure: one bad item rolls the whole batch back", async () => {
+    await insertLot({ id: "lot-sxb-a1", shelfCode: SOURCE_SHELF, qty: 50 });
+    await insertLot({ id: "lot-sxb-a2", shelfCode: SOURCE_SHELF, qty: 50, allocatedQty: 45 });
+
+    await assertHttpError(
+      commitShelfExchangeBatch(db, {
+        sourceShelfCode: SOURCE_SHELF,
+        targetShelfCode: TARGET_SHELF,
+        items: [
+          { lotId: "lot-sxb-a1", qty: 10 },
+          { lotId: "lot-sxb-a2", qty: 10 }, // only 5 available
+        ],
+        actorId: await actorId(),
+      }),
+      409,
+      "insufficient_available_qty"
+    );
+    // Nothing moved — no target lots, no audit, no ledger.
+    const lots = await db.select().from(inventoryLots);
+    assert.equal(lots.filter((l) => l.shelfCode === TARGET_SHELF).length, 0);
+    assert.equal(lots.find((l) => l.id === "lot-sxb-a1")!.totalQty, 50);
+    assert.equal((await db.select().from(shelfExchanges)).length, 0);
+    assert.equal(
+      (
+        await db
+          .select()
+          .from(inventoryTransactions)
+          .where(eq(inventoryTransactions.referenceType, "shelf_exchange"))
+      ).length,
+      0
+    );
+  });
+
+  await test("409 drifted lot (wrong shelf) leaves the rest untouched", async () => {
+    await insertLot({ id: "lot-sxb-d1", shelfCode: SOURCE_SHELF, qty: 50 });
+    await insertLot({ id: "lot-sxb-d2", shelfCode: TARGET_SHELF, qty: 50 });
+    await assertHttpError(
+      commitShelfExchangeBatch(db, {
+        sourceShelfCode: SOURCE_SHELF,
+        targetShelfCode: TARGET_SHELF,
+        items: [
+          { lotId: "lot-sxb-d1", qty: 10 },
+          { lotId: "lot-sxb-d2", qty: 10 },
+        ],
+        actorId: await actorId(),
+      }),
+      409,
+      "no_stock_at_location"
+    );
+    const lots = await db.select().from(inventoryLots);
+    assert.equal(lots.find((l) => l.id === "lot-sxb-d1")!.totalQty, 50);
+    assert.equal(lots.filter((l) => l.shelfCode === TARGET_SHELF).length, 1);
+  });
+
+  await test("400 same shelf / empty items / bad qty", async () => {
+    await insertLot({ id: "lot-sxb-e1", shelfCode: SOURCE_SHELF, qty: 50 });
+    await assertHttpError(
+      commitShelfExchangeBatch(db, {
+        sourceShelfCode: SOURCE_SHELF,
+        targetShelfCode: SOURCE_SHELF,
+        items: [{ lotId: "lot-sxb-e1", qty: 10 }],
+        actorId: await actorId(),
+      }),
+      400,
+      "same_shelf"
+    );
+    await assertHttpError(
+      commitShelfExchangeBatch(db, {
+        sourceShelfCode: SOURCE_SHELF,
+        targetShelfCode: TARGET_SHELF,
+        items: [],
+        actorId: await actorId(),
+      }),
+      400,
+      "items_required"
+    );
+    await assertHttpError(
+      commitShelfExchangeBatch(db, {
+        sourceShelfCode: SOURCE_SHELF,
+        targetShelfCode: TARGET_SHELF,
+        items: [{ lotId: "lot-sxb-e1", qty: 0 }],
+        actorId: await actorId(),
+      }),
+      400,
+      "qty must be a positive integer"
+    );
+  });
+
+  await test("404 unknown target shelf", async () => {
+    await insertLot({ id: "lot-sxb-t1", shelfCode: SOURCE_SHELF, qty: 50 });
+    await assertHttpError(
+      commitShelfExchangeBatch(db, {
+        sourceShelfCode: SOURCE_SHELF,
+        targetShelfCode: "NO-SUCH-SHELF",
+        items: [{ lotId: "lot-sxb-t1", qty: 10 }],
+        actorId: await actorId(),
+      }),
+      404,
+      "shelf_not_found"
+    );
+    const lots = await db.select().from(inventoryLots);
+    assert.equal(lots.find((l) => l.id === "lot-sxb-t1")!.totalQty, 50);
   });
 });

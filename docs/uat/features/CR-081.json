@@ -1,0 +1,14 @@
+{
+ "id": "CR-081",
+ "dateRaised": "2026-12-03",
+ "raisedBy": "PDA user (via Sean)",
+ "app": "PDA",
+ "functionId": "PDA-012",
+ "feature": "Shelf exchange batch moves — scanning a second item label no longer replaces the first. The page accumulates every previewed lot into a scanned-items list (same lot scanned again merges its qty, capped at the lot's available; per-row ✕ removes it); once the list is non-empty a shelf scan sets the target shelf, and the confirm dialog lists every queued lot + total qty. Confirm commits the whole list through POST /shelf-exchange/batch — one transaction, all-or-nothing (all lots locked and validated before any write; duplicate lotIds summed server-side; same-batch-key source lots merge into one target lot). Failure keeps the list so the offending row can be removed and the batch retried; success clears the list + target and keeps the source shelf selected.",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "Scanning a second label silently discarded the first queued item (page showed only the last scan), and moving several items required a target scan + confirm cycle per item.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-03-shelf-exchange-batch-design.md. Single POST /shelf-exchange kept (admin split-shelf reuses it server-side). Backend suite: shelfExchange 32/32; PDA vitest 524/524; vue-tsc error count unchanged from master baseline."
+}

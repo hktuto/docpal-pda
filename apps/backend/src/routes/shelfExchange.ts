@@ -5,6 +5,7 @@ import { db } from "../db.js";
 import {
   previewShelfExchange,
   commitShelfExchange,
+  commitShelfExchangeBatch,
 } from "../db/shelfExchange.js";
 import { actorFrom } from "../auth/middleware.js";
 
@@ -85,6 +86,39 @@ shelfExchangeRoute.post("/shelf-exchange", async (c) => {
     targetShelfCode: body.targetShelfCode,
     lotId: body.lotId,
     qty: body.qty,
+    actorId: actorFrom(c).id,
+  });
+  return c.json(result, 201);
+});
+
+// Commit a batch of shelf exchanges in one transaction (spec
+// 2026-12-03-shelf-exchange-batch-design.md): the PDA accumulates scanned
+// labels on the source shelf and moves the whole list on one target-shelf
+// confirm. All-or-nothing — validation happens before any write.
+shelfExchangeRoute.post("/shelf-exchange/batch", async (c) => {
+  const body = await readJson<{
+    sourceShelfCode?: string;
+    targetShelfCode?: string;
+    items?: { lotId?: string; qty?: number }[];
+  }>(c);
+
+  if (!body.sourceShelfCode) {
+    throw new HTTPException(400, { message: "sourceShelfCode is required" });
+  }
+  if (!body.targetShelfCode) {
+    throw new HTTPException(400, { message: "targetShelfCode is required" });
+  }
+  if (!Array.isArray(body.items)) {
+    throw new HTTPException(400, { message: "items is required" });
+  }
+
+  const result = await commitShelfExchangeBatch(db, {
+    sourceShelfCode: body.sourceShelfCode,
+    targetShelfCode: body.targetShelfCode,
+    items: body.items.map((item) => ({
+      lotId: item.lotId ?? "",
+      qty: item.qty ?? NaN,
+    })),
     actorId: actorFrom(c).id,
   });
   return c.json(result, 201);

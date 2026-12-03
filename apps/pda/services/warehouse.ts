@@ -89,6 +89,8 @@ import type {
   AdHocPutAwayLocation,
   ShelfExchangePreview,
   ShelfExchangeResult,
+  ShelfExchangeBatchItem,
+  ShelfExchangeBatchResult,
 } from "./types";
 import { createBackendWarehouseService } from "./adapters/backendWarehouse";
 
@@ -432,6 +434,13 @@ export interface WarehouseService {
     lotId: string;
     qty: number;
   }): Promise<ShelfExchangeResult>;
+  /** Batch commit (spec 2026-12-03-shelf-exchange-batch-design.md): the
+   *  whole scanned-items list moves atomically on one target-shelf confirm. */
+  commitShelfExchangeBatch(input: {
+    sourceShelfCode: string;
+    targetShelfCode: string;
+    items: ShelfExchangeBatchItem[];
+  }): Promise<ShelfExchangeBatchResult>;
 
   // Bug reporting (spec docs/superpowers/specs/2026-11-05-in-app-bug-report-design.md)
   reportBug(input: BugReportInput): Promise<{ id: string }>;

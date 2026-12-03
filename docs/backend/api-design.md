@@ -616,10 +616,19 @@ writes two `MOVE` `inventory_transactions` rows (−qty source, +qty target,
 The lot keeps its org/sub-inventory pair; any existing shelf is a valid
 target. Allocated stock is not movable (409 `insufficient_available_qty`).
 
+Batch mode (spec `2026-12-03-shelf-exchange-batch-design.md`): the PDA
+accumulates scanned labels into a list and moves the whole list on one
+target-shelf confirm — `POST /shelf-exchange/batch` runs every move in ONE
+transaction, all-or-nothing (all lots locked `ORDER BY id FOR UPDATE` and
+validated before any write; duplicate `lotId`s are summed server-side; two
+source lots with the same batch key merge into one target lot inside the
+tx).
+
 | Endpoint | Description |
 |---|---|
-| `POST /shelf-exchange/preview` | `{sourceShelfCode, partNo?, wclItemNo?, qty, dateCode?, lotCode?, coo?, cow?}` → `{lotId, partNo, wclItemNo, dateCode, lotCode, coo, cow, totalQty, availableQty, qty}`, 200. 404 `shelf_not_found`; 409 `no_stock_at_location` (no lot on the source shelf matches the label); 409 `insufficient_available_qty` (matched lot's available < label qty). |
+| `POST /shelf-exchange/preview` | `{sourceShelfCode, partNo?, wclItemNo?, qty, dateCode?, lotCode?, coo?, cow?}` → `{lotId, partNo, wclItemNo, brand, dateCode, lotCode, coo, cow, totalQty, availableQty, qty}`, 200. 404 `shelf_not_found`; 409 `no_stock_at_location` (no lot on the source shelf matches the label); 409 `insufficient_available_qty` (matched lot's available < label qty). |
 | `POST /shelf-exchange` | `{sourceShelfCode, targetShelfCode, lotId, qty}` → `{id, sourceShelfCode, targetShelfCode, partNo, qty, sourceRemaining, targetTotal}`, 201. 400 `same_shelf`; 404 `shelf_not_found` (either shelf); 409 `no_stock_at_location` / `insufficient_available_qty` (re-validated under lock). |
+| `POST /shelf-exchange/batch` | `{sourceShelfCode, targetShelfCode, items: [{lotId, qty}]}` → `{sourceShelfCode, targetShelfCode, items: [{lotId, id, partNo, qty, sourceRemaining, targetTotal}], totalQty}`, 201 — every move in one tx, all-or-nothing. 400 `same_shelf` / `items_required` / bad qty; 404 `shelf_not_found`; 409 `no_stock_at_location` (missing/drifted lot) / `insufficient_available_qty` (aggregated qty vs available). |
 
 ## Picking
 
