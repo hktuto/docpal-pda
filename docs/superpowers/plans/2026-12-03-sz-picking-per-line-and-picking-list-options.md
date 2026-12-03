@@ -1,6 +1,6 @@
 # Plan — SZ picking per-line display + picking-list order/date-code options
 
-Spec: `docs/superpowers/specs/2026-12-15-sz-picking-per-line-and-picking-list-options-design.md`
+Spec: `docs/superpowers/specs/2026-12-03-sz-picking-per-line-and-picking-list-options-design.md`
 
 1. Backend config (`apps/backend/src/config.ts`): `PdaDetailViewConfig.mergeByPart`
    (default true, pickingDetail only) + new top-level `pickingList`

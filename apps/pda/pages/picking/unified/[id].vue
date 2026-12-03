@@ -261,7 +261,7 @@ const scanBlock = ref<{ raw: string; reason: string } | null>(null);
 const aggregateScan = computed(() => pickingScanRecord.value === "aggregate");
 const { viewConfig } = useViewConfig();
 
-// Merge-by-part row grouping (spec 2026-12-15-sz-picking-per-line-and-
+// Merge-by-part row grouping (spec 2026-12-03-sz-picking-per-line-and-
 // picking-list-options-design.md): the default follows the flow config
 // (pdaViewConfig.pickingDetail.mergeByPart); the footer toggle switches per
 // session. null = follow the config (the /config load may land late).

@@ -53,7 +53,7 @@ configRoute.get("/config", async (c) => {
       pickingScanRecord: pickingScanRecord(),
       // Admin picking-list download options (item order + whether the
       // 同行/分行 date-code picker shows at download; spec
-      // 2026-12-15-sz-picking-per-line-and-picking-list-options-design.md).
+      // 2026-12-03-sz-picking-per-line-and-picking-list-options-design.md).
       pickingList: pickingListConfig(),
       dateCodeFormat: dateCodeFormat(),
       dateCodeBrandFormats: dateCodeBrandFormats(),

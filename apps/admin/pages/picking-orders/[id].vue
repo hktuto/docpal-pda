@@ -19,7 +19,7 @@ const orderId = route.params.id as string;
 const flow = useFlowApi();
 
 // Picking-list download options (flow config key pickingList, spec
-// 2026-12-15-sz-picking-per-line-and-picking-list-options-design.md):
+// 2026-12-03-sz-picking-per-line-and-picking-list-options-design.md):
 // with dateCodeLayoutOption on, the 下載揀貨清單 button ITSELF opens a
 // dropdown (分行 / 同行); the chosen layout rides ?dateCodes= on the xlsx
 // + document endpoints and drives the 列印 dialog too.

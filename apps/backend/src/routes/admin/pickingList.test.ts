@@ -448,7 +448,7 @@ test("GET picking-list: WAREHOUSE_CODE=sz renders the per-line SZ layout", async
 });
 
 // --- itemOrder + dateCodes options (spec
-// 2026-12-15-sz-picking-per-line-and-picking-list-options-design.md) ---------
+// 2026-12-03-sz-picking-per-line-and-picking-list-options-design.md) ---------
 
 test("GET picking-list: itemOrder=partNo orders rows like the admin detail flat view", async () => {
   await reseed(client);

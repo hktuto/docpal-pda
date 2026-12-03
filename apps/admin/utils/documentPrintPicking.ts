@@ -46,7 +46,7 @@ export interface PickingListDocument {
   groups: PickingListGroup[]; // items already merged by part_no, first-seen order
   // Rendering option stamped by the backend route from ?dateCodes=
   // (default "per-row"): "same-row" collapses a line's allocations into its
-  // single SZ product row (spec 2026-12-15-sz-picking-per-line-and-picking-
+  // single SZ product row (spec 2026-12-03-sz-picking-per-line-and-picking-
   // list-options-design.md). The default (HK) layout ignores it.
   dateCodeLayout?: "per-row" | "same-row";
   // Instance warehouse (WAREHOUSE_CODE env, attached by the route — NOT part

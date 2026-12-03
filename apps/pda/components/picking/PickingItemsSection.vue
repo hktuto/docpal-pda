@@ -195,7 +195,7 @@ function allocBatchLabel(lot: { dateCode: string | null; dateCodeExact?: string 
 // Merge view: one row per part no, aggregating the quantities of all order
 // lines carrying that part (expanded detail still lists every line).
 // Toggleable per session — the INITIAL state follows the flow config
-// (pdaViewConfig.pickingDetail.mergeByPart, spec 2026-12-15-sz-picking-per-
+// (pdaViewConfig.pickingDetail.mergeByPart, spec 2026-12-03-sz-picking-per-
 // line-and-picking-list-options-design.md): null = follow the config (the
 // /config load may still land after mount), a boolean = user choice.
 const mergeByPartOverride = ref<boolean | null>(null);

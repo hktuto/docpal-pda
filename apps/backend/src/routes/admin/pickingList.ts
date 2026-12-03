@@ -29,7 +29,7 @@ import type { PickingListDocument } from "../../export/picking-list/model.js";
 export const adminPickingListRoute = new Hono();
 
 /** ?dateCodes= rendering option (default "per-row" = current layout; spec
- *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md). */
+ *  2026-12-03-sz-picking-per-line-and-picking-list-options-design.md). */
 function dateCodeLayoutParam(c: Context): PickingListDateCodeLayout {
   const raw = c.req.query("dateCodes");
   if (raw === undefined || raw === "" || raw === "per-row") return "per-row";

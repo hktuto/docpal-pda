@@ -522,7 +522,7 @@
   recomputes allocations — the operator uses
   the explicit Re-allocate action first if the sheet might be stale.
   Warehouse scoping (spec
-  `docs/superpowers/specs/2026-12-15-sz-picking-per-line-and-picking-list-options-design.md`):
+  `docs/superpowers/specs/2026-12-03-sz-picking-per-line-and-picking-list-options-design.md`):
   the SZ instance renders a per-line layout instead (one product row per
   order line, cust PO/part refs — `render/sz.ts`), and the flow-config
   `pickingList` key adds `itemOrder` (`"line"` created-date order default |
@@ -729,7 +729,7 @@
   one row per part no (same-part lines merged) or one row per order line
   (`mergeByPart` prop — default follows `pdaViewConfig.pickingDetail.
   mergeByPart`, footer toggle per session; spec
-  `2026-12-15-sz-picking-per-line-and-picking-list-options-design.md` — the
+  `2026-12-03-sz-picking-per-line-and-picking-list-options-design.md` — the
   page water-fills order-level aggregate records across the part's lines
   display-only when unmerged), collapsed meta line +
   expanded pending/line-breakdown/unboxed/boxed/planned-allocation views;
@@ -765,7 +765,7 @@
   package lists) and the **Merge part no** toggle (`mergeByPart`, session
   state only) switches back to per-line — the toggle's DEFAULT follows
   `pdaViewConfig.pickingDetail.mergeByPart` (spec
-  `2026-12-15-sz-picking-per-line-and-picking-list-options-design.md`; SZ
+  `2026-12-03-sz-picking-per-line-and-picking-list-options-design.md`; SZ
   sets `false` = 不合拼),
   `components/picking/PickingBoxesSection.vue` (incl. the per-box
   **Scan item into box** cross-order toggle),

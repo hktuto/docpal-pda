@@ -205,7 +205,7 @@ const props = defineProps<{
   collapsedStyle: PdaDetailCollapsedStyle;
   /** Merge same-part order lines into one row (default true; flow-config
    *  pdaViewConfig.pickingDetail.mergeByPart + session toggle, spec
-   *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md).
+   *  2026-12-03-sz-picking-per-line-and-picking-list-options-design.md).
    *  false = one row per order line (不合拼) — order-level aggregate records
    *  are pre-attached by the page's water-fill displayItems in this mode. */
   mergeByPart?: boolean;

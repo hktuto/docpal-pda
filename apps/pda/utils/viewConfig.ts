@@ -45,7 +45,7 @@ export interface PdaDetailViewConfig {
   expandedFields: string[];
   /** pickingDetail only (mirrors apps/backend/src/config.ts): the picking
    *  detail/scan pages' merge-by-part row grouping default (spec
-   *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md). */
+   *  2026-12-03-sz-picking-per-line-and-picking-list-options-design.md). */
   mergeByPart?: boolean;
 }
 

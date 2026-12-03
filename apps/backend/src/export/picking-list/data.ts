@@ -41,7 +41,6 @@ interface ItemRow {
   pickedQty: number;
   lineNumber: number | null;
   orderNo: string | null; // additional_data->>'order_no' (upstream passthrough)
-  createdDate: string; // row ordering anchor (same tiebreaks as the SQL)
 }
 
 interface AllocRow {
@@ -59,10 +58,10 @@ interface AllocRow {
   receivingBatchNo: string | null;
 }
 
-/** itemOrder "partNo" reorders the items to the admin detail flat view's
- *  order (part_no, created_date, id — spec
- *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md);
- *  "line" (default) keeps the SQL's created_date order. */
+/** itemOrder "partNo" orders the items like the admin detail flat view:
+ *  ORDER BY part_no (the DB's collation — a JS localeCompare disagrees with
+ *  it on punctuation like KOA+ vs KOA/, CR-080 follow-up 2026-12-03);
+ *  "line" (default) keeps the created_date entry order. */
 export async function loadPickingListDocument(
   db: AppDb,
   id: string,
@@ -100,8 +99,7 @@ export async function loadPickingListDocument(
         pm.part_no AS "mfrPartNo",
         pi.qty, pi.allocated_qty AS "allocatedQty", pi.picked_qty AS "pickedQty",
         pi.line_number AS "lineNumber",
-        pi.additional_data->>'order_no' AS "orderNo",
-        pi.created_date::text AS "createdDate"
+        pi.additional_data->>'order_no' AS "orderNo"
       FROM picking_items pi
       -- picking_items.part_no IS the wcl_item_no; the manufacturer's part_no
       -- comes from the deduplicated parts master (one row per wcl_item_no —
@@ -109,18 +107,11 @@ export async function loadPickingListDocument(
       -- part missing from parts is still listed.
       LEFT JOIN ${partsMasterByWcl} pm ON pm.wcl_item_no = pi.part_no
       WHERE pi.picking_order_id = ${id}
-      ORDER BY pi.created_date, pi.id
+      ${opts.itemOrder === "partNo"
+        ? sql`ORDER BY pi.part_no ASC, pi.created_date, pi.id`
+        : sql`ORDER BY pi.created_date, pi.id`}
     `
   );
-  if (opts.itemOrder === "partNo") {
-    items.sort(
-      (a, b) =>
-        a.partNo.localeCompare(b.partNo) ||
-        a.createdDate.localeCompare(b.createdDate) ||
-        a.id.localeCompare(b.id)
-    );
-  }
-
   const itemIds = items.map((i) => i.id);
 
   const allocations = itemIds.length

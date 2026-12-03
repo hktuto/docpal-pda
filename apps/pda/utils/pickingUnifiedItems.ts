@@ -178,7 +178,7 @@ export function pendingScanGroups(items: PickingItem[], queueRows: ScanQueueRow[
 }
 
 /** Unmerged-display record distribution (spec
- *  docs/superpowers/specs/2026-12-15-sz-picking-per-line-and-picking-list-
+ *  docs/superpowers/specs/2026-12-03-sz-picking-per-line-and-picking-list-
  *  options-design.md): order-level aggregate scan records (unbound
  *  `orderScanRecord` rows) fill their part's lines in display order by
  *  remaining need (line qty − its own bound scans). A record that spans a

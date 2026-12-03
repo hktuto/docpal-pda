@@ -1,6 +1,6 @@
 # SZ picking per-line display + picking-list order/date-code options — design
 
-- Date: 2026-12-15
+- Date: 2026-12-03
 - Status: implemented
 - SZ user requests (3): PDA picking 不合拼 parts (admin default order); admin
   picking-list download 不合拼 + admin default order; a download option for

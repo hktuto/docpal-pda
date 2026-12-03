@@ -80,7 +80,7 @@ const labelingApplyModeOptions = computed<SearchableSelectOption[]>(() => [
   { value: "inline", label: t("admin.pages.flowConfig.labelingApplyModes.inline") },
 ]);
 
-// Picking-list download options (spec 2026-12-15-sz-picking-per-line-and-
+// Picking-list download options (spec 2026-12-03-sz-picking-per-line-and-
 // picking-list-options-design.md): the xlsx/print row order and whether the
 // 同行/分行 date-code picker shows next to the download button.
 const pickingListItemOrder = ref<"line" | "partNo">("line");

@@ -1,6 +1,6 @@
 {
  "id": "CR-080",
- "dateRaised": "2026-12-15",
+ "dateRaised": "2026-12-03",
  "raisedBy": "SZ user (via Sean)",
  "app": "PDA / Admin",
  "functionId": "PDA-014",
@@ -10,5 +10,5 @@
  "reason": "SZ users picking the printed list want the PDA and the download to show one row per order line (matching the admin detail view) rather than parts merged, and want to choose whether a line's multiple date-code allocations print on one row or separate rows.",
  "status": "Delivered",
  "targetDate": "",
- "remarks": "Spec docs/superpowers/specs/2026-12-15-sz-picking-per-line-and-picking-list-options-design.md. All three changes are flow-config-gated (other warehouses unchanged); the SZ rollout needs the flow-config keys applied (pdaViewConfig.pickingDetail.mergeByPart=false + pickingList.itemOrder=partNo + pickingList.dateCodeLayoutOption=true) after deploy. Verified: backend suite 702/703 (1 pre-existing stocksearch failure on master), PDA 524/524, admin 88/88, vue-tsc error counts equal to master baseline."
+ "remarks": "Spec docs/superpowers/specs/2026-12-03-sz-picking-per-line-and-picking-list-options-design.md. All three changes are flow-config-gated (other warehouses unchanged); the SZ rollout needs the flow-config keys applied (pdaViewConfig.pickingDetail.mergeByPart=false + pickingList.itemOrder=partNo + pickingList.dateCodeLayoutOption=true) after deploy. Verified: backend suite 702/703 (1 pre-existing stocksearch failure on master), PDA 524/524, admin 88/88, vue-tsc error counts equal to master baseline."
 }

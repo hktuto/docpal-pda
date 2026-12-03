@@ -469,7 +469,7 @@ export interface FlowConfig {
    *  one package row per scan with per-part room checks. */
   pickingScanRecord: "item" | "aggregate";
   /** Admin picking-list download options (spec
-   *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md). */
+   *  2026-12-03-sz-picking-per-line-and-picking-list-options-design.md). */
   pickingList: PickingListConfig;
   /** Label/upstream (receiving enclave) date-code format; canonical storage
    *  downstream of receiving is always YYWW. Default "wwyy" (spec
@@ -533,7 +533,7 @@ export interface PdaDetailViewConfig {
   itemFields: string[];
   expandedFields: string[];
   /** pickingDetail only: the PDA picking detail/scan pages' merge-by-part
-   *  row grouping default (spec 2026-12-15-sz-picking-per-line-and-picking-
+   *  row grouping default (spec 2026-12-03-sz-picking-per-line-and-picking-
    *  list-options-design.md). true (default) = one row per part no; false =
    *  one row per order line (不合拼). The user can still toggle per session. */
   mergeByPart?: boolean;
@@ -1312,7 +1312,7 @@ export function pickingShelfScan(): PickingShelfScanMode {
 
 /** Picking scan-record mode (2026-11-19 aggregate scan-record spec). */
 /** Admin picking-list download options (spec
- *  2026-12-15-sz-picking-per-line-and-picking-list-options-design.md). */
+ *  2026-12-03-sz-picking-per-line-and-picking-list-options-design.md). */
 export function pickingListConfig(): PickingListConfig {
   return flowConfig.pickingList;
 }
