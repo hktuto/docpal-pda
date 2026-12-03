@@ -1,7 +1,7 @@
 import { computed, ref, type Ref } from "vue";
 import { normalize, normalizeCode, type OcrInput } from "~/utils/ocrNormalize";
 import { normalizePartNo, filterScannedPartMatches } from "~/utils/text";
-import { compareDateCodes, toCanonicalDateCode, toLabelDateCode, type DateCodeFormat } from "~/utils/dateCode";
+import { compareDateCodes, parseDateCode, toCanonicalDateCode, toLabelDateCode, type DateCodeFormat } from "~/utils/dateCode";
 import type { PickingAllocation, PickingOrderDetail } from "~/services/types";
 
 /** A rejected scan: the scanSession i18n key + interpolation params. */
@@ -223,13 +223,32 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     return filterScannedPartMatches(items.value, (item) => [item.partNo, item.wclItemNo], scanned);
   }
 
+  /** Allocations ordered date-code-targeted (spec
+   *  2026-12-03-picking-scan-datecode-targeting-design): allocations whose
+   *  source date code equals the scanned code come FIRST (the operator may
+   *  scan in any order — 掃到咩就扣咩), then the FIFO list order. No
+   *  comparable scanned code → plain list order. */
+  function dateTargetedAllocations(
+    allocations: PickingAllocation[],
+    parsed: { dateCode?: string | null }
+  ): PickingAllocation[] {
+    const scanned = parsed.dateCode
+      ? toCanonicalDateCode(String(parsed.dateCode), labelFormat())
+      : null;
+    if (!scanned || !parseDateCode(scanned)) return allocations;
+    const isExact = (a: PickingAllocation) => sourceDateCode(a, labelFormat()) === scanned;
+    const exact = allocations.filter(isExact);
+    if (exact.length === 0) return allocations;
+    return [...exact, ...allocations.filter((a) => !isExact(a))];
+  }
+
   function findTarget(
-    parsed: { partNo: string; wclItemNo?: string },
+    parsed: { partNo: string; wclItemNo?: string; dateCode?: string | null },
     qty: number,
     excludeKey?: string
   ): { item: OrderItems[number]; allocation: PickingAllocation } | null {
     for (const item of matchingItems(parsed)) {
-      for (const allocation of item.allocations ?? []) {
+      for (const allocation of dateTargetedAllocations(item.allocations ?? [], parsed)) {
         if (allocation.qty <= 0) continue;
         const remaining = allocation.qty - queuedQtyForAllocation(allocation.id, excludeKey);
         if (qty <= remaining) return { item, allocation };
@@ -252,13 +271,13 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
    * lot-sourced portions (receiving-area dock sources have no shelf).
    */
   function findTargets(
-    parsed: { partNo: string; wclItemNo?: string },
+    parsed: { partNo: string; wclItemNo?: string; dateCode?: string | null },
     qty: number
   ): { item: OrderItems[number]; allocation: PickingAllocation; qty: number }[] | null {
     const portions: { item: OrderItems[number]; allocation: PickingAllocation; qty: number }[] = [];
     let remaining = qty;
     for (const item of matchingItems(parsed)) {
-      for (const allocation of item.allocations ?? []) {
+      for (const allocation of dateTargetedAllocations(item.allocations ?? [], parsed)) {
         if (allocation.qty <= 0) continue;
         const available = allocation.qty - queuedQtyForAllocation(allocation.id);
         if (available <= 0) continue;
@@ -283,7 +302,10 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     if (!normalize(String(parsed.partNo ?? "")) || !Number.isInteger(qty) || qty <= 0) {
       return { ok: false, message: "invalid" };
     }
-    const target = findTargets({ partNo: String(parsed.partNo ?? ""), wclItemNo: parsed.wclItemNo }, qty);
+    const target = findTargets(
+      { partNo: String(parsed.partNo ?? ""), wclItemNo: parsed.wclItemNo, dateCode: parsed.dateCode ? String(parsed.dateCode) : null },
+      qty
+    );
     if (!target) return { ok: false, message: "no_match" };
 
     // Batch-field checks (2026-10-14): COO/COW exact when the source carries
@@ -668,7 +690,11 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
       // Keep the label's WCL item no in the re-point: same part_no under two
       // brand item lines must not re-resolve to the wrong one (audit
       // 2026-11-03 #7).
-      const target = findTarget({ partNo: row.partNo, wclItemNo: row.scannedWclItemNo ?? undefined }, row.qty, row.key);
+      const target = findTarget(
+        { partNo: row.partNo, wclItemNo: row.scannedWclItemNo ?? undefined, dateCode: row.dateCode },
+        row.qty,
+        row.key
+      );
       if (target) {
         row.itemId = target.item.id;
         row.allocationId = target.allocation.id;

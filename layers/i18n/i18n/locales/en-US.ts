@@ -670,6 +670,7 @@ export default {
           coo_mismatch: "Scanned COO ({scanned}) does not match target ({expected})",
           cow_mismatch: "Scanned COW ({scanned}) does not match target ({expected})",
           date_code_newer: "Scanned date code ({scanned}) is NEWER than the target ({expected}) — check the reel",
+          date_code_not_allocated: "Date code {scanned} exists in stock but is NOT allocated to this order — ask an admin to re-allocate",
           lot_code_mismatch: "Scanned lot code ({scanned}) does not match target ({expected})",
           part_not_in_box: "This part is not in the scanned box",
           cartonQueued: "Carton {carton}: {count} item(s) queued, {qty} pcs",

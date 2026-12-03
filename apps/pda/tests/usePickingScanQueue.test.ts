@@ -386,6 +386,42 @@ describe('usePickingScanQueue', () => {
     expect(q.rows.value[0]).toMatchObject({ status: 'queued', allocationId: 'alloc-ablic-b', itemId: 'item-ablic' });
   });
 
+  // --- date-code targeting (spec 2026-12-03): exact match first ------------
+
+  function makeMultiCodeItems(): Items {
+    const items = makeItems() as any;
+    // one line allocated across three date codes, FIFO order in the list
+    items[0].allocations = [
+      { id: 'alloc-2638', qty: 1000, receivingInvoiceItemId: null, receivingOrderId: null, boxId: null,
+        lot: { id: 'lot-a', shelfCode: 'A-01-01', boxId: null, dateCode: '2638', lotCode: 'L2638', coo: 'JP', cow: 'JP', totalQty: 1000, allocatedQty: 1000, availableQty: 0 } },
+      { id: 'alloc-2640', qty: 1000, receivingInvoiceItemId: null, receivingOrderId: null, boxId: null,
+        lot: { id: 'lot-b', shelfCode: 'A-01-02', boxId: null, dateCode: '2640', lotCode: 'L2640', coo: 'JP', cow: 'JP', totalQty: 1000, allocatedQty: 1000, availableQty: 0 } },
+      { id: 'alloc-2641', qty: 1000, receivingInvoiceItemId: null, receivingOrderId: null, boxId: null,
+        lot: { id: 'lot-c', shelfCode: 'A-01-03', boxId: null, dateCode: '2641', lotCode: 'L2641', coo: 'JP', cow: 'JP', totalQty: 1000, allocatedQty: 1000, availableQty: 0 } },
+    ];
+    return items as Items;
+  }
+
+  it('targets the allocation whose date code matches the scanned label (any scan order)', () => {
+    // label carries the WWYY format: 4126 → canonical 2641
+    const q = usePickingScanQueue(ref(makeMultiCodeItems()));
+    expect(q.addScan(qrFull('RK73H1JTTD1002F', 1000, { dateCode: '4126', lotCode: 'L2641' }), ':A::102:X:L:S1:F', 'qr')).toEqual({ ok: true });
+    expect(q.rows.value[0]).toMatchObject({ allocationId: 'alloc-2641', qty: 1000 });
+
+    // a second scan of another code matches its own allocation
+    const q2 = usePickingScanQueue(ref(makeMultiCodeItems()));
+    expect(q2.addScan(qrFull('RK73H1JTTD1002F', 1000, { dateCode: '4026', lotCode: 'L2640' }), ':A::102:X:L:S2:F', 'qr')).toEqual({ ok: true });
+    expect(q2.rows.value[0]).toMatchObject({ allocationId: 'alloc-2640' });
+  });
+
+  it('keeps FIFO fallback when the scanned code matches no allocation (older-than-system tolerance)', () => {
+    const q = usePickingScanQueue(ref(makeMultiCodeItems()));
+    // 3626 → canonical 2636, allocated nowhere — queues against the oldest
+    // allocation (the backend's case-C guard + stamping is the authority)
+    expect(q.addScan(qrFull('RK73H1JTTD1002F', 500, { dateCode: '3626' }), ':A::102:X:L:S3:F', 'qr')).toEqual({ ok: true });
+    expect(q.rows.value[0]).toMatchObject({ allocationId: 'alloc-2638', qty: 500 });
+  });
+
   function makeShelfItems(): Items {
     const items = makeItems() as any;
     items[0].allocations = [

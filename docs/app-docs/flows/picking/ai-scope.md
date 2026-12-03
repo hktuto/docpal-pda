@@ -127,7 +127,28 @@
   matches an order item, qty fits the aggregated remaining of all same-part
   lines — consumed FIFO across lines and their allocations, minus
   already-queued qty — duplicate raw QR rejected) and appended to the
-  transient auto-apply queue — no per-scan confirm/review. QR parsing tries the order-brand-matching supplier
+  transient auto-apply queue — no per-scan confirm/review.
+- Date-code targeting (spec
+  `docs/superpowers/specs/2026-12-03-picking-scan-datecode-targeting-design.md`,
+  「掃到咩就扣咩」): the scanned label's date code picks the consumed source —
+  allocations whose source code equals the scanned code are consumed FIRST
+  (any scan order), then FIFO. Client: `usePickingScanQueue`
+  `dateTargetedAllocations` exact-first ordering (`findTargets` /
+  `findTarget`); backend: `scanPickingItem` retargets to the exact-match
+  allocation and `scanPickingOrderReel` sorts exact-match allocations first
+  (carton `ctnNo` targeting still wins), and the dock-pool branch
+  (`consumeAllocationSource` receiving-order lines) consumes the line with
+  the scanned code first (either date-code format variant). Guards when the
+  scanned code matches NO allocation: a code that exists in in-scope stock
+  outside the order → 409 `date_code_not_allocated` (admin re-allocates;
+  i18n `errors.date_code_not_allocated`); a code newer than the target →
+  409 `date_code_newer` (now server-side too — aggregate mode previously had
+  no date check); a code that exists NOWHERE (physical reels may only be
+  EARLIER than system data) is tolerated — the oldest allocation is consumed
+  but the package + PICK ledger record the SCANNED code (case C, scan
+  truth), and the supplier outdated-warning flow still flags it.
+  Shelf-scan modes (`pickingShelfScan` require-*) skip targeting entirely —
+  the scanned location is the physical truth. QR parsing tries the order-brand-matching supplier
   templates first (`supplier_profiles.brands` vs the items' `parts.brand`,
   rest as fallback), and part matching is space-insensitive and accepts both the
   label's part no (`itemId`) and its WCL item no (template `wclItemNo` group,

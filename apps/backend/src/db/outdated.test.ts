@@ -242,8 +242,18 @@ test("picking scan: outdated label warns (response + row + event + order surface
   const detail = await getPickingOrderDetail(client.db, orderId);
   assert.equal(detail.outdatedWarningCount, 1);
 
-  // clean label (fresh WWYY) and no date code → no warning
+  // clean label (fresh WWYY) and no date code → no warning. Date-code
+  // targeting (spec 2026-12-03) rejects a label NEWER than the records, so
+  // the item's allocation sources are stamped with the current week first —
+  // the fresh label then exact-matches its allocation (case A).
   const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
+  const todayCanonical = dateToDateCode(new Date());
+  await client.db.execute(
+    sql`UPDATE inventory_lots SET date_code = ${todayCanonical} WHERE part_no = 'RK73H1JTTD2202F'`
+  );
+  await client.db.execute(
+    sql`UPDATE receiving_invoice_items SET date_code = ${swapDateCode(todayCanonical)} WHERE part_no = 'RK73H1JTTD2202F'`
+  );
   const clean = await scanPickingItem(client.db, item2, {
     actorId,
     allocationId: await allocationIdOf(item2),

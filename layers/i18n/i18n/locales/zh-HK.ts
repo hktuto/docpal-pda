@@ -669,6 +669,7 @@ export default {
           coo_mismatch: "掃描 COO（{scanned}）與目標（{expected}）不匹配",
           cow_mismatch: "掃描 COW（{scanned}）與目標（{expected}）不匹配",
           date_code_newer: "掃描日期代碼（{scanned}）比目標（{expected}）新——請檢查料盤",
+          date_code_not_allocated: "日期代碼（{scanned}）在庫存中存在，但未分配俾呢張揀貨單——請通知管理員重新分配",
           lot_code_mismatch: "掃描批號（{scanned}）與目標（{expected}）不匹配",
           part_not_in_box: "此物品不在該箱內",
           cartonQueued: "紙箱 {carton}：已加入 {count} 項，共 {qty} 件",

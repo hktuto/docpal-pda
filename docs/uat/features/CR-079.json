@@ -1,0 +1,14 @@
+{
+ "id": "CR-079",
+ "dateRaised": "2026-12-03",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-014",
+ "feature": "Picking scan date-code targeting (掃到咩就扣咩). When one part is allocated across multiple date codes, the scanned label's date code now picks the consumed source: an exact match consumes THAT allocation in any scan order (previously any non-oldest-first scan was rejected with date_code_newer), a date code that exists in stock but is not allocated to the order is strictly rejected (date_code_not_allocated — admin re-allocates), and a code that exists nowhere in stock (physical reel older than the records) is tolerated: the oldest allocation is consumed but the package and PICK ledger record the scanned code, so the shipped label follows the physical reel instead of silently deducting the wrong date code. Also enforced server-side (aggregate reel scans previously had no date check at all).",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "Operators scan in physical order, not oldest-first, and the physical reel's date code can be older than the stock records. The FIFO-first allocation consumption deducted the wrong date code's lot while the scanned label was only recorded as a reference field.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-03-picking-scan-datecode-targeting-design.md. Shelf-scan (pickingShelfScan require-*) modes skip targeting — the scanned location is the physical truth. Carton ctnNo targeting (2026-11-23) still wins over date targeting. Verified: backend suite 701/702 (1 pre-existing stocksearch failure on master), PDA 519/519 + nuxt prepare."
+}

@@ -13,7 +13,7 @@ import { recomputeTransferItem } from "./internalTransferAllocate.js";
 import { autoFinishFullyPickedTransferByPackages } from "./internalTransferPicking.js";
 import { lockInternalTransferOrderRow } from "./internalTransferAvailability.js";
 import { isStepEnabled, outdatedStockYears, pickingFromSubinventoryOrgs, pickingShelfScan, receivingSubInventoryRules, dateCodeFormat } from "../config.js";
-import { dateCodeRank, outdatedThresholdRank, toCanonicalDateCode } from "./dateCode.js";
+import { dateCodeRank, outdatedThresholdRank, swapDateCode, toCanonicalDateCode } from "./dateCode.js";
 import { lotExactDate } from "./lotExactDate.js";
 import { listDateCodePeriods } from "./dateCodePeriods.js";
 import { allowedOrgCondition, allowedOrgFilter } from "./org-filter.js";
@@ -2185,7 +2185,7 @@ async function consumeAllocationSource(
           WHERE ri.receiving_order_id = ${alloc.receivingOrderId}
             AND (rii.part_no = ${item.partNo} OR rii.wcl_item_no = ${item.partNo})
             AND (rii.received_qty - rii.picked_qty - rii.put_away_qty) > 0
-          ORDER BY rii.date_code ASC NULLS LAST, rii.id`
+          ${orderLevelPoolOrdering(input)}`
     );
     let left = qty;
     for (const line of lines) {
@@ -2220,6 +2220,134 @@ async function consumeAllocationSource(
   return { portions };
 }
 
+// ---------------------------------------------------------------------------
+// Scan date-code targeting (spec
+// 2026-12-03-picking-scan-datecode-targeting-design.md): the scanned label's
+// date code drives consumption — 掃到咩就扣咩. One order line is often
+// allocated across several date codes, the operator's scan order is not
+// oldest-first, and the physical reel's code can be older than anything on
+// record. Cases:
+//   A. exact match → consume THAT allocation (any scan order);
+//   B. the code exists in in-scope stock but is not allocated to this order →
+//      409 date_code_not_allocated (strict policy — admin re-allocates);
+//   C. the code exists nowhere (physical reels may only be EARLIER than
+//      system data) → tolerate (2026-10-14 policy): consume the oldest
+//      allocation, but the package + PICK ledger record the SCANNED code
+//      (system lot rows are never rewritten); the supplier outdated-warning
+//      flow still flags it;
+//   scanned newer than the target → 409 date_code_newer (now enforced
+//      server-side too — aggregate mode previously had no date check at all).
+// ---------------------------------------------------------------------------
+
+/** Both storage variants of a canonical code for matching receiving-enclave
+ *  rows: they store the label format (wwyy → the pair-swapped code) or the
+ *  canonical form under yyww. */
+function scannedCodeVariants(scanned: string, fmt: ReturnType<typeof dateCodeFormat>): string[] {
+  return fmt === "wwyy" ? [scanned, swapDateCode(scanned) ?? scanned] : [scanned];
+}
+
+/** Canonical source date code of an allocation: lot codes are stored
+ *  canonical; receiving-enclave item codes arrive in the label format and are
+ *  canonicalized. Null for dock pools and transfer promises (no single code). */
+function allocationCanonicalCode(
+  a: { lotDateCode?: string | null; riiDateCode?: string | null },
+  fmt: ReturnType<typeof dateCodeFormat>
+): string | null {
+  if (a.lotDateCode != null) return a.lotDateCode;
+  return a.riiDateCode != null ? toCanonicalDateCode(a.riiDateCode, fmt) : null;
+}
+
+/** Dock-pool consumption order with date-code targeting: lines carrying the
+ *  scanned code (either storage variant) first, then the FIFO date order.
+ *  No comparable scanned code → plain FIFO. */
+function orderLevelPoolOrdering(input: ScanPickingItemInput): SQL {
+  const fmt = dateCodeFormat();
+  const scanned = toCanonicalDateCode(input.dateCode, fmt);
+  if (!scanned || dateCodeRank(scanned) == null) {
+    return sql`ORDER BY rii.date_code ASC NULLS LAST, rii.id`;
+  }
+  const variants = scannedCodeVariants(scanned, fmt);
+  return sql`ORDER BY (CASE WHEN rii.date_code IN (${sql.join(
+    variants.map((v) => sql`${v}`),
+    sql`, `
+  )}) THEN 0 ELSE 1 END), rii.date_code ASC NULLS LAST, rii.id`;
+}
+
+/** Case B guard: the scanned date code exists in in-scope stock OUTSIDE this
+ *  order's allocations — the reel in the operator's hand belongs to another
+ *  order or is unallocated, so only an admin re-allocate can proceed. Lot
+ *  check: the item's source scope (org/sub-inventory + share members +
+ *  allowedOrgIds), minus lots this order already holds an allocation on.
+ *  Receiving check: invoice lines for the part carrying the code (either
+ *  format variant) with remaining qty, minus the receiving orders this
+ *  order's allocations already draw from. */
+async function scannedCodeExistsOutsideOrder(
+  tx: DbOrTx,
+  ctx: {
+    partNo: string;
+    orderId: string;
+    itemId?: string;
+    order: OrderState;
+    scanned: string;
+    fmt: ReturnType<typeof dateCodeFormat>;
+  }
+): Promise<boolean> {
+  const variants = scannedCodeVariants(ctx.scanned, ctx.fmt);
+  const scope = ctx.itemId
+    ? await resolveItemSourceScope(tx, ctx.itemId, ctx.order)
+    : { orgId: ctx.order.orgId, subInventoryCode: ctx.order.subInventoryCode };
+  const lotHits = await queryAll<{ id: string }>(
+    tx,
+    sql`SELECT il.id FROM inventory_lots il
+        WHERE (il.part_no = ${ctx.partNo} OR il.wcl_item_no = ${ctx.partNo}
+               OR ${unwrappedPartCol(sql`il.part_no`)} = ${normalizePartNo(ctx.partNo)}
+               OR ${unwrappedPartCol(sql`il.wcl_item_no`)} = ${normalizePartNo(ctx.partNo)})
+          AND il.date_code IN (${sql.join(variants.map((v) => sql`${v}`), sql`, `)})
+          AND il.total_qty > 0
+          AND (${scope.orgId}::int IS NULL OR il.org_id = ${scope.orgId})
+          AND (${scope.subInventoryCode}::text IS NULL
+               OR upper(il.sub_inventory_code) = upper(${scope.subInventoryCode})
+               OR EXISTS (SELECT 1 FROM sub_inventory_share_members sm_d
+                          JOIN sub_inventory_share_members sm_s ON sm_s.share_group = sm_d.share_group
+                          WHERE sm_d.org_id = ${scope.orgId} AND upper(sm_d.code) = upper(${scope.subInventoryCode})
+                            AND sm_s.org_id = il.org_id AND upper(sm_s.code) = upper(il.sub_inventory_code)))
+          ${allowedOrgFilter(sql`il.org_id`)}
+          AND NOT EXISTS (SELECT 1 FROM allocations ax
+                          JOIN picking_items pix ON pix.id = ax.picking_item_id
+                          WHERE ax.inventory_lot_id = il.id
+                            AND pix.picking_order_id = ${ctx.orderId}
+                            AND pix.status <> 'cancelled')
+        LIMIT 1`
+  );
+  if (lotHits.length > 0) return true;
+  // Receiving lines the order's allocations already draw from (rii sources or
+  // dock pools) are "allocated to this order" — never a case-B hit.
+  const coveredRos = await queryAll<{ roid: string | null }>(
+    tx,
+    sql`SELECT DISTINCT COALESCE(ri.receiving_order_id, a.receiving_order_id) AS "roid"
+        FROM allocations a
+        JOIN picking_items pix ON pix.id = a.picking_item_id
+        LEFT JOIN receiving_invoice_items rx ON rx.id = a.receiving_invoice_item_id
+        LEFT JOIN receiving_invoices ri ON ri.id = rx.receiving_invoice_id
+        WHERE pix.picking_order_id = ${ctx.orderId} AND pix.status <> 'cancelled'
+          AND (a.receiving_invoice_item_id IS NOT NULL OR a.receiving_order_id IS NOT NULL)`
+  );
+  const covered = new Set(coveredRos.map((r) => r.roid));
+  const riiHits = await queryAll<{ id: string; roId: string | null }>(
+    tx,
+    sql`SELECT rii.id, ri.receiving_order_id AS "roId"
+        FROM receiving_invoice_items rii
+        JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+        WHERE (rii.part_no = ${ctx.partNo} OR rii.wcl_item_no = ${ctx.partNo}
+               OR ${unwrappedPartCol(sql`rii.part_no`)} = ${normalizePartNo(ctx.partNo)}
+               OR ${unwrappedPartCol(sql`rii.wcl_item_no`)} = ${normalizePartNo(ctx.partNo)})
+          AND rii.date_code IN (${sql.join(variants.map((v) => sql`${v}`), sql`, `)})
+          AND (rii.received_qty - rii.picked_qty - rii.put_away_qty) > 0
+          ${allowedOrgFilter(sql`ri.org_id`)}`
+  );
+  return riiHits.some((r) => !covered.has(r.roId));
+}
+
 /** Scanned batch fields as they land on a package row (shared normalization):
  *  empty strings → NULL, the date code canonicalized label-format → YYWW. */
 function scannedPackageFields(input: ScanPickingItemInput, fmt: ReturnType<typeof dateCodeFormat>) {
@@ -2246,7 +2374,7 @@ export async function scanPickingItem(
     );
     if (!item) throw new HTTPException(404, { message: "picking_item_not_found" });
     await assertActor(tx, input.actorId);
-    const alloc = await queryGet<AllocationRow>(
+    let alloc = await queryGet<AllocationRow>(
       tx,
       sql`SELECT id, picking_item_id AS "pickingItemId", qty,
                  inventory_lot_id AS "inventoryLotId", receiving_invoice_item_id AS "receivingInvoiceItemId",
@@ -2262,17 +2390,79 @@ export async function scanPickingItem(
     }
     const order = await loadOrderForWrite(tx, item.pickingOrderId);
     assertOrderWritable(order);
+
+    // Picking shelf-scan mode (spec 2026-10-02-picking-shelf-scan-config-design.md):
+    // enforced on lot-sourced allocations below (receiving-area dock sources
+    // have no shelf lot to scan).
+    const shelfScanMode = pickingShelfScan();
+    // A scanned shelf/box makes the LOCATION the physical truth — consumption
+    // resolves to the scanned shelf's lot (which enforces label-not-newer per
+    // candidate), so date-code targeting must not preempt it.
+    const shelfScanActive = shelfScanMode !== "off" && !!(input.shelfCode || input.boxId);
+
+    // Date-code targeting (spec 2026-12-03-picking-scan-datecode-targeting-design.md):
+    // the scanned label's date code picks the allocation — exact match first
+    // (any scan order), strict rejection when the code exists in stock
+    // unallocated, scan-truth stamping when the physical reel is older than
+    // anything on record.
+    const fmt = dateCodeFormat();
+    const scannedLabelDateCode = toCanonicalDateCode(input.dateCode, fmt);
+    const scannedComparable =
+      scannedLabelDateCode != null && dateCodeRank(scannedLabelDateCode) != null;
+    let caseC = false;
+    if (scannedComparable && scannedLabelDateCode && !shelfScanActive) {
+      const itemAllocs = await queryAll<AllocationRow & { lotDateCode: string | null; riiDateCode: string | null }>(
+        tx,
+        sql`SELECT a.id, a.picking_item_id AS "pickingItemId", a.qty,
+                   a.inventory_lot_id AS "inventoryLotId", a.receiving_invoice_item_id AS "receivingInvoiceItemId",
+                   a.receiving_order_id AS "receivingOrderId",
+                   a.internal_transfer_item_id AS "internalTransferItemId",
+                   il.date_code AS "lotDateCode", rii.date_code AS "riiDateCode"
+            FROM allocations a
+            LEFT JOIN inventory_lots il ON il.id = a.inventory_lot_id
+            LEFT JOIN receiving_invoice_items rii ON rii.id = a.receiving_invoice_item_id
+            WHERE a.picking_item_id = ${item.id} AND a.qty > 0
+            ORDER BY a.created_date, a.id`
+      );
+      const exact = itemAllocs.find((a) => allocationCanonicalCode(a, fmt) === scannedLabelDateCode);
+      if (exact) {
+        // Case A: retarget to the exact-match allocation when the posted one
+        // differs (stale client posting FIFO-first) — same item, enough room.
+        if (exact.id !== alloc.id && exact.qty >= input.qty) alloc = exact;
+      } else {
+        const postedAllocId = alloc.id;
+        const postedCode = allocationCanonicalCode(
+          itemAllocs.find((a) => a.id === postedAllocId) ?? {},
+          fmt
+        );
+        // Case B: the code exists in in-scope stock outside this order.
+        if (
+          await scannedCodeExistsOutsideOrder(tx, {
+            partNo: item.partNo,
+            orderId: order.id,
+            itemId: item.id,
+            order,
+            scanned: scannedLabelDateCode,
+            fmt,
+          })
+        ) {
+          throw new HTTPException(409, { message: "date_code_not_allocated" });
+        }
+        // Newer than the target (and not an exact match anywhere) = wrong reel.
+        if (postedCode && dateCodeRank(scannedLabelDateCode)! > dateCodeRank(postedCode)!) {
+          throw new HTTPException(409, { message: "date_code_newer" });
+        }
+        // Case C: older than the records (or no comparable target) — tolerated.
+        caseC = true;
+      }
+    }
+
     // allocations.qty is the remaining (scans shrink it), so this covers
     // "qty ≤ allocation.qty − already-packaged-from-that-allocation".
     if (input.qty > alloc.qty) throw new HTTPException(409, { message: "scanned_qty_exceeds_allocation" });
     if (item.packagedQty + input.qty > item.qty) {
       throw new HTTPException(409, { message: "scan_qty_exceeds_required" });
     }
-
-    // Picking shelf-scan mode (spec 2026-10-02-picking-shelf-scan-config-design.md):
-    // enforced on lot-sourced allocations below (receiving-area dock sources
-    // have no shelf lot to scan).
-    const shelfScanMode = pickingShelfScan();
 
     // Consume the source into package portions.
     const { portions } = await consumeAllocationSource(tx, {
@@ -2293,13 +2483,14 @@ export async function scanPickingItem(
     // packages, matched against canonical lots or age-ranked (spec
     // 2026-10-22-datecode-format-config-design.md).
     const at = now();
-    const fmt = dateCodeFormat();
-    const scannedLabelDateCode = toCanonicalDateCode(input.dateCode, fmt);
     const packageIds: string[] = [];
     const txnRows: (typeof inventoryTransactions.$inferInsert)[] = [];
     for (const p of portions) {
       const pid = newId();
-      const dateCode = p.dateCode ?? scannedLabelDateCode;
+      // Case C: the physical reel's code (the scanned one) is what shipped —
+      // the package + ledger carry it while the consumed lot row is untouched.
+      const dateCode =
+        caseC && scannedLabelDateCode ? scannedLabelDateCode : (p.dateCode ?? scannedLabelDateCode);
       // `?? null` matters: the source attrs are nullable DB columns (null when
       // unset) and the scan body fields are optional (undefined when omitted —
       // the PDA adapter drops absent keys). `null ?? undefined` would pass
@@ -2535,21 +2726,30 @@ export async function scanPickingOrderReel(
     // strictly, with a dedicated 409 when they cannot cover the scan, so a
     // full physical carton never bleeds into another carton's allocation
     // (the FIFO drift that desynced planned chips from physical cartons).
-    const allocs = await queryAll<AllocationRow & { ctnNo: string | null }>(
+    const fmt = dateCodeFormat();
+    const scannedLabelDateCode = toCanonicalDateCode(input.dateCode, fmt);
+    const scannedComparable =
+      scannedLabelDateCode != null && dateCodeRank(scannedLabelDateCode) != null;
+    const allocs = await queryAll<AllocationRow & { ctnNo: string | null; lotDateCode: string | null; riiDateCode: string | null }>(
       tx,
       sql`SELECT a.id, a.picking_item_id AS "pickingItemId", a.qty,
                 a.inventory_lot_id AS "inventoryLotId", a.receiving_invoice_item_id AS "receivingInvoiceItemId",
                 a.receiving_order_id AS "receivingOrderId",
                 a.internal_transfer_item_id AS "internalTransferItemId",
-                rii.ctn_no AS "ctnNo"
+                rii.ctn_no AS "ctnNo",
+                il.date_code AS "lotDateCode", rii.date_code AS "riiDateCode"
           FROM allocations a
           JOIN picking_items pi ON pi.id = a.picking_item_id
           LEFT JOIN receiving_invoice_items rii ON rii.id = a.receiving_invoice_item_id
+          LEFT JOIN inventory_lots il ON il.id = a.inventory_lot_id
           WHERE pi.picking_order_id = ${orderId}
             AND (pi.part_no = ${partNo} OR ${unwrappedPartCol(sql`pi.part_no`)} = ${partNorm})
             AND a.qty > 0
           ORDER BY a.created_date, a.id`
     );
+    const shelfScanMode = pickingShelfScan();
+    const shelfScanActive = shelfScanMode !== "off" && !!(input.shelfCode || input.boxId);
+    let caseC = false;
     const ctnWanted = input.ctnNo?.trim() || null;
     if (ctnWanted) {
       const ctnAllocs = allocs.filter((a) => a.ctnNo === ctnWanted);
@@ -2571,8 +2771,37 @@ export async function scanPickingOrderReel(
         });
       }
       allocs.sort((a, b) => (a.ctnNo === ctnWanted ? 0 : 1) - (b.ctnNo === ctnWanted ? 0 : 1));
+    } else if (scannedComparable && scannedLabelDateCode && !shelfScanActive) {
+      const codeOf = (a: (typeof allocs)[number]) => allocationCanonicalCode(a, fmt);
+      if (allocs.some((a) => codeOf(a) === scannedLabelDateCode)) {
+        // Case A: exact-match allocations first (stable — Array#sort keeps the
+        // created_date order within each group), then FIFO. Carton scans keep
+        // their stricter ctnNo ordering above.
+        const isExact = (a: (typeof allocs)[number]) => (codeOf(a) === scannedLabelDateCode ? 0 : 1);
+        allocs.sort((a, b) => isExact(a) - isExact(b));
+      } else {
+        // Case B: the code exists in in-scope stock outside this order.
+        if (
+          await scannedCodeExistsOutsideOrder(tx, {
+            partNo,
+            orderId,
+            order,
+            scanned: scannedLabelDateCode,
+            fmt,
+          })
+        ) {
+          throw new HTTPException(409, { message: "date_code_not_allocated" });
+        }
+        // Newer than the oldest allocated code (and not an exact match
+        // anywhere) = wrong reel.
+        const earliestCode = allocs.map(codeOf).find((c): c is string => c != null);
+        if (earliestCode && dateCodeRank(scannedLabelDateCode)! > dateCodeRank(earliestCode)!) {
+          throw new HTTPException(409, { message: "date_code_newer" });
+        }
+        // Case C: older than the records (or nothing comparable) — tolerated.
+        caseC = true;
+      }
     }
-    const shelfScanMode = pickingShelfScan();
     const portions: PackagePortion[] = [];
     const consumedItemIds: string[] = [];
     // Transfer promises are not physically consumable before the transfer
@@ -2659,14 +2888,16 @@ export async function scanPickingOrderReel(
     // Diverted transfer portions (spec 2026-11-23) keep their own rows with
     // the exact internal_transfer_packages link.
     const at = now();
-    const fmt = dateCodeFormat();
-    const scannedLabelDateCode = toCanonicalDateCode(input.dateCode, fmt);
     const fields = scannedPackageFields(input, fmt);
     const packageIds: string[] = [];
+    // Case C: the physical reel's code (the scanned one) is what shipped —
+    // the package + ledger carry it while the consumed lot row is untouched.
+    const portionDateCode = (p: PackagePortion) =>
+      caseC && scannedLabelDateCode ? scannedLabelDateCode : (p.dateCode ?? scannedLabelDateCode);
     for (const p of portions) {
       const pid = newId();
       packageIds.push(pid);
-      const dateCode = p.dateCode ?? scannedLabelDateCode;
+      const dateCode = portionDateCode(p);
       await queryRun(
         tx,
         sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
@@ -2695,7 +2926,7 @@ export async function scanPickingOrderReel(
         shelfCode: p.shelfCode,
         boxId: p.boxId,
         txnType: "PICK",
-        dateCode: p.dateCode ?? scannedLabelDateCode,
+        dateCode: portionDateCode(p),
         lotCode: p.lotCode ?? input.lotCode ?? null,
         coo: p.coo ?? input.coo ?? null,
         cow: p.cow ?? input.cow ?? null,

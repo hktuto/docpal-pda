@@ -2747,6 +2747,181 @@ test("scan shelf-scan mode require-any: deducts the scanned shelf's lot; 409s", 
   }
 });
 
+// --- date-code targeting (spec 2026-12-03-picking-scan-datecode-targeting-design.md) ---
+
+/** One shelf lot for the demo part with a fixed canonical date code. */
+async function insertTargetingLot(
+  dateCode: string,
+  lotCode: string,
+  totalQty: number,
+  shelfCode = "A0101"
+): Promise<string> {
+  const id = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO inventory_lots (id, part_no, wcl_item_no, date_code, lot_code, coo, cow, shelf_code, org_id, sub_inventory_code, total_qty, allocated_qty, created_date, last_update_date)
+        VALUES (${id}, 'RK73H1JTTD1002F', 'RK73H1JTTD1002F', ${dateCode}, ${lotCode}, 'JP', 'JP', ${shelfCode}, 2, 'STORE1', ${totalQty}, 0, now(), now())`
+  );
+  return id;
+}
+
+async function insertAllocation(pickingItemId: string, inventoryLotId: string, qty: number): Promise<string> {
+  const id = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, qty, inventory_lot_id, created_date, last_update_date)
+        VALUES (${id}, ${pickingItemId}, ${qty}, ${inventoryLotId}, now(), now())`
+  );
+  return id;
+}
+
+async function lotQtyOf(lotId: string): Promise<number> {
+  const row = await queryGet<{ totalQty: number }>(
+    client.db,
+    sql`SELECT total_qty AS "totalQty" FROM inventory_lots WHERE id = ${lotId}`
+  );
+  return row!.totalQty;
+}
+
+async function allocationQtyOf(allocationId: string): Promise<number> {
+  const row = await queryGet<{ qty: number }>(
+    client.db,
+    sql`SELECT qty FROM allocations WHERE id = ${allocationId}`
+  );
+  return row!.qty;
+}
+
+async function packageOf(packageId: string): Promise<{ dateCode: string | null; lotId: string | null }> {
+  const row = await queryGet<{ dateCode: string | null; lotId: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode",
+               (SELECT inventory_lot_id FROM inventory_transactions WHERE reference_type = 'picking_item'
+                  AND reference_id IN (SELECT picking_item_id FROM picking_packages pp2 WHERE pp2.id = picking_packages.id)
+                  AND txn_type = 'PICK' LIMIT 1) AS "lotId"
+        FROM picking_packages WHERE id = ${packageId}`
+  );
+  return row!;
+}
+
+test("scan date-code targeting: out-of-order exact match retargets; case B rejects unallocated stock; case C stamps the scanned code; newer rejects", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const orderId = await insertPickingOrder("SO-DCTARGET-1", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 3000);
+  // Allocated across three date codes (canonical 2638/2640/2641 = labels
+  // 3826/4026/4126 under the default wwyy format), plus an unallocated
+  // 2642 reel for the case-B rejection.
+  const lot38 = await insertTargetingLot("2638", "L2638", 1000);
+  const lot40 = await insertTargetingLot("2640", "L2640", 1000, "A0102");
+  const lot41 = await insertTargetingLot("2641", "L2641", 1000, "A0103");
+  const lot42 = await insertTargetingLot("2642", "L2642", 500, "A0104");
+  const alloc38 = await insertAllocation(itemId, lot38, 1000);
+  const alloc40 = await insertAllocation(itemId, lot40, 1000);
+  const alloc41 = await insertAllocation(itemId, lot41, 1000);
+
+  // Scan the NEWEST code first, posted against the OLDEST allocation — the
+  // backend retargets to the exact-match allocation (case A).
+  const res41 = await scanPickingItem(client.db, itemId, {
+    actorId,
+    allocationId: alloc38,
+    qty: 1000,
+    dateCode: "4126", // label wwyy → canonical 2641
+  });
+  assert.equal(await lotQtyOf(lot41), 0);
+  assert.equal(await lotQtyOf(lot38), 1000);
+  assert.equal(await allocationQtyOf(alloc41), 0);
+  assert.equal(await allocationQtyOf(alloc38), 1000);
+  const pkg41 = await packageOf(res41.packageIds[0]);
+  assert.equal(pkg41.dateCode, "2641");
+
+  // Scan an older-than-system code that exists NOWHERE (case C): the oldest
+  // allocation is consumed but the package records the SCANNED code.
+  const resC = await scanPickingItem(client.db, itemId, {
+    actorId,
+    allocationId: alloc38,
+    qty: 500,
+    dateCode: "3626", // canonical 2636 — no such lot anywhere
+  });
+  assert.equal(await lotQtyOf(lot38), 500);
+  assert.equal(await allocationQtyOf(alloc38), 500);
+  const pkgC = await packageOf(resC.packageIds[0]);
+  assert.equal(pkgC.dateCode, "2636");
+  const ledgerC = await queryAll<{ dateCode: string | null; lotId: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode", inventory_lot_id AS "lotId" FROM inventory_transactions
+        WHERE txn_type = 'PICK' AND reference_id = ${itemId} AND date_code = '2636'`
+  );
+  assert.equal(ledgerC.length, 2);
+  assert.ok(ledgerC.every((t) => t.lotId === lot38));
+
+  // Scan a code that EXISTS in stock but is NOT allocated to this order
+  // (case B): strict rejection — admin must re-allocate.
+  const resB = await catchHttp(
+    scanPickingItem(client.db, itemId, {
+      actorId,
+      allocationId: alloc40,
+      qty: 100,
+      dateCode: "4226", // canonical 2642 = the unallocated lot42
+    })
+  );
+  assert.equal(resB.status, 409);
+  assert.equal(resB.message, "date_code_not_allocated");
+  assert.equal(await lotQtyOf(lot42), 500);
+
+  // Scan a code NEWER than everything allocated and absent from stock:
+  // wrong reel → date_code_newer.
+  const resNewer = await catchHttp(
+    scanPickingItem(client.db, itemId, {
+      actorId,
+      allocationId: alloc40,
+      qty: 100,
+      dateCode: "4326", // canonical 2643 — nowhere in stock
+    })
+  );
+  assert.equal(resNewer.status, 409);
+  assert.equal(resNewer.message, "date_code_newer");
+
+  // Sanity: the exact match on the middle allocation still consumes it.
+  await scanPickingItem(client.db, itemId, { actorId, allocationId: alloc40, qty: 400, dateCode: "4026" });
+  assert.equal(await lotQtyOf(lot40), 600);
+});
+
+test("reel scan date-code targeting: exact match first regardless of FIFO order; case C stamps the scanned code", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const orderId = await insertPickingOrder("SO-DCTARGET-REEL", "pending");
+  await insertPickingItem(orderId, "RK73H1JTTD1002F", 3000);
+  const lot38 = await insertTargetingLot("2638", "L2638R", 1000);
+  const lot41 = await insertTargetingLot("2641", "L2641R", 1000, "A0102");
+  await insertAllocation((await pickingItemIdOf(orderId, "RK73H1JTTD1002F")), lot38, 1000);
+  await insertAllocation((await pickingItemIdOf(orderId, "RK73H1JTTD1002F")), lot41, 1000);
+
+  // Scanning the NEWEST code first must consume ITS allocation, not FIFO.
+  await scanPickingOrderReel(client.db, orderId, {
+    actorId,
+    partNo: "RK73H1JTTD1002F",
+    qty: 1000,
+    dateCode: "4126",
+    barcode: "REEL-DCT-1",
+  });
+  assert.equal(await lotQtyOf(lot41), 0);
+  assert.equal(await lotQtyOf(lot38), 1000);
+
+  // An older-than-system code (case C) consumes the oldest allocation but
+  // the package carries the scanned code.
+  const res = await scanPickingOrderReel(client.db, orderId, {
+    actorId,
+    partNo: "RK73H1JTTD1002F",
+    qty: 500,
+    dateCode: "3626",
+    barcode: "REEL-DCT-2",
+  });
+  assert.equal(await lotQtyOf(lot38), 500);
+  const pkg = await queryGet<{ dateCode: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode" FROM picking_packages WHERE id = ${res.packageIds[0]}`
+  );
+  assert.equal(pkg!.dateCode, "2636");
+});
+
 // --- box operations (spec 2026-11-01-picking-box-operations-design.md) ---------
 
 

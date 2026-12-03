@@ -156,6 +156,16 @@ system; the current production demo (`apps/api` + `apps/web`) is documented in
     (explicit fields override), shrinks the allocation, writes two PICK ledger
     rows per portion (reserved −qty / on_hand −qty), order `pending →
     picking`; 409 `scanned_qty_exceeds_allocation` / `scan_qty_exceeds_required`.
+    Date-code targeting (spec `docs/superpowers/specs/
+    2026-12-03-picking-scan-datecode-targeting-design.md`): the scanned
+    label's date code picks the allocation — exact-match allocations first
+    (any scan order; `scanPickingItem` retargets within the item), then FIFO;
+    409 `date_code_not_allocated` when the code exists in in-scope stock
+    outside this order (admin re-allocates), 409 `date_code_newer` when it is
+    newer than the target, and a code that exists nowhere is tolerated
+    (oldest allocation consumed, package + PICK ledger record the SCANNED
+    code; shelf-scan modes skip targeting — the scanned location is the
+    physical truth).
   - `DELETE /packages/:id` (no body) — remove an unboxed, unverified
     package, reversing source + allocation + ledger. Scan and removal consume
     the reserved rows in-tx — no recompute (allocation is manual-only).
