@@ -5,6 +5,14 @@ export function formatShelf(code: string | null | undefined, displayName?: strin
   return displayName || code || "";
 }
 
+/** Compact allocation qty for the tooltip summary line — 30000 → "30K", 1500 → "1.5K", 500 → "500". */
+export function formatCompactQty(qty: number): string {
+  const trim = (n: number): string => n.toFixed(1).replace(/\.0$/, "");
+  if (qty >= 1_000_000) return `${trim(qty / 1_000_000)}M`;
+  if (qty >= 1_000) return `${trim(qty / 1_000)}K`;
+  return String(qty);
+}
+
 export function formatCell(value: unknown): string {
   if (value === null || value === undefined) return "—";
   if (typeof value === "boolean") return value ? "Yes" : "No";

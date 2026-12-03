@@ -16,7 +16,7 @@ const emit = defineEmits<{ remove: [] }>();
   <div class="alloc-row">
     <AllocationsTooltip>
       <AllocationsDot source="receiving" />
-      <span>{{ qty }} × <slot /></span>
+      <span><slot /> x {{ formatCompactQty(qty) }}</span>
       <template v-if="$slots.tooltip" #popup>
         <slot name="tooltip" />
       </template>

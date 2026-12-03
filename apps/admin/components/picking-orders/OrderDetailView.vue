@@ -958,7 +958,7 @@ defineExpose({
           <AllocationsTooltip v-for="a in row.allocations" :key="a.id">
             <div class="alloc-readonly">
               <AllocationsDot :source="a.lot ? 'stock' : a.transfer ? 'transfer' : 'receiving'" />
-              <span>{{ a.qty }} × {{ allocationSource(a) }}</span>
+              <span>{{ allocationSource(a) }} x {{ formatCompactQty(a.qty) }}</span>
               <span v-if="a.lot?.shelfWarning" class="shelf-warning" :title="a.lot.shelfWarning">⚠️</span>
               <span v-if="a.outdated" class="shelf-warning" :title="$t('stockAgeWarning.tooltip')">⚠️</span>
             </div>
