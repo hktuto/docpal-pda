@@ -571,27 +571,44 @@ function eventActor(event: CnScanEvent): string {
   return event.scannedByName || event.scannedBy || "—";
 }
 
+/** Badge text: scan count in brackets when the group has scan events
+ *  (pre-CR-046 scans have no event rows — fall back to the plain text). */
 function groupChip(group: CnScanGroup): { text: string; cls: string } {
+  const count = groupEvents(group).length;
   switch (group.status) {
     case "complete":
       return {
-        text: t("receivingScan.status.ok", { qty: fmtQty(group.scanQty) }),
+        text: count > 0
+          ? t("receivingScan.status.okScans", { count, qty: fmtQty(group.scanQty) })
+          : t("receivingScan.status.ok", { qty: fmtQty(group.scanQty) }),
         cls: "badge--finished",
       };
     case "over":
       return {
-        text: t("receivingScan.status.warning", {
-          scanned: fmtQty(group.scanQty),
-          expected: fmtQty(group.lineQty),
-        }),
+        text: count > 0
+          ? t("receivingScan.status.warningScans", {
+              count,
+              scanned: fmtQty(group.scanQty),
+              expected: fmtQty(group.lineQty),
+            })
+          : t("receivingScan.status.warning", {
+              scanned: fmtQty(group.scanQty),
+              expected: fmtQty(group.lineQty),
+            }),
         cls: "badge--pending",
       };
     case "partial":
       return {
-        text: t("receivingScan.status.partial", {
-          scanned: fmtQty(group.scanQty),
-          expected: fmtQty(group.lineQty),
-        }),
+        text: count > 0
+          ? t("receivingScan.status.partialScans", {
+              count,
+              scanned: fmtQty(group.scanQty),
+              expected: fmtQty(group.lineQty),
+            })
+          : t("receivingScan.status.partial", {
+              scanned: fmtQty(group.scanQty),
+              expected: fmtQty(group.lineQty),
+            }),
         cls: "badge--pending",
       };
     case "error": {
