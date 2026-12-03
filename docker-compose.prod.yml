@@ -78,6 +78,11 @@ services:
       # so no container TZ setting is required. Disabled unless explicitly on.
       UAT_ALLOCATION_RECOVERY: ${UAT_ALLOCATION_RECOVERY:-off}
       ALLOCATE_BACKUP: "${ALLOCATE_BACKUP:-17:45:00+0800}"
+      # Optional: pre-select the ad-hoc put-away location dropdown
+      # (PDA /ad-hoc-put-away). "orgId:subInventoryCode" (e.g. "2:VMI") is
+      # unambiguous; a bare sub-inventory code works when it is unique across
+      # the allowed orgs. Unset/invalid = no pre-select.
+      ADHOC_PUTAWAY_DEFAULT_SUB: ${ADHOC_PUTAWAY_DEFAULT_SUB:-}
       ALLOCATE_RECOVER: "${ALLOCATE_RECOVER:-08:00:00+0800}"
       # label-printing-center print service — the backend proxies /print/*
       # (printer list, template print, job status) to it. Default is the LAN

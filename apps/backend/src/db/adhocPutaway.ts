@@ -12,7 +12,7 @@ import { allowedOrgCondition, allowedOrgFilter } from "./org-filter.js";
 import { normalizePartNo } from "../decode/codecs.js";
 import { normPartExpr } from "./partIdentity.js";
 import { toCanonicalDateCode } from "./dateCode.js";
-import { dateCodeFormat } from "../config.js";
+import { dateCodeFormat, adhocPutawayDefaultSub } from "../config.js";
 
 // Ad-hoc put-away domain logic (spec 2026-10-07-ad-hoc-put-away-design.md).
 // Commits scanned items (no receiving order) directly to a shelf in one
@@ -310,7 +310,10 @@ export async function commitAdHocPutAway(
  */
 export async function listAdHocPutAwayLocations(
   db: AppDb
-): Promise<{ locations: { orgId: number; subInventoryCode: string; label: string | null }[] }> {
+): Promise<{
+  locations: { orgId: number; subInventoryCode: string; label: string | null }[];
+  defaultLocation: { orgId: number; subInventoryCode: string } | null;
+}> {
   const rows = await db
     .select({
       orgId: subInventories.orgId,
@@ -339,7 +342,26 @@ export async function listAdHocPutAwayLocations(
       locations.push({ orgId: row.orgId, subInventoryCode: row.subInventoryCode, label: row.label ?? null });
     }
   }
-  return { locations };
+
+  // Optional ADHOC_PUTAWAY_DEFAULT_SUB pre-select, validated against the
+  // actual org_info pairs — an env that names no real pair degrades to no
+  // pre-select (warn), never to a location the commit would reject.
+  const pref = adhocPutawayDefaultSub();
+  let defaultLocation: { orgId: number; subInventoryCode: string } | null = null;
+  if (pref) {
+    const hits = locations.filter(
+      (l) =>
+        l.subInventoryCode === pref.code && (pref.orgId === undefined || l.orgId === pref.orgId)
+    );
+    if (hits.length === 0) {
+      console.warn(`[adhoc] ADHOC_PUTAWAY_DEFAULT_SUB "${pref.orgId ? `${pref.orgId}:${pref.code}` : pref.code}" matches no allowed org_info pair — ignoring`);
+    } else if (pref.orgId === undefined && hits.length > 1) {
+      console.warn(`[adhoc] ADHOC_PUTAWAY_DEFAULT_SUB "${pref.code}" matches ${hits.length} orgs — set "orgId:${pref.code}" to disambiguate; ignoring`);
+    } else {
+      defaultLocation = { orgId: hits[0].orgId, subInventoryCode: hits[0].subInventoryCode };
+    }
+  }
+  return { locations, defaultLocation };
 }
 
 /**

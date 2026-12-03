@@ -87,6 +87,7 @@ import type {
   AdHocPutAwayItem,
   AdHocPutAwayResult,
   AdHocPutAwayLocation,
+  AdHocPutAwayLocationsResult,
   ShelfExchangePreview,
   ShelfExchangeResult,
   ShelfExchangeBatchItem,
@@ -403,7 +404,7 @@ export interface WarehouseService {
   // with no receiving order put away directly to a shelf. The PDA holds the
   // in-progress scan list in local state; the backend only sees the confirmed
   // batch.
-  getAdHocPutAwayLocations(): Promise<AdHocPutAwayLocation[]>;
+  getAdHocPutAwayLocations(): Promise<AdHocPutAwayLocationsResult>;
   getAdHocPutAwayBrands(): Promise<string[]>;
   /** Canonical parts-master row for a scanned part (null when unknown) — the
    *  screen shows these keys instead of the client-side single-brand guess. */

@@ -2122,6 +2122,14 @@ export interface AdHocPutAwayLocation {
   label: string | null;
 }
 
+/** GET /ad-hoc-put-away/locations response — defaultLocation is the
+ *  ADHOC_PUTAWAY_DEFAULT_SUB env pre-select (validated against the pairs;
+ *  null = unset or no match). */
+export interface AdHocPutAwayLocationsResult {
+  locations: AdHocPutAwayLocation[];
+  defaultLocation: AdHocPutAwayLocation | null;
+}
+
 /** GET /ad-hoc-put-away/brands response. */
 export interface AdHocPutAwayBrandsResult {
   brands: string[];

@@ -75,6 +75,27 @@ export function docpalCnExcelWorkflowId(): string | undefined {
   return process.env.DOCPAL_CN_EXCEL_WORKFLOW_ID?.trim() || undefined;
 }
 
+// ---------------------------------------------------------------------------
+// Ad-hoc put-away default sub-inventory (env: ADHOC_PUTAWAY_DEFAULT_SUB).
+// Pre-selects the PDA location dropdown for this warehouse instance — one
+// instance per warehouse, so one env per docker compose deployment.
+// Accepted forms: "orgId:subInventoryCode" (e.g. "2:VMI", unambiguous) or a
+// bare sub-inventory code (matched across the allowed orgs; ambiguous →
+// ignored with a warning). Validated against org_info in
+// listAdHocPutAwayLocations; unset/invalid → no pre-select. Read at call
+// time so tests can toggle it.
+// ---------------------------------------------------------------------------
+export function adhocPutawayDefaultSub(): { orgId?: number; code: string } | undefined {
+  const raw = process.env.ADHOC_PUTAWAY_DEFAULT_SUB?.trim();
+  if (!raw) return undefined;
+  const colon = raw.indexOf(":");
+  if (colon === -1) return { code: raw };
+  const orgId = Number(raw.slice(0, colon));
+  const code = raw.slice(colon + 1);
+  if (!Number.isInteger(orgId) || orgId <= 0 || !code) return undefined;
+  return { orgId, code };
+}
+
 /** DocPal workflow definition id for the CN receiving PDF upload (phase 2).
  *  Falls back to the excel id — both phases kick the same workflow definition. */
 export function docpalCnPdfWorkflowId(): string | undefined {

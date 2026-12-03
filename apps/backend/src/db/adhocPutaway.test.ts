@@ -331,5 +331,36 @@ test("ad-hoc put-away", async () => {
     assert.ok("orgId" in result.locations[0]);
     assert.ok("subInventoryCode" in result.locations[0]);
     assert.ok("label" in result.locations[0]);
+    assert.equal(result.defaultLocation, null);
+  });
+
+  await test("ADHOC_PUTAWAY_DEFAULT_SUB pre-selects the location", async () => {
+    // "orgId:code" — unambiguous form.
+    process.env.ADHOC_PUTAWAY_DEFAULT_SUB = `${TEST_ORG_ID}:${TEST_SUB_INVENTORY}`;
+    try {
+      const result = await listAdHocPutAwayLocations(db);
+      assert.deepEqual(result.defaultLocation, { orgId: TEST_ORG_ID, subInventoryCode: TEST_SUB_INVENTORY });
+    } finally {
+      delete process.env.ADHOC_PUTAWAY_DEFAULT_SUB;
+    }
+  });
+
+  await test("ADHOC_PUTAWAY_DEFAULT_SUB bare code + invalid values", async () => {
+    // Bare code matches the single seeded pair.
+    process.env.ADHOC_PUTAWAY_DEFAULT_SUB = TEST_SUB_INVENTORY;
+    let result = await listAdHocPutAwayLocations(db);
+    assert.deepEqual(result.defaultLocation, { orgId: TEST_ORG_ID, subInventoryCode: TEST_SUB_INVENTORY });
+    delete process.env.ADHOC_PUTAWAY_DEFAULT_SUB;
+
+    // Unknown code / bad orgId → null (never an uncommitable pair).
+    process.env.ADHOC_PUTAWAY_DEFAULT_SUB = "NO-SUCH-SUB";
+    result = await listAdHocPutAwayLocations(db);
+    assert.equal(result.defaultLocation, null);
+    delete process.env.ADHOC_PUTAWAY_DEFAULT_SUB;
+
+    process.env.ADHOC_PUTAWAY_DEFAULT_SUB = "x:MAIN";
+    result = await listAdHocPutAwayLocations(db);
+    assert.equal(result.defaultLocation, null);
+    delete process.env.ADHOC_PUTAWAY_DEFAULT_SUB;
   });
 });

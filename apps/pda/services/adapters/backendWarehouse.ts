@@ -87,6 +87,7 @@ import type {
   AdHocPutAwayItem,
   AdHocPutAwayResult,
   AdHocPutAwayLocation,
+  AdHocPutAwayLocationsResult,
   ShelfExchangePreview,
   ShelfExchangeResult,
   ShelfExchangeBatchItem,
@@ -194,7 +195,7 @@ export function createBackendWarehouseService(
   // avoiding redundant fetches when users navigate back to the page.
   let shelvesCache: Shelf[] | null = null;
   let adHocPutAwayBrandsCache: string[] | null = null;
-  let adHocPutAwayLocationsCache: AdHocPutAwayLocation[] | null = null;
+  let adHocPutAwayLocationsCache: AdHocPutAwayLocationsResult | null = null;
 
   return {
     // Receiving
@@ -905,13 +906,13 @@ export function createBackendWarehouseService(
     // Ad-hoc put-away (spec 2026-10-07-ad-hoc-put-away-design.md)
     // Both dropdowns are cached in-memory for the app session — the lists
     // change only when an admin edits sub-inventories or parts.
-    async getAdHocPutAwayLocations(): Promise<AdHocPutAwayLocation[]> {
+    async getAdHocPutAwayLocations(): Promise<AdHocPutAwayLocationsResult> {
       if (adHocPutAwayLocationsCache) return adHocPutAwayLocationsCache;
-      const result = await client.get<{ locations: AdHocPutAwayLocation[] }>(
+      const result = await client.get<AdHocPutAwayLocationsResult>(
         "/ad-hoc-put-away/locations"
       );
-      adHocPutAwayLocationsCache = result.locations;
-      return adHocPutAwayLocationsCache;
+      adHocPutAwayLocationsCache = result;
+      return result;
     },
     async getAdHocPutAwayBrands(): Promise<string[]> {
       if (adHocPutAwayBrandsCache) return adHocPutAwayBrandsCache;

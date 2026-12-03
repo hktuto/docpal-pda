@@ -266,7 +266,13 @@ async function load() {
     ]);
     brands.value = brandsList;
     shelves.value = shs;
-    locations.value = locs;
+    locations.value = locs.locations;
+    // Pre-select the warehouse's default sub-inventory
+    // (ADHOC_PUTAWAY_DEFAULT_SUB env on the backend) — the operator can still
+    // change it per batch.
+    if (locs.defaultLocation && !selectedLocation.value) {
+      selectedLocation.value = `${locs.defaultLocation.orgId}:${locs.defaultLocation.subInventoryCode}`;
+    }
   } catch (err) {
     error.value = err instanceof Error ? err.message : "unknown error";
   } finally {
