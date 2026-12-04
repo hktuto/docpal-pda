@@ -160,11 +160,14 @@ onBeforeUnmount(() => {
             <span class="caret" :class="{ open: !isCollapsed(s.title, s.links) }">▸</span>
           </button>
           <div v-show="!isCollapsed(s.title, s.links)" class="nav-links">
+            <!-- Custom active class (not router-link-active): alias routes
+                 share one route record, so RouterLink marks every alias link
+                 active — the exact/prefix decision lives in isActive(). -->
             <NuxtLink
               v-for="l in s.links.filter((link) => navLinkVisible(link.route))"
               :key="l.route"
               :to="l.route"
-              :class="{ 'router-link-active': isActive(l.route) }"
+              :class="{ 'nav-active': isActive(l.route) }"
             >
               {{ $t(l.title) }}
               <OutdatedWarningsBadge v-if="l.route === '/outdated-warnings'" />
@@ -305,7 +308,7 @@ onBeforeUnmount(() => {
   background: rgba(15, 181, 163, 0.1);
   text-decoration: none;
 }
-.nav-links a.router-link-active {
+.nav-links a.nav-active {
   color: #fff;
   background: linear-gradient(135deg, #23c3c9, var(--brand-blue));
   box-shadow: 0 2px 6px rgba(27, 143, 212, 0.3);
