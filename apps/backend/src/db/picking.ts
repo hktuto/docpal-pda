@@ -3014,7 +3014,8 @@ async function reverseScannedPackageTx(
     cow: string | null;
   },
   actorId: string,
-  txnReason: string
+  txnReason: string,
+  opts: { allowMissingSource?: boolean } = {}
 ): Promise<string | null> {
   const at = now();
   // Unbound aggregate rows (order-level reel scans) belong to no single line:
@@ -3069,27 +3070,33 @@ async function reverseScannedPackageTx(
         tx,
         sql`SELECT shelf_code AS "shelfCode", box_id AS "boxId" FROM inventory_lots WHERE id = ${d.sourceId}`
       );
-      await queryRun(tx, sql`UPDATE inventory_lots SET total_qty = total_qty + ${d.qty} WHERE id = ${d.sourceId}`);
-      const ita = await queryGet<{ id: string }>(
-        tx,
-        sql`SELECT id FROM internal_transfer_allocations
-            WHERE transfer_item_id = ${d.transferItemId} AND inventory_lot_id = ${d.sourceId} LIMIT 1`
-      );
-      if (ita) {
-        await queryRun(tx, sql`UPDATE internal_transfer_allocations SET qty = qty + ${d.qty}, last_update_date = ${at} WHERE id = ${ita.id}`);
-      } else {
-        await queryRun(
+      // Daily inventory resets wipe inventory_lots — the diverted portion's lot
+      // id can be stale (allowMissingSource = admin order reset skips the
+      // restore; the strict remove path fails fast instead of FK-crashing).
+      if (!dLot && !opts.allowMissingSource) throw new HTTPException(404, { message: "inventory_lot_not_found" });
+      if (dLot) {
+        await queryRun(tx, sql`UPDATE inventory_lots SET total_qty = total_qty + ${d.qty} WHERE id = ${d.sourceId}`);
+        const ita = await queryGet<{ id: string }>(
           tx,
-          sql`INSERT INTO internal_transfer_allocations (id, transfer_item_id, inventory_lot_id, qty, created_date, last_update_date)
-              VALUES (${newId()}, ${d.transferItemId}, ${d.sourceId}, ${d.qty}, ${at}, ${at})`
+          sql`SELECT id FROM internal_transfer_allocations
+              WHERE transfer_item_id = ${d.transferItemId} AND inventory_lot_id = ${d.sourceId} LIMIT 1`
+        );
+        if (ita) {
+          await queryRun(tx, sql`UPDATE internal_transfer_allocations SET qty = qty + ${d.qty}, last_update_date = ${at} WHERE id = ${ita.id}`);
+        } else {
+          await queryRun(
+            tx,
+            sql`INSERT INTO internal_transfer_allocations (id, transfer_item_id, inventory_lot_id, qty, created_date, last_update_date)
+                VALUES (${newId()}, ${d.transferItemId}, ${d.sourceId}, ${d.qty}, ${at}, ${at})`
+          );
+        }
+        await recomputeLot(tx, d.sourceId);
+        if (dLot.boxId) await markShelfBoxStockChanged(tx, dLot.boxId);
+        txnRows.push(
+          { ...base, id: newId(), inventoryLotId: d.sourceId, shelfCode: dLot.shelfCode, boxId: dLot.boxId, receivingInvoiceItemId: null, qtyType: "reserved", qtyDelta: d.qty },
+          { ...base, id: newId(), inventoryLotId: d.sourceId, shelfCode: dLot.shelfCode, boxId: dLot.boxId, receivingInvoiceItemId: null, qtyType: "on_hand", qtyDelta: d.qty }
         );
       }
-      await recomputeLot(tx, d.sourceId);
-      if (dLot?.boxId) await markShelfBoxStockChanged(tx, dLot.boxId);
-      txnRows.push(
-        { ...base, id: newId(), inventoryLotId: d.sourceId, shelfCode: dLot?.shelfCode ?? null, boxId: dLot?.boxId ?? null, receivingInvoiceItemId: null, qtyType: "reserved", qtyDelta: d.qty },
-        { ...base, id: newId(), inventoryLotId: d.sourceId, shelfCode: dLot?.shelfCode ?? null, boxId: dLot?.boxId ?? null, receivingInvoiceItemId: null, qtyType: "on_hand", qtyDelta: d.qty }
-      );
     } else {
       // Receiving line: picked_qty returns to that exact line.
       const dRii = await queryGet<{ boxId: string | null; receivingOrderId: string | null }>(
@@ -3148,17 +3155,24 @@ async function reverseScannedPackageTx(
       tx,
       sql`SELECT id, shelf_code AS "shelfCode", box_id AS "boxId" FROM inventory_lots WHERE id = ${pkg.sourceId}`
     );
-    if (!lot) throw new HTTPException(404, { message: "inventory_lot_not_found" });
-    if (residual > 0) {
-      await queryRun(tx, sql`UPDATE inventory_lots SET total_qty = total_qty + ${residual} WHERE id = ${lot.id}`);
-    }
-    if (lot.boxId) await markShelfBoxStockChanged(tx, lot.boxId);
-    if (residual > 0) {
-      if (effectiveItemId) await bumpAllocation(tx, { pickingItemId: effectiveItemId, qty: residual, inventoryLotId: lot.id });
-      txnRows.push(
-        { ...base, id: newId(), inventoryLotId: lot.id, shelfCode: lot.shelfCode, boxId: lot.boxId, receivingInvoiceItemId: null, qtyType: "reserved", qtyDelta: residual },
-        { ...base, id: newId(), inventoryLotId: lot.id, shelfCode: lot.shelfCode, boxId: lot.boxId, receivingInvoiceItemId: null, qtyType: "on_hand", qtyDelta: residual }
-      );
+    // Daily inventory resets wipe inventory_lots — the package's lot id can be
+    // stale (there is nothing left to credit and the lot's allocations were
+    // cascaded away). allowMissingSource (admin order reset) skips the
+    // restore; the operator remove path keeps failing fast so a stock drift
+    // is never hidden.
+    if (!lot && !opts.allowMissingSource) throw new HTTPException(404, { message: "inventory_lot_not_found" });
+    if (lot) {
+      if (residual > 0) {
+        await queryRun(tx, sql`UPDATE inventory_lots SET total_qty = total_qty + ${residual} WHERE id = ${lot.id}`);
+      }
+      if (lot.boxId) await markShelfBoxStockChanged(tx, lot.boxId);
+      if (residual > 0) {
+        if (effectiveItemId) await bumpAllocation(tx, { pickingItemId: effectiveItemId, qty: residual, inventoryLotId: lot.id });
+        txnRows.push(
+          { ...base, id: newId(), inventoryLotId: lot.id, shelfCode: lot.shelfCode, boxId: lot.boxId, receivingInvoiceItemId: null, qtyType: "reserved", qtyDelta: residual },
+          { ...base, id: newId(), inventoryLotId: lot.id, shelfCode: lot.shelfCode, boxId: lot.boxId, receivingInvoiceItemId: null, qtyType: "on_hand", qtyDelta: residual }
+        );
+      }
     }
   } else if (pkg.sourceType === "receiving_invoice_item") {
     const rii = await queryGet<{ id: string; boxId: string | null }>(
@@ -3952,6 +3966,11 @@ export async function overridePickingOrderStatus(
  * with the work lock, labeling / label-printing stage flags AND done stamps,
  * shipped stamps, and issue columns cleared. 404 picking_order_not_found; 409
  * picking_order_shipped — a shipped order's stock is gone, nothing to restore.
+ * Missing inventory-lot sources are tolerated (2026-12-17): the daily
+ * inventory reset wipes inventory_lots, so a package can reference a lot that
+ * no longer exists — the restore is skipped instead of failing the reset
+ * with 404 inventory_lot_not_found (receiving-line sources are untouched by
+ * the inventory reset and still fail fast).
  */
 export async function resetPickingOrderProgress(
   db: AppDb,
@@ -3992,7 +4011,10 @@ export async function resetPickingOrderProgress(
           ORDER BY pp.created_date, pp.id`
     );
     for (const pkg of packages) {
-      await reverseScannedPackageTx(tx, pkg, input.actorId, "admin order reset");
+      // The daily inventory reset can delete the package's source lot between
+      // the scan and this reset — skip that package's source restore instead
+      // of failing the whole reset (see reverseScannedPackageTx).
+      await reverseScannedPackageTx(tx, pkg, input.actorId, "admin order reset", { allowMissingSource: true });
     }
 
     // Reopen transfers that were AUTO-FINISHED on a diverted pick this reset

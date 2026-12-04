@@ -1,0 +1,14 @@
+{
+  "id": "BUG-067",
+  "dateFound": "2026-12-17",
+  "functionId": "ADM-026",
+  "description": "Admin 'Reset order' (POST /admin/picking-orders/:id/reset) fails with 404 inventory_lot_not_found for orders whose scanned packages reference inventory lots wiped by the daily inventory reset — resetPickingOrderProgress → reverseScannedPackageTx looks up pkg.source_id in inventory_lots to credit the stock back and hard-fails when the lot no longer exists.",
+  "reproSteps": "1. Scan 50 of a lot into a picking order (package source_type='inventory_lot'). 2. Daily inventory reset deletes the lot (its allocations cascade with it). 3. Admin → picking order detail → Reset order → 404 { error: 'inventory_lot_not_found' }, progress not wiped.",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "dev",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fixed 2026-12-17: reverseScannedPackageTx gained an allowMissingSource option — the admin order reset passes it and skips the lot credit/allocation bump/reverse ledger rows for a stale lot id (there is nothing left to credit; receiving-line sources are untouched by the inventory reset and still fail fast). The operator remove-package path (DELETE /packages/:id) keeps the strict 404 so a stock drift is never hidden. Regression tests in routes/admin/orderReset.test.ts; also fixed the file's standalone-run failure by re-applying the pickingShelfScan override in beforeEach (boot reloads the flow config from the DB row)."
+}

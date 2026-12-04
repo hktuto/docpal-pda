@@ -23,7 +23,10 @@ import { _setCnReceivingForTests, _resetFlowConfigForTests } from "../../config.
 import { _setPickingShelfScanForTests } from "../../config.js";
 
 // Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
-// require-match default (2026-12-01) and scan without a shelf.
+// require-match default (2026-12-01) and scan without a shelf. Re-applied in
+// beforeEach: setupTestDb's index.js boot reloads the flow config from the DB
+// row (require-match default), which would overwrite a before-only override
+// when this file runs standalone (same pattern as pickingStatusOverride.test.ts).
 before(() => _setPickingShelfScanForTests("off"));
 
 
@@ -56,6 +59,7 @@ after(() => {
 
 beforeEach(async () => {
   await reseed(client);
+  _setPickingShelfScanForTests("off");
 });
 
 function req(path: string, init?: RequestInit, useOperator = false) {
@@ -196,6 +200,86 @@ test("picking reset: in-progress order back to pending — packages/boxes delete
   assert.equal(log.fromState, "picking_finished");
   assert.equal(log.toState, "pending");
   assert.equal(log.reset, "true");
+});
+
+test("picking reset: tolerates a package whose source lot was wiped by the daily inventory reset", async () => {
+  const orderId = await seedAllocatedOrder("wiped");
+  const operatorId = (
+    await queryGet<{ id: string }>(client.db, sql`SELECT id FROM users WHERE username = 'operator'`)
+  )!.id;
+  const item = (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_items WHERE picking_order_id = ${orderId}`
+  ))!;
+  const alloc = (await queryGet<{ id: string; qty: number }>(
+    client.db,
+    sql`SELECT a.id, a.qty FROM allocations a WHERE a.picking_item_id = ${item.id}`
+  ))!;
+  assert.equal(alloc.qty, 100, "allocateAll reserved the full qty");
+
+  assert.equal((await req(`/picking-orders/${orderId}/work-lock`, { method: "POST" }, true)).status, 200);
+  await scanPickingItem(client.db, item.id, { actorId: operatorId, allocationId: alloc.id, qty: 50 });
+
+  // Daily inventory reset: the source lot disappears (its allocations cascade
+  // with it) while the scanned package still points at it.
+  await client.db.execute(sql`DELETE FROM inventory_lots WHERE id = 'LOT-RST-wiped'`);
+  const allocAfterWipe = (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM allocations WHERE picking_item_id = ${item.id}`
+  ));
+  assert.equal(allocAfterWipe, null, "the allocation cascaded with the lot");
+
+  const res = await req(`/admin/picking-orders/${orderId}/reset`, { method: "POST" });
+  assert.equal(res.status, 200, "reset must not fail with inventory_lot_not_found");
+  const body = await res.json();
+  assert.deepEqual(
+    { status: body.status, previousStatus: body.previousStatus, packagesRemoved: body.packagesRemoved },
+    { status: "pending", previousStatus: "pending", packagesRemoved: 1 }
+  );
+
+  const pkgCount = (await queryGet<{ n: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS n FROM picking_packages WHERE picking_order_id = ${orderId}`
+  ))!.n;
+  assert.equal(pkgCount, 0, "the stale package is still deleted");
+  const afterItem = (await queryGet<{ pickedQty: number; status: string }>(
+    client.db,
+    sql`SELECT picked_qty AS "pickedQty", status FROM picking_items WHERE id = ${item.id}`
+  ))!;
+  assert.equal(afterItem.pickedQty, 0, "picked_qty zeroed");
+  assert.equal(afterItem.status, "pending");
+
+  const ledger = await queryAll<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM inventory_transactions WHERE txn_reason = 'admin order reset'`
+  );
+  assert.equal(ledger.length, 0, "no reverse ledger rows — there is no lot to credit");
+});
+
+test("package remove: still fails fast on a missing source lot (reset-only tolerance)", async () => {
+  const orderId = await seedAllocatedOrder("strict");
+  const operatorId = (
+    await queryGet<{ id: string }>(client.db, sql`SELECT id FROM users WHERE username = 'operator'`)
+  )!.id;
+  const item = (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_items WHERE picking_order_id = ${orderId}`
+  ))!;
+  const alloc = (await queryGet<{ id: string; qty: number }>(
+    client.db,
+    sql`SELECT a.id, a.qty FROM allocations a WHERE a.picking_item_id = ${item.id}`
+  ))!;
+  assert.equal((await req(`/picking-orders/${orderId}/work-lock`, { method: "POST" }, true)).status, 200);
+  await scanPickingItem(client.db, item.id, { actorId: operatorId, allocationId: alloc.id, qty: 50 });
+  await client.db.execute(sql`DELETE FROM inventory_lots WHERE id = 'LOT-RST-strict'`);
+
+  const pkgId = (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_packages WHERE picking_order_id = ${orderId}`
+  ))!.id;
+  const res = await req(`/packages/${pkgId}`, { method: "DELETE" }, true);
+  assert.equal(res.status, 404);
+  assert.match(await res.text(), /inventory_lot_not_found/);
 });
 
 // --- CN receiving reset ---------------------------------------------------------
