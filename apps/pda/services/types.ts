@@ -1258,6 +1258,10 @@ export interface PutAwayScan {
   cow: string | null;
   /** Drawing no decoded from the scanned label (NCC); null when absent. */
   drawingNo?: string | null;
+  /** Client-side only (CN staging): the label's serial riding on this scan —
+   *  lets removing a pending piece release its duplicate-serial guard.
+   *  Never sent to the backend (the commit payload has no serial field). */
+  serialNo?: string | null;
   /** The shelf the scan is committed to; null = still pending (staging). */
   shelfCode: string | null;
   /** The (invisible) shelf box holding the committed scan; null when pending. */

@@ -903,6 +903,16 @@ export default {
         noBarcodeHint: "冇 QR code 嘅箱可以直接撳該行開箱",
         notABox: "此掃描唔係可揀嘅箱號",
       },
+      pendingScan: {
+        title: "暫存掃描",
+        hint: "繼續掃描貨品加入清單；掃描貨架即可一次過全部上架",
+        colPart: "貨品",
+        colQty: "數量",
+        colDateCode: "日期碼",
+        total: "共 {count} 件待上架",
+        empty: "清單已空",
+        remove: "移除此件",
+      },
     },
     pendingPanel: {
       title: "待上架（{count}）",

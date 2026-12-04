@@ -1,0 +1,14 @@
+{
+ "id": "CR-084",
+ "dateRaised": "2026-12-04",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-010",
+ "feature": "CN put-away scan-products-first pending dialog (暫存掃描) — with no shelf scanned yet, a product label (or whole-carton barcode) no longer 409s with 請先掃描貨架: it stages shelf-less and a pending-scan dialog opens listing every scanned-but-not-yet-shelved piece (part / WCL item no / qty / date code, running total, per-row remove × which also releases the duplicate-serial guard). The operator keeps scanning products to accumulate; the shelf scan at the end assigns that shelf to every shelf-less piece in one go (existing selectShelf claim), selects the shelf banner and closes the dialog. Closing the dialog keeps the pieces for the unchanged batch-commit footer (which still requires a shelf per piece). Carton-QR scans hand over to the box dialog. Camera/OCR path unchanged; no backend change.",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "Warehouse wants the reverse order: scan all the products first, then scan the shelf once to put everything up in one go.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-04-cn-putaway-pending-scan-dialog-design.md. PDA vitest 533/533, nuxt prepare + pda build + backend tsc clean."
+}

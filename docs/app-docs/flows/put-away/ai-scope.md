@@ -85,6 +85,16 @@
   `findCnPutAwayTargets` — a label whose qty equals one line's remaining
   goes wholly to that line (one product on several lines), else the FIFO
   split runs; the free-scan path keeps pure FIFO.
+  **Scan-products-first pending dialog (spec
+  `docs/superpowers/specs/2026-12-04-cn-putaway-pending-scan-dialog-design.md`)**:
+  the free-scan path no longer gates on a sticky shelf — with none set, a
+  matched label stages shelf-less (`addCnPieces` reads `selectedShelf`) and
+  `CnPendingScanDialog.vue` lists every shelf-less piece (running total,
+  per-row remove releasing the client-side `serialNo` dedup on
+  `PutAwayScan`); the shelf scan falls through to `selectShelf`, which
+  assigns the shelf to all shelf-less pieces and closes the dialog; a
+  carton QR opens the box dialog and closes the pending dialog (pieces
+  stay staged). The camera/OCR path still requires a shelf first.
 - Show the put-away detail as **one aggregate read**
   (`GET /receiving-orders/:id/put-away`): expected invoice items (with
   remaining qty and a per-item shelf/box suggestion —

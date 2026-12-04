@@ -43,7 +43,11 @@ With the hardware gun you can also just scan — a label that matches an item on
 
 Scans made before a shelf is chosen wait in the **pending list** (grouped by
 part, with each piece's quantity and batch values). From there a mis-scan can
-be deleted with **Remove**.
+be deleted with **Remove**. **CN flow:** scanning products before any shelf
+opens a **pending-scan dialog** listing every scanned-but-not-yet-shelved
+piece with a running total — keep scanning products to accumulate, then scan
+the shelf and everything goes onto it in one go (rows are removable; closing
+the dialog keeps the pieces for the batch-commit footer).
 
 **Skip scanning (if enabled):** warehouses that turn on
 `steps.put-away.skipScan` in the flow config show a **checkbox on each part
@@ -81,6 +85,12 @@ then tap the carton's row to open the same box dialog (finished cartons are
 struck through). While the list is open the scanner stays live: scanning a
 carton QR code, or a carton barcode matching one carton number on the order,
 opens that box directly.
+
+**Scan products first — CN flow only:** the shelf does not have to come
+first. With no shelf scanned yet, every product (or whole-carton) scan
+stages into the pending-scan dialog; the shelf scan at the end puts the
+whole list onto that shelf at once, and the batch-commit footer stays
+available as before.
 
 ## 5. Scan the shelf
 

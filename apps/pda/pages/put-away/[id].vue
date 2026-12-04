@@ -105,6 +105,16 @@
         @select="onBoxPickerSelect"
         @close="closeBoxPicker"
       />
+
+      <!-- Scan-products-first pending dialog: everything scanned but not
+           yet shelved — the next shelf scan claims it all (spec
+           2026-12-04-cn-putaway-pending-scan-dialog-design.md). -->
+      <CnPendingScanDialog
+        v-if="cnMode && pendingScanDialogOpen"
+        :scans="cnPendingScans"
+        @remove="removeCnPendingScan"
+        @close="pendingScanDialogOpen = false"
+      />
   </div>
 </template>
 
@@ -146,6 +156,7 @@ import ScanMultiItemModal from "~/components/ScanMultiItemModal.vue";
 import PutAwayLotsPanel from "~/components/put-away/PutAwayLotsPanel.vue";
 import CnBoxDialog from "~/components/put-away/CnBoxDialog.vue";
 import CnBoxPickerDialog, { type CnBoxPickerEntry } from "~/components/put-away/CnBoxPickerDialog.vue";
+import CnPendingScanDialog from "~/components/put-away/CnPendingScanDialog.vue";
 import { viewListRow } from "~/utils/viewConfig";
 import type {
   CnPutAwayCompleteItem,
@@ -466,6 +477,9 @@ useHardwareScanner({
       } else {
         await selectShelf(shelf.code);
       }
+      // Scan-products-first: the shelf scan claimed every shelf-less piece
+      // (CN selectShelf assigns them) — the pending dialog's job is done.
+      if (cnMode.value) pendingScanDialogOpen.value = false;
       return true;
     }
     if (/^box-/i.test(value)) {
@@ -480,6 +494,9 @@ useHardwareScanner({
         showToast(t("putAway.boxScanIgnored"));
         return false;
       }
+      // The box dialog takes over; staged pieces stay shelf-less and are
+      // claimed by the next shelf scan.
+      pendingScanDialogOpen.value = false;
       return openBoxDialog(boxQr);
     }
     scanning.value = true;
@@ -819,6 +836,30 @@ function onBoxPickerSelect(entry: CnBoxPickerEntry) {
   openBoxDialogManual(raw);
 }
 
+// --- Pending-scan dialog (spec 2026-12-04-cn-putaway-pending-scan-dialog-design.md)
+// Scan-products-first: with no shelf scanned yet, a product label stages
+// shelf-less and this dialog lists everything scanned but not yet shelved;
+// the next shelf scan claims them all onto that shelf in one go (the
+// existing selectShelf behavior). Closing keeps the pieces — the batch
+// commit still requires a shelf per piece.
+const pendingScanDialogOpen = ref(false);
+
+const cnPendingScans = computed(() => scans.value.filter((s) => !s.shelfCode));
+
+// An emptied list (last row removed, or the commit cleared everything)
+// closes the dialog by itself.
+watch(cnPendingScans, (list) => {
+  if (pendingScanDialogOpen.value && list.length === 0) pendingScanDialogOpen.value = false;
+});
+
+function removeCnPendingScan(scanId: string) {
+  const scan = scans.value.find((s) => s.id === scanId);
+  if (!scan) return;
+  scans.value = scans.value.filter((s) => s.id !== scanId);
+  // Release the piece's serial so the physical label can be re-scanned.
+  if (scan.serialNo) cnSeenSerials.value.delete(scan.serialNo);
+}
+
 const boxDialogItems = computed(() =>
   items.value.filter((it) => boxDialogLineIds.value.includes(it.id))
 );
@@ -1024,6 +1065,11 @@ function addCnPieces(
       coo: batch.coo,
       cow: batch.cow,
       drawingNo: batch.drawingNo ?? null,
+      // The serial rides on the piece (first split portion only, same rule
+      // as the dedup below) so removing it — pending-scan dialog × — can
+      // release the duplicate-serial guard. Client-side only; the commit
+      // payload has no serial field.
+      serialNo: idx === 0 ? batch.serialNo ?? null : null,
       // Box-dialog pieces carry the resolved carton number so the created
       // lot's box_id matches the allocation view of the box.
       shelfCode: opts.shelfCode ?? selectedShelf.value,
@@ -1052,11 +1098,10 @@ async function handleCnItemScan(
   raw?: string
 ): Promise<boolean> {
   const cartonItems = raw ? matchPutAwayCarton(matchItems.value, raw) : [];
-  if (!selectedShelf.value) {
-    if (cartonItems.length > 0) return handleCnCartonScan(raw!, cartonItems);
-    showToast(t("putAway.cn.shelfRequired"));
-    return false;
-  }
+  // Scan-products-first (spec 2026-12-04-cn-putaway-pending-scan-dialog-design.md):
+  // no shelf-first gate anymore — with no sticky shelf the piece stages
+  // shelf-less (addCnPieces reads selectedShelf) and the pending dialog
+  // accumulates it; the next shelf scan claims everything at once.
   const portions = findCnPutAwayTargets(
     armedGroupItems.value,
     partNo,
@@ -1086,6 +1131,9 @@ async function handleCnItemScan(
     serialNo: serial,
   });
   showToast(t("common.scanSuccess"));
+  // Shelf-less piece (nothing scanned yet): keep the pending dialog up so
+  // the operator sees the accumulation and knows a shelf scan finishes it.
+  if (!selectedShelf.value) pendingScanDialogOpen.value = true;
   const hitGroup = groups.value.find((g) =>
     g.items.some((i) => i.id === portions[0].item.id)
   );
@@ -1101,7 +1149,8 @@ async function handleCnItemScan(
 
 /** Stage every line of a scanned supplier carton locally (full remaining qty
  *  each, batch fields from the receiving declaration). Pieces may be
- *  shelf-less — the next shelf scan claims them (selectShelf). */
+ *  shelf-less — the next shelf scan claims them (selectShelf); when
+ *  shelf-less the pending-scan dialog opens so the accumulation is visible. */
 function handleCnCartonScan(raw: string, cartonItems: PutAwayExpectedItem[]): boolean {
   if (cartonScannedRaws.has(raw)) {
     showToast(t("putAway.carton.duplicate", { carton: raw }));
@@ -1120,6 +1169,7 @@ function handleCnCartonScan(raw: string, cartonItems: PutAwayExpectedItem[]): bo
   }
   cartonScannedRaws.add(raw);
   showToast(t("putAway.carton.recorded", { carton: raw, count: cartonItems.length, qty }));
+  if (!selectedShelf.value) pendingScanDialogOpen.value = true;
   const hitGroup = groups.value.find((g) =>
     g.items.some((i) => i.id === cartonItems[0].id)
   );

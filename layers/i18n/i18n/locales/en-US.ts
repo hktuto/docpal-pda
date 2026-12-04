@@ -904,6 +904,16 @@ export default {
         noBarcodeHint: "Cartons without a QR code can be opened by tapping the row",
         notABox: "This scan is not a selectable box",
       },
+      pendingScan: {
+        title: "Pending scans",
+        hint: "Keep scanning products to add to the list; scan a shelf to put everything onto it in one go",
+        colPart: "Part",
+        colQty: "Qty",
+        colDateCode: "Date code",
+        total: "{count} pcs pending put-away",
+        empty: "List is empty",
+        remove: "Remove this piece",
+      },
     },
     pendingPanel: {
       title: "Pending ({count})",
