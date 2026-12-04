@@ -11,9 +11,12 @@
 // Coverage / known deviations (all reviewed, see the spec's converter-migration
 // note):
 //   - gd-rfdl-01 (item/item_box only): full parity. The converter always
-//     chunks by MOQ, so the mapping carries the reserved "chunkBy": "moq"
-//     key = the print-page toggle defaults ON (the operator can still flip
-//     it off per run). qrcode1 joins via [pipejoin(...)] (empty segments
+//     chunks by MOQ; since the 2026-12-04 MPQ decision the mapping carries
+//     the reserved "chunkBy": "mpq" key (最小包裝 chunking) and [qty]
+//     expressions — under chunkBy="moq" the output stays byte-identical to
+//     the converter (qty = the chunk size in chunked rows). Already-mapped
+//     rules (e.g. SZ) are skipped — switch their stored chunkBy separately.
+//     qrcode1 joins via [pipejoin(...)] (empty segments
 //     dropped, identical to the converter). Carton rules with gd-rfdl-01
 //     are SKIPPED — the converter's carton branch is the plain default
 //     builder, which has no mapping worth expressing.
@@ -39,10 +42,13 @@ const APPLY = process.argv.includes("--apply");
 const sql = postgres(process.env.DATABASE_URL);
 
 const GDRFDL_MAPPING = {
-  chunkBy: "moq", // reserved key — print-page toggle defaults ON (converter behavior)
+  // 2026-12-04 product decision: gd-rfdl-01 labels cut by MPQ (最小包裝),
+  // not MOQ — chunkBy "mpq" + [qty] expressions (qty = the chunk size in
+  // chunked rows; byte-identical to the converter under chunkBy="moq").
+  chunkBy: "mpq",
   custPartNo: "[cus_item_no]",
-  qty: "[moq]",
-  mpn: "[moq] PCS/箱",
+  qty: "[qty]",
+  mpn: "[qty] PCS/箱",
   lotNo: "[lot_code]",
   orderNo: "[order_no]",
   iqcDate: "[print_date(yyyymmdd)]",
@@ -50,7 +56,7 @@ const GDRFDL_MAPPING = {
   // keeps byte parity whenever the fields are non-empty (the converter's
   // empty-skip join only differs on leading/trailing empties — the same
   // known deviation class as yhft, documented in the spec).
-  qrcode1: "[cus_item_no]#P#[lot_code]#[moq]",
+  qrcode1: "[cus_item_no]#P#[lot_code]#[qty]",
   qrcode2: "[order_no]",
 };
 
@@ -80,7 +86,7 @@ const CANDIDATES = [
     template: "gd-rfdl-01",
     labelTypes: ["item", "item_box"],
     mapping: GDRFDL_MAPPING,
-    note: "gd-rfdl-01 → mapping + reserved chunkBy=moq (always-chunk converter behavior preserved)",
+    note: "gd-rfdl-01 → mapping + reserved chunkBy=mpq (2026-12-04 MPQ chunking; [qty] expressions)",
   },
   {
     template: "yhft-ch-01",
@@ -104,12 +110,26 @@ for (const candidate of CANDIDATES) {
   for (const row of rows) {
     console.log(`${APPLY ? "MIGRATING" : "WOULD MIGRATE"} ${row.id} (${row.name}, ${row.label_type}): ${candidate.note}`);
     if (APPLY) {
-      await sql`
-        UPDATE label_print_rules
-        SET print_params = ${JSON.stringify(candidate.mapping)}::jsonb,
-            last_update_date = now()
-        WHERE id = ${row.id}
+      // Write the mapping as a dollar-quoted literal: postgres.js serializes
+      // string parameters with an extra quote layer, so `${str}::jsonb`
+      // stores a JSON *string* instead of an object (double-encoding — the
+      // engine then sees a string and silently falls back to the converter).
+      // Also read the value back as an object to assert the write took.
+      const payload = JSON.stringify(candidate.mapping);
+      const tag = payload.includes("$J$") ? "$JDQ$" : "$J$";
+      await sql.unsafe(
+        `UPDATE label_print_rules
+         SET print_params = ${tag}${payload}${tag}::jsonb,
+             last_update_date = now()
+         WHERE id = '${row.id}'`
+      );
+      const check = await sql`
+        SELECT jsonb_typeof(print_params) AS t FROM label_print_rules WHERE id = ${row.id}
       `;
+      if (check[0]?.t !== "object") {
+        console.error(`FAILED: print_params for ${row.id} is ${check[0]?.t}, expected object`);
+        process.exit(1);
+      }
     }
     migrated += 1;
   }

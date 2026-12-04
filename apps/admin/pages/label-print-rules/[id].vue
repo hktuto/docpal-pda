@@ -65,6 +65,10 @@ async function load() {
     form.remark = rule.value.remark ?? "";
     const params = rule.value.printParams && typeof rule.value.printParams === "object" ? rule.value.printParams : {};
     form.printParams = Object.entries(params).map(([param, expr]) => ({ param, expr: String(expr) }));
+    // Reserved chunkBy key: the draft's default chunk mode for the mapping
+    // preview ("mpq" = 最小包裝 chunking since 2026-12-04).
+    draftChunkBy.value = params.chunkBy === "mpq" ? "mpq" : "moq";
+    mappingChunk.value = params.chunkBy === "moq" || params.chunkBy === "mpq";
   } catch (e: any) {
     error.value = e.message;
   } finally {
@@ -226,6 +230,7 @@ function insertField(i: number, name: string) {
 // ---- mapping preview (data rows + rendered label image) ----
 const mappingOrderId = ref("");
 const mappingChunk = ref(false);
+const draftChunkBy = ref<"moq" | "mpq">("moq");
 const mappingTesting = ref(false);
 const mappingError = ref("");
 const mappingRows = ref<Record<string, unknown>[] | null>(null); // null = not run
@@ -260,7 +265,10 @@ async function previewMapping() {
       {
         orderId: mappingOrderId.value.trim(),
         labelType: form.labelType || "item",
-        chunkBy: mappingChunk.value ? "moq" : undefined,
+        // Draft's reserved chunkBy key decides the preview mode ("moq" legacy / "mpq" 最小包裝).
+        chunkBy: mappingChunk.value
+          ? (draftChunkBy.value === "mpq" ? "mpq" : "moq")
+          : undefined,
         printParams: Object.fromEntries(params.map((r) => [r.param, r.expr])),
       }
     );

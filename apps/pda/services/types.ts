@@ -503,6 +503,7 @@ export interface MappedPartSummary {
   mpq: number | null;
   plainCount: number;
   chunkedCount: number;
+  chunkedMpqCount: number;
 }
 
 /** Print-time correction for one part (spec 2026-12-02): MOQ/MPQ override —

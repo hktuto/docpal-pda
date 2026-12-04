@@ -49,7 +49,7 @@ export const FIELD_CATALOG: CatalogField[] = [
   { name: "part_no", group: "item", description: "Part no (item identity; reel packages resolved via parts master)" },
   { name: "wcl_item_no", group: "item", description: "WCL item no (business key)" },
   { name: "brand", group: "item", description: "Part brand" },
-  { name: "qty", group: "package", description: "Package qty (per-row truth; chunked rows print the chunk qty = the current MOQ)" },
+  { name: "qty", group: "package", description: "Package qty (per-row truth; chunked rows print the chunk qty = MOQ or MPQ chunk)" },
   { name: "date_code", group: "package", description: "Batch date code (scanned value preferred)" },
   { name: "lot_code", group: "package", description: "Batch lot code" },
   { name: "coo", group: "package", description: "Country of origin" },
@@ -292,6 +292,19 @@ export function parseMpq(description: string | null | undefined): number | null 
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+/** MPQ resolution (mirrors extractMoq precedence): the upstream-synced
+ *  `parts.mpq` column wins, the description `MPQ=` parse is the fallback. */
+export function extractMpq(
+  mpq: string | number | null | undefined,
+  description?: string | null
+): number | null {
+  if (mpq != null && mpq !== "") {
+    const n = Number(mpq);
+    if (Number.isFinite(n)) return n;
+  }
+  return parseMpq(description);
+}
+
 export interface MappedPartContext {
   moq: number | null;
   mpq: number | null;
@@ -319,10 +332,15 @@ async function enrichPartContexts(
   const unique = [...new Set(keys.filter((k) => k !== ""))];
   if (unique.length === 0) return { byKey };
 
-  const partRows = await queryAll<{ wclItemNo: string; moq: string | number | null; description: string | null }>(
+  const partRows = await queryAll<{
+    wclItemNo: string;
+    moq: string | number | null;
+    mpq: string | number | null;
+    description: string | null;
+  }>(
     db,
     sql`SELECT DISTINCT ON (wcl_item_no)
-               wcl_item_no AS "wclItemNo", moq, description
+               wcl_item_no AS "wclItemNo", moq, mpq, description
         FROM parts
         WHERE wcl_item_no IN (${sql.join(unique.map((k) => sql`${k}`), sql`, `)})
         ORDER BY wcl_item_no, id`
@@ -341,7 +359,7 @@ async function enrichPartContexts(
     const part = partByWcl.get(key);
     byKey.set(key, {
       moq: extractMoq(part?.moq, part?.description),
-      mpq: parseMpq(part?.description),
+      mpq: extractMpq(part?.mpq, part?.description),
       drawingNo: "", // filled per package below (inventory-lot source only)
       cusItemNo: custByWcl.get(key) ?? "",
     });
@@ -443,13 +461,14 @@ function finalizeRows(
 
 /** Build the mapped rows for a rule that carries a valid `print_params`
  *  mapping. Overrides (per part key) win over the parts master for MOQ/MPQ;
- *  `chunkBy: "moq"` switches item rows to cross-package MOQ chunking
- *  (gd-rfdl-01 semantics: one label per full MOQ, attached to the package
- *  completing its chunk, remainder prints none). */
-/** Reserved mapping key carrying the rule's default chunk mode (the
- *  migration of the gd-rfdl-01 converter writes "chunkBy": "moq" so the
- *  post-migration default matches the converter's always-chunk behavior;
- *  the operator can still flip the toggle off per print run — D3). */
+ *  `chunkBy: "moq"` / `chunkBy: "mpq"` switch item rows to cross-package
+ *  MOQ / MPQ chunking (one label per full chunk, attached to the package
+ *  completing its chunk, remainder prints none; spec 2026-12-04). */
+/** Reserved mapping key carrying the rule's default chunk mode ("moq" or
+ *  "mpq"; the migration of the gd-rfdl-01 converter wrote "moq" to match
+ *  the converter's always-chunk behavior, later switched to "mpq" by the
+ *  2026-12-04 最小包裝 decision). The operator can still flip the toggle
+ *  off per print run — D3. */
 const RESERVED_CHUNK_KEY = "chunkBy";
 
 export async function buildMappedLabelPrintParams(
@@ -462,8 +481,12 @@ export async function buildMappedLabelPrintParams(
     throw new HTTPException(400, { message: "print_params_required" });
   }
   // Reserved key: default chunk mode when the request doesn't send one; not
-  // a printable param (stripped from the rendered rows).
-  const chunkDefault = rawParams[RESERVED_CHUNK_KEY] === "moq" ? "moq" : null;
+  // a printable param (stripped from the rendered rows). "moq" and "mpq"
+  // both aggregate across packages (one label per full MOQ / MPQ).
+  const chunkDefault =
+    rawParams[RESERVED_CHUNK_KEY] === "moq" || rawParams[RESERVED_CHUNK_KEY] === "mpq"
+      ? (rawParams[RESERVED_CHUNK_KEY] as "moq" | "mpq")
+      : null;
   const printParams: Record<string, string> = { ...rawParams };
   delete printParams[RESERVED_CHUNK_KEY];
   const effectiveChunkBy = opts.chunkBy || chunkDefault;
@@ -577,24 +600,27 @@ export async function buildMappedLabelPrintParams(
     }
     for (const [key, members] of groups) {
       const enriched = enrichment.byKey.get(key);
-      if (effectiveChunkBy === "moq") {
-        const moq = resolvedMoqOf(key);
-        // No usable MOQ → nothing prints for this part (same convention as
-        // the custom-label CSV and gd-rfdl-01; the PDA hints and the
-        // operator can supply an override at print time).
-        if (!moq || moq <= 0) continue;
+      if (effectiveChunkBy === "moq" || effectiveChunkBy === "mpq") {
+        // Cross-package chunking: one label per full MOQ ("moq") or MPQ
+        // ("mpq", spec 2026-12-04) the order covers, attached to the
+        // package completing its chunk; the remainder prints none. No
+        // usable chunk size → nothing prints for this part (same
+        // convention as the custom-label CSV and gd-rfdl-01; the PDA
+        // hints and the operator can supply an override at print time).
+        const chunkSize = effectiveChunkBy === "moq" ? resolvedMoqOf(key) : resolvedMpqOf(key);
+        if (!chunkSize || chunkSize <= 0) continue;
         let accumulated = 0;
         for (const { pkg, item } of members) {
           accumulated += pkg.qty;
-          while (accumulated >= moq) {
-            accumulated -= moq;
+          while (accumulated >= chunkSize) {
+            accumulated -= chunkSize;
             rowContexts.push({
               shippingBoxId: null,
               packageId: pkg.id,
               exactDate: pkg.dateCodeExact,
-              values: mergeValues(base, itemValues(item), packageValues(pkg, moq), {
-                moq: String(moq),
-                mpq: str(resolvedMpqOf(key)),
+              values: mergeValues(base, itemValues(item), packageValues(pkg, chunkSize), {
+                moq: effectiveChunkBy === "moq" ? String(chunkSize) : str(resolvedMoqOf(key)),
+                mpq: effectiveChunkBy === "mpq" ? String(chunkSize) : str(resolvedMpqOf(key)),
                 drawing_no: drawingNoOf(pkg),
                 cus_item_no: enriched?.cusItemNo ?? "",
               }),
@@ -657,9 +683,11 @@ export interface MappedPartSummary {
   qty: number;
   moq: number | null;
   mpq: number | null;
-  /** Label counts: plain (one per package) and chunked (one per full MOQ). */
+  /** Label counts: plain (one per package), chunked by MOQ and by MPQ
+   *  (one per full MOQ / MPQ). */
   plainCount: number;
   chunkedCount: number;
+  chunkedMpqCount: number;
 }
 
 /** Part-level summary of a mapped rule against one order — the data the PDA
@@ -701,6 +729,7 @@ export async function summarizeMappedRule(
         mpq: enriched?.mpq ?? null,
         plainCount: 0,
         chunkedCount: 0,
+        chunkedMpqCount: 0,
       };
       groups.set(key, group);
     }
@@ -710,6 +739,7 @@ export async function summarizeMappedRule(
   }
   for (const group of groups.values()) {
     group.chunkedCount = group.moq && group.moq > 0 ? Math.floor(group.qty / group.moq) : 0;
+    group.chunkedMpqCount = group.mpq && group.mpq > 0 ? Math.floor(group.qty / group.mpq) : 0;
   }
   return { parts: [...groups.values()] };
 }

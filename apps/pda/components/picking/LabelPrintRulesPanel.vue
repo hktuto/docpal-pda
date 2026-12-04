@@ -47,14 +47,18 @@
           <label class="mapping-chunk">
             <input
               type="checkbox"
-              :disabled="!hasUsableMoq(match.ruleId)"
+              :disabled="!hasUsableChunk(match.ruleId)"
               :checked="chunkByOf(match.ruleId)"
               @change="chunkBy.value[match.ruleId] = ($event.target as HTMLInputElement).checked"
             />
-            {{ $t('picking.printLabels.chunkToggle') }}
+            {{ $t(chunkModeOf(match.ruleId) === 'mpq'
+              ? 'picking.printLabels.chunkToggleMpq'
+              : 'picking.printLabels.chunkToggleMoq') }}
           </label>
-          <p v-if="!hasUsableMoq(match.ruleId)" class="mapping-hint">
-            {{ $t('picking.printLabels.chunkNoMoqHint') }}
+          <p v-if="!hasUsableChunk(match.ruleId)" class="mapping-hint">
+            {{ $t(chunkModeOf(match.ruleId) === 'mpq'
+              ? 'picking.printLabels.chunkNoMpqHint'
+              : 'picking.printLabels.chunkNoMoqHint') }}
           </p>
           <div
             v-for="part in partsOf(match.ruleId)"
@@ -207,6 +211,9 @@ const partsByRule = ref<Record<string, MappedPartSummary[]>>({});
 // Per rule → per part edited values ("" = untouched → use the master value).
 const edits = ref<Record<string, Record<string, { moq: number | null; mpq: number | null }>>>({});
 const chunkBy = ref<Record<string, boolean>>({});
+// Chunk mode per rule: the rule's stored print_params "chunkBy" ("mpq" =
+// 最小包裝 chunking, spec 2026-12-04; anything else keeps the legacy "moq").
+const chunkMode = ref<Record<string, "moq" | "mpq">>({});
 
 function expandedOf(ruleId: string): boolean {
   return !!expanded.value[ruleId];
@@ -229,13 +236,19 @@ function chunkByOf(ruleId: string): boolean {
   return !!chunkBy.value[ruleId];
 }
 
+function chunkModeOf(ruleId: string): "moq" | "mpq" {
+  return chunkMode.value[ruleId] ?? "moq";
+}
+
 async function toggleExpand(match: LabelPrintRuleMatch): Promise<void> {
   const ruleId = match.ruleId;
   expanded.value = { ...expanded.value, [ruleId]: !expanded.value[ruleId] };
-  // Reserved print_params "chunkBy": "moq" (converter migration) defaults
-  // the toggle ON — the operator can still flip it off per print run.
+  // Reserved print_params "chunkBy" ("moq" from the converter migration,
+  // "mpq" since 2026-12-04) defaults the toggle ON with that mode — the
+  // operator can still flip it off per print run.
   if (chunkBy.value[ruleId] === undefined) {
-    chunkBy.value[ruleId] = match.printParams?.chunkBy === "moq";
+    chunkBy.value[ruleId] = match.printParams?.chunkBy === "moq" || match.printParams?.chunkBy === "mpq";
+    chunkMode.value[ruleId] = match.printParams?.chunkBy === "mpq" ? "mpq" : "moq";
   }
   if (!expanded.value[ruleId] || partsByRule.value[ruleId]) return;
   loading.value = { ...loading.value, [ruleId]: true };
@@ -249,24 +262,35 @@ async function toggleExpand(match: LabelPrintRuleMatch): Promise<void> {
   }
 }
 
-/** Effective MOQ for a part: page edit → master-resolved value → null. */
+/** Effective MOQ / MPQ for a part: page edit → master-resolved value → null. */
 function effectiveMoq(ruleId: string, part: MappedPartSummary): number | null {
   const edited = edits.value[ruleId]?.[part.partKey]?.moq;
   return edited != null && edited > 0 ? edited : part.moq;
 }
 
-function hasUsableMoq(ruleId: string): boolean {
+function effectiveMpq(ruleId: string, part: MappedPartSummary): number | null {
+  const edited = edits.value[ruleId]?.[part.partKey]?.mpq;
+  return edited != null && edited > 0 ? edited : part.mpq;
+}
+
+/** Whether the rule's current chunk mode has any usable chunk size across
+ *  its parts (the toggle is disabled without one). */
+function hasUsableChunk(ruleId: string): boolean {
+  const mpqMode = chunkModeOf(ruleId) === "mpq";
   return partsOf(ruleId).some((p) => {
-    const edited = edits.value[ruleId]?.[p.partKey]?.moq;
-    return (edited != null && edited > 0) || (p.moq != null && p.moq > 0);
+    const edited = edits.value[ruleId]?.[p.partKey]?.[mpqMode ? "mpq" : "moq"];
+    const master = mpqMode ? p.mpq : p.moq;
+    return (edited != null && edited > 0) || (master != null && master > 0);
   });
 }
 
 /** Label count for one part under the rule's current chunk mode + edits. */
 function partCount(match: LabelPrintRuleMatch, part: MappedPartSummary): number {
   if (chunkByOf(match.ruleId)) {
-    const moq = effectiveMoq(match.ruleId, part);
-    return moq && moq > 0 ? Math.floor(part.qty / moq) : 0;
+    const chunkSize = chunkModeOf(match.ruleId) === "mpq"
+      ? effectiveMpq(match.ruleId, part)
+      : effectiveMoq(match.ruleId, part);
+    return chunkSize && chunkSize > 0 ? Math.floor(part.qty / chunkSize) : 0;
   }
   return part.plainCount;
 }
@@ -321,7 +345,7 @@ async function printMatch(match: LabelPrintRuleMatch): Promise<void> {
   rowStates.value = { ...rowStates.value, [match.ruleId]: "printing" };
   try {
     const mappedOpts = isMapped(match)
-      ? { chunkBy: chunkByOf(match.ruleId) ? "moq" : undefined, overrides: overridesFor(match.ruleId) }
+      ? { chunkBy: chunkByOf(match.ruleId) ? chunkModeOf(match.ruleId) : undefined, overrides: overridesFor(match.ruleId) }
       : undefined;
     if (match.labelSource === "auto_machine") {
       // Auto labeling machine (spec 2026-11-12): no print-service call — the

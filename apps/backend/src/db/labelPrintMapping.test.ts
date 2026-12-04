@@ -9,6 +9,7 @@ import {
   validatePrintParams,
   renderExpression,
   parseMpq,
+  extractMpq,
   buildMappedLabelPrintParams,
   summarizeMappedRule,
   type MappedPrintOverride,
@@ -244,6 +245,77 @@ test("chunkBy='moq': no usable MOQ → no rows for that part (override supplies 
   assert.equal(fixed.length, 1);
 });
 
+test("extractMpq: parts.mpq column wins, description MPQ= is the fallback (spec 2026-12-04)", () => {
+  assert.equal(extractMpq(7000, "MPQ=14K/BOX"), 7000);
+  assert.equal(extractMpq("14000", "MPQ=3K"), 14000);
+  assert.equal(extractMpq(null, "MPQ=14K/BOX"), 14000);
+  assert.equal(extractMpq(null, "no codes"), null);
+});
+
+test("chunkBy='mpq' chunks by the parts.mpq column, qty = the MPQ chunk (spec 2026-12-04)", async () => {
+  // 3 reels of 14,000 with column MPQ 7,000 (description MPQ=14K loses) →
+  // 6 labels of 7,000; the moq field stays the informational master MOQ.
+  const orderId = await moqWorld("SO-MAPPED-6", "TE-TEST-MPQCOL", [14000, 14000, 14000]);
+  await client.db.execute(
+    sql`UPDATE parts SET mpq = 7000 WHERE wcl_item_no = 'TE-TEST-MPQCOL'`
+  );
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const rows = await buildMappedLabelPrintParams(
+    { db: client.db, order, match: mappedMatch(BASIC_MAPPING) },
+    { chunkBy: "mpq" }
+  );
+  assert.equal(rows.length, 6);
+  assert.ok(rows.every((r) => r.params.qty === "7000 PCS/箱"));
+  assert.ok(rows.every((r) => r.params.mpq === "7000"));
+  assert.equal(rows[0].params.moq, "28000");
+  // Chunks attach to the packages completing them: 2 per 14,000 reel.
+  assert.deepEqual(
+    rows.map((r) => r.packageId),
+    ["pkg-so-mapped-6-1", "pkg-so-mapped-6-1", "pkg-so-mapped-6-2", "pkg-so-mapped-6-2", "pkg-so-mapped-6-3", "pkg-so-mapped-6-3"]
+  );
+});
+
+test("chunkBy='mpq': description MPQ= fallback + MPQ override wins (remainder prints none)", async () => {
+  const orderId = await moqWorld("SO-MAPPED-7", "TE-TEST-MPQDESC", [14000, 14000]);
+  await client.db.execute(
+    sql`UPDATE parts SET mpq = NULL WHERE wcl_item_no = 'TE-TEST-MPQDESC'`
+  );
+  const order = await getPickingOrderDetail(client.db, orderId);
+  // Description MPQ=14K/BOX → 14,000 chunks → 2 labels.
+  const rows = await buildMappedLabelPrintParams(
+    { db: client.db, order, match: mappedMatch(BASIC_MAPPING) },
+    { chunkBy: "mpq" }
+  );
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((r) => r.params.mpq === "14000"));
+  // Operator override to 9,000 → floor(28,000/9,000) = 3 labels, no remainder label.
+  const overridden = await buildMappedLabelPrintParams(
+    { db: client.db, order, match: mappedMatch(BASIC_MAPPING) },
+    { chunkBy: "mpq", overrides: [{ partKey: "TE-TEST-MPQDESC", mpq: 9000 }] }
+  );
+  assert.equal(overridden.length, 3);
+  assert.ok(overridden.every((r) => r.params.qty === "9000 PCS/箱"));
+});
+
+test("chunkBy='mpq': no usable MPQ → no rows for that part (override supplies one)", async () => {
+  const orderId = await moqWorld("SO-MAPPED-8", "TE-TEST-MPQNONE", [5000]);
+  await client.db.execute(
+    sql`UPDATE parts SET mpq = NULL, description = 'no codes' WHERE wcl_item_no = 'TE-TEST-MPQNONE'`
+  );
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const none = await buildMappedLabelPrintParams(
+    { db: client.db, order, match: mappedMatch(BASIC_MAPPING) },
+    { chunkBy: "mpq" }
+  );
+  assert.equal(none.length, 0);
+  const fixed = await buildMappedLabelPrintParams(
+    { db: client.db, order, match: mappedMatch(BASIC_MAPPING) },
+    { chunkBy: "mpq", overrides: [{ partKey: "TE-TEST-MPQNONE", mpq: 5000 }] }
+  );
+  assert.equal(fixed.length, 1);
+  assert.ok(fixed.every((r) => r.params.qty === "5000 PCS/箱"));
+});
+
 test("mapped carton rule: one row per box; mixed boxes leave part fields empty", async () => {
   const orderId = await moqWorld("SO-MAPPED-5", "TE-TEST-MAPPEDC", [14000, 14000]);
   await client.db.execute(sql`
@@ -392,15 +464,18 @@ test("printOrderLabel: reuseLastPayload reprints the last payload without re-con
 import { buildLinkedLabelPrintParams } from "./labelPrintParams.js";
 
 const GDRFDL_MAPPING_PARITY = {
-  chunkBy: "moq", // reserved key — same default as the always-chunk converter
+  // 2026-12-04: the shipped gd-rfdl mapping carries chunkBy="mpq" + [qty]
+  // expressions; parity below asserts chunkBy="moq" (converter semantics).
+  chunkBy: "moq",
   custPartNo: "[cus_item_no]",
-  qty: "[moq]",
-  mpn: "[moq] PCS/箱",
+  qty: "[qty]",
+  mpn: "[qty] PCS/箱",
   lotNo: "[lot_code]",
   orderNo: "[order_no]",
   iqcDate: "[print_date(yyyymmdd)]",
-  // Byte parity with [custPartNo, "P", lotCode, qty].join("#") skipping empties.
-  qrcode1: "[pipejoin('#',cus_item_no,'P',lot_code,moq)]",
+  // Byte parity with [custPartNo, "P", lotCode, qty].join("#") skipping empties
+  // (in chunked rows qty = the chunk size, identical to the converter's moq).
+  qrcode1: "[pipejoin('#',cus_item_no,'P',lot_code,qty)]",
   qrcode2: "[order_no]",
 };
 

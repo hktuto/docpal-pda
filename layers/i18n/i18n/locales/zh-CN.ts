@@ -744,8 +744,10 @@ export default {
       mappingCollapse: "收起检查",
       mappingLoading: "加载中…",
       mappingEmpty: "此规则没有可打印的物料。",
-      chunkToggle: "按 MOQ 切件（每够一个 MOQ 出一张）",
+      chunkToggleMoq: "按 MOQ 切件（每够一个 MOQ 出一张）",
+      chunkToggleMpq: "按 MPQ 切件（每够一个最小包装出一张）",
       chunkNoMoqHint: "无可用 MOQ——输入 MOQ 后可用。",
+      chunkNoMpqHint: "无可用 MPQ——输入 MPQ 后可用。",
       mappingQty: "共 {qty} 件"
     },
     itemsSection: {

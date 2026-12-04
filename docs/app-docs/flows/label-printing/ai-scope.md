@@ -38,8 +38,10 @@
   per-part review inside the shared print panel — qty / MOQ / MPQ per part
   from `GET /picking-orders/:id/label-print-preview` (lazy on first expand,
   master-resolved values), editable MOQ/MPQ cells, and the print-time
-  「按 MOQ 切件」 chunk toggle (disabled + hint when no usable MOQ; chunked
-  counts computed client-side and re-validated server-side at print). Print
+  「按 MOQ/MPQ 切件」 chunk toggle (mode follows the rule's stored
+  `print_params.chunkBy` — `"moq"` legacy / `"mpq"` 最小包裝 since
+  2026-12-04; disabled + hint when no usable value; chunked counts computed
+  client-side and re-validated server-side at print). Print
   sends `chunkBy` + per-part `overrides` (only values differing from the
   master); the corrected values land in the `label_prints` payload, which the
   labeling apply pairing + pack credit consume — never written back to

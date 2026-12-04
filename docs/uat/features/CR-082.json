@@ -1,0 +1,14 @@
+{
+ "id": "CR-082",
+ "dateRaised": "2026-12-04",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-014",
+ "feature": "Label print MPQ chunking (最小包裝切件) — the mapped-rule chunk engine accepts chunkBy \"mpq\" in addition to \"moq\": one label per full MPQ aggregated across the order's packages, attached to the package completing its chunk, remainder prints none, no usable MPQ → nothing prints for that part (print-page override supplies one). MPQ resolution: print-page override → upstream-synced parts.mpq column (schema-declared, migration 0092 ADD COLUMN IF NOT EXISTS) → description MPQ= parse. The PDA chunk toggle keeps its checkbox UX; the label/hint/count follow the rule's stored print_params.chunkBy (\"moq\" legacy / \"mpq\" new); chunked rows set the qty field to the chunk size so mappings use [qty] (byte-identical to the old converter under chunkBy=moq). The SZ 广东日丰 (gd-rfdl-01) rule now carries chunkBy=mpq.",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "广东日丰 labels should be cut by 最小包裝 (MPQ), not MOQ — product decision 2026-12-04.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-04-label-print-mpq-chunking-design.md. Also fixed the converter-migration script double-encoding print_params via postgres.js string params (jsonb held a JSON string → engine silently fell back to the converter); the script now writes a dollar-quoted literal and asserts jsonb_typeof='object'. Backend: labelPrintMapping 19/19, label-print suites 55/55 (serial); PDA vitest 524/524."
+}

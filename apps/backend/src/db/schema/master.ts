@@ -163,6 +163,9 @@ export const parts = pgTable("parts", {
   description: text("description"),
   // Minimum order qty from upstream (nullable). Lookup falls back to description MOQ=.
   moq: numeric("moq"),
+  // Minimum packaging qty (MPQ) from upstream (nullable). Column created by
+  // the upstream sync — lookup falls back to description MPQ= (extractMpq).
+  mpq: numeric("mpq"),
   creationDate: timestamp("creation_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
   lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
 },

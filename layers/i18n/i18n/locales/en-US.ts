@@ -745,8 +745,10 @@ export default {
       mappingCollapse: "Hide review",
       mappingLoading: "Loading…",
       mappingEmpty: "This rule has no printable parts.",
-      chunkToggle: "Chunk by MOQ (one label per full MOQ)",
+      chunkToggleMoq: "Chunk by MOQ (one label per full MOQ)",
+      chunkToggleMpq: "Chunk by MPQ (one label per minimum package)",
       chunkNoMoqHint: "No usable MOQ — enter one to enable.",
+      chunkNoMpqHint: "No usable MPQ — enter one to enable.",
       mappingQty: "{qty} pcs total"
     },
     itemsSection: {

@@ -92,7 +92,7 @@ adminLabelPrintRulesRoute.post("/preview-params", async (c) => {
   const orderId = typeof body.orderId === "string" ? body.orderId : "";
   if (!orderId) throw new HTTPException(400, { message: "order_id_required" });
   const labelType = typeof body.labelType === "string" ? body.labelType : "item";
-  const chunkBy = body.chunkBy === "moq" ? "moq" : null;
+  const chunkBy = body.chunkBy === "moq" || body.chunkBy === "mpq" ? body.chunkBy : null;
   const validation = validatePrintParams(body.printParams);
   if (!validation.ok) {
     throw new HTTPException(400, { message: `print_params_invalid: ${validation.errors.join("; ")}` });
