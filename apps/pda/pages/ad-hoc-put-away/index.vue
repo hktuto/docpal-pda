@@ -159,6 +159,16 @@
       :initial-brand="selectedBrand"
       :commit="commitManualEntry"
     />
+
+    <!-- Blocking duplicate-scan dialog (like picking's ScanBlockDialog): a
+         duplicate scan must be acknowledged manually with a full-page red
+         flash — hardware intake pauses while it is open. -->
+    <ScanBlockDialog
+      :open="!!scanBlock"
+      :raw="scanBlock?.raw ?? ''"
+      :reason="scanBlock?.reason ?? ''"
+      @confirm="scanBlock = null"
+    />
   </div>
 </template>
 
@@ -178,6 +188,7 @@ import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import SearchableSelect from "~/components/SearchableSelect.vue";
 import ScanFab from "~/components/ScanFab.vue";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
+import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import type { AdHocPutAwayItem, Shelf } from "~/services/types";
 
 definePageMeta({ title: "meta.adHocPutAway" });
@@ -200,6 +211,10 @@ const items = ref<AdHocPutAwayItem[]>([]);
 const batchDateCode = ref("");
 const batchLotCode = ref("");
 const committing = ref(false);
+// Blocking duplicate-scan dialog (same UX as picking order detail): a
+// duplicate scan opens the blocking modal + red flash and pauses hardware
+// intake until the operator acknowledges it.
+const scanBlock = ref<{ raw: string; reason: string } | null>(null);
 // Uniqueness guard: the full raw scan string (whole QR content) — supplier
 // serials alone (KOA "S601"…) repeat across parts/reels, so serial-only
 // dedupe both false-rejected different reels and missed same-label re-scans.
@@ -209,7 +224,7 @@ const itemScanKeys = new Map<AdHocPutAwayItem, string>();
 
 // Scanner setup — useHardwareScanner manages its own lifecycle
 useHardwareScanner({
-  enabled: () => !manualEntryOpen.value,
+  enabled: () => !manualEntryOpen.value && !scanBlock.value,
   onScan: handleHardwareScan,
 });
 
@@ -362,11 +377,14 @@ function addItem(item: AdHocPutAwayItem, rawScan?: string): boolean {
   const trimmed = rawScan?.trim();
   const key = trimmed ? `raw:${trimmed}` : item.serialNo ? `serial:${item.serialNo}` : undefined;
   if (key && seenScanKeys.value.has(key)) {
-    if (item.serialNo) {
-      showToast(t("adHocPutAway.duplicateSerial", { serialNo: item.serialNo }));
-    } else {
-      showToast(t("adHocPutAway.duplicateScan"));
-    }
+    // Blocking dialog instead of a toast — the operator MUST acknowledge a
+    // duplicate before scanning resumes (picking order detail UX).
+    scanBlock.value = {
+      raw: trimmed ?? item.serialNo ?? "",
+      reason: item.serialNo
+        ? t("adHocPutAway.duplicateSerial", { serialNo: item.serialNo })
+        : t("adHocPutAway.duplicateScan"),
+    };
     return false;
   }
   if (key) {
@@ -388,7 +406,8 @@ function addItem(item: AdHocPutAwayItem, rawScan?: string): boolean {
   if (!item.dateCode) {
     item.dateCode = toLabelDateCode(dateToDateCode(new Date()), dateCodeFormat.value);
   }
-  items.value.push(item);
+  // Newest first: last scanned label shows at the top of the list.
+  items.value.unshift(item);
   return true;
 }
 
