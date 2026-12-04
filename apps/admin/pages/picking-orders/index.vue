@@ -5,9 +5,10 @@ import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 // Alias route /picking-orders/completed: the same list in "completed only"
 // mode — status locked to the completed statuses (empty selection = all
-// completed), no "include completed" checkbox. Page key = route path, so
-// navigating between the two views remounts and re-initializes the mode.
-definePageMeta({ alias: ["/picking-orders/completed"] });
+// completed), no "include completed" checkbox. Page key = the visited path
+// (the default key interpolates the shared route record's path, so navigating
+// between the two views would reuse the component and keep the old mode).
+definePageMeta({ alias: ["/picking-orders/completed"], key: (route) => route.path });
 const completedOnly = useRoute().path === "/picking-orders/completed";
 
 const flow = useFlowApi();
