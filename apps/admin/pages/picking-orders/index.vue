@@ -3,12 +3,13 @@ import type { AdminUserRow, PickingOrderRow } from "~/utils/flowApi";
 import type { AdminColumnDef } from "~/composables/useAdminTable";
 import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
-// Alias route /completed-picking-orders: the same list in "completed only"
-// mode — status locked to the completed statuses (empty selection = all
-// completed), no "include completed" checkbox. Page key = the visited path
+// The completed-only view lives on its own route record
+// (pages/completed-picking-orders.vue renders this component; an alias would
+// be rejected as "redundant navigation" between the two paths). completedOnly
+// reads the actual route path
 // (the default key interpolates the shared route record's path, so navigating
 // between the two views would reuse the component and keep the old mode).
-definePageMeta({ alias: ["/completed-picking-orders"], key: (route) => route.path });
+definePageMeta({ key: (route) => route.path });
 const completedOnly = useRoute().path === "/completed-picking-orders";
 
 const flow = useFlowApi();

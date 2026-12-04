@@ -3,12 +3,12 @@ import type { ReceivingOrderRow } from "~/utils/flowApi";
 import type { AdminColumnDef } from "~/composables/useAdminTable";
 import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
-// Alias route /completed-receiving: the same list in "completed only" mode —
-// status locked to the completed statuses (empty selection = all completed),
-// no "include completed" checkbox. Page key = the visited path (the default
-// key interpolates the shared route record's path, so navigating between the
-// two views would reuse the component and keep the old mode).
-definePageMeta({ alias: ["/completed-receiving"], key: (route) => route.path });
+// The completed-only view lives on its own route record
+// (pages/completed-receiving.vue renders this component) — a vue-router
+// `alias` would make both paths one route record, and navigating between
+// them is rejected as a "redundant navigation" (isSameRouteRecord treats
+// aliases as equal). completedOnly reads the actual route path.
+definePageMeta({ key: (route) => route.path });
 const completedOnly = useRoute().path === "/completed-receiving";
 
 const flow = useFlowApi();
