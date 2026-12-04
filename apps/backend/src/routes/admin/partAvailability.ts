@@ -84,6 +84,9 @@ interface ReceivingRow {
   subInventoryCode: string | null;
   ctnNo: string | null;
   dateCode: string | null;
+  /** parts.brand of the line's part — per-brand date-code display (spec
+   *  2026-11-24). Null when the part isn't in the local master. */
+  brand: string | null;
   matched: boolean;
 }
 
@@ -331,6 +334,9 @@ adminPartAvailabilityRoute.get("/part-availability", async (c) => {
             rii.sub_inventory_code AS "subInventoryCode",
             rii.ctn_no AS "ctnNo",
             rii.date_code AS "dateCode",
+            (SELECT pt.brand FROM parts pt
+             WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(rii.wcl_item_no, rii.part_no), ' ', ''))
+             LIMIT 1) AS "brand",
             ${locationMatches(ctx, sql`rii.org_id`, sql`rii.sub_inventory_code`)} AS "matched"
           FROM receiving_invoice_items rii
           JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
