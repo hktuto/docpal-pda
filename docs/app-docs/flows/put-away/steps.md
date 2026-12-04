@@ -44,10 +44,12 @@ With the hardware gun you can also just scan — a label that matches an item on
 Scans made before a shelf is chosen wait in the **pending list** (grouped by
 part, with each piece's quantity and batch values). From there a mis-scan can
 be deleted with **Remove**. **CN flow:** scanning products before any shelf
-opens a **pending-scan dialog** listing every scanned-but-not-yet-shelved
-piece with a running total — keep scanning products to accumulate, then scan
-the shelf and everything goes onto it in one go (rows are removable; closing
-the dialog keeps the pieces for the batch-commit footer).
+opens a **pending-scan dialog** — collapsed to one row per part showing the
+scanned-piece count and the summed qty (e.g. `item a — 3 件 / 30K`); tap ▾
+to expand that part's individual scans (part (date code) / qty / ×) — keep
+scanning products to accumulate, then scan the shelf and everything goes
+onto it in one go (closing the dialog keeps the pieces for the batch-commit
+footer).
 
 **Skip scanning (if enabled):** warehouses that turn on
 `steps.put-away.skipScan` in the flow config show a **checkbox on each part

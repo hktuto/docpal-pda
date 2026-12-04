@@ -10,5 +10,5 @@
  "reason": "Warehouse wants the reverse order: scan all the products first, then scan the shelf once to put everything up in one go.",
  "status": "Delivered",
  "targetDate": "",
- "remarks": "Spec docs/superpowers/specs/2026-12-04-cn-putaway-pending-scan-dialog-design.md. PDA vitest 533/533, nuxt prepare + pda build + backend tsc clean."
+ "remarks": "Spec docs/superpowers/specs/2026-12-04-cn-putaway-pending-scan-dialog-design.md. Display amended same day after warehouse feedback: the dialog collapses to one row per part (N 件 / total, e.g. 3件/30K) with a ▾ chevron expanding that part's individual scans (part (date code) / qty / × remove); qty ≥ 1000 renders as 10K/10.5K. PDA vitest 533/533, nuxt prepare + pda build + backend tsc clean."
 }

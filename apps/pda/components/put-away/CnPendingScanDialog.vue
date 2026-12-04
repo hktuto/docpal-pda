@@ -16,34 +16,33 @@
       <div class="modal__body">
         <p class="subtitle">{{ $t('putAway.cn.pendingScan.hint') }}</p>
 
-        <table v-if="scans.length > 0" class="pending-scan__table">
-          <thead>
-            <tr>
-              <th>{{ $t('putAway.cn.pendingScan.colPart') }}</th>
-              <th>{{ $t('putAway.cn.pendingScan.colQty') }}</th>
-              <th>{{ $t('putAway.cn.pendingScan.colDateCode') }}</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="scan in scans" :key="scan.id">
-              <td>
-                {{ scan.partNo }}
-                <span v-if="scan.wclItemNo && scan.wclItemNo !== scan.partNo" class="pending-scan__wcl">{{ scan.wclItemNo }}</span>
-              </td>
-              <td>{{ scan.qty }}</td>
-              <td>{{ scan.dateCode || $t('common.stateNone') }}</td>
-              <td>
-                <button type="button" class="pending-scan__remove" :aria-label="$t('putAway.cn.pendingScan.remove')" @click="emit('remove', scan.id)">×</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-else class="pending-scan__empty">{{ $t('putAway.cn.pendingScan.empty') }}</p>
+        <template v-if="groups.length > 0">
+          <ul class="pending-scan__list">
+            <li v-for="group in groups" :key="group.partNo">
+              <button type="button" class="pending-scan__group" @click="toggleGroup(group.partNo)">
+                <span class="pending-scan__part">{{ group.partNo }}</span>
+                <span class="pending-scan__summary">
+                  {{ $t('putAway.cn.pendingScan.groupQty', { count: group.scans.length, qty: fmtQty(group.total) }) }}
+                </span>
+                <span class="pending-scan__chevron" :class="{ 'pending-scan__chevron--open': expanded.has(group.partNo) }">▾</span>
+              </button>
+              <ul v-if="expanded.has(group.partNo)" class="pending-scan__details">
+                <li v-for="scan in group.scans" :key="scan.id" class="pending-scan__detail">
+                  <span class="pending-scan__detail-part">
+                    {{ group.partNo }}<span v-if="scan.dateCode" class="pending-scan__dc">({{ scan.dateCode }})</span>
+                  </span>
+                  <span class="pending-scan__detail-qty">{{ fmtQty(scan.qty) }}</span>
+                  <button type="button" class="pending-scan__remove" :aria-label="$t('putAway.cn.pendingScan.remove')" @click="emit('remove', scan.id)">×</button>
+                </li>
+              </ul>
+            </li>
+          </ul>
 
-        <p v-if="scans.length > 0" class="pending-scan__total">
-          {{ $t('putAway.cn.pendingScan.total', { count: totalQty }) }}
-        </p>
+          <p class="pending-scan__total">
+            {{ $t('putAway.cn.pendingScan.total', { count: totalQty }) }}
+          </p>
+        </template>
+        <p v-else class="pending-scan__empty">{{ $t('putAway.cn.pendingScan.empty') }}</p>
 
         <div class="actions">
           <button type="button" class="btn btn--secondary" @click="emit('close')">
@@ -59,12 +58,13 @@
 import type { PutAwayScan } from "~/services/types";
 
 /** CN put-away pending-scan dialog (spec
- *  2026-12-04-cn-putaway-pending-scan-dialog-design.md): when the operator
- *  scans products before any shelf, the pieces stage shelf-less and this
- *  dialog lists everything scanned but not yet shelved — keep scanning to
- *  accumulate, then scan a shelf to put every piece onto it in one go
- *  (the existing selectShelf claim). Rows are removable; an empty list
- *  auto-closes the dialog (watch in the page). */
+ *  2026-12-04-cn-putaway-pending-scan-dialog-design.md; display amended
+ *  2026-12-04 after warehouse feedback): scanned-but-not-yet-shelved pieces
+ *  collapse to ONE row per part — "N pcs / total" — and tapping the chevron
+ *  expands that part's individual scans (part (date code) / qty / × remove).
+ *  Keep scanning to accumulate, then scan a shelf to put every piece onto it
+ *  in one go (the existing selectShelf claim); an empty list auto-closes
+ *  the dialog (watch in the page). */
 
 const props = defineProps<{ scans: PutAwayScan[] }>();
 
@@ -73,7 +73,62 @@ const emit = defineEmits<{
   (e: "close"): void;
 }>();
 
+interface PendingScanGroup {
+  partNo: string;
+  scans: PutAwayScan[];
+  total: number;
+}
+
+// One group per part in first-scan order; the scans keep their staging
+// order inside the group.
+const groups = computed<PendingScanGroup[]>(() => {
+  const order: string[] = [];
+  const byPart = new Map<string, PutAwayScan[]>();
+  for (const scan of props.scans) {
+    let list = byPart.get(scan.partNo);
+    if (!list) {
+      list = [];
+      byPart.set(scan.partNo, list);
+      order.push(scan.partNo);
+    }
+    list.push(scan);
+  }
+  return order.map((partNo) => {
+    const scans = byPart.get(partNo)!;
+    return { partNo, scans, total: scans.reduce((sum, s) => sum + s.qty, 0) };
+  });
+});
+
 const totalQty = computed(() => props.scans.reduce((sum, s) => sum + s.qty, 0));
+
+// Expanded part keys; a group disappears when its scans are removed, so
+// prune stale keys on render input change.
+const expanded = ref<Set<string>>(new Set());
+watch(
+  () => props.scans,
+  () => {
+    if (expanded.value.size === 0) return;
+    const alive = new Set(props.scans.map((s) => s.partNo));
+    if ([...expanded.value].some((k) => !alive.has(k))) {
+      expanded.value = new Set([...expanded.value].filter((k) => alive.has(k)));
+    }
+  }
+);
+
+function toggleGroup(partNo: string) {
+  const next = new Set(expanded.value);
+  if (next.has(partNo)) next.delete(partNo);
+  else next.add(partNo);
+  expanded.value = next;
+}
+
+/** Compact qty: 10000 → "10K", 10500 → "10.5K", 30000 → "30K"; small
+ *  quantities stay plain (Chrome 101-safe string math). */
+function fmtQty(qty: number): string {
+  if (qty < 1000) return String(qty);
+  const k = Math.round(qty / 100) / 10; // one decimal, .0 dropped below
+  return `${String(k).replace(/\.0$/, "")}K`;
+}
 </script>
 
 <style scoped>
@@ -123,22 +178,73 @@ const totalQty = computed(() => props.scans.reduce((sum, s) => sum + s.qty, 0));
   font-size: 0.875rem;
   margin: 0 0 1rem;
 }
-.pending-scan__table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.875rem;
+.pending-scan__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
 }
-.pending-scan__table th,
-.pending-scan__table td {
+.pending-scan__group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
   text-align: left;
-  padding: 0.5rem;
-  border-bottom: 1px solid var(--border, #e5e7eb);
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border, #d0d5dd);
+  border-radius: 0.5rem;
+  background: var(--surface, #fff);
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  cursor: pointer;
+}
+.pending-scan__part {
+  flex: 1;
   word-break: break-word;
 }
-.pending-scan__wcl {
-  display: block;
+.pending-scan__summary {
+  font-weight: 400;
+  font-size: 0.8125rem;
+  color: var(--text-secondary, #475467);
+  white-space: nowrap;
+}
+.pending-scan__chevron {
   color: var(--muted);
-  font-size: 0.75rem;
+  transition: transform 0.15s;
+}
+.pending-scan__chevron--open {
+  transform: rotate(180deg);
+}
+.pending-scan__details {
+  list-style: none;
+  margin: 0.25rem 0 0;
+  padding: 0 0 0 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.pending-scan__detail {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--border, #e5e7eb);
+  border-radius: 0.375rem;
+  font-size: 0.8125rem;
+}
+.pending-scan__detail-part {
+  flex: 1;
+  word-break: break-word;
+}
+.pending-scan__dc {
+  color: var(--muted);
+  margin-left: 0.25rem;
+}
+.pending-scan__detail-qty {
+  white-space: nowrap;
 }
 .pending-scan__remove {
   background: transparent;

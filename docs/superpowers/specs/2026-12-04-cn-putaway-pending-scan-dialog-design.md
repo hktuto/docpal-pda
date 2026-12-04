@@ -30,13 +30,17 @@ and the shelf-less pieces get a visible working list.
    (`handleCnCartonScan`) and keeps the dialog open.
 2. **Dialog contents = everything scanned but not yet shelved.** The dialog
    lists the locally staged shelf-less pieces (`scans` with `shelfCode`
-   null) — part no, WCL item no, qty, date code — with a running total and
-   a per-row remove (×). Removing a CN piece releases its serial dedup (CN
-   pieces now carry an optional client-side `serialNo` on `PutAwayScan` —
-   client-only field, the commit payload is unchanged). When the list
-   empties the dialog closes itself; closing the dialog keeps the staged
-   pieces (the bottom batch commit still requires a shelf, so nothing can
-   be committed shelf-less by accident).
+   null), **collapsed to one row per part** (warehouse display feedback,
+   2026-12-04): the part's row shows the scanned-piece count and the summed
+   qty — `item a — 3 件 / 30K` — and a ▾ chevron expands that part's
+   individual scans (`item a (2612) — 10K` + per-row ×). Removing a CN
+   piece releases its serial dedup (CN pieces now carry an optional
+   client-side `serialNo` on `PutAwayScan` — client-only field, the commit
+   payload is unchanged). Qtys ≥ 1000 render compact (`10000 → 10K`,
+   `10500 → 10.5K`). When the list empties the dialog closes itself;
+   closing the dialog keeps the staged pieces (the bottom batch commit
+   still requires a shelf, so nothing can be committed shelf-less by
+   accident).
 3. **Shelf scan while the dialog is open → all in one go.** The shelf scan
    falls through to the existing sticky-shelf branch: CN `selectShelf`
    assigns the shelf to every shelf-less piece (existing behavior), the

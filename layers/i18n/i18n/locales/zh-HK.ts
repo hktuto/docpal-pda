@@ -906,9 +906,7 @@ export default {
       pendingScan: {
         title: "暫存掃描",
         hint: "繼續掃描貨品加入清單；掃描貨架即可一次過全部上架",
-        colPart: "貨品",
-        colQty: "數量",
-        colDateCode: "日期碼",
+        groupQty: "{count} 件 / {qty}",
         total: "共 {count} 件待上架",
         empty: "清單已空",
         remove: "移除此件",

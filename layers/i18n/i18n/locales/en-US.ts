@@ -907,9 +907,7 @@ export default {
       pendingScan: {
         title: "Pending scans",
         hint: "Keep scanning products to add to the list; scan a shelf to put everything onto it in one go",
-        colPart: "Part",
-        colQty: "Qty",
-        colDateCode: "Date code",
+        groupQty: "{count} pcs / {qty}",
         total: "{count} pcs pending put-away",
         empty: "List is empty",
         remove: "Remove this piece",
