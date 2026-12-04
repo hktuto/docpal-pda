@@ -925,6 +925,9 @@ export interface PartAvailabilityStockRow {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  /** parts.brand of the lot's part — per-brand date-code display (spec
+   *  2026-11-24). Null when the part isn't in the local master. */
+  brand?: string | null;
   totalQty: number;
   allocatedQty: number;
   availableQty: number;
@@ -951,6 +954,9 @@ export interface PartAvailabilityReceivingRow {
   subInventoryCode: string | null;
   ctnNo: string | null;
   dateCode: string | null;
+  /** parts.brand of the line's part — per-brand date-code display (spec
+   *  2026-11-24). Null when the part isn't in the local master. */
+  brand?: string | null;
   matched: boolean;
 }
 

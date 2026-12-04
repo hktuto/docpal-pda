@@ -721,6 +721,12 @@ test("manual-allocate override: skips a locked victim order and 409s on the left
 test("part-availability: returns stock and receiving rows for the part", async () => {
   await reseed(client);
   await seedScenario();
+  // parts master row so the per-brand date-code display brand resolves
+  // (matched on wcl_item_no, with the part_no fallback like the dialogs).
+  await client.db.execute(sql`
+    INSERT INTO parts (id, brand, part_no, wcl_item_no)
+    VALUES ('PART-AVAIL-1', 'TESTBRAND', 'REALLOC-P1', 'REALLOC-P1')
+  `);
   await client.db.execute(sql`
     INSERT INTO inventory_lots (id, part_no, date_code, shelf_code, box_id, org_id, sub_inventory_code, coo, cow, total_qty, created_date, last_update_date)
     VALUES ('LOT-AVAIL-1', 'REALLOC-P1', '2001', 'A0405', 'AVAILBOX1', 2, 'STORE1', 'JP', 'CN', 50, now(), now())
@@ -735,10 +741,12 @@ test("part-availability: returns stock and receiving rows for the part", async (
   assert.equal(body.stock[0].availableQty, 50);
   assert.equal(body.stock[0].coo, "JP");
   assert.equal(body.stock[0].cow, "CN");
+  assert.equal(body.stock[0].brand, "TESTBRAND");
   assert.equal(body.receiving.length, 1);
   assert.equal(body.receiving[0].batchNo, "RA-TEST-01");
   assert.equal(body.receiving[0].ctnNo, "9001");
   assert.equal(body.receiving[0].lineQty, 1000);
+  assert.equal(body.receiving[0].brand, "TESTBRAND");
   // orderA (600) + orderB (400) both draw on this ctn → fully reserved.
   assert.equal(body.receiving[0].allocatedQty, 1000);
 });

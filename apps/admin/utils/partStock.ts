@@ -1,5 +1,11 @@
 import type { PartAvailabilityStockRow } from "~/utils/flowApi";
-import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeRender } from "~/utils/dateCode";
+import {
+  toBrandDateCode,
+  toCanonicalDateCode,
+  type BrandDateCodeFormat,
+  type DateCodeFormat,
+  type DateCodeRender,
+} from "~/utils/dateCode";
 
 // Stock-lot table helpers shared by the picking/receiving part-availability
 // modals: client-side sorting and the combined location column (spec
@@ -42,6 +48,23 @@ export function sortStockRows(rows: PartAvailabilityStockRow[], key: StockSortKe
 // Lot date codes are canonical YYWW and render in the row brand's display
 // format (per-brand override, spec 2026-11-24) — sorting (sortStockRows
 // above) stays on the canonical value.
+/** Per-brand display of a dock-stock (receiving-source) row's date code.
+ *  Receiving-item date codes are enclave/label format — canonicalize through
+ *  the warehouse dateCodeFormat before the display conversion (unlike stock
+ *  lots, which are already canonical YYWW). */
+export function formatDockDateCode(
+  r: { dateCode: string | null; brand?: string | null },
+  formatFor: (brand?: string | null) => BrandDateCodeFormat,
+  warehouseFormat: DateCodeFormat,
+  dateCodeRender?: (exactDate?: string | null) => DateCodeRender
+): string | null {
+  return toBrandDateCode(
+    toCanonicalDateCode(r.dateCode, warehouseFormat),
+    formatFor(r.brand),
+    dateCodeRender?.()
+  );
+}
+
 export function formatStockLocation(
   r: PartAvailabilityStockRow,
   resolveFormat: (brand?: string | null) => BrandDateCodeFormat,

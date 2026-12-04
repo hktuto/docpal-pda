@@ -554,7 +554,7 @@ watch(
                 <td>{{ r.orgId ?? "—" }}</td>
                 <td>{{ r.subInventoryCode ?? "—" }}</td>
                 <td>{{ r.ctnNo ?? "—" }}</td>
-                <td>{{ r.dateCode ?? "—" }}</td>
+                <td>{{ formatDockDateCode(r, dcFormat.formatFor, dcFormat.format.value) ?? "—" }}</td>
                 <td v-if="allocatable" class="num">
                   <input
                     :value="planned(`r:${r.receivingInvoiceItemId}`)"

@@ -19,6 +19,13 @@ const emit = defineEmits<{ close: []; allocated: [] }>();
 const flow = useFlowApi();
 const { t } = useI18n();
 const dismiss = useOverlayDismiss(() => emit("close"));
+// Date codes render in the row brand's admin-configured display format
+// (per-brand override, spec 2026-11-24) — same rule as the picking-side
+// PartAvailabilityModal. Dock rows carry label-format codes, so they are
+// canonicalized before the display conversion.
+const dcFormat = useDateCodeFormat();
+const dockDateDisplay = (r: PartAvailabilityReceivingRow): string | null =>
+  formatDockDateCode(r, dcFormat.formatFor, dcFormat.format.value);
 
 const loading = ref(false);
 const saving = ref(false);
@@ -195,7 +202,7 @@ async function submit() {
               <tr v-for="r in stock" :key="r.lotId">
                 <td>{{ r.shelfDisplayName ?? r.shelfCode ?? "—" }}</td>
                 <td>{{ r.boxId ?? "—" }}</td>
-                <td>{{ r.dateCode ?? "—" }}</td>
+                <td>{{ dcFormat.toDisplay(r.brand, r.dateCode) ?? "—" }}</td>
                 <td class="num">
                   <AllocationBreakdown
                     :part-no="r.partNo"
@@ -240,7 +247,7 @@ async function submit() {
                 <tr v-for="r in receiving" :key="r.receivingInvoiceItemId">
                   <td>{{ r.batchNo }} · {{ r.invoiceNo }}</td>
                   <td>{{ r.ctnNo ?? "—" }}</td>
-                  <td>{{ r.dateCode ?? "—" }}</td>
+                  <td>{{ dockDateDisplay(r) ?? "—" }}</td>
                   <td class="num">
                     <AllocationBreakdown
                       :part-no="item?.partNo ?? ''"

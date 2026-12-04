@@ -1,0 +1,14 @@
+{
+  "id": "BUG-068",
+  "dateFound": "2026-12-18",
+  "functionId": "ADM-040",
+  "description": "Internal-transfer order detail's manual-allocation stock search (🔍 dialog, TransferAllocateModal) renders the stock table's date code as the raw canonical YYWW value — it ignores the admin-configured per-brand display format (brand_config.date_code_format / flow config dateCodeBrandFormats, spec 2026-11-24), so e.g. an NCC lot shows 2646 instead of the reel's 2611. The dock-stock (receiving-source) table also shows raw label-format codes and had no brand to format with.",
+  "reproSteps": "1. Admin configures a per-brand date-code display format (display-config page, e.g. NCC → yymm). 2. Open an internal transfer order with a stock allocation on that brand. 3. Click the item's 🔍 manual-allocation button — the stock search table shows the canonical YYWW code instead of the configured format.",
+  "severity": "Minor",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "dev",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fixed 2026-12-18: TransferAllocateModal now renders stock date codes through useDateCodeFormat (same rule as the picking-side PartAvailabilityModal) and dock date codes through the new shared formatDockDateCode helper (utils/partStock.ts) — receiving rows are label-format, so they are canonicalized before the display conversion. GET /admin/part-availability receiving rows now carry parts.brand (wcl_item_no match with part_no fallback, same subselect as the stock rows) and PartAvailabilityModal's receiving table uses the same helper; PartAvailabilityStockRow/ReceivingRow DTOs gained the brand field."
+}
