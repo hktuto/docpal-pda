@@ -205,6 +205,52 @@ describe("findCnPutAwayTargets", () => {
     expect(findCnPutAwayTargets(items, "C001", -5)).toBeNull();
     expect(findCnPutAwayTargets(items, "C001", 1.5)).toBeNull();
   });
+
+  // exactQtyFirst (spec 2026-12-04-cn-putaway-box-picker-exact-qty-design.md):
+  // box-dialog only — a label whose qty equals one line's remaining goes
+  // wholly to that line instead of being split FIFO across same-part lines.
+  describe("exactQtyFirst", () => {
+    it("assigns the whole label to the line whose remaining qty matches exactly", () => {
+      const items = [cnItem("ABC123", 300, { id: "line1" }), cnItem("ABC123", 500, { id: "line2" })];
+      // Without the flag the 500 label splits 300+200 onto line1+line2.
+      expect(findCnPutAwayTargets(items, "ABC123", 500)).toEqual([
+        { item: items[0], qty: 300 },
+        { item: items[1], qty: 200 },
+      ]);
+      expect(findCnPutAwayTargets(items, "ABC123", 500, undefined, { exactQtyFirst: true })).toEqual([
+        { item: items[1], qty: 500 },
+      ]);
+    });
+
+    it("falls back to the FIFO split when no line's remaining matches exactly", () => {
+      const items = [cnItem("ABC123", 300, { id: "line1" }), cnItem("ABC123", 500, { id: "line2" })];
+      expect(findCnPutAwayTargets(items, "ABC123", 450, undefined, { exactQtyFirst: true })).toEqual([
+        { item: items[0], qty: 300 },
+        { item: items[1], qty: 150 },
+      ]);
+    });
+
+    it("ties (same remaining qty) resolve FIFO — the lines are interchangeable", () => {
+      const items = [cnItem("ABC123", 500, { id: "line1" }), cnItem("ABC123", 500, { id: "line2" })];
+      expect(findCnPutAwayTargets(items, "ABC123", 500, undefined, { exactQtyFirst: true })).toEqual([
+        { item: items[0], qty: 500 },
+      ]);
+    });
+
+    it("respects the part key — an exact qty on an unmatched part does not win", () => {
+      const items = [cnItem("ABC123", 500, { id: "line1" }), cnItem("DEF456", 500, { id: "line2" })];
+      expect(findCnPutAwayTargets(items, "ABC123", 500, undefined, { exactQtyFirst: true })).toEqual([
+        { item: items[0], qty: 500 },
+      ]);
+    });
+
+    it("skips zero-remaining lines when looking for the exact hit", () => {
+      const items = [cnItem("ABC123", 0, { id: "done" }), cnItem("ABC123", 500, { id: "live" })];
+      expect(findCnPutAwayTargets(items, "ABC123", 500, undefined, { exactQtyFirst: true })).toEqual([
+        { item: items[1], qty: 500 },
+      ]);
+    });
+  });
 });
 
 describe("groupPutAwayItems", () => {

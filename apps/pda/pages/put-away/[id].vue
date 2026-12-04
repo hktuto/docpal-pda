@@ -4,6 +4,20 @@
     <EmptyState v-else-if="error" error>{{ $t('common.errorPrefix', { message: error }) }}</EmptyState>
 
     <template v-else-if="order">
+      <!-- CN put-away: manual box picker (spec 2026-12-04) — cartons without
+           a printed QR are selected here by tapping (or by scanning their
+           carton barcode while the picker is open). -->
+      <div v-if="cnMode && cnBoxEntries.length > 0" class="cn-toolbar">
+        <button
+          type="button"
+          class="btn btn--small"
+          :class="{ 'btn--primary': boxPickerOpen }"
+          @click="boxPickerOpen ? closeBoxPicker() : openBoxPicker()"
+        >
+          {{ $t('putAway.cn.boxPicker.title') }} ({{ cnBoxEntries.length }})
+        </button>
+      </div>
+
       <div v-if="selectedShelf" class="shelf-banner">
         <span>{{ $t("putAway.shelfBanner", { shelf: selectedShelf }) }}</span>
         <button type="button" class="shelf-banner__clear" :aria-label="$t('putAway.shelfBannerClear')" @click="selectedShelf = null">×</button>
@@ -80,6 +94,17 @@
         :ocr-busy="scanning"
         @camera="onBoxCameraScan"
       />
+
+      <!-- Manual box picker: the task's box list doubles as the scan target
+           (picking CartonPickerDialog pattern) — rows are tappable for
+           cartons without a barcode. -->
+      <CnBoxPickerDialog
+        v-if="boxPickerOpen"
+        :entries="cnBoxEntries"
+        :multi-invoice="cnBoxMultiInvoice"
+        @select="onBoxPickerSelect"
+        @close="closeBoxPicker"
+      />
   </div>
 </template>
 
@@ -102,7 +127,7 @@ import { useToast } from "~/composables/useToast";
 import { scrollToItem } from "~/utils/scroll";
 import { rawCode } from "~/utils/text";
 import { decodeLabel } from "~/utils/labelDecode";
-import { parseCnBoxQr, resolveCnBox, type CnBoxQr } from "~/utils/cnBoxQr";
+import { listCnBoxes, parseCnBoxQr, resolveCnBox, type CnBoxEntry, type CnBoxQr } from "~/utils/cnBoxQr";
 import { compareByPoLineThenPartNo, findCnPutAwayTargets, findPutAwayTargets, matchPutAwayCarton } from "~/utils/putAwayScan";
 import {
   groupPutAwayItems,
@@ -120,6 +145,7 @@ import LabelScanReviewModal from "~/components/LabelScanReviewModal.vue";
 import ScanMultiItemModal from "~/components/ScanMultiItemModal.vue";
 import PutAwayLotsPanel from "~/components/put-away/PutAwayLotsPanel.vue";
 import CnBoxDialog from "~/components/put-away/CnBoxDialog.vue";
+import CnBoxPickerDialog, { type CnBoxPickerEntry } from "~/components/put-away/CnBoxPickerDialog.vue";
 import { viewListRow } from "~/utils/viewConfig";
 import type {
   CnPutAwayCompleteItem,
@@ -401,6 +427,33 @@ useHardwareScanner({
       const switchQr = parseCnBoxQr(value);
       if (switchQr) return openBoxDialog(switchQr);
       return scanBoxItem(value);
+    }
+
+    // Manual box picker open: it owns the scan (picking carton-picker
+    // pattern). A carton QR or a carton barcode whose ctn matches exactly
+    // one listed box opens that box; everything else keeps the picker up.
+    if (boxPickerOpen.value) {
+      const qr = parseCnBoxQr(value);
+      if (qr) {
+        const opened = openBoxDialog(qr);
+        if (opened) closeBoxPicker();
+        return opened;
+      }
+      const cartonItems = matchPutAwayCarton(matchItems.value, value);
+      const ctns = new Set(
+        cartonItems.map((it) => (it.ctnNo ?? "").trim()).filter(Boolean)
+      );
+      if (ctns.size === 1) {
+        const ctn = [...ctns][0];
+        const raw = cnBoxRawEntries.value.find((e) => e.ctnNo === ctn);
+        if (raw) {
+          closeBoxPicker();
+          openBoxDialogManual(raw);
+          return true;
+        }
+      }
+      showToast(t("putAway.cn.boxPicker.notABox"));
+      return false;
     }
 
     const shelf = shelves.value.find((s) => s.code.toUpperCase() === value.toUpperCase());
@@ -694,6 +747,78 @@ const boxDialogOpen = computed({
   },
 });
 
+// --- Manual box picker (spec 2026-12-04-cn-putaway-box-picker-exact-qty-design.md)
+// Picking's CartonPickerDialog pattern: a button lists the task's boxes
+// (same numbering rule as resolveCnBox, via listCnBoxes) and the rows are
+// tappable — covering cartons without a printed QR. While the picker is
+// open it owns the scan: a carton QR or a carton barcode matching exactly
+// one listed box opens that box; anything else is a toast, picker stays.
+const boxPickerOpen = ref(false);
+
+const cnBoxRawEntries = computed(() => listCnBoxes(items.value));
+
+const cnBoxMultiInvoice = computed(
+  () => new Set(cnBoxRawEntries.value.map((e) => e.invoiceNo)).size > 1
+);
+
+// Display entries: remaining pcs net of locally staged pieces (the server
+// rows don't know them yet), distinct remaining part nos, and the box's
+// declared total (lineQty, falling back to remaining+putAway when null).
+const cnBoxEntries = computed<CnBoxPickerEntry[]>(() =>
+  cnBoxRawEntries.value.map((entry) => {
+    const staged = stagedQtyByItem.value;
+    let remaining = 0;
+    let total = 0;
+    const parts = new Set<string>();
+    for (const line of entry.lines) {
+      total += line.lineQty ?? line.remainingQty + line.putAwayQty;
+      const lineRemaining = Math.max(0, line.remainingQty - (staged[line.id] ?? 0));
+      remaining += lineRemaining;
+      if (lineRemaining > 0 && line.partNo) parts.add(line.partNo);
+    }
+    return {
+      invoiceNo: entry.invoiceNo,
+      ctnNo: entry.ctnNo,
+      boxSeq: entry.boxSeq,
+      totalBoxes: entry.totalBoxes,
+      parts,
+      remaining,
+      total,
+    };
+  })
+);
+
+function openBoxPicker() {
+  boxPickerOpen.value = true;
+}
+
+function closeBoxPicker() {
+  boxPickerOpen.value = false;
+}
+
+/** Open the box dialog on a picker row / carton-barcode hit — same state a
+ *  carton-QR scan would set (the entry's numbering comes from the same
+ *  resolveCnBox rule). */
+function openBoxDialogManual(raw: CnBoxEntry<PutAwayExpectedItem>) {
+  boxDialog.value = {
+    invoiceNo: raw.invoiceNo,
+    ctnNo: raw.ctnNo,
+    boxSeq: raw.boxSeq,
+    totalBoxes: raw.totalBoxes,
+  };
+  boxDialogLineIds.value = raw.lines.map((l) => l.id);
+  boxSelection.value = null;
+}
+
+function onBoxPickerSelect(entry: CnBoxPickerEntry) {
+  const raw = cnBoxRawEntries.value.find(
+    (e) => e.invoiceNo === entry.invoiceNo && e.ctnNo === entry.ctnNo
+  );
+  if (!raw) return;
+  closeBoxPicker();
+  openBoxDialogManual(raw);
+}
+
 const boxDialogItems = computed(() =>
   items.value.filter((it) => boxDialogLineIds.value.includes(it.id))
 );
@@ -781,11 +906,22 @@ function applyBoxScan(
   parsed: { partNo: string; qty: string | number | undefined; wclItemNo?: string; dateCode?: string; lotCode?: string; coo?: string; cow?: string; drawingNo?: string; serialNo?: string }
 ): boolean {
   const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
+  // Net the box's lines against locally staged pieces (the server rows don't
+  // know them yet) and match exact-qty-first: when one product sits on
+  // several lines, a label whose qty equals one line's remaining goes wholly
+  // to that line instead of being split FIFO across the lines (spec
+  // 2026-12-04-cn-putaway-box-picker-exact-qty-design.md).
+  const staged = stagedQtyByItem.value;
+  const boxLines = boxDialogItems.value.map((it) => {
+    const s = staged[it.id] ?? 0;
+    return s > 0 ? { ...it, remainingQty: Math.max(0, it.remainingQty - s) } : it;
+  });
   const portions = findCnPutAwayTargets(
-    boxDialogItems.value,
+    boxLines,
     parsed.partNo,
     qty,
-    parsed.wclItemNo
+    parsed.wclItemNo,
+    { exactQtyFirst: true }
   );
   if (!portions) {
     showToast(t("errors.scanned_part_does_not_match_item"));
@@ -1458,6 +1594,12 @@ async function onRetake() {
   line-height: 1;
   color: var(--muted);
   cursor: pointer;
+}
+
+.cn-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.5rem;
 }
 
 .cn-commit {

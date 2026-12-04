@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseCnBoxQr, resolveCnBox } from '../utils/cnBoxQr';
+import { listCnBoxes, parseCnBoxQr, resolveCnBox } from '../utils/cnBoxQr';
 
 // Real payloads from the warehouse prints (spec
 // docs/superpowers/specs/2026-11-18-cn-putaway-box-qr-design.md).
@@ -135,5 +135,66 @@ describe('resolveCnBox', () => {
     expect(resolveCnBox({ invoiceNo: 'X-2', boxSeq: 1, totalBoxes: 2 }, items)).toMatchObject({
       ctnNo: '7',
     });
+  });
+});
+
+describe('listCnBoxes', () => {
+  // Local copy of the resolveCnBox describe's fixture (scoped there).
+  const gzItems = [
+    { id: '1', invoiceNo: 'GZ-26110068', ctnNo: '38', remainingQty: 50000 },
+    { id: '2', invoiceNo: 'GZ-26110068', ctnNo: '38', remainingQty: 100000 },
+    { id: '3', invoiceNo: 'GZ-26110068', ctnNo: '38', remainingQty: 15000 },
+    { id: '4', invoiceNo: 'GZ-26110068', ctnNo: '38', remainingQty: 100000 },
+    { id: '5', invoiceNo: 'GZ-26110068', ctnNo: '39', remainingQty: 100000 },
+    { id: '6', invoiceNo: 'GZ-26110068', ctnNo: '39', remainingQty: 200000 },
+    { id: '7', invoiceNo: 'GZ-26110068', ctnNo: '40', remainingQty: 300000 },
+    { id: '8', invoiceNo: 'GZ-26110068', ctnNo: '41', remainingQty: 200000 },
+  ];
+
+  it('lists every box in QR-numbering order (same rule as resolveCnBox)', () => {
+    const boxes = listCnBoxes(gzItems);
+    expect(boxes.map((b) => `${b.invoiceNo}:${b.ctnNo}(${b.boxSeq}/${b.totalBoxes})`)).toEqual([
+      'GZ-26110068:38(1/4)',
+      'GZ-26110068:39(2/4)',
+      'GZ-26110068:40(3/4)',
+      'GZ-26110068:41(4/4)',
+    ]);
+    expect(boxes[0]!.lines.map((l) => l.id)).toEqual(['1', '2', '3', '4']);
+  });
+
+  it('groups per invoice in first-appearance order, numbering restarts per invoice', () => {
+    const items = [
+      { id: 'a', invoiceNo: 'B-2', ctnNo: '5' },
+      { id: 'b', invoiceNo: 'A-1', ctnNo: '2' },
+      { id: 'c', invoiceNo: 'A-1', ctnNo: '1' },
+      { id: 'd', invoiceNo: 'B-2', ctnNo: '5' },
+    ];
+    const boxes = listCnBoxes(items);
+    expect(boxes.map((b) => `${b.invoiceNo}:${b.ctnNo}(${b.boxSeq}/${b.totalBoxes})`)).toEqual([
+      'B-2:5(1/1)',
+      'A-1:1(1/2)',
+      'A-1:2(2/2)',
+    ]);
+  });
+
+  it('sorts ctn_no numerically like the QR resolver', () => {
+    const items = [
+      { id: 'a', invoiceNo: 'X-1', ctnNo: '10' },
+      { id: 'b', invoiceNo: 'X-1', ctnNo: '2' },
+      { id: 'c', invoiceNo: 'X-1', ctnNo: '1' },
+    ];
+    expect(listCnBoxes(items).map((b) => b.ctnNo)).toEqual(['1', '2', '10']);
+  });
+
+  it('skips lines without an invoice no or a numeric ctn; done boxes stay listed', () => {
+    const items = [
+      { id: 'a', invoiceNo: 'X-1', ctnNo: 'X273' }, // supplier-style barcode — not boxable
+      { id: 'b', ctnNo: '3' }, // no invoiceNo
+      { id: 'c', invoiceNo: 'X-1', ctnNo: '7', remainingQty: 0 }, // fully put away
+    ];
+    const boxes = listCnBoxes(items);
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0]).toMatchObject({ invoiceNo: 'X-1', ctnNo: '7', boxSeq: 1, totalBoxes: 1 });
+    expect(boxes[0]!.lines.map((l) => l.id)).toEqual(['c']);
   });
 });

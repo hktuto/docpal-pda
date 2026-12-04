@@ -895,6 +895,14 @@ export default {
         wrongOrder: "此货箱属于 {invoiceNo}，不在此订单",
         notFound: "此订单找不到第 {boxSeq}/{totalBoxes} 箱",
       },
+      boxPicker: {
+        title: "选箱",
+        scanHint: "开着这个窗口时，扫车箱 QR code 或箱号 barcode 都可以直接开箱",
+        seq: "第 {boxSeq}/{totalBoxes} 箱",
+        parts: "{n} 个物料",
+        noBarcodeHint: "没有 QR code 的箱可以直接点该行开箱",
+        notABox: "此扫描不是可选择的箱号",
+      },
     },
     pendingPanel: {
       title: "待上架（{count}）",

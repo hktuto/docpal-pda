@@ -161,17 +161,35 @@ export function compareByPoLineThenPartNo(
  * extra match key — CN labels may identify the item by carton number
  * instead of part number. CN items have no box/lot entities, so no other
  * standard-only fields are consulted.
+ *
+ * `exactQtyFirst` (box-dialog only, spec
+ * 2026-12-04-cn-putaway-box-picker-exact-qty-design.md): when one product
+ * sits on several lines of the same box, a scanned label whose qty equals
+ * one matching line's remaining qty goes WHOLE to that line (one-to-one)
+ * instead of being split FIFO across the lines. No exact hit → the FIFO
+ * split runs as before. Ties (equal remaining qty, same part) resolve FIFO
+ * — the lines are interchangeable for the same product and qty.
  */
 export function findCnPutAwayTargets(
   items: PutAwayExpectedItem[],
   partNo: string,
   qty: number,
-  wclItemNo?: string
+  wclItemNo?: string,
+  opts: { exactQtyFirst?: boolean } = {}
 ): { item: PutAwayExpectedItem; qty: number }[] | null {
   const scannedKeys = [partNo, wclItemNo]
     .filter((v): v is string => !!v)
     .map((v) => normalizePartNo(v));
   if (scannedKeys.length === 0 || !Number.isInteger(qty) || qty <= 0) return null;
+  if (opts.exactQtyFirst) {
+    for (const item of items) {
+      const itemKeys = [item.partNo, item.wclItemNo, item.ctnNo]
+        .filter((v): v is string => !!v)
+        .map((v) => normalizePartNo(v));
+      if (!itemKeys.some((k) => scannedKeys.includes(k))) continue;
+      if ((item.remainingQty ?? 0) === qty) return [{ item, qty }];
+    }
+  }
   const portions: { item: PutAwayExpectedItem; qty: number }[] = [];
   let remaining = qty;
   for (const item of items) {

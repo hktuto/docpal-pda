@@ -896,6 +896,14 @@ export default {
         wrongOrder: "This carton belongs to {invoiceNo}, not this order",
         notFound: "Box {boxSeq} of {totalBoxes} not found on this order",
       },
+      boxPicker: {
+        title: "Select box",
+        scanHint: "While this dialog is open, scan a carton QR code or carton barcode to open that box",
+        seq: "Box {boxSeq}/{totalBoxes}",
+        parts: "{n} parts",
+        noBarcodeHint: "Cartons without a QR code can be opened by tapping the row",
+        notABox: "This scan is not a selectable box",
+      },
     },
     pendingPanel: {
       title: "Pending ({count})",

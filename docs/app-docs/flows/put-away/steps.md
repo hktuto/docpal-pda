@@ -71,7 +71,16 @@ scanned values are used) — then scan the shelf to put it away; repeat per
 item, then scan the next carton's QR. Wrong-order or unknown boxes show a
 message and change nothing. (The app identifies the box from the order data,
 not from what the QR claims is inside, so a misprinted label cannot put the
-wrong stock away.)
+wrong stock away.) When one product sits on several lines of the same box,
+a scanned label whose quantity equals one line's remaining quantity goes
+wholly to that line; only otherwise is it split across the lines.
+
+**Select box — CN flow only:** cartons without a printed QR can still be
+worked box by box — tap the **選箱 (Select box)** button to open the box list,
+then tap the carton's row to open the same box dialog (finished cartons are
+struck through). While the list is open the scanner stays live: scanning a
+carton QR code, or a carton barcode matching one carton number on the order,
+opens that box directly.
 
 ## 5. Scan the shelf
 

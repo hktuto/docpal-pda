@@ -72,6 +72,63 @@ export function parseCnBoxQr(raw: string): CnBoxQr | null {
   return { invoiceNo, boxSeq, totalBoxes };
 }
 
+export interface CnBoxEntry<Line> {
+  invoiceNo: string;
+  ctnNo: string;
+  boxSeq: number;
+  totalBoxes: number;
+  lines: Line[];
+}
+
+/**
+ * Every box-targetable box of the task, in QR-numbering order — the manual
+ * box picker's data source (spec 2026-12-04-cn-putaway-box-picker-exact-qty-design.md).
+ * Same derivation as `resolveCnBox`: items grouped by invoiceNo
+ * (first-appearance order), each invoice's distinct numeric ctn_no values
+ * sorted numerically, 1-based boxSeq — so the picker's numbering matches the
+ * printed carton QRs. Lines without an invoice no or a numeric ctn are not
+ * box-targetable and are simply not listed (same ceiling as carton-QR
+ * targeting); fully-put-away boxes stay listed so the numbering keeps
+ * matching the printed QRs.
+ */
+export function listCnBoxes<Line extends CnBoxLine>(
+  items: readonly Line[],
+): CnBoxEntry<Line>[] {
+  const invoiceOrder: string[] = [];
+  const byInvoice = new Map<string, Line[]>();
+  for (const it of items) {
+    const invoiceNo = (it.invoiceNo ?? "").trim();
+    if (!invoiceNo) continue;
+    let list = byInvoice.get(invoiceNo);
+    if (!list) {
+      list = [];
+      byInvoice.set(invoiceNo, list);
+      invoiceOrder.push(invoiceNo);
+    }
+    list.push(it);
+  }
+  const entries: CnBoxEntry<Line>[] = [];
+  for (const invoiceNo of invoiceOrder) {
+    const invoiceItems = byInvoice.get(invoiceNo)!;
+    const ctnNos = new Set<number>();
+    for (const it of invoiceItems) {
+      const n = numericCtn(it.ctnNo);
+      if (n !== null) ctnNos.add(n);
+    }
+    const sorted = [...ctnNos].sort((a, b) => a - b);
+    for (const [idx, n] of sorted.entries()) {
+      entries.push({
+        invoiceNo,
+        ctnNo: String(n),
+        boxSeq: idx + 1,
+        totalBoxes: sorted.length,
+        lines: invoiceItems.filter((it) => numericCtn(it.ctnNo) === n),
+      });
+    }
+  }
+  return entries;
+}
+
 /**
  * Resolve a parsed QR to a concrete box: the invoice's items' distinct
  * numeric ctn_no values, sorted numerically (ctn_no is text — "10" must not

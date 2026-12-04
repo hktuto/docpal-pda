@@ -73,6 +73,18 @@
   The next shelf scan stages the selected piece with `boxId = ctn_no`;
   closing the dialog keeps staged pieces for the unchanged batch commit. The
   QR's item tail is never parsed — the DB is authoritative.
+  **Manual box picker (選箱, spec
+  `docs/superpowers/specs/2026-12-04-cn-putaway-box-picker-exact-qty-design.md`)**:
+  cartons without a printed QR open the same dialog via the 選箱 button —
+  `listCnBoxes` (`utils/cnBoxQr.ts`) lists the task's boxes with the same
+  resolveCnBox numbering, `CnBoxPickerDialog.vue` rows are tappable (done
+  boxes struck through/disabled), and while the picker is up a carton QR or
+  a carton barcode matching exactly one listed ctn opens that box.
+  **Exact-qty in-box matching**: inside the dialog the matcher nets the box's
+  lines against locally staged pieces and passes `exactQtyFirst` to
+  `findCnPutAwayTargets` — a label whose qty equals one line's remaining
+  goes wholly to that line (one product on several lines), else the FIFO
+  split runs; the free-scan path keeps pure FIFO.
 - Show the put-away detail as **one aggregate read**
   (`GET /receiving-orders/:id/put-away`): expected invoice items (with
   remaining qty and a per-item shelf/box suggestion —

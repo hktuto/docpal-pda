@@ -1,0 +1,14 @@
+{
+ "id": "CR-083",
+ "dateRaised": "2026-12-04",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-010",
+ "feature": "CN put-away manual box picker (選箱) + exact-qty in-box scan matching — a 選箱 button on the CN put-away detail opens a tappable box list (`listCnBoxes`, same resolveCnBox numbering: per invoice, distinct numeric ctn sorted) covering cartons without a printed QR; while the list is open a carton QR or a carton barcode matching exactly one listed ctn opens that box directly. Inside the box dialog the scan matcher now nets the box's lines against locally staged pieces and is exact-qty-first: when one product sits on several lines, a label whose qty equals one line's remaining goes wholly to that line (no FIFO split across lines) — no exact hit falls back to the FIFO split. Free-scan path unchanged; no backend change.",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "Warehouse: cartons without a QR could not be box-targeted (dialog only opened by scanning the carton QR), and a multi-line product's reel was split FIFO onto the wrong receiving line.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-04-cn-putaway-box-picker-exact-qty-design.md. PDA vitest 533/533 (new listCnBoxes + exactQtyFirst cases), nuxt prepare + pda build + backend tsc clean."
+}
