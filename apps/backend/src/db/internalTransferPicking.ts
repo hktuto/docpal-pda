@@ -458,7 +458,11 @@ export async function resolveAllocationRowSource(
       sourceType: "receiving_invoice_item",
       sourceId: rii.id,
       qty: take,
-      dateCode: rii.dateCode ?? null,
+      // Enclave → canonical: receiving items store the label format; the
+      // transfer package + the shelve/materialize inventory-lot writes
+      // downstream expect canonical YYWW (BUG-069 — a HK wwyy dock-source pick
+      // used to shelve the flipped code).
+      dateCode: toCanonicalDateCode(rii.dateCode, dateCodeFormat()),
       lotCode: rii.lotCode ?? null,
       coo: rii.coo ?? null,
       cow: rii.cow ?? null,
@@ -492,7 +496,8 @@ export async function resolveAllocationRowSource(
         sourceType: "receiving_order",
         sourceId: alloc.receivingOrderId,
         qty: lineTake,
-        dateCode: line.dateCode ?? null,
+        // Enclave → canonical (same as the line-level branch above).
+        dateCode: toCanonicalDateCode(line.dateCode, dateCodeFormat()),
         lotCode: line.lotCode ?? null,
         coo: line.coo ?? null,
         cow: line.cow ?? null,

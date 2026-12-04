@@ -304,6 +304,13 @@ async function buildBatchPlan(
         WHERE iti.transfer_order_id = ${order.id} AND ita.qty > 0
         ORDER BY ita.created_date, ita.id`
   );
+  // Lot codes are stored canonical; receiving-enclave item codes are label
+  // format — canonicalize the dock-sourced rows so the FIFO date sort below
+  // (and portionMatches) compares one format (BUG-069).
+  const fmt = dateCodeFormat();
+  for (const a of allocations) {
+    if (a.inventoryLotId === null) a.sourceDateCode = toCanonicalDateCode(a.sourceDateCode, fmt);
+  }
   const packages = await queryAll<TransferShelvablePackage>(
     db,
     sql`SELECT itp.id, itp.transfer_item_id AS "transferItemId", itp.transfer_order_id AS "transferOrderId",

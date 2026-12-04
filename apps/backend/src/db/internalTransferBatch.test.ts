@@ -326,3 +326,58 @@ test("commit rejects a stale reviewed plan without writing stock or a receipt", 
     SELECT id FROM internal_transfer_batch_receipts WHERE id = ${batchId}`);
   assert.equal(receipt.length, 0);
 });
+
+test("BUG-069: dock-source batch pick shelves the canonical date code, not the label format", async () => {
+  // Dock-only part (no shelf lots) + in-hand receiving carton with a
+  // LABEL-format date code ("1101" under the wwyy default → canonical
+  // "0111") — the allocation pools dock stock.
+  const partNo = "BUG069-P1";
+  const wclItemNo = "WCL-069";
+  const roId = randomUUID();
+  const invId = randomUUID();
+  const riiId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO receiving_orders (id, batch_no, status, org_id, created_date, last_update_date)
+    VALUES (${roId}, 'B-069', 'in_hand', 2, now(), now())`);
+  await client.db.execute(sql`
+    INSERT INTO receiving_invoices (id, receiving_order_id, invoice_no, org_id, created_date, last_update_date)
+    VALUES (${invId}, ${roId}, 'INV-069', 2, now(), now())`);
+  await client.db.execute(sql`
+    INSERT INTO receiving_invoice_items
+      (id, receiving_invoice_id, part_no, wcl_item_no, line_qty, received_qty, ctn_no, date_code,
+       org_id, sub_inventory_code, created_date, last_update_date)
+    VALUES (${riiId}, ${invId}, ${partNo}, ${wclItemNo}, 100, 100, 'CTN-069', '1101',
+            2, 'STORE1', now(), now())`);
+
+  const transferId = await insertTransfer("ITO-BATCH-DOCK");
+  const itemId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO internal_transfer_items
+      (id, transfer_order_id, part_no, wcl_item_no, qty, line_number, created_date, last_update_date)
+    VALUES (${itemId}, ${transferId}, ${partNo}, ${wclItemNo}, 100, 1, now(), now())`);
+  await openAllocated(transferId);
+  const alloc = (await client.db.execute(sql`
+    SELECT receiving_invoice_item_id FROM internal_transfer_allocations WHERE transfer_item_id = ${itemId}`))[0] as any;
+  assert.equal(alloc?.receiving_invoice_item_id, riiId);
+
+  const groupKey = internalTransferGroupKey(partNo, wclItemNo);
+  const { preview, result } = await previewAndCommit(transferId, randomUUID(), [
+    // The PDA sends the entry's date code in the warehouse's LABEL format.
+    { entryId: "m1", groupKey, mode: "manual", qty: 100, dateCode: "1101" },
+  ]);
+  assert.equal(preview.totalQty, 100);
+  assert.equal(result.newlyPickedQty, 100);
+  assert.deepEqual(preview.splits.map((split) => [split.dateCode, split.qty]), [["0111", 100]]);
+
+  // The transfer package AND the destination lot store the canonical code —
+  // before the fix the label-format "1101" landed in inventory_lots (the
+  // flipped-date report).
+  const pkg = (await client.db.execute(sql`
+    SELECT date_code FROM internal_transfer_packages WHERE transfer_order_id = ${transferId}`))[0] as any;
+  assert.equal(pkg?.date_code, "0111");
+  const destination = (await client.db.execute(sql`
+    SELECT date_code, total_qty FROM inventory_lots
+    WHERE org_id = 5 AND shelf_code = 'A0102' AND part_no = ${partNo}`))[0] as any;
+  assert.equal(destination?.date_code, "0111");
+  assert.equal(Number(destination?.total_qty), 100);
+});

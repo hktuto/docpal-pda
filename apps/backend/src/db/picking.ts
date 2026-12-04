@@ -1701,7 +1701,11 @@ async function divertTransferPromiseSource(
                                                       date_code, lot_code, coo, cow, picking_package_id,
                                                       created_date, last_update_date)
               VALUES (${itpId}, ${item.id}, ${order.id}, 'receiving_invoice_item', ${rii.id}, ${take},
-                      ${rii.dateCode}, ${rii.lotCode}, ${rii.coo}, ${rii.cow}, NULL, ${at}, ${at})`
+                      -- Enclave → canonical: the transfer side stores canonical
+                      -- YYWW (its shelve/materialize writes inventory_lots with
+                      -- this code); the picking package below keeps the raw
+                      -- rii snapshot like every other dock-source pick (BUG-069).
+                      ${toCanonicalDateCode(rii.dateCode, dateCodeFormat())}, ${rii.lotCode}, ${rii.coo}, ${rii.cow}, NULL, ${at}, ${at})`
         );
         portions.push({
           sourceType: rii.ctnNo ? "receiving_invoice_item" : "receiving_order",
@@ -1763,7 +1767,8 @@ async function divertTransferPromiseSource(
                                                         date_code, lot_code, coo, cow, picking_package_id,
                                                         created_date, last_update_date)
                 VALUES (${itpId}, ${item.id}, ${order.id}, 'receiving_invoice_item', ${line.id}, ${take},
-                        ${line.dateCode}, ${line.lotCode}, ${line.coo}, ${line.cow}, NULL, ${at}, ${at})`
+                        -- Enclave → canonical (same as the line-level branch).
+                        ${toCanonicalDateCode(line.dateCode, dateCodeFormat())}, ${line.lotCode}, ${line.coo}, ${line.cow}, NULL, ${at}, ${at})`
           );
           portions.push({
             sourceType: line.ctnNo ? "receiving_invoice_item" : "receiving_order",

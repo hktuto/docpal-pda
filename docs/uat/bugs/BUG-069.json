@@ -1,0 +1,14 @@
+{
+  "id": "BUG-069",
+  "dateFound": "2026-12-18",
+  "functionId": "PDA-029",
+  "description": "Internal-transfer picking from DOCK stock (in-hand receiving lines, no shelf lot yet) writes the LABEL-format date code into inventory: resolveAllocationRowSource returned receiving_invoice_items.date_code raw (the receiving enclave stores the label format, e.g. HK wwyy \"4626\"), commitTransferScan copied it onto internal_transfer_packages and shelveTransferPackagePortionTx / finish materializePackages wrote it into inventory_lots.date_code — which must be canonical YYWW (\"2646\"). After the transfer pick the destination lot's date code reads flipped. Shelf-lot sources were unaffected (lots store canonical). The normal receiving put-away already converts at this boundary; the transfer paths missed it.",
+  "reproSteps": "1. HK (dateCodeFormat=wwyy): receive a part to dock (no put-away) with label date code 4626. 2. Allocate an internal transfer from the dock line and pick it to a shelf (PDA batch or scan). 3. Stock search / inventory shows the destination lot's date code as 4626 (flipped) instead of the canonical 2646.",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "dev",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fixed 2026-12-18: dock-source portions are canonicalized (toCanonicalDateCode under dateCodeFormat) at the three write paths — resolveAllocationRowSource (legacy scans + batch planner portions), the buildBatchPlan allocation FIFO sort (COALESCE(il.date_code, rii.date_code) mixed formats), and the delegated-picking divert branch's internal_transfer_packages INSERTs (picking.ts). Picking packages keep the raw receiving snapshot like every other dock-source pick; only the transfer side (packages → shelve/materialize → inventory_lots) is canonical. Regression test in internalTransferBatch.test.ts (dock-only part, manual entry with the label code → destination lot 0111 not 1101). HK already restored the affected inventory, so no data repair script."
+}
