@@ -9,6 +9,13 @@ import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 type CnMergedRow = CnOrderRow | CnPendingRow;
 
+// Alias route /receiving-cn/completed: the same list in "completed only" mode —
+// status locked to the completed statuses (empty selection = all completed),
+// no "include completed" checkbox / upload button. Page key = route path, so
+// navigating between the two views remounts and re-initializes the mode.
+definePageMeta({ alias: ["/receiving-cn/completed"] });
+const completedOnly = useRoute().path === "/receiving-cn/completed";
+
 const flow = useFlowApi();
 const { t, locale } = useI18n();
 const rows = ref<CnMergedRow[]>([]);
@@ -29,7 +36,7 @@ const ACTIVE_STATUSES = STATUSES.filter((s) => !COMPLETED_STATUSES.includes(s));
 const includeCompleted = ref(false);
 
 const statusOptions = computed<SearchableSelectOption[]>(() =>
-  (includeCompleted.value ? STATUSES : ACTIVE_STATUSES).map((s) => ({
+  (completedOnly ? COMPLETED_STATUSES : includeCompleted.value ? STATUSES : ACTIVE_STATUSES).map((s) => ({
     value: s,
     label: cnOrderStatusLabel(s, t, locale.value),
   }))
@@ -114,12 +121,17 @@ async function load(opts: { background?: boolean } = {}) {
   try {
     const res = await flow.listCnOrders({
       search: search.value.trim() || undefined,
-      // Unchecked + empty selection still excludes completed statuses.
+      // Unchecked + empty selection still excludes completed statuses; the
+      // completed-only alias page defaults empty to the completed statuses.
+      // A status filter also hides the upload placeholder rows server-side,
+      // so the completed view never shows them.
       status: status.value.length
         ? status.value
-        : includeCompleted.value
-          ? undefined
-          : ACTIVE_STATUSES,
+        : completedOnly
+          ? COMPLETED_STATUSES
+          : includeCompleted.value
+            ? undefined
+            : ACTIVE_STATUSES,
       page: pagination.value.pageIndex + 1,
       pageSize: pagination.value.pageSize,
     });
@@ -186,7 +198,7 @@ watch(search, () => {
 // Unchecking prunes any completed status left in the selection (the status
 // watcher then reloads; otherwise reload directly).
 watch(includeCompleted, (on) => {
-  if (on) return;
+  if (on || completedOnly) return;
   const pruned = status.value.filter((s) => !COMPLETED_STATUSES.includes(s));
   if (pruned.length !== status.value.length) status.value = pruned;
   else resetPageAndLoad();
@@ -256,10 +268,10 @@ function putAwayStatusClass(s: string): string {
 <template>
   <div>
     <div class="page-head">
-      <h1>{{ $t("admin.pages.receivingCn.title") }}</h1>
+      <h1>{{ $t(completedOnly ? "admin.pages.receivingCn.completedTitle" : "admin.pages.receivingCn.title") }}</h1>
       <div class="head-actions">
         <button class="btn" :disabled="loading" @click="load">{{ $t("admin.common.refresh") }}</button>
-        <button class="btn btn-primary" @click="navigateTo('/receiving-cn/new')">
+        <button v-if="!completedOnly" class="btn btn-primary" @click="navigateTo('/receiving-cn/new')">
           {{ $t("admin.pages.receivingCn.newUpload") }}
         </button>
       </div>
@@ -272,7 +284,7 @@ function putAwayStatusClass(s: string): string {
         :all-label="$t('admin.common.allStatuses')"
         :aria-label="$t('admin.pages.receivingCn.status')"
       />
-      <label class="filter-check">
+      <label v-if="!completedOnly" class="filter-check">
         <input v-model="includeCompleted" type="checkbox" />
         {{ $t("admin.common.includeCompleted") }}
       </label>

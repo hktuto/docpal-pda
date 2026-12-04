@@ -3,6 +3,13 @@ import type { ReceivingOrderRow } from "~/utils/flowApi";
 import type { AdminColumnDef } from "~/composables/useAdminTable";
 import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
+// Alias route /receiving/completed: the same list in "completed only" mode —
+// status locked to the completed statuses (empty selection = all completed),
+// no "include completed" checkbox. Page key = route path, so navigating
+// between the two views remounts and re-initializes the mode.
+definePageMeta({ alias: ["/receiving/completed"] });
+const completedOnly = useRoute().path === "/receiving/completed";
+
 const flow = useFlowApi();
 const { t } = useI18n();
 const rows = ref<ReceivingOrderRow[]>([]);
@@ -22,7 +29,7 @@ const ACTIVE_STATUSES = STATUSES.filter((s) => !COMPLETED_STATUSES.includes(s));
 const includeCompleted = ref(false);
 
 const statusOptions = computed<SearchableSelectOption[]>(() =>
-  (includeCompleted.value ? STATUSES : ACTIVE_STATUSES).map((s) => ({
+  (completedOnly ? COMPLETED_STATUSES : includeCompleted.value ? STATUSES : ACTIVE_STATUSES).map((s) => ({
     value: s,
     label: t(`status.receiving.${s}`),
   }))
@@ -31,7 +38,7 @@ const statusOptions = computed<SearchableSelectOption[]>(() =>
 // Unchecking prunes any completed status left in the selection (the status
 // watcher then reloads; otherwise reload directly).
 watch(includeCompleted, (on) => {
-  if (on) return;
+  if (on || completedOnly) return;
   const pruned = status.value.filter((s) => !COMPLETED_STATUSES.includes(s));
   if (pruned.length !== status.value.length) status.value = pruned;
   else resetPageAndLoad();
@@ -135,12 +142,15 @@ async function load() {
   try {
     const sort = sorting.value[0];
     const res = await flow.listReceivingOrders({
-      // Unchecked + empty selection still excludes completed statuses.
+      // Unchecked + empty selection still excludes completed statuses; the
+      // completed-only alias page defaults empty to the completed statuses.
       status: status.value.length
         ? status.value
-        : includeCompleted.value
-          ? undefined
-          : ACTIVE_STATUSES,
+        : completedOnly
+          ? COMPLETED_STATUSES
+          : includeCompleted.value
+            ? undefined
+            : ACTIVE_STATUSES,
       search: search.value.trim() || undefined,
       // Orders with no invoices are hidden (upstream placeholders).
       hasInvoices: true,
@@ -234,7 +244,7 @@ const {
 <template>
   <div class="list-fill-page">
     <div class="page-head">
-      <h1>{{ $t("admin.pages.receiving.title") }}</h1>
+      <h1>{{ $t(completedOnly ? "admin.pages.receiving.completedTitle" : "admin.pages.receiving.title") }}</h1>
       <div class="head-actions">
         <button class="btn" :disabled="loading" @click="load">{{ $t("admin.common.refresh") }}</button>
         <button
@@ -258,7 +268,7 @@ const {
         :all-label="$t('admin.common.allStatuses')"
         :aria-label="$t('admin.pages.receiving.status')"
       />
-      <label class="filter-check">
+      <label v-if="!completedOnly" class="filter-check">
         <input v-model="includeCompleted" type="checkbox" />
         {{ $t("admin.common.includeCompleted") }}
       </label>

@@ -378,6 +378,7 @@ export const navSections: { title: string; links: { route: string; title: string
     title: "admin.nav.picking",
     links: [
       { route: "/picking-orders", title: "admin.navLinks.pickingOrders" },
+      { route: "/picking-orders/completed", title: "admin.navLinks.pickingOrdersCompleted" },
       { route: "/internal-transfer-orders", title: "admin.navLinks.internalTransferOrders" },
       { route: "/cancel-records", title: "admin.navLinks.cancelRecords" },
     ],
@@ -386,7 +387,9 @@ export const navSections: { title: string; links: { route: string; title: string
     title: "admin.nav.receiving",
     links: [
       { route: "/receiving", title: "admin.navLinks.receivingOrders" },
+      { route: "/receiving/completed", title: "admin.navLinks.receivingOrdersCompleted" },
       { route: "/receiving-cn", title: "admin.navLinks.receivingCn" },
+      { route: "/receiving-cn/completed", title: "admin.navLinks.receivingCnCompleted" },
     ],
   },
   {

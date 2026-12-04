@@ -3,6 +3,13 @@ import type { AdminUserRow, PickingOrderRow } from "~/utils/flowApi";
 import type { AdminColumnDef } from "~/composables/useAdminTable";
 import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
+// Alias route /picking-orders/completed: the same list in "completed only"
+// mode — status locked to the completed statuses (empty selection = all
+// completed), no "include completed" checkbox. Page key = route path, so
+// navigating between the two views remounts and re-initializes the mode.
+definePageMeta({ alias: ["/picking-orders/completed"] });
+const completedOnly = useRoute().path === "/picking-orders/completed";
+
 const flow = useFlowApi();
 const { t } = useI18n();
 const rows = ref<PickingOrderRow[]>([]);
@@ -26,7 +33,7 @@ const includeCompleted = ref(false);
 const ORDER_TYPES = ["invoice", "tn", "vmi"];
 
 const statusOptions = computed<SearchableSelectOption[]>(() =>
-  (includeCompleted.value ? STATUSES : ACTIVE_STATUSES).map((s) => ({
+  (completedOnly ? COMPLETED_STATUSES : includeCompleted.value ? STATUSES : ACTIVE_STATUSES).map((s) => ({
     value: s,
     label: t(`status.picking.${s}`),
   }))
@@ -152,12 +159,15 @@ let loadSeq = 0;
 function queryParams(pageIndex: number, pageSize: number) {
   const sort = sorting.value[0];
   return {
-    // Unchecked + empty selection still excludes completed statuses.
+    // Unchecked + empty selection still excludes completed statuses; the
+    // completed-only alias page defaults empty to the completed statuses.
     status: status.value.length
       ? status.value
-      : includeCompleted.value
-        ? undefined
-        : ACTIVE_STATUSES,
+      : completedOnly
+        ? COMPLETED_STATUSES
+        : includeCompleted.value
+          ? undefined
+          : ACTIVE_STATUSES,
     type: orderTypes.value.length ? orderTypes.value : undefined,
     search: search.value.trim() || undefined,
     deliveryDateFrom: deliveryDateFrom.value || undefined,
@@ -204,7 +214,7 @@ function resetPageAndLoad() {
 // Unchecking prunes any completed status left in the selection (the status
 // watcher then reloads; otherwise reload directly).
 watch(includeCompleted, (on) => {
-  if (on) return;
+  if (on || completedOnly) return;
   const pruned = status.value.filter((s) => !COMPLETED_STATUSES.includes(s));
   if (pruned.length !== status.value.length) status.value = pruned;
   else resetPageAndLoad();
@@ -305,7 +315,7 @@ const {
 <template>
   <div class="list-fill-page">
     <div class="page-head">
-      <h1>{{ $t("admin.pages.pickingOrders.title") }}</h1>
+      <h1>{{ $t(completedOnly ? "admin.pages.pickingOrders.completedTitle" : "admin.pages.pickingOrders.title") }}</h1>
       <div class="head-actions">
         <button class="btn" :disabled="loading" @click="load">{{ $t("admin.common.refresh") }}</button>
         <button
@@ -319,7 +329,7 @@ const {
               : $t("admin.pages.pickingOrders.overrideStatus")
           }}
         </button>
-        <NuxtLink to="/picking-orders/vmi" class="btn">{{ $t("admin.pages.pickingOrders.newVmi") }}</NuxtLink>
+        <NuxtLink v-if="!completedOnly" to="/picking-orders/vmi" class="btn">{{ $t("admin.pages.pickingOrders.newVmi") }}</NuxtLink>
       </div>
     </div>
 
@@ -330,7 +340,7 @@ const {
         :all-label="$t('admin.common.allStatuses')"
         :aria-label="$t('admin.pages.pickingOrders.status')"
       />
-      <label class="filter-check">
+      <label v-if="!completedOnly" class="filter-check">
         <input v-model="includeCompleted" type="checkbox" />
         {{ $t("admin.common.includeCompleted") }}
       </label>
