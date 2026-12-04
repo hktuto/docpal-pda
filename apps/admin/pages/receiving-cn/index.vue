@@ -9,13 +9,13 @@ import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 type CnMergedRow = CnOrderRow | CnPendingRow;
 
-// Alias route /receiving-cn/completed: the same list in "completed only" mode —
+// Alias route /completed-receiving-cn: the same list in "completed only" mode —
 // status locked to the completed statuses (empty selection = all completed),
 // no "include completed" checkbox / upload button. Page key = the visited path
 // (the default key interpolates the shared route record's path, so navigating
 // between the two views would reuse the component and keep the old mode).
-definePageMeta({ alias: ["/receiving-cn/completed"], key: (route) => route.path });
-const completedOnly = useRoute().path === "/receiving-cn/completed";
+definePageMeta({ alias: ["/completed-receiving-cn"], key: (route) => route.path });
+const completedOnly = useRoute().path === "/completed-receiving-cn";
 
 const flow = useFlowApi();
 const { t, locale } = useI18n();

@@ -72,9 +72,9 @@ onMounted(ensureFlowSteps);
 // `flowSteps`). Routes not listed are always visible.
 const NAV_STEP_GATES: Record<string, string> = {
   "/receiving": "receiving",
-  "/receiving/completed": "receiving",
+  "/completed-receiving": "receiving",
   "/receiving-cn": "receiving-cn",
-  "/receiving-cn/completed": "receiving-cn",
+  "/completed-receiving-cn": "receiving-cn",
   "/internal-transfer-orders": "internal-transfer",
   "/packaging": "packaging",
   "/shipping": "shipping",
@@ -94,7 +94,7 @@ const collapsed = ref<Record<string, boolean>>({});
 function isActive(linkRoute: string): boolean {
   if (linkRoute === "/") return route.path === "/";
   if (route.path === linkRoute) return true;
-  // Nav-link routes that shadow a prefix link (e.g. /receiving/completed vs
+  // Nav-link routes that shadow a prefix link (e.g. /receiving-cn vs
   // /receiving) keep only the exact match highlighted; detail routes that
   // match no nav link exactly still fall back to the prefix highlight.
   if (navSections.some((s) => s.links.some((l) => l.route === route.path))) return false;
