@@ -187,17 +187,43 @@ export function syncEventsPruneIntervalSec(): number {
 
 // DocPal groupId → local group codes. DocPal has 1 group = 1 role and the
 // role carries the permissions (UAT credentials sheet): the API only returns
-// groups, so permissions are enforced through this mapping:
+// groups, so permissions are enforced through this mapping. Two env vars
+// hold the DocPal groupIds per access level (comma-separated, whitespace
+// tolerated; empty/unset = the defaults below):
+//   DOCPAL_ADMIN_GROUPS → local codes admin + PDA Group (full control)
+//   DOCPAL_PDA_GROUPS   → local code PDA Group (PDA access only)
+// Defaults:
 //   Administrators Group → full control                    → admin + PDA Group
 //   WMS Admin Group (HK) → WMS Admin: Full Access + PDA    → admin + PDA Group
 //   WMS PDA Group (HK)   → PDA: Full Access                → PDA Group
 // Dashboard / email-notification groups (WMS Dashboard, MCI MCE, HK TH) map
 // to nothing; a user with no mapped group is rejected at login (403).
-export const docpalGroupMapping: Record<string, string[]> = {
-  administrators: ["admin", "PDA Group"],
-  "WMS_Admin_Group_(HK)": ["admin", "PDA Group"],
-  "WMS_PDA_Group_(HK)": ["PDA Group"],
-};
+// Read at call time so tests can toggle the env.
+function parseDocpalGroupList(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+const DEFAULT_ADMIN_GROUPS = "administrators,WMS_Admin_Group_(HK)";
+const DEFAULT_PDA_GROUPS = "WMS_PDA_Group_(HK)";
+
+export function docpalAdminGroups(): string[] {
+  return parseDocpalGroupList(process.env.DOCPAL_ADMIN_GROUPS?.trim() || DEFAULT_ADMIN_GROUPS);
+}
+
+export function docpalPdaGroups(): string[] {
+  return parseDocpalGroupList(process.env.DOCPAL_PDA_GROUPS?.trim() || DEFAULT_PDA_GROUPS);
+}
+
+/** Built from the env lists above: DocPal groupId → local group codes. */
+export function docpalGroupMapping(): Record<string, string[]> {
+  const mapping: Record<string, string[]> = {};
+  for (const id of docpalAdminGroups()) mapping[id] = ["admin", "PDA Group"];
+  for (const id of docpalPdaGroups()) mapping[id] = mapping[id] ?? ["PDA Group"];
+  return mapping;
+}
 
 // ---------------------------------------------------------------------------
 // Flow config (spec: docs/superpowers/specs/2026-08-10-flow-config-design.md).

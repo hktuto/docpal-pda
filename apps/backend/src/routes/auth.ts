@@ -74,7 +74,8 @@ async function toAuthUser(user: UserRow): Promise<AuthUser> {
 // own JWT. DocPal groups are mapped through docpalGroupMapping (the API
 // returns groups, not permissions); a user with no mapped group gets 403.
 async function provisionAndSign(profile: DocpalUser): Promise<LoginResponse> {
-  const groupCodes = [...new Set(profile.groups.flatMap((g) => docpalGroupMapping[g.id] ?? []))].sort();
+  const mapping = docpalGroupMapping();
+  const groupCodes = [...new Set(profile.groups.flatMap((g) => mapping[g.id] ?? []))].sort();
   if (groupCodes.length === 0) {
     throw new HTTPException(403, { message: "user has no WMS access" });
   }

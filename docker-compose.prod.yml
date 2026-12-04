@@ -66,6 +66,11 @@ services:
       # ignored — DocPal verifies credentials and local users are
       # auto-provisioned. Spec: docs/superpowers/specs/2026-08-13-docpal-auth-design.md
       DOCPAL_URL: ${DOCPAL_URL:-}
+      # DocPal groupIds that grant admin / PDA access (comma-separated). Admin
+      # groups also grant PDA access. Unset/empty = the built-in defaults
+      # (admin: "administrators,WMS_Admin_Group_(HK)"; PDA: "WMS_PDA_Group_(HK)").
+      DOCPAL_ADMIN_GROUPS: ${DOCPAL_ADMIN_GROUPS:-}
+      DOCPAL_PDA_GROUPS: ${DOCPAL_PDA_GROUPS:-}
       # Optional flow config override (JSON merged over defaults), e.g.
       # '{"steps":{"picking":{"allocation":{"allowDockStock":false}}}}' to make
       # put-away a hard gate before picking allocation. The primary source is
