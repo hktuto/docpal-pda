@@ -28,6 +28,10 @@
 //      alone by design) with qty > 0, re-attached at the same place (the
 //      restored lot id, or the target lot with the same business key). If the
 //      place cannot be resolved the allocation is NOT restored (dropped).
+//      The status filter uses the TARGET's current picking_orders status —
+//      after a re-import the target carries the upstream-pushed statuses
+//      (fresher than the clone; an order the upstream already finished is
+//      never re-allocated).
 //   7. internal_transfer_allocations (--no-transfers to skip)
 //   8. allocated_qty                 — recomputed per lot = sum(allocations)
 //      with the allocationSnapshot shelf guard.
@@ -83,11 +87,13 @@ const fmt = (n) => (n ?? 0).toLocaleString("en-US");
 
 // business key — must mirror the unique-lot identity (part + batch attrs +
 // shelf + box-less location pair). NULL shelf/date participate via \N.
+// lot_code is trimmed on both sides: the upstream rebuild sometimes carries a
+// single-space lot_code where the local scan created '' (2026-12-03 HK).
 const keyOf = (l) =>
-  [l.part_no, l.shelf_code ?? "\\N", l.date_code ?? "\\N", l.lot_code ?? "",
+  [l.part_no, l.shelf_code ?? "\\N", l.date_code ?? "\\N", (l.lot_code ?? "").trim(),
    l.coo ?? "", l.org_id ?? "", l.sub_inventory_code ?? ""].join("\u0001");
 const KEY_GROUP = (c) => c`
-  part_no, shelf_code, date_code, COALESCE(lot_code,'') AS lot_code,
+  part_no, shelf_code, date_code, COALESCE(btrim(lot_code),'') AS lot_code,
   COALESCE(coo,'') AS coo, COALESCE(org_id::text,'') AS org_id,
   COALESCE(sub_inventory_code,'') AS sub_inventory_code`;
 
@@ -198,7 +204,7 @@ async function main() {
           WHERE part_no = ${part}
             AND shelf_code IS NOT DISTINCT FROM ${shelf === "\\N" ? null : shelf}
             AND date_code IS NOT DISTINCT FROM ${date === "\\N" ? null : date}
-            AND COALESCE(lot_code,'') = ${lot} AND COALESCE(coo,'') = ${coo}
+            AND COALESCE(btrim(lot_code),'') = ${lot} AND COALESCE(coo,'') = ${coo}
             AND COALESCE(org_id::text,'') = ${org} AND COALESCE(sub_inventory_code,'') = ${sub}
           ORDER BY id LIMIT 1)`;
     }
@@ -216,10 +222,27 @@ async function main() {
       return liveByKey.get(keyOf(l)) ?? null;
     };
 
-    // 3) lot_sources for restored lots
+    // 3) lot_sources — ALL clone sources whose lot resolves on the target
+    //    (strict key first, then part/shelf/date/lot/coo ignoring org+sub:
+    //    org-less scan-created lots correspond to upstream-attributed rows)
+    const liveRelaxed = new Map();
+    for (const r of await tx`SELECT id, part_no, shelf_code, date_code,
+        COALESCE(btrim(lot_code),'') AS lot_code, COALESCE(coo,'') AS coo FROM inventory_lots`) {
+      const k = [r.part_no, r.shelf_code ?? "\\N", r.date_code ?? "\\N", r.lot_code, r.coo].join("\u0001");
+      if (!liveRelaxed.has(k)) liveRelaxed.set(k, r.id);
+    }
+    const resolveRelaxed = (cloneLotId) => {
+      const l = cloneLotById.get(cloneLotId);
+      if (!l) return null;
+      const k = [l.part_no, l.shelf_code ?? "\\N", l.date_code ?? "\\N", (l.lot_code ?? "").trim(), l.coo ?? ""].join("\u0001");
+      return liveRelaxed.get(k) ?? null;
+    };
     const sources = (await clone`SELECT id, inventory_lot_id, receiving_invoice_item_id, qty, created_date
-      FROM inventory_lot_sources`).filter((s) => addLots.some((l) => l.id === s.inventory_lot_id));
+      FROM inventory_lot_sources`)
+      .map((s) => ({ ...s, inventory_lot_id: resolveLot(s.inventory_lot_id) ?? resolveRelaxed(s.inventory_lot_id) }))
+      .filter((s) => s.inventory_lot_id);
     if (sources.length) await tx`INSERT INTO inventory_lot_sources ${tx(sources)} ON CONFLICT (id) DO NOTHING`;
+    console.log(`lot_sources restored: ${sources.length}`);
 
     // 4) shelf_exchanges (remapped; rows with unresolvable lots skipped)
     const seRows = (await clone`SELECT * FROM shelf_exchanges`)
@@ -234,21 +257,30 @@ async function main() {
       if (txRows.length) await tx`INSERT INTO inventory_transactions ${tx(txRows)} ON CONFLICT (id) DO NOTHING`;
     }
 
-    // 6) allocations (selected order statuses, same place or dropped)
+    // 6) allocations (filter by the TARGET's current order status — after a
+    //    re-import the upstream may already have marked some orders finished;
+    //    same place or dropped)
+    const targetOrderStatus = new Map(
+      (await tx`SELECT id, status FROM picking_orders`).map((r) => [r.id, r.status])
+    );
     const allocRows = (await clone`
-      SELECT a.*, po.status AS order_status
+      SELECT a.*, po.id AS order_id, po.status AS order_status
       FROM allocations a
       JOIN picking_items pi ON pi.id = a.picking_item_id
       JOIN picking_orders po ON po.id = pi.picking_order_id`)
-      .filter((a) => ALLOC_ORDER_STATUS.includes(a.order_status) && a.qty > 0)
+      .filter((a) => {
+        const status = targetOrderStatus.get(a.order_id) ?? a.order_status;
+        return ALLOC_ORDER_STATUS.includes(status) && a.qty > 0;
+      })
       .map((a) => {
         const lotId = resolveLot(a.inventory_lot_id);
         if (a.inventory_lot_id && !lotId) return null;
-        const { order_status, ...row } = a;
+        const { order_status, order_id, ...row } = a;
         return { ...row, inventory_lot_id: lotId };
       })
       .filter(Boolean);
     if (allocRows.length) await tx`INSERT INTO allocations ${tx(allocRows)} ON CONFLICT (id) DO NOTHING`;
+    console.log(`allocations restored: ${allocRows.length} (${fmt(allocRows.reduce((s, a) => s + a.qty, 0))} pcs)`);
 
     // 7) internal transfer allocations (lot-less rows always; lot rows resolved,
     //    unresolvable lot refs dropped to keep the FK valid)
