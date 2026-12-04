@@ -145,7 +145,12 @@ export async function verifyLabelApply(
   if (!raw) throw new HTTPException(400, { message: "raw_required" });
   return db.transaction(async (tx) => {
     const labels = await listPrintedLabels(tx, input.orderId);
-    const target = labels.find((l) => l.raw === raw);
+    // Duplicate printed raws (same part/lot/qty across labels — found SZ
+    // test-0012 2026-12-19) must not shadow the un-applied twins behind the
+    // first row: prefer the first un-applied row with the raw; only an
+    // all-applied raw reports label_already_applied.
+    const target = labels.find((l) => l.raw === raw && !l.applied)
+      ?? labels.find((l) => l.raw === raw);
     if (!target) throw new HTTPException(409, { message: "label_not_printed" });
     if (target.applied) throw new HTTPException(409, { message: "label_already_applied" });
 

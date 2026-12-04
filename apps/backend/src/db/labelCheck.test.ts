@@ -187,6 +187,30 @@ test("label-check on: the last pairing clears the check task; pack unlocks", asy
   assert.equal(labels.every((l) => l.applied), true);
 });
 
+test("label-check on: duplicate printed raws check the un-applied twin, not the applied one", async () => {
+  await reset({ labelCheck: true });
+  const fx = await labeledOrder();
+  // Same part/lot/qty printed twice: a second label row with the SAME QR raw
+  // on another package (found SZ test-0012 2026-12-19).
+  await insertPrint(fx.orderId, fx.ruleId, fx.packageIds[1]!, "RAW-INNER-1");
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  const first = await verifyLabelApply(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", productRaw: null, actorId: fx.actorId });
+  assert.equal(first.packageVerified, true);
+  // The second scan of the same raw must reach the un-applied twin, not
+  // bounce off the applied first row (label_already_applied).
+  const second = await verifyLabelApply(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", productRaw: null, actorId: fx.actorId });
+  assert.equal(second.packageVerified, true);
+  assert.equal(await labelCheckPendingOf(fx.orderId), false);
+
+  // Both twins applied now — a further scan of the raw is already-applied.
+  const err = await catchHttp(
+    verifyLabelApply(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", productRaw: null, actorId: fx.actorId })
+  );
+  assert.equal(err.status, 409);
+  assert.equal(err.message, "label_already_applied");
+});
+
 test("label-check on + nothing printed: 貼標 finish goes straight to pack", async () => {
   await reset({ labelCheck: true });
   const fx = await labeledOrder();
