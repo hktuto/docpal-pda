@@ -27,25 +27,6 @@ export default defineNuxtConfig({
   },
   // i18n comes from the shared layer (locales + LanguageSwitcher + persistence).
   extends: ["../../layers/i18n", "../../layers/app-update"],
-  $development: {
-    hooks: {
-      // Same Nuxt 3.21 + Vite 7 ssr:false dev-server workaround as apps/pda:
-      // keep the client rollup input as a plain absolute string.
-      "vite:extendConfig": (config, { isClient }) => {
-        if (!isClient || !process.argv.includes("dev")) return;
-        const input = config.build?.rollupOptions?.input;
-        if (
-          input &&
-          typeof input === "object" &&
-          !Array.isArray(input) &&
-          "entry" in input &&
-          typeof input.entry === "string"
-        ) {
-          config.build!.rollupOptions!.input = input.entry;
-        }
-      },
-    },
-  },
   runtimeConfig: {
     public: {
       apiBaseUrl: "http://localhost:3002", // override with NUXT_PUBLIC_API_BASE_URL
