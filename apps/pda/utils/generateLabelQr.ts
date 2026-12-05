@@ -99,7 +99,7 @@ function generateNdk(input: LabelQrInput): string {
   return `[)>RS06${"\x1d"}P${custPn}${"\x1d"}1T${serial}${"\x1d"}Q${qty}${"\x1d"}1P${input.partNo}RS EOT`;
 }
 
-export const brandQrFormats: BrandQrFormat[] = [
+const brandQrFormats: BrandQrFormat[] = [
   { brand: "KOA", generate: generateKoa },
   { brand: "SII", generate: generateSii },
   { brand: "ABLIC", generate: generateSii },

@@ -21,10 +21,10 @@ export function cnOrderStatusLabel(status: string, t: (key: string) => string, l
   return t(`status.receiving.${status}`);
 }
 
-export const CN_SCAN_STATUSES = ["ok", "warning", "error"] as const;
+const CN_SCAN_STATUSES = ["ok", "warning", "error"] as const;
 export type CnScanStatus = (typeof CN_SCAN_STATUSES)[number];
 
-export const CN_SCAN_REASONS = [
+const CN_SCAN_REASONS = [
   "qty_mismatch",
   "short_ship",
   "over_ship",

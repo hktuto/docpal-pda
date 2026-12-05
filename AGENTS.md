@@ -129,7 +129,7 @@ If `adb` is not on your `PATH`, use the SDK in `android/local.properties`; on th
 - Keep files small and single-responsibility.
 - Put Vue composables in `composables/` and shared helpers in `utils/`.
 - New data access goes through `WarehouseService` (`useWarehouse()` — one memoized instance per API base URL, its in-memory list caches are app-session-scoped). List pages reload on `onMounted` plus `visibilitychange`; prefer the shared `useVisibleReload(load)` composable.
-- Use shared presentation primitives on detail pages: `DetailRow`, `ScanFab`, `EmptyState`, and composables `useStatusBadge`, `useLabelScanReview`. Keep page-specific sub-views in `components/<page>/`.
+- Use shared presentation primitives on detail pages: `DetailRow`, `ScanFab`, `EmptyState`, and composables `useStatusBadge`. Keep page-specific sub-views in `components/<page>/`.
 - Prefer explicit, readable names over clever abstractions.
 
 ## Testing

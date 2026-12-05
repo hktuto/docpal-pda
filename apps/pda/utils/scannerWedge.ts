@@ -7,7 +7,7 @@
  */
 
 /** After a broadcast scan, consume wedge key echo for this long (ms). */
-export const WEDGE_SUPPRESS_MS = 1500;
+const WEDGE_SUPPRESS_MS = 1500;
 
 /** Per-listener wedge-echo suppression window (each listener instance owns
  *  one — both see the same broadcast and arm their own window). */

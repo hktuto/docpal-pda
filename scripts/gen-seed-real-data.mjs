@@ -6,13 +6,11 @@
 //   - "ORIGINAL_ID + ORG_ID + Sub Inventory mapping.xlsx" (sheet "Enable Subinv Data")
 //   - parts_table.xlsx (sheet "Item table")
 //   - weight/KOA N.W.xls + weight/other.xls (Sheet1: col B = wcl_item_no, col C = unit weight KG)
-//   - 210726.xls (Sheet1 packing list)
 //
 // Outputs (apps/backend/src/db/):
 //   - seed-subinventories-data.ts   realSubInventories (org_id + code groups)
 //   - seed-parts-data.json          { suppliers, parts } bulk master (~100k parts)
 //   - seed-net-weight-data.ts       realNetWeights (grams per 1 pc)
-//   - seed-order-210726.ts          order210726 / Invoices / Items
 //
 // Split rule (confirmed with the business): wcl_item_no = SEGMENT1 verbatim;
 // supplier + part_no come from splitting on the FIRST / + - * — prefix is the
@@ -146,95 +144,3 @@ writeFileSync(
     `export const realNetWeights = ${JSON.stringify(realNetWeights, null, 1)};\n`
 );
 console.log(`net weights: ${realNetWeights.length} rows (${weightNoPart} without a matching part, ${weightBad} bad weights)`);
-
-// ---------------------------------------------------------------------------
-// 4. Receiving order 210726 — one multi-supplier order (order supplier NULL,
-//    supplier per invoice; invoices are single-brand). Trailing summary rows
-//    (合板/紙板/膠板) carry no invoice no → skipped by the r[3] filter.
-// ---------------------------------------------------------------------------
-const ORDER_ID = uid(2100);
-const rows210726 = sheet("210726.xls", "Sheet1").slice(1).filter((r) => String(r[3]).trim() !== "");
-const invoices = new Map(); // invoiceNo → { row, ctnSet, totalQty }
-const items210726 = [];
-let missingPart = 0;
-for (const r of rows210726) {
-  const invoiceNo = String(r[3]).trim();
-  const wclItemNo = String(r[6]).trim();
-  const sp = splitWclItemNo(wclItemNo);
-  if (!sp || !partMap.has(sp[1])) {
-    missingPart++;
-    console.warn(`  skip item (part not in master): ${wclItemNo}`);
-    continue;
-  }
-  if (!invoices.has(invoiceNo)) {
-    invoices.set(invoiceNo, {
-      invoiceNo,
-      supplierCode: sp[0], // invoices are single-brand (verified)
-      wclCompanyName: String(r[4]).trim() || null,
-      ctnSet: new Set(),
-      totalQty: 0,
-    });
-  }
-  const inv = invoices.get(invoiceNo);
-  if (String(r[0]).trim() !== "") inv.ctnSet.add(String(r[0]).trim());
-  inv.totalQty += Number(r[7]) || 0;
-  items210726.push({
-    invoiceNo,
-    partNo: sp[1],
-    wclItemNo,
-    poNo: String(r[5]).trim() || null,
-    lineQty: Number(r[7]) || 0,
-    ctnNo: String(r[0]).trim() || null,
-    coo: String(r[10]).trim() || null,
-  });
-}
-const invList = [...invoices.values()];
-const invId = new Map(invList.map((v, i) => [v.invoiceNo, uid(3100 + i)]));
-const order210726 = [
-  {
-    id: ORDER_ID,
-    batchNo: "210726",
-    supplierCode: null, // multi-supplier order — supplier lives on the invoices
-    deliveryDate: "2026-07-21",
-    orgId: 2,
-    status: "pending",
-  },
-];
-const order210726Invoices = invList.map((v) => ({
-  id: invId.get(v.invoiceNo),
-  receivingOrderId: ORDER_ID,
-  invoiceNo: v.invoiceNo,
-  supplierCode: v.supplierCode, // invoices carry the supplier code directly
-  wclCompanyName: v.wclCompanyName,
-  totalQty: v.totalQty,
-  totalCtn: v.ctnSet.size || null,
-  orgId: 2,
-}));
-const order210726Items = items210726.map((it, i) => ({
-  id: uid(5000 + i),
-  receivingInvoiceId: invId.get(it.invoiceNo),
-  partNo: it.partNo,
-  wclItemNo: it.wclItemNo,
-  poNo: it.poNo,
-  lineQty: it.lineQty,
-  ctnNo: it.ctnNo,
-  coo: it.coo,
-}));
-const fmtRow = (o) =>
-  `{ ${Object.entries(o)
-    .map(([k, v]) => `${k}: ${k === "deliveryDate" ? `new Date(${ts(v)})` : ts(v)}`)
-    .join(", ")} }`;
-writeFileSync(
-  path.join(outDir, "seed-order-210726.ts"),
-  HEADER +
-    "// Source: new_seed/210726.xls — one multi-supplier pending receiving order\n" +
-    "// (batch 210726, org 2, delivery 2026-07-21). Invoice supplierCode\n" +
-    "// is carried directly as supplier_code. Size/G.W/產品 columns and the\n" +
-    "// trailing 合板/紙板/膠板 summary rows have no schema home — dropped.\n" +
-    `export const order210726 = [\n  ${order210726.map(fmtRow).join(",\n  ")},\n];\n\n` +
-    `export const order210726Invoices = [\n  ${order210726Invoices.map(fmtRow).join(",\n  ")},\n];\n\n` +
-    `export const order210726Items = [\n  ${order210726Items.map(fmtRow).join(",\n  ")},\n];\n`
-);
-console.log(
-  `order 210726: ${invList.length} invoices, ${order210726Items.length} items (${missingPart} skipped), suppliers: ${[...new Set(invList.map((v) => v.supplierCode))].join(", ")}`
-);

@@ -12,7 +12,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import * as XLSX from "xlsx";
+import ExcelJS from "exceljs";
 import { unzipSync } from "fflate";
 import { setupTestDb, reseed, TEST_DATABASE_URL, type TestDb } from "../../db/test-helper.js";
 import { queryAll, queryGet } from "../../db/query.js";
@@ -45,10 +45,21 @@ function req(path: string, init?: RequestInit) {
 }
 
 /** Sheet rows as a plain array-of-arrays (blank cells → ""). */
-function sheetRows(buf: ArrayBuffer): (string | number)[][] {
-  const wb = XLSX.read(Buffer.from(buf));
-  const ws = wb.Sheets[wb.SheetNames[0]!]!;
-  return XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+async function sheetRows(buf: ArrayBuffer): Promise<(string | number)[][]> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(buf));
+  const ws = wb.worksheets[0]!;
+  return Array.from({ length: ws.rowCount }, (_, r) =>
+    Array.from({ length: ws.columnCount }, (_, c) => {
+      const v = ws.getRow(r + 1).getCell(c + 1).value;
+      if (v === null || v === undefined || v === "") return "";
+      if (typeof v === "object" && !(v instanceof Date)) {
+        const o = v as { result?: unknown; text?: unknown };
+        return (o.result ?? o.text ?? "") as string | number;
+      }
+      return v as string | number;
+    })
+  );
 }
 
 // Scenario: RK73H2ATTD1372F arrives in two cartons (item-level allocation), RK73H1JTTD3302F
@@ -105,7 +116,7 @@ test("GET shipper: embeds an order-link QR image and caption in the header", asy
   const buf = await res.arrayBuffer();
   const entries = Object.keys(unzipSync(new Uint8Array(buf)));
   assert.ok(entries.some((e) => e.startsWith("xl/media/")), "xlsx contains an embedded image");
-  assert.equal(sheetRows(buf)[3]![0], "Scan to open in PDA");
+  assert.equal((await sheetRows(buf))[3]![0], "Scan to open in PDA");
 });
 
 test("GET shipper: 404 for an unknown receiving order", async () => {
@@ -574,12 +585,13 @@ test("GET shipper: HCC (supplier 23) renders the drawing-no first column; other 
 // plain xlsx under the renderer's file name when it spans exactly one.
 
 /** Zip member name → sheet rows, in member order. */
-function zipSheets(buf: ArrayBuffer): [string, (string | number)[][]][] {
-  return Object.entries(unzipSync(new Uint8Array(buf))).map(([name, data]) => {
-    const wb = XLSX.read(Buffer.from(data));
-    const ws = wb.Sheets[wb.SheetNames[0]!]!;
-    return [name, XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" })];
-  });
+async function zipSheets(buf: ArrayBuffer): Promise<[string, (string | number)[][]][]> {
+  return Promise.all(
+    Object.entries(unzipSync(new Uint8Array(buf))).map(async ([name, data]) => [
+      name,
+      await sheetRows(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)),
+    ])
+  );
 }
 
 // Two-section live scenario: PART-A-1 (ctn 9001, STORE1) + PART-B-1
@@ -661,7 +673,7 @@ test("GET shipper split: two sections → zip of per-section xlsx, item-level sl
   assert.equal(res.headers.get("Content-Type"), "application/zip");
   assert.match(res.headers.get("Content-Disposition") ?? "", /shipper-PL-TEST-SP1\.zip/);
 
-  const members = zipSheets(await res.arrayBuffer());
+  const members = await zipSheets(await res.arrayBuffer());
   assert.deepEqual(
     members.map(([name]) => name),
     ["shipper-PL-TEST-SP1-org2-STORE1.xlsx", "shipper-PL-TEST-SP1-org2-WSTORE1.xlsx"]
@@ -742,7 +754,7 @@ test("GET shipper split: whole-order slots attribute by the picking order's pair
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("Content-Type"), "application/zip");
 
-  const members = zipSheets(await res.arrayBuffer());
+  const members = await zipSheets(await res.arrayBuffer());
   assert.deepEqual(
     members.map(([name]) => name),
     ["shipper-PL-TEST-SP2-org2-STORE1.xlsx", "shipper-PL-TEST-SP2-org2-WSTORE1.xlsx"]
@@ -795,7 +807,7 @@ test("GET shipper split: NULL sub-inventory items form the no-subinventory secti
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("Content-Type"), "application/zip");
 
-  const members = zipSheets(await res.arrayBuffer());
+  const members = await zipSheets(await res.arrayBuffer());
   assert.deepEqual(
     members.map(([name]) => name),
     ["shipper-PL-TEST-SP3-org2-STORE1.xlsx", "shipper-PL-TEST-SP3-org2-no-subinventory.xlsx"]
@@ -869,7 +881,7 @@ test("GET shipper?mode=finished split: package slots attribute per section", asy
   assert.equal(res.headers.get("Content-Type"), "application/zip");
   assert.match(res.headers.get("Content-Disposition") ?? "", /finished-shipper-PL-TEST-SP1\.zip/);
 
-  const members = zipSheets(await res.arrayBuffer());
+  const members = await zipSheets(await res.arrayBuffer());
   assert.deepEqual(
     members.map(([name]) => name),
     ["finished-shipper-PL-TEST-SP1-org2-STORE1.xlsx", "finished-shipper-PL-TEST-SP1-org2-WSTORE1.xlsx"]
@@ -983,7 +995,7 @@ test("GET shipper group: distinct groups, ungrouped, and NULL sub-inventory each
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("Content-Type"), "application/zip");
 
-  const members = zipSheets(await res.arrayBuffer());
+  const members = await zipSheets(await res.arrayBuffer());
   // Ordered by representative pair: orgId asc, then code, NULL code last
   // WITHIN the same org.
   assert.deepEqual(
@@ -1053,7 +1065,7 @@ test("GET shipper group: whole-order slot attributes by share-group sibling pair
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("Content-Type"), "application/zip");
 
-  const members = zipSheets(await res.arrayBuffer());
+  const members = await zipSheets(await res.arrayBuffer());
   assert.deepEqual(
     members.map(([name]) => name),
     ["shipper-PL-TEST-SG4-org2-STORE1.xlsx", "shipper-PL-TEST-SG4-org12-BJMD1.xlsx"]
@@ -1133,7 +1145,7 @@ test("GET shipper group: related-allocated row attributes by the lot's share-gro
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("Content-Type"), "application/zip");
 
-  const members = zipSheets(await res.arrayBuffer());
+  const members = await zipSheets(await res.arrayBuffer());
   const store1 = members.find(([name]) => name.includes("org2-STORE1"))![1]!;
   const bjmd1 = members.find(([name]) => name.includes("org12-BJMD1"))![1]!;
 

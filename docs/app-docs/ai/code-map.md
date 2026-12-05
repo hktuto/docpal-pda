@@ -153,7 +153,6 @@ adapter, and `apps/web/db/` were removed in the 2026-07 migration.
 | Scan orchestration | `composables/useLabelScan.ts` |
 | Native camera streaming auto-capture (decodes while aiming; auto-fires one full-res capture when a candidate is stable — `RectangleDetection.scanLabel({stream:true})`) | native `apps/pda/android/.../StreamingLabelAnalyzer.java` + `StreamingLabelGate.java`, wired in `RectangleCameraActivity` stream mode / `RectangleDetectionPlugin.java` |
 | Receiving scan submission (server-side match, 409 → review) | `composables/useReceivingScan.ts` |
-| Review state wrapper | `composables/useLabelScanReview.ts` |
 | Client-side matchers (picking / put-away) | `composables/useScanMatchers.ts` |
 | Country list cache for the review modal's COO/COW dropdowns (`GET /admin/countries`) | `composables/useCountryList.ts` |
 | Picking page work lock (acquire/refresh/release + held-by state) | `composables/usePickingWorkLock.ts` |
@@ -302,7 +301,7 @@ Hono routes in `apps/backend/src/routes/` over tx-wrapped domain modules in
 | Internal transfer allocation (order-scoped Re-allocate + manual pin add/remove over `internal_transfer_allocations`; delegated picking order assignment; both-tables availability netting) | `apps/backend/src/db/internalTransferAllocate.ts`, `apps/backend/src/db/internalTransfer.ts`, routes `apps/backend/src/routes/admin/internalTransferOrders.ts` |
 | Internal transfer PDA flow (queue + work lock + legacy scan/finish + atomic grouped batch preview/commit + auto-finish + durable retry + native shelving + admin confirm) | `apps/backend/src/db/internalTransferPicking.ts`, `internalTransferBatch.ts`, `internalTransferAvailability.ts`, `internalTransferPutAway.ts`, routes `apps/backend/src/routes/internalTransfer.ts` |
 | UAT allocation snapshot/restore (capture/restore + global `allocated_qty` reconciliation; opt-in daily cron via `UAT_ALLOCATION_RECOVERY=on`, `ALLOCATE_BACKUP`/`ALLOCATE_RECOVER` (`HH:mm:ss±HHmm`, defaults 17:45/08:00 +0800)) | `apps/backend/src/db/allocationSnapshot.ts` + `apps/backend/src/jobs/allocationSnapshot.ts` (tables in `apps/backend/src/db/schema/allocationSnapshot.ts`) |
-| Demo seed (+ generated real-data artifacts) | `apps/backend/src/db/seed.ts` (+ `seed-parts-data.json`, `seed-subinventories-data.ts`, `seed-order-210726.ts`; generator `scripts/gen-seed-real-data.mjs`) |
+| Demo seed (+ generated real-data artifacts) | `apps/backend/src/db/seed.ts` (+ `seed-parts-data.json`, `seed-subinventories-data.ts`; generator `scripts/gen-seed-real-data.mjs`) |
 
 - Server entry / app wiring: `apps/backend/src/index.ts` (migrations auto-apply on startup; boot seed runs when `warehouse_config` is empty unless `WAREHOUSE_SEED=off` — default is reference data + shelves only (incl. the HK warehouse flow config, `HK_FLOW_CONFIG` in `seed.ts`), masters/orders come from upstream sync and users from DocPal; `WAREHOUSE_SEED_DEMO=1` seeds the full demo world for local dev login).
 - All web pages go through `WarehouseService` → these HTTP endpoints.
