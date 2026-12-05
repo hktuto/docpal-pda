@@ -4,17 +4,24 @@
     <EmptyState v-else-if="error" error>{{ $t('common.errorPrefix', { message: error }) }}</EmptyState>
 
     <template v-else>
-      <!-- Brand selection -->
+      <!-- Scan-scope button (first-product rule): shows the brand whose QR
+           codes are accepted; tap to choose. Empty = 沒有指定 (scan any
+           template). The first accepted item auto-locks it; disabled while
+           the batch has items. -->
       <section class="section">
-        <label class="section__label" for="brand-select">{{ $t('adHocPutAway.brand') }}</label>
-        <SearchableSelect
-          id="brand-select"
-          v-model="selectedBrand"
-          :options="brands.map((b) => ({ value: b, label: b }))"
-          :all-label="$t('adHocPutAway.brandPlaceholder')"
-          :aria-label="$t('adHocPutAway.brand')"
-          :disabled="committing"
-        />
+        <button
+          type="button"
+          class="scope-btn"
+          :disabled="committing || items.length > 0"
+          :aria-label="$t('adHocPutAway.scanScope')"
+          @click="scopeOpen = true"
+        >
+          <span class="scope-btn__label">{{ $t('adHocPutAway.scanScope') }}</span>
+          <span class="scope-btn__value" :class="{ 'scope-btn__value--any': !selectedBrand }">
+            {{ selectedBrand || $t('adHocPutAway.scopeAny') }}
+          </span>
+          <span v-if="items.length" class="scope-btn__lock">🔒</span>
+        </button>
       </section>
 
       <!-- Location selector -->
@@ -52,14 +59,12 @@
 
       <!-- Scan FAB -->
       <ScanFab
-        v-if="selectedBrand"
-        :disabled="!selectedBrand || committing"
+        :disabled="committing"
         @click="openScan"
       />
 
       <!-- Manual entry button (spec 2026-11-25-manual-entry-receiving-design) -->
       <button
-        v-if="selectedBrand"
         type="button"
         class="btn btn--secondary manual-entry-btn"
         :disabled="committing"
@@ -160,6 +165,23 @@
       :commit="commitManualEntry"
     />
 
+    <!-- Scan-scope picker: template-covered brands + 沒有指定. -->
+    <div v-if="scopeOpen" class="modal-backdrop" @click.self="scopeOpen = false">
+      <div class="modal">
+        <h3 class="modal__title">{{ $t('adHocPutAway.scanScope') }}</h3>
+        <button
+          v-for="opt in scopeOptions"
+          :key="opt.value"
+          type="button"
+          class="modal__option"
+          :class="{ 'modal__option--active': opt.value === selectedBrand }"
+          @click="chooseScope(opt.value)"
+        >
+          {{ opt.label }}
+        </button>
+      </div>
+    </div>
+
     <!-- Blocking duplicate-scan dialog (like picking's ScanBlockDialog): a
          duplicate scan must be acknowledged manually with a full-page red
          flash — hardware intake pauses while it is open. -->
@@ -183,7 +205,7 @@ import { parseAndIdentify, type OcrParseResult } from "~/utils/parseOcrScan";
 import { decodeLabel } from "~/utils/labelDecode";
 import { dateToDateCode, toLabelDateCode } from "~/utils/dateCode";
 import { useFlowSteps } from "~/composables/useFlowSteps";
-import { captureLabel } from "~/composables/useLabelScan";
+import { captureLabel, getCachedSupplierQrTemplates } from "~/composables/useLabelScan";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import SearchableSelect from "~/components/SearchableSelect.vue";
 import ScanFab from "~/components/ScanFab.vue";
@@ -201,10 +223,16 @@ const { dateCodeFormat } = useFlowSteps();
 
 const loading = ref(true);
 const error = ref<string | null>(null);
-const brands = ref<string[]>([]);
 const shelves = ref<Shelf[]>([]);
 const locations = ref<{ orgId: number; subInventoryCode: string }[]>([]);
+// Scan-scope state (first-product rule): '' = 沒有指定 — any supplier
+// template is scannable. The first accepted item (scan / OCR / manual)
+// auto-locks the scope to its brand; later scans of other brands are
+// rejected. Reset when the batch commits or empties.
 const selectedBrand = ref("");
+// Brands with a configured QR template — the scope picker's options.
+const templateBrands = ref<string[]>([]);
+const scopeOpen = ref(false);
 const selectedLocation = ref("");
 const selectedShelf = ref("");
 const items = ref<AdHocPutAwayItem[]>([]);
@@ -247,6 +275,15 @@ async function commitManualEntry(payload: {
     if (master) {
       partNo = master.partNo;
       wclItemNo = master.wclItemNo || wclItemNo;
+      // First-product rule: the first manual item locks the scan brand; a
+      // different brand is rejected once locked (same gate as scans).
+      if (master.brand) {
+        if (!selectedBrand.value) selectedBrand.value = master.brand;
+        else if (master.brand !== selectedBrand.value) {
+          showToast(t("adHocPutAway.wrongBrand", { brand: selectedBrand.value }));
+          return;
+        }
+      }
     }
   } catch { /* unknown part — the commit re-validates server-side */ }
   addItem({
@@ -263,9 +300,26 @@ async function commitManualEntry(payload: {
   });
 }
 
-// Brand symbology scope — watches selectedBrand internally
+// Brand symbology scope — watches selectedBrand internally; 沒有指定 leaves
+// the device unrestricted, a locked brand applies its template whitelist.
 const brandList = computed(() => (selectedBrand.value ? [selectedBrand.value] : []));
 useBrandSymbologyScope(brandList, { withShelfCodes: true });
+
+// Scope picker options: 沒有指定 first, then the template-covered brands.
+const scopeOptions = computed(() => [
+  { value: "", label: t("adHocPutAway.scopeAny") },
+  ...templateBrands.value.map((b) => ({ value: b, label: b })),
+]);
+
+function chooseScope(brand: string) {
+  selectedBrand.value = brand;
+  scopeOpen.value = false;
+  showToast(
+    brand
+      ? t("adHocPutAway.scopeChosen", { brand })
+      : t("adHocPutAway.scopeAnyChosen"),
+  );
+}
 
 const totalQty = computed(() => items.value.reduce((sum, i) => sum + i.qty, 0));
 
@@ -274,14 +328,17 @@ async function load() {
   try {
     loading.value = true;
     error.value = null;
-    const [brandsList, shs, locs] = await Promise.all([
-      warehouse.getAdHocPutAwayBrands(),
+    const [shs, locs, templates] = await Promise.all([
       warehouse.getShelves(),
       warehouse.getAdHocPutAwayLocations(),
+      getCachedSupplierQrTemplates(warehouse),
     ]);
-    brands.value = brandsList;
     shelves.value = shs;
     locations.value = locs.locations;
+    // Scope picker: every brand covered by a configured QR template.
+    templateBrands.value = [
+      ...new Set(templates.flatMap((tpl) => (tpl.qrcodeTemplate ? tpl.brands ?? [] : []))),
+    ].sort();
     // Pre-select the warehouse's default sub-inventory
     // (ADHOC_PUTAWAY_DEFAULT_SUB env on the backend) — the operator can still
     // change it per batch.
@@ -297,13 +354,50 @@ async function load() {
 
 load();
 
+// Decode options for the backend decode authority — the locked brand gets
+// template priority; 沒有指定 sends no brand context (any template matches).
+function decodeOptions(): { brands?: string[] } {
+  return selectedBrand.value ? { brands: [selectedBrand.value] } : {};
+}
+
+// Brand lock: a scan that decoded through a template not covering the locked
+// brand is the wrong QR and is rejected (shelf codes never reach the decode).
+// No-template OCR fallback carries no brand info — the parsed part's master
+// brand decides; unknown parts pass (the commit revalidates server-side).
+async function rejectWrongBrand(result: OcrParseResult): Promise<boolean> {
+  if (!selectedBrand.value) return false;
+  const brands = result.supplier?.brands;
+  if (brands?.length) return !brands.includes(selectedBrand.value);
+  try {
+    const master = await warehouse.lookupAdHocPutAwayPart(result.parsed.itemId ?? "");
+    return !!master?.brand && master.brand !== selectedBrand.value;
+  } catch {
+    return false;
+  }
+}
+
+// First-product rule: the batch's first accepted item defines the scan
+// brand — the template's single brand, else the part's master brand, else
+// the template's supplier code.
+async function resolveItemBrand(
+  partNo: string,
+  supplier?: { code: string; brands?: string[] }
+): Promise<string | null> {
+  if (supplier?.brands?.length === 1) return supplier.brands[0];
+  try {
+    const master = await warehouse.lookupAdHocPutAwayPart(partNo);
+    if (master?.brand) return master.brand;
+  } catch { /* unknown part — the commit revalidates server-side */ }
+  return supplier?.code ?? null;
+}
+
 // Add a parsed label to the batch. Canonical part_no / wcl_item_no ride in
 // the decode itself — the backend resolves TE truncated MPNs against the
 // parts master and NCC drawing codes via wcl_part_drawno, so parsed.itemId /
 // parsed.wclItemNo are already the stored keys for those suppliers. Commit
 // re-validates against the master regardless.
 async function addParsedItem(result: OcrParseResult, rawScan?: string): Promise<boolean> {
-  return addItem({
+  const added = await addItem({
     partNo: result.parsed.itemId ?? "",
     wclItemNo: result.parsed.wclItemNo ?? null,
     qty: result.parsed.qty ?? 1,
@@ -315,6 +409,12 @@ async function addParsedItem(result: OcrParseResult, rawScan?: string): Promise<
     orgId: 0,
     subInventoryCode: "",
   }, rawScan);
+  // First accepted item locks the batch's scan brand (first-product rule).
+  if (added && !selectedBrand.value) {
+    const brand = await resolveItemBrand(result.parsed.itemId ?? "", result.supplier);
+    if (brand) selectedBrand.value = brand;
+  }
+  return added;
 }
 
 // Hardware scan handler. useHardwareScanner owns the beep and drives it off
@@ -330,9 +430,13 @@ async function handleHardwareScan(code: string): Promise<boolean> {
   }
 
   // Parse as item label via the backend decode authority (POST /scan/decode)
-  const result = await decodeLabel(warehouse, code, { brands: [selectedBrand.value] });
+  const result = await decodeLabel(warehouse, code, decodeOptions());
   if (!result.matched) {
     showToast(t("adHocPutAway.scanError"));
+    return false;
+  }
+  if (await rejectWrongBrand(result)) {
+    showToast(t("adHocPutAway.wrongBrand", { brand: selectedBrand.value }));
     return false;
   }
   return addParsedItem(result, code);
@@ -350,7 +454,7 @@ async function openScan() {
   // blind page does not have.
   const single = barcodes.length === 1 ? barcodes[0] : undefined;
   const result = single
-    ? await decodeLabel(warehouse, single.value, { brands: [selectedBrand.value] })
+    ? await decodeLabel(warehouse, single.value, decodeOptions())
     : parseAndIdentify(
         { text: capture.text, barcodes },
         []
@@ -361,8 +465,13 @@ async function openScan() {
     showToast(t("adHocPutAway.scanError"));
     return;
   }
-  // Duplicate rejection is an error too — a success chime after the reject
-  // toast was exactly the audit #13 bug on this page.
+  // A wrong-brand or duplicate rejection is an error too — a success chime
+  // after the reject toast was exactly the audit #13 bug on this page.
+  if (await rejectWrongBrand(result)) {
+    playScanError();
+    showToast(t("adHocPutAway.wrongBrand", { brand: selectedBrand.value }));
+    return;
+  }
   const added = await addParsedItem(result, single?.value);
   if (added) playScanSuccess();
   else playScanError();
@@ -419,6 +528,9 @@ function removeItem(idx: number) {
     itemScanKeys.delete(rawRemoved);
     seenScanKeys.value.delete(key);
   }
+  // Last item gone → the batch is empty again; the next first product
+  // re-picks the scan brand.
+  if (!items.value.length) selectedBrand.value = "";
 }
 
 function applyBatch() {
@@ -466,6 +578,7 @@ async function confirmCommit() {
     seenScanKeys.value.clear();
     itemScanKeys.clear();
     selectedShelf.value = "";
+    selectedBrand.value = "";
   } catch (err) {
     const msg = err instanceof I18nError ? err.message : (err instanceof Error ? err.message : "unknown error");
     showToast(t("adHocPutAway.commitError", { message: msg }));
@@ -478,6 +591,89 @@ async function confirmCommit() {
 <style scoped>
 .section {
   margin-bottom: 1rem;
+}
+
+.scope-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.9375rem;
+  cursor: pointer;
+}
+
+.scope-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.scope-btn__label {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.scope-btn__value {
+  font-weight: 700;
+  flex: 1;
+  text-align: right;
+}
+
+.scope-btn__value--any {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.scope-btn__lock {
+  font-size: 0.875rem;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.modal {
+  background: var(--surface);
+  border-radius: 1rem;
+  padding: 1rem;
+  width: 100%;
+  max-width: 22rem;
+  max-height: 70vh;
+  overflow-y: auto;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.modal__title {
+  margin: 0 0 0.25rem;
+  font-size: 1rem;
+}
+
+.modal__option {
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.9375rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.modal__option--active {
+  border-color: var(--primary);
+  font-weight: 700;
 }
 
 .section__label {

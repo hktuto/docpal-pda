@@ -981,8 +981,11 @@ export default {
     }
   },
   adHocPutAway: {
-    brand: "Brand",
-    brandPlaceholder: "Select a brand",
+    scanScope: "Scan brand",
+    scopeAny: "Unspecified",
+    scopeAnyChosen: "Unspecified selected — any QR code is scannable",
+    scopeChosen: "Brand {brand} selected",
+    wrongBrand: "This batch is locked to brand {brand} — this label is not that brand's QR code",
     location: "Location",
     locationPlaceholder: "Select a location",
     shelf: "Shelf",

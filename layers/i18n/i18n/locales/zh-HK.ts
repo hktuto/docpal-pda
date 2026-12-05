@@ -980,8 +980,11 @@ export default {
     }
   },
   adHocPutAway: {
-    brand: "品牌",
-    brandPlaceholder: "選擇品牌",
+    scanScope: "可掃品牌",
+    scopeAny: "沒有指定",
+    scopeAnyChosen: "已選擇沒有指定 — 可掃任何 QR code",
+    scopeChosen: "已選擇品牌 {brand}",
+    wrongBrand: "此批已鎖定品牌 {brand} — 此標籤不是該品牌的 QR code",
     location: "位置",
     locationPlaceholder: "選擇位置",
     shelf: "貨架",
