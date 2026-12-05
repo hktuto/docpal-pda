@@ -76,11 +76,12 @@ test("invalid DB row fails the load (fail-fast at boot)", async () => {
 });
 
 test("legacy FLOW_STEPS_DISABLED disables steps on top of the DB row", async () => {
-  process.env.FLOW_STEPS_DISABLED = "measuring,verify";
+  // measuring is a retired step key (pack-at-verify phase 2) — the legacy
+  // kill-switch silently drops it; a live step proves the kill-switch works.
+  process.env.FLOW_STEPS_DISABLED = "measuring,goods-verify";
   try {
     await loadFlowConfig(client.db); // DB row is {} from the seed
-    assert.equal(isStepEnabled("measuring"), false);
-    assert.equal(isStepEnabled("verify"), false);
+    assert.equal(isStepEnabled("goods-verify"), false);
     assert.equal(isStepEnabled("picking"), true);
   } finally {
     delete process.env.FLOW_STEPS_DISABLED;

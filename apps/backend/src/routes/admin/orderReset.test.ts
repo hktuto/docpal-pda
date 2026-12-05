@@ -116,13 +116,14 @@ test("picking reset: in-progress order back to pending — packages/boxes delete
   ))!;
   assert.equal(alloc.qty, 100, "allocateAll reserved the full qty");
 
-  // Lock + scan 50 into a package, then box it (with a verify task on the box).
+  // Lock + scan 50 into a package, then box it. shipping_boxes has no status
+  // column (pack-at-verify, 2026-11-20) and verify_tasks is gone — a box is
+  // just a carton the package points at.
   assert.equal((await req(`/picking-orders/${orderId}/work-lock`, { method: "POST" }, true)).status, 200);
   await scanPickingItem(client.db, item.id, { actorId: operatorId, allocationId: alloc.id, qty: 50 });
   const boxId = "BOX-S-RST-happy";
-  await client.db.execute(sql`INSERT INTO shipping_boxes (id, picking_order_id, status) VALUES (${boxId}, ${orderId}, 'closed')`);
+  await client.db.execute(sql`INSERT INTO shipping_boxes (id, picking_order_id) VALUES (${boxId}, ${orderId})`);
   await client.db.execute(sql`UPDATE picking_packages SET shipping_box_id = ${boxId} WHERE picking_order_id = ${orderId}`);
-  await client.db.execute(sql`INSERT INTO verify_tasks (id, shipping_box_id, status) VALUES ('VT-RST-happy', ${boxId}, 'pending')`);
   await client.db.execute(sql`UPDATE picking_orders SET status = 'picking_finished', labeling_pending = true WHERE id = ${orderId}`);
   const beforeLot = await queryGet<{ totalQty: number }>(
     client.db,
@@ -170,11 +171,7 @@ test("picking reset: in-progress order back to pending — packages/boxes delete
     sql`SELECT COUNT(*)::int AS n FROM shipping_boxes WHERE id = ${boxId}`
   ))!.n;
   assert.equal(boxCount, 0, "box deleted");
-  const vtCount = (await queryGet<{ n: number }>(
-    client.db,
-    sql`SELECT COUNT(*)::int AS n FROM verify_tasks WHERE id = 'VT-RST-happy'`
-  ))!.n;
-  assert.equal(vtCount, 0, "verify task cascaded");
+  // (verify_tasks is gone with the retired verify flow — nothing to cascade.)
 
   const lot = (await queryGet<{ totalQty: number; allocatedQty: number }>(
     client.db,
@@ -221,20 +218,22 @@ test("picking reset: tolerates a package whose source lot was wiped by the daily
   await scanPickingItem(client.db, item.id, { actorId: operatorId, allocationId: alloc.id, qty: 50 });
 
   // Daily inventory reset: the source lot disappears (its allocations cascade
-  // with it) while the scanned package still points at it.
+  // with it) while the scanned package still points at it. The scan's PICK
+  // ledger row must go with it — the FK refuses to delete a referenced lot.
+  await client.db.execute(sql`DELETE FROM inventory_transactions WHERE inventory_lot_id = 'LOT-RST-wiped'`);
   await client.db.execute(sql`DELETE FROM inventory_lots WHERE id = 'LOT-RST-wiped'`);
   const allocAfterWipe = (await queryGet<{ id: string }>(
     client.db,
     sql`SELECT id FROM allocations WHERE picking_item_id = ${item.id}`
   ));
-  assert.equal(allocAfterWipe, null, "the allocation cascaded with the lot");
+  assert.equal(allocAfterWipe, undefined, "the allocation cascaded with the lot");
 
   const res = await req(`/admin/picking-orders/${orderId}/reset`, { method: "POST" });
   assert.equal(res.status, 200, "reset must not fail with inventory_lot_not_found");
   const body = await res.json();
   assert.deepEqual(
     { status: body.status, previousStatus: body.previousStatus, packagesRemoved: body.packagesRemoved },
-    { status: "pending", previousStatus: "pending", packagesRemoved: 1 }
+    { status: "pending", previousStatus: "picking", packagesRemoved: 1 }
   );
 
   const pkgCount = (await queryGet<{ n: number }>(
@@ -271,6 +270,8 @@ test("package remove: still fails fast on a missing source lot (reset-only toler
   ))!;
   assert.equal((await req(`/picking-orders/${orderId}/work-lock`, { method: "POST" }, true)).status, 200);
   await scanPickingItem(client.db, item.id, { actorId: operatorId, allocationId: alloc.id, qty: 50 });
+  // Same simulated daily reset — the scan's PICK ledger row goes with the lot.
+  await client.db.execute(sql`DELETE FROM inventory_transactions WHERE inventory_lot_id = 'LOT-RST-strict'`);
   await client.db.execute(sql`DELETE FROM inventory_lots WHERE id = 'LOT-RST-strict'`);
 
   const pkgId = (await queryGet<{ id: string }>(
