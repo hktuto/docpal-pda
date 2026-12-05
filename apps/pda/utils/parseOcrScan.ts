@@ -194,7 +194,7 @@ function parseBarcodeSegments(barcodes: OcrBarcode[]): BarcodeSegments {
   return segments;
 }
 
-export function extractPartNoCandidates(text: string, barcodes: OcrBarcode[]): string[] {
+function extractPartNoCandidates(text: string, barcodes: OcrBarcode[]): string[] {
   const candidates: string[] = [];
   const barcodeSegments = parseBarcodeSegments(barcodes);
 
@@ -245,7 +245,7 @@ export function extractPartNoCandidates(text: string, barcodes: OcrBarcode[]): s
   return [...new Set(candidates.map(collapseSpaces))];
 }
 
-export function extractQtyCandidates(text: string, barcodes: OcrBarcode[]): number[] {
+function extractQtyCandidates(text: string, barcodes: OcrBarcode[]): number[] {
   const values: number[] = [];
   const barcodeSegments = parseBarcodeSegments(barcodes);
   const normalizedText = normalizeText(text);
@@ -301,7 +301,7 @@ export function extractQtyCandidates(text: string, barcodes: OcrBarcode[]): numb
   return values;
 }
 
-export function extractDateCodeCandidates(text: string, barcodes: OcrBarcode[]): string[] {
+function extractDateCodeCandidates(text: string, barcodes: OcrBarcode[]): string[] {
   const values: string[] = [];
   const barcodeSegments = parseBarcodeSegments(barcodes);
   const normalizedText = normalizeText(text);
@@ -350,7 +350,7 @@ function isPartNumberToken(token: string, partNo: string): boolean {
   );
 }
 
-export function extractLotCodeCandidates(
+function extractLotCodeCandidates(
   text: string,
   barcodes: OcrBarcode[],
   excludeItemId?: string
@@ -400,7 +400,7 @@ export function extractLotCodeCandidates(
   return values;
 }
 
-export function extractCooCandidates(text: string, barcodes: OcrBarcode[]): string[] {
+function extractCooCandidates(text: string, barcodes: OcrBarcode[]): string[] {
   const values: string[] = [];
   const barcodeSegments = parseBarcodeSegments(barcodes);
   const normalizedText = normalizeText(text);
@@ -435,7 +435,7 @@ export function extractCooCandidates(text: string, barcodes: OcrBarcode[]): stri
   return values;
 }
 
-export function extractCowCandidates(text: string, barcodes: OcrBarcode[]): string[] {
+function extractCowCandidates(text: string, barcodes: OcrBarcode[]): string[] {
   const values: string[] = [];
   const barcodeSegments = parseBarcodeSegments(barcodes);
   const normalizedText = normalizeText(text);
@@ -459,7 +459,7 @@ interface ScoredTarget {
   score: number;
 }
 
-export function scoreTargetMatch(target: string, candidates: string[]): number {
+function scoreTargetMatch(target: string, candidates: string[]): number {
   const normalizedTarget = collapseSpaces(normalizeText(target));
   const targetVariants = generateVariants(normalizedTarget);
 
@@ -503,7 +503,7 @@ export function scoreTargetMatch(target: string, candidates: string[]): number {
   return bestScore;
 }
 
-export function findBestItemMatches(targets: string[], candidates: string[]): string[] {
+function findBestItemMatches(targets: string[], candidates: string[]): string[] {
   const scored: ScoredTarget[] = targets.map((target) => ({
     target,
     score: scoreTargetMatch(target, candidates),

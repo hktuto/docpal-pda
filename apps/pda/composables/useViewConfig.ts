@@ -72,12 +72,6 @@ export function applyLegacyListTemplates(
   loaded.value = false;
 }
 
-/** Test-only reset. */
-export function _resetViewConfigForTests(): void {
-  viewConfig.value = defaultPdaViewConfig();
-  loaded.value = false;
-}
-
 export function useViewConfig() {
   const { t } = useI18n();
   const statusLabel = useStatusLabel();

@@ -61,7 +61,7 @@ export async function finishLabelingOrAlreadyDone(
 /** True when the error is the backend's 409 label_printing_not_pending (the
  *  stage was already cleared — by this operator earlier or by someone else),
  *  same convention as isLabelingNotPending. */
-export function isLabelPrintingNotPending(e: unknown): boolean {
+function isLabelPrintingNotPending(e: unknown): boolean {
   if (e instanceof I18nError) return e.code === "label_printing_not_pending";
   if (e instanceof ApiError) {
     return (

@@ -10,7 +10,7 @@ import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import * as XLSX from "xlsx";
+import ExcelJS from "exceljs";
 import { unzipSync } from "fflate";
 import { setupTestDb, reseed, TEST_DATABASE_URL, type TestDb } from "../../db/test-helper.js";
 import { queryGet } from "../../db/query.js";
@@ -53,10 +53,21 @@ function req(path: string, init?: RequestInit) {
 }
 
 /** Sheet rows as a plain array-of-arrays (blank cells → ""). */
-function sheetRows(buf: ArrayBuffer): (string | number)[][] {
-  const wb = XLSX.read(Buffer.from(buf));
-  const ws = wb.Sheets[wb.SheetNames[0]!]!;
-  return XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+async function sheetRows(buf: ArrayBuffer): Promise<(string | number)[][]> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(buf));
+  const ws = wb.worksheets[0]!;
+  return Array.from({ length: ws.rowCount }, (_, r) =>
+    Array.from({ length: ws.columnCount }, (_, c) => {
+      const v = ws.getRow(r + 1).getCell(c + 1).value;
+      if (v === null || v === undefined || v === "") return "";
+      if (typeof v === "object" && !(v instanceof Date)) {
+        const o = v as { result?: unknown; text?: unknown };
+        return (o.result ?? o.text ?? "") as string | number;
+      }
+      return v as string | number;
+    })
+  );
 }
 
 // Scenario: one picking order SO-PLIST-001 with three items:
@@ -135,7 +146,7 @@ test("GET picking-list: embeds an order-link QR image and caption in the header"
   assert.ok(entries.some((e) => e.startsWith("xl/media/")), "xlsx contains an embedded image");
   // Content-based: the caption row must exist somewhere on the sheet.
   assert.ok(
-    sheetRows(buf).some((r) => r[0] === "Scan to open in PDA"),
+    (await sheetRows(buf)).some((r) => r[0] === "Scan to open in PDA"),
     "picking list carries the Scan-to-open caption"
   );
 });
@@ -167,7 +178,7 @@ test("GET picking-list: items sharing a part number merge into one block", async
 
   const res = await req(`/admin/picking-orders/${orderId}/picking-list`);
   assert.equal(res.status, 200);
-  const rows = sheetRows(await res.arrayBuffer());
+  const rows = await sheetRows(await res.arrayBuffer());
 
   // Two part blocks only: one blank separator between them. The header row
   // sits right above the data — locate it by content so row-offset changes
@@ -418,7 +429,7 @@ test("GET picking-list: WAREHOUSE_CODE=sz renders the per-line SZ layout", async
   try {
     const res = await req(`/admin/picking-orders/${orderId}/picking-list`);
     assert.equal(res.status, 200);
-    const rows = sheetRows(await res.arrayBuffer());
+    const rows = await sheetRows(await res.arrayBuffer());
 
     // SZ header: the wcl_item_no plus Order No / Line No / customer-ref
     // columns (cust refs come from the fake DocPal order-item-refs endpoint
@@ -532,7 +543,7 @@ test("GET picking-list: ?dateCodes=same-row collapses each SZ line into one row"
   try {
     const res = await req(`/admin/picking-orders/${orderId}/picking-list?dateCodes=same-row`);
     assert.equal(res.status, 200);
-    const rows = sheetRows(await res.arrayBuffer());
+    const rows = await sheetRows(await res.arrayBuffer());
     const data = rows
       .slice(8)
       .filter((r) => r[0] !== "Generated At" && !r.every((c) => c === ""));
@@ -578,7 +589,7 @@ test("GET picking-list: SZ per-row merges Source/Shelf/DateCode into a tooltip-f
   try {
     const res = await req(`/admin/picking-orders/${orderId}/picking-list`);
     assert.equal(res.status, 200);
-    const rows = sheetRows(await res.arrayBuffer());
+    const rows = await sheetRows(await res.arrayBuffer());
     // Merged header: Source / Location / Date Code collapse into Allocation.
     assert.deepEqual(rows[7]!.slice(8), ["Allocation", "Lot Code", "COO / COW"]);
     const data = rows

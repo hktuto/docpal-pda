@@ -5,27 +5,6 @@ import { I18nError } from "~/composables/i18nError";
 // re-validates the generic shape (reason present, qty non-negative int) on
 // submit; reason-specific required inputs are enforced here.
 
-export function computeReceivedQty(
-  expectedQty: number,
-  reason: MismatchReason,
-  mismatchQty: number | null
-): number {
-  switch (reason) {
-    case "short_ship":
-    case "over_ship":
-      // the operator inputs the correct (actual received) qty
-      return mismatchQty ?? 0;
-    case "wrong_part":
-    case "expired":
-    case "no_product_date":
-    case "no_product_place":
-    case "other":
-      return 0;
-    default:
-      throw new I18nError("unhandled_mismatch_reason", { reason });
-  }
-}
-
 export function validateMismatchInputs(
   expectedQty: number | null,
   reason: MismatchReason | null,

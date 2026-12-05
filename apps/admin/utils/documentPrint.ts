@@ -44,17 +44,17 @@ export interface PrintDocument {
 }
 
 // A4 landscape at 300 dpi — the swap of A4_PAGE_W / A4_PAGE_H in print.ts.
-export const A4_LANDSCAPE_W = 3508;
+const A4_LANDSCAPE_W = 3508;
 export const A4_LANDSCAPE_H = 2480;
 /** Page margin, ≈ 5 mm at 300 dpi. */
 export const DOC_MARGIN_PX = 59;
 
 // Font sizes at 300 dpi — readable at A4 print size (36 px ≈ 8.7 pt).
-export const DOC_BODY_FONT_PX = 36;
-export const DOC_HEAD_FONT_PX = 36;
-export const DOC_FOOT_FONT_PX = 32;
-export const DOC_PAGE_HEADER_FONT_PX = 30;
-export const DOC_TITLE_FONT_PX = 56;
+const DOC_BODY_FONT_PX = 36;
+const DOC_HEAD_FONT_PX = 36;
+const DOC_FOOT_FONT_PX = 32;
+const DOC_PAGE_HEADER_FONT_PX = 30;
+const DOC_TITLE_FONT_PX = 56;
 
 /** One row slice placed on a page. `index` is the row's index in
  *  doc.table.rows; `maxLines` is the wrapped-line budget inside `height`

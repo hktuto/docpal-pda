@@ -101,15 +101,15 @@ export function setWarehouseLabelSizes(warehouseCode: string): void {
   activeLabelSizes.value = LABEL_SIZES_BY_WAREHOUSE[warehouseCode.toLowerCase()] ?? SZ_LABEL_SIZES;
 }
 
-export const DEFAULT_LABEL_SIZE: LabelSizeId = "medium";
+const DEFAULT_LABEL_SIZE: LabelSizeId = "medium";
 
 // A4 batch print scale factor (percent). Printers auto-fit the sheet into
 // their printable area and typically shrink it a little; rendering the grid
 // larger than 100% pre-compensates so the printed label ends up at its true
 // physical size (e.g. 105 prints the cells 5% bigger).
-export const LABEL_PRINT_SCALE_MIN = 50;
-export const LABEL_PRINT_SCALE_MAX = 200;
-export const DEFAULT_LABEL_PRINT_SCALE = 100;
+const LABEL_PRINT_SCALE_MIN = 50;
+const LABEL_PRINT_SCALE_MAX = 200;
+const DEFAULT_LABEL_PRINT_SCALE = 100;
 
 /** Clamp a print-scale value (invalid input falls back to the default). */
 export function labelPrintScale(v?: number | string): number {
@@ -159,7 +159,7 @@ export function labelSize(id?: string): LabelSize {
 }
 
 /** Canvas pixel size of one label at 300 dpi (after the size's renderScale). */
-export function labelSizePx(id?: string): { w: number; h: number } {
+function labelSizePx(id?: string): { w: number; h: number } {
   const size = labelSize(id);
   const f = size.renderScale ?? 1;
   return {
@@ -342,7 +342,7 @@ export interface LabelBatchGrid {
  * printed result lands at true size after the printer's own auto-fit shrink.
  * Die-cut sizes (flushGrid) instead tile the sheet exactly: no gaps, anchored
  * at the origin, print scale ignored — the pre-cut positions are fixed. */
-export function shelfBatchGrid(sizeId?: LabelSizeId, scale: number = DEFAULT_LABEL_PRINT_SCALE): LabelBatchGrid {
+function shelfBatchGrid(sizeId?: LabelSizeId, scale: number = DEFAULT_LABEL_PRINT_SCALE): LabelBatchGrid {
   const size = labelSize(sizeId);
   if (size.flushGrid) {
     const { cols, rows } = size.flushGrid;

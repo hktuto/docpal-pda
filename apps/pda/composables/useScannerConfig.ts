@@ -13,22 +13,6 @@ import { useWarehouse } from "~/composables/useWarehouse";
  * stub below no-ops.
  */
 
-/**
- * Every symbology the xcheng scanner app supports, using its settings-app
- * display names (validated server-side against its string resources — the
- * exact spelling matters, e.g. "QR CODE" with a space). Keep in sync with
- * ScannerConfigPlugin.ALL_SYMBOLOGIES and the admin copy in
- * apps/admin/utils/symbologies.ts.
- */
-export const SCANNER_SYMBOLOGIES: readonly string[] = [
-  "AZTEC", "BC412", "Code11", "Code39", "Code49", "Code93", "Code128",
-  "Codabar", "CODABLOCK F", "DOTCODE", "DATA MATRIX", "EAN-8", "EAN-13",
-  "GS1 DATABAR", "GS1-128", "GS1 DATA MATRIX", "HANXIN", "HK25", "ITF25",
-  "Korea POST", "MATRIX 25", "MAXICODE", "MSI", "MICROPDF", "NEC25",
-  "PDF417", "USPS4ST", "QR CODE", "INDUSTRIAL 25", "TELEPEN", "UPC-A",
-  "UPC-E", "IATA25", "Grid Matrix",
-];
-
 export interface ScannerConfigPlugin {
   setSymbologies(options: { enabled: string[] }): Promise<void>;
   restoreAll(): Promise<void>;
@@ -79,7 +63,7 @@ export function restoreScannerSymbologies(): void {
  * the decoder — label CONTENT validation is software-side, so allowing the
  * decoder to read QR does not weaken the supplier-label whitelist.
  */
-export const SHELF_CODE_SYMBOLOGIES: readonly string[] = ["QR CODE"];
+const SHELF_CODE_SYMBOLOGIES: readonly string[] = ["QR CODE"];
 
 /** Union a supplier whitelist with the shelf-code symbologies (null passes through). */
 export function withShelfSymbologies(whitelist: string[] | null): string[] | null {
