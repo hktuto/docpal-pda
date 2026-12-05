@@ -1,7 +1,7 @@
 # PDA production image (Nuxt SPA served by the nitro node server).
 # Build context: repo root
 #   docker build -f apps/pda/Dockerfile .
-FROM node:22-alpine AS build
+FROM node:24-alpine AS build
 RUN corepack enable && corepack prepare pnpm@10.28.2 --activate
 WORKDIR /repo
 
@@ -18,7 +18,7 @@ COPY layers/app-update layers/app-update
 COPY apps/pda apps/pda
 RUN pnpm --filter @warehouse/pda build
 
-FROM node:22-alpine
+FROM node:24-alpine
 WORKDIR /app
 COPY --from=build /repo/apps/pda/.output .
 ENV NODE_ENV=production \
