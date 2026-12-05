@@ -21,7 +21,7 @@ import { assigneeFilter, userScopeCondition, type UserScopeEntry } from "./user-
 import { normalizePartNo } from "../decode/codecs.js";
 import { matchSubInventoryRule } from "./receiving.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
-import { listPrintedLabels, unappliedLabelCount } from "./labelApply.js";
+import { unappliedLabelCount, hasPairingWork } from "./labelApply.js";
 import {
   assertNoUnresolvedOutdatedWarnings,
   checkPartScanOutdated,
@@ -3520,7 +3520,9 @@ export async function finishLabeling(
     // verify happens in the check queue, so the apply gate does not run.
     let labelCheckPending = false;
     if (isStepEnabled("label-check")) {
-      labelCheckPending = (await listPrintedLabels(tx, input.pickingOrderId)).length > 0;
+      // Pairing work = printed inner labels OR external verify targets
+      // (customer labels with verify settings, spec 2026-12-04).
+      labelCheckPending = await hasPairingWork(tx, input.pickingOrderId);
     } else {
       // Apply+verify gate (spec 2026-11-28-labeling-apply-verify): when the
       // order printed inner labels, every label must be APPLIED before the

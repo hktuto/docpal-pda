@@ -28,6 +28,12 @@ async function toggleActive(row: any) {
       @row-dblclick="(row: any) => navigateTo(`/label-print-rules/${row.id}`)"
     >
       <template #row-actions="{ row }">
+        <span
+          v-if="row.verifyConfig"
+          class="btn-link"
+          style="opacity: 0.75; cursor: default"
+          :title="$t('admin.pages.labelPrintRules.verifyTitle')"
+        >✓</span>
         <NuxtLink :to="`/label-print-rules/${row.id}`" class="btn-link">{{ $t("admin.common.edit") }}</NuxtLink>
         <button class="btn-link" @click="toggleActive(row)">
           {{ row.active ? $t("admin.pages.labelPrintRules.deactivate") : $t("admin.pages.labelPrintRules.activate") }}

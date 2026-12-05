@@ -17,6 +17,7 @@ import type {
   MappedPartSummary,
   PrintLabelOverride,
   LabelingApplyEntry,
+  LabelingApplyList,
   LabelingVerifyResult,
   PrintPickingLabelResult,
   AutoLabelingJob,
@@ -290,7 +291,7 @@ export function createBackendWarehouseService(
         ruleId,
       });
     },
-    async getLabelingApplyList(orderId: string): Promise<{ labels: LabelingApplyEntry[]; unapplied: number }> {
+    async getLabelingApplyList(orderId: string): Promise<LabelingApplyList> {
       return client.get(`/labeling/${orderId}/apply-list`);
     },
     async verifyLabelingLabel(orderId: string, raw: string, productRaw?: string | null): Promise<LabelingVerifyResult> {

@@ -59,4 +59,24 @@
 
 - `docs/superpowers/specs/2026-12-01-label-check-step-design.md`
 - `docs/superpowers/specs/2026-11-28-labeling-apply-verify-design.md`
+- `docs/superpowers/specs/2026-12-04-label-verify-template-decode-design.md`
 - `docs/backend/event-catalog.md` §label-check events
+
+## Template reverse-parse (spec 2026-12-04)
+
+- The check page reuses the SAME stage-agnostic pairing engine — when the
+  order's verify rule carries `label_print_rules.verify_config`, scans are
+  parsed by the rule's reverse-parse template (`apps/backend/src/db/
+  labelVerify.ts`) and compared against the package's expected values
+  (identity hard gates; batch fields compare only when both sides carry a
+  value; qty is a hard compare — payload-row equality for internal labels,
+  the package's remaining qty budget for external ones).
+- `GET /labeling/:id/apply-list` carries `verifyMode`/`codeType` and the
+  external rule's per-package qty-budget `externalTargets` (progress rows,
+  scan-driven only); `verifyLabelApply` 409s render the per-field diff
+  (`components/labeling/VerifyDiffDialog.vue` + `utils/labelVerifyDiff.ts`),
+  parse failures toast `labeling.apply.unparsable`.
+- Tests: `apps/backend/src/db/labelVerify.test.ts` (grammar),
+  `apps/backend/src/db/labelVerifyEngine.test.ts` (internal + external +
+  fallback branches), `apps/backend/src/routes/admin/labelPrintRules.test.ts`
+  (validate-verify + CRUD normalize hook).

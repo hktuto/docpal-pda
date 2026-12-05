@@ -8,16 +8,24 @@ import { pickingPackages } from "./picking.js";
 // row per printed inner label APPLIED onto the goods (貼標) with its pairing
 // verification. The picking package's label_verified flips true when every
 // payload row of that package (across its prints) has an apply record.
+// Since 2026-12-04 the label linkage is nullable: an external (customer)
+// label verify writes a NULL-pair row keyed by package only — several per
+// package are allowed (the qty budget, not a unique constraint, drives
+// completion; spec 2026-12-04-label-verify-template-decode-design.md).
 export const labelApplyRecords = pgTable(
   "label_apply_records",
   {
     id: text("id").primaryKey(),
-    labelPrintId: text("label_print_id").notNull().references(() => labelPrints.id),
-    rowIndex: integer("row_index").notNull(),
+    labelPrintId: text("label_print_id").references(() => labelPrints.id),
+    rowIndex: integer("row_index"),
     packageId: text("package_id").notNull().references(() => pickingPackages.id),
     /** The scanned product-reel identity paired at apply time (raw scan
      *  string; the pairing check compares decoded part keys). */
     productRaw: text("product_raw"),
+    /** Qty credited by this apply (the payload row's qty for internal
+     *  applies; the parsed label qty for external ones — the per-package
+     *  budget completion sums it; spec 2026-12-04). NULL on legacy rows. */
+    qty: integer("qty"),
     appliedBy: text("applied_by").references(() => users.id).notNull(),
     appliedAt: timestamp("applied_at", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),

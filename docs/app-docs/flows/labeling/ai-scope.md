@@ -79,11 +79,29 @@
   `docs/superpowers/specs/2026-12-01-label-check-step-design.md`)**: with the
   `label-check` flow step ENABLED, `finishLabeling` skips the
   `labeling_apply_incomplete` gate (貼標 is confirm-only) and sets
-  `picking_orders.label_check_pending` when the order has printed inner
-  labels — the order moves to the [Label Check](../label-check/ai-scope.md)
-  queue instead of pack, and this page's apply+verify section is hidden
-  (`applyVisible` = the step is off). With the step off everything above is
-  unchanged.
+  `picking_orders.label_check_pending` when the order has pairing work
+  (printed inner labels OR external verify targets — spec 2026-12-04) — the
+  order moves to the [Label Check](../label-check/ai-scope.md) queue instead
+  of pack, and this page's apply+verify section is hidden (`applyVisible` =
+  the step is off). With the step off everything above is unchanged.
+- **Label verify template reverse-parse (template 反推, spec
+  `docs/superpowers/specs/2026-12-04-label-verify-template-decode-design.md`)**:
+  when the resolved verify rule (`label_print_rules.verify_config` — first
+  matched item/item_box rule carrying settings, internal preferred over
+  external) is present, `verifyLabelApply` parses the scanned label with the
+  rule's reverse-parse template (`labelVerify.ts`) and compares the parsed
+  fields against the package's expected values — one engine for internal AND
+  customer labels; rules without settings keep the raw-exact-match branch.
+  `GET /labeling/:id/apply-list` carries `verifyMode` (`raw` | `template` |
+  `external-template`), `codeType` and the external rule's per-package
+  qty-budget `externalTargets`; the scan handler treats every scan as a label
+  attempt under template modes (product-first order kept via the sticky
+  context). Failure 409s: `label_verify_mismatch` (per-field diff rendered by
+  `components/labeling/VerifyDiffDialog.vue` via
+  `utils/labelVerifyDiff.ts`) and `label_unparsable` (toast). External
+  pairing consumes a per-package qty budget (each label ≤ remaining, package
+  verified when the cumulative applied qty reaches the package qty; a
+  no-qty-field template falls back to one apply per package).
 
 ## Out of scope
 

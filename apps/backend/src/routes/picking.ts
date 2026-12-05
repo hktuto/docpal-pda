@@ -26,7 +26,13 @@ import { shipPickingOrder } from "../db/shipping.js";
 import { resolveLabelPrintRulesForOrder } from "../db/labelPrint.js";
 import { labelCountForMatch, printOrderLabel } from "../db/labelPrintParams.js";
 import { summarizeMappedRule } from "../db/labelPrintMapping.js";
-import { verifyLabelApply, listPrintedLabels, labelingApplyGate } from "../db/labelApply.js";
+import {
+  verifyLabelApply,
+  listPrintedLabels,
+  labelingApplyGate,
+  listExternalVerifyTargets,
+  resolveVerifyRule,
+} from "../db/labelApply.js";
 import { createAutoLabelingJob, latestAutoLabelingJobForOrder } from "../db/autoLabeling.js";
 import { actorFrom, visibilityUsername } from "../auth/middleware.js";
 import { getUserScope } from "../db/user-scope.js";
@@ -425,13 +431,26 @@ pickingRoute.post("/labeling/verify-label", async (c) => {
 });
 
 // The labeling stage's apply list + pack gate state (applied/unapplied per
-// label; gate = unapplied count).
+// label; gate = unapplied count). Template mode (spec 2026-12-04) adds the
+// verify metadata + the external rule's per-package qty-budget targets.
 pickingRoute.get("/labeling/:id/apply-list", async (c) => {
-  const [labels, unapplied] = await Promise.all([
-    listPrintedLabels(db, c.req.param("id")),
-    labelingApplyGate(db, c.req.param("id")),
+  const orderId = c.req.param("id");
+  const [labels, unapplied, external, rule] = await Promise.all([
+    listPrintedLabels(db, orderId),
+    labelingApplyGate(db, orderId),
+    listExternalVerifyTargets(db, orderId),
+    resolveVerifyRule(db, orderId),
   ]);
-  return c.json({ labels, unapplied }, 200);
+  return c.json(
+    {
+      labels,
+      unapplied,
+      verifyMode: rule ? (rule.source === "external" ? "external-template" : "template") : "raw",
+      codeType: rule?.config.codeType ?? null,
+      externalTargets: external?.targets ?? [],
+    },
+    200
+  );
 });
 
 // Labeling queue: picking-finished orders still pending labeling, scoped like

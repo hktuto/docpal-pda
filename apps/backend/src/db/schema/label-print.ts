@@ -26,6 +26,11 @@ export const labelPrintRules = pgTable(
     // present, the mapping engine builds the rows (spec
     // 2026-12-02-label-print-field-mapping-design); absent → code converters.
     printParams: jsonb("print_params"),
+    // Label verify settings (spec 2026-12-04-label-verify-template-decode-
+    // design): { fields: [{key, role?}], template, codeField?, codeType? }.
+    // NULL = legacy raw-exact-match pairing (labelRawOf); rules opt in one by
+    // one through the admin editor (mandatory sample trial parse).
+    verifyConfig: jsonb("verify_config"),
     priority: integer("priority").notNull().default(100),
     active: boolean("active").notNull().default(true),
     remark: text("remark"),

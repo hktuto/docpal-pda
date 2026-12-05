@@ -30,7 +30,111 @@ const form = reactive({
   remark: "",
   // 對照表 rows: [{ param, expr }] — null mapping on the rule = no rows.
   printParams: [] as { param: string; expr: string }[],
+  // 標籤驗證 (verify, spec 2026-12-04-label-verify-template-decode):
+  // fields + reverse-parse template + code field/type; empty template = off
+  // (legacy raw-match pairing).
+  verifyFields: [] as { key: string; role: string }[],
+  verifyTemplate: "",
+  verifyCodeField: "",
+  verifyCodeType: "",
 });
+
+// ---- verify sample trial parse (貼樣本試 parse) ----
+let suppressVerifyWatch = false;
+const verifySample = ref("");
+const verifyTesting = ref(false);
+const verifyPreviewError = ref("");
+const verifyPreviewRows = ref<{ field: string; value: string | null }[] | null>(null);
+/** A passing sample trial is required before a verify template can save. */
+const verifySamplePassed = ref(false);
+
+const VERIFY_ROLE_I18N: Record<string, string> = {
+  part_no: "partNo",
+  wcl_item_no: "wclItemNo",
+  cus_item_no: "cusItemNo",
+  date_code: "dateCode",
+  lot_code: "lotCode",
+  coo: "coo",
+  qty: "qty",
+};
+
+const verifyRoles = computed(() => [
+  { value: "", label: t("admin.pages.labelPrintRules.verifyRoleCustom") },
+  ...Object.keys(VERIFY_ROLE_I18N).map((r) => ({
+    value: r,
+    label: t(`pack.labelFields.${VERIFY_ROLE_I18N[r]}`),
+  })),
+]);
+
+function addVerifyFieldRow() {
+  form.verifyFields.push({ key: "", role: "" });
+}
+
+function removeVerifyFieldRow(i: number) {
+  form.verifyFields.splice(i, 1);
+}
+
+function insertVerifyField(name: string) {
+  if (!name) return;
+  form.verifyTemplate = form.verifyTemplate ? `${form.verifyTemplate}[${name}]` : `[${name}]`;
+}
+
+/** Draft verify_config; null = verify off (legacy raw-match). */
+function draftVerifyConfig(): Record<string, unknown> | null {
+  const template = form.verifyTemplate.trim();
+  if (template === "") return null;
+  const fields = form.verifyFields
+    .map((r) => ({ key: r.key.trim(), role: r.role.trim() }))
+    .filter((r) => r.key !== "");
+  if (fields.length === 0) return null;
+  return {
+    fields,
+    template,
+    codeField: form.verifyCodeField.trim() || null,
+    codeType: form.verifyCodeType.trim() || null,
+  };
+}
+
+async function trialParseVerify() {
+  verifyPreviewError.value = "";
+  verifyPreviewRows.value = null;
+  const config = draftVerifyConfig();
+  if (!config) {
+    verifyPreviewError.value = t("admin.pages.labelPrintRules.verifyConfigRequired");
+    return;
+  }
+  verifyTesting.value = true;
+  try {
+    const res = await api.post<{ ok: boolean; errors: string[]; parsed: Record<string, string | null> | null }>(
+      "/admin/label-print-rules/validate-verify",
+      { verifyConfig: config, sample: verifySample.value }
+    );
+    if (!res.ok) {
+      verifyPreviewError.value = res.errors.join("; ") || t("admin.pages.labelPrintRules.verifySampleFailed");
+      verifySamplePassed.value = false;
+      return;
+    }
+    verifyPreviewRows.value = Object.entries(res.parsed ?? {}).map(([field, value]) => ({ field, value }));
+    verifySamplePassed.value = true;
+  } catch (e: any) {
+    verifyPreviewError.value = e.message;
+    verifySamplePassed.value = false;
+  } finally {
+    verifyTesting.value = false;
+  }
+}
+
+// Template edits after a passing sample invalidate the trial — the save
+// gate re-arms until the operator re-runs the preview. Suppressed while a
+// rule loads (the stored template counts as previously valid).
+watch(
+  () => [form.verifyTemplate, form.verifyFields, form.verifyCodeField, form.verifyCodeType],
+  () => {
+    if (suppressVerifyWatch) return;
+    verifySamplePassed.value = false;
+    verifyPreviewRows.value = null;
+  }
+);
 
 const saving = ref(false);
 const saved = ref(false);
@@ -65,6 +169,19 @@ async function load() {
     form.remark = rule.value.remark ?? "";
     const params = rule.value.printParams && typeof rule.value.printParams === "object" ? rule.value.printParams : {};
     form.printParams = Object.entries(params).map(([param, expr]) => ({ param, expr: String(expr) }));
+    suppressVerifyWatch = true;
+    const verify = rule.value.verifyConfig && typeof rule.value.verifyConfig === "object" ? rule.value.verifyConfig : null;
+    form.verifyFields = Array.isArray(verify?.fields)
+      ? verify.fields.map((f: any) => ({ key: String(f?.key ?? ""), role: f?.role && f.role !== f.key ? String(f.role) : "" }))
+      : [];
+    form.verifyTemplate = verify && typeof verify.template === "string" ? verify.template : "";
+    form.verifyCodeField = verify?.codeField ? String(verify.codeField) : "";
+    form.verifyCodeType = verify?.codeType ? String(verify.codeType) : "";
+    // A loaded template counts as previously valid — the operator edits
+    // re-arm the sample gate only when something changes (watch above).
+    if (form.verifyTemplate !== "") verifySamplePassed.value = true;
+    await nextTick();
+    suppressVerifyWatch = false;
     // Reserved chunkBy key: the draft's default chunk mode for the mapping
     // preview ("mpq" = 最小包裝 chunking since 2026-12-04).
     draftChunkBy.value = params.chunkBy === "mpq" ? "mpq" : "moq";
@@ -118,6 +235,17 @@ async function save() {
   const printParams = paramRows.length
     ? Object.fromEntries(paramRows.map((r) => [r.param, r.expr]))
     : null;
+  // 標籤驗證: template on → a passed sample trial is required (server
+  // re-validates the grammar + field names at save).
+  const verifyConfig = draftVerifyConfig();
+  if (verifyConfig && !verifySamplePassed.value) {
+    error.value = t("admin.pages.labelPrintRules.verifySampleRequired");
+    return;
+  }
+  if (verifyConfig && form.verifyFields.some((r) => r.key.trim() === "")) {
+    error.value = t("admin.pages.labelPrintRules.verifyFieldKeyRequired");
+    return;
+  }
   const priorityRaw = form.priority.trim();
   const priority = priorityRaw === "" ? undefined : Number(priorityRaw);
   if (priority !== undefined && !Number.isFinite(priority)) {
@@ -133,6 +261,7 @@ async function save() {
       conditions,
       printTemplateId: form.printTemplateId.trim(),
       printParams,
+      verifyConfig,
       // NOT NULL column — a blank field keeps the server value instead of sending null.
       ...(priority !== undefined && { priority }),
       active: form.active,
@@ -381,6 +510,89 @@ async function previewMapping() {
                 {{ $t("admin.pages.labelPrintRules.mappingAddRow") }}
               </button>
             </div>
+          </div>
+          <!-- 標籤驗證 (verify, spec 2026-12-04-label-verify-template-decode):
+               field list + reverse-parse template + code field/type + the
+               mandatory sample trial parse. Empty template = legacy pairing. -->
+          <div class="form-row">
+            <label>{{ $t("admin.pages.labelPrintRules.verifyTitle") }}</label>
+            <p class="hint">{{ $t("admin.pages.labelPrintRules.verifyHint") }}</p>
+            <div v-for="(row, i) in form.verifyFields" :key="i" class="mapping-row">
+              <input
+                v-model="row.key"
+                type="text"
+                class="mapping-row__param"
+                :placeholder="$t('admin.pages.labelPrintRules.verifyFieldKeyPlaceholder')"
+              />
+              <select v-model="row.role" class="mapping-row__expr" :aria-label="$t('admin.pages.labelPrintRules.verifyFieldRole')">
+                <option v-for="r in verifyRoles" :key="r.value" :value="r.value">{{ r.label }}</option>
+              </select>
+              <button type="button" class="btn btn-sm" @click="removeVerifyFieldRow(i)">×</button>
+            </div>
+            <div>
+              <button type="button" class="btn" @click="addVerifyFieldRow">
+                {{ $t("admin.pages.labelPrintRules.verifyAddField") }}
+              </button>
+            </div>
+          </div>
+          <div class="form-row">
+            <label for="lpr-verify-template">{{ $t("admin.pages.labelPrintRules.verifyTemplate") }}</label>
+            <input id="lpr-verify-template" v-model="form.verifyTemplate" type="text" />
+            <div style="margin-top: 0.25rem">
+              <select
+                class="mapping-row__picker"
+                :aria-label="$t('admin.pages.labelPrintRules.verifyInsertField')"
+                @change="insertVerifyField(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''"
+              >
+                <option value="">{{ $t("admin.pages.labelPrintRules.verifyInsertField") }}</option>
+                <option v-for="f in form.verifyFields.filter((r) => r.key.trim() !== '')" :key="f.key" :value="f.key">{{ f.key }}</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <label for="lpr-verify-code-field">{{ $t("admin.pages.labelPrintRules.verifyCodeField") }}</label>
+            <input id="lpr-verify-code-field" v-model="form.verifyCodeField" type="text" :list="'verify-field-keys'" />
+            <datalist id="verify-field-keys">
+              <option v-for="f in form.verifyFields" :key="f.key" :value="f.key" />
+            </datalist>
+          </div>
+          <div class="form-row">
+            <label>{{ $t("admin.pages.labelPrintRules.verifyCodeType") }}</label>
+            <select v-model="form.verifyCodeType" class="mapping-row__expr">
+              <option value="">—</option>
+              <option value="qr">QR</option>
+              <option value="code128">Code128</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>{{ $t("admin.pages.labelPrintRules.verifySampleTitle") }}</label>
+            <p class="hint">{{ $t("admin.pages.labelPrintRules.verifySampleHint") }}</p>
+            <div class="preview-controls">
+              <input v-model="verifySample" type="text" :placeholder="$t('admin.pages.labelPrintRules.verifySamplePlaceholder')" />
+              <button class="btn btn-primary" :disabled="verifyTesting" @click="trialParseVerify">
+                {{ verifyTesting ? $t("admin.pages.labelPrintRules.testing") : $t("admin.pages.labelPrintRules.verifySampleBtn") }}
+              </button>
+            </div>
+            <div v-if="verifyPreviewError" class="error-banner">{{ verifyPreviewError }}</div>
+            <template v-else-if="verifyPreviewRows">
+              <p class="muted preview-summary">{{ $t("admin.pages.labelPrintRules.verifySamplePassed") }}</p>
+              <div class="table-wrap">
+                <table class="data">
+                  <thead>
+                    <tr>
+                      <th>{{ $t("admin.pages.labelPrintRules.verifyColField") }}</th>
+                      <th>{{ $t("admin.pages.labelPrintRules.verifyColValue") }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in verifyPreviewRows" :key="row.field">
+                      <td>{{ row.field }}</td>
+                      <td>{{ row.value ?? "—" }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
           </div>
           <div class="form-row">
             <label for="lpr-priority">{{ $t("admin.fields.priority") }}</label>

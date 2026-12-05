@@ -1,0 +1,1 @@
+ALTER TABLE "label_apply_records" ADD COLUMN "qty" integer;

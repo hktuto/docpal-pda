@@ -33,6 +33,48 @@ export interface CustItemLookupResult extends CustItemLookupLine {
   deliveryDate: string | null;
 }
 
+/** Reverse chain for label verify (spec 2026-12-04-label-verify-template-
+ *  decode): customer item no(s) → our wcl item no, orderNo → customer →
+ *  account_number → mtl_cross_references (cross_reference = cus). Missing-
+ *  table tolerant like the forward lookup; unresolvable cus values are
+ *  absent from the result map. */
+export async function lookupWclItemByCusItem(
+  db: DbOrTx,
+  orderNo: string,
+  cusItemNos: string[]
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const wanted = [...new Set(cusItemNos.map((v) => v.trim()).filter(Boolean))];
+  if (wanted.length === 0) return out;
+  const order = await queryAll<{ customerCode: string | null }>(
+    db,
+    sql`SELECT MIN(customer_code) AS "customerCode" FROM picking_orders WHERE order_no = ${orderNo.trim()}`
+  );
+  const party = order[0]?.customerCode;
+  if (!party) return out;
+  const accounts = await queryAll<{ accountNumber: string }>(
+    db,
+    sql`SELECT MIN(account_number) AS "accountNumber" FROM customer_accounts WHERE party_name = ${party}`
+  );
+  const accountNumber = accounts[0]?.accountNumber;
+  if (!accountNumber) return out;
+  try {
+    const rows = await queryAll<{ crossReference: string; wclItemNo: string }>(
+      db,
+      sql`SELECT cross_reference::text AS "crossReference",
+                 inv_item_concat_segs AS "wclItemNo"
+          FROM mtl_cross_references
+          WHERE description = ${accountNumber}
+            AND cross_reference::text IN (${sql.join(wanted.map((v) => sql`${v}`), sql`, `)})`
+    );
+    for (const r of rows) if (!out.has(r.crossReference)) out.set(r.crossReference, r.wclItemNo);
+  } catch (err) {
+    if ((err as { code?: string }).code === "42P01") return out;
+    throw err;
+  }
+  return out;
+}
+
 /** Prefer parts.moq; if null, parse `MOQ=xxx` from description; else null. */
 export function extractMoq(
   moq: string | number | null | undefined,

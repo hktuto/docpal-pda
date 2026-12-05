@@ -1,0 +1,343 @@
+// Label verify template (標籤驗證反推 template) — grammar + parse + compare.
+// Spec: docs/superpowers/specs/2026-12-04-label-verify-template-decode-design.md
+//
+// A rule's `verify_config` declares what a label looks like: an ordered field
+// list, a reverse-parse template string, the verify code field and its code
+// type. The template is the mirror of the print mapping's expression string:
+// literals are anchors, `[...]` are fields; the text between two literals is
+// the previous field's value. One engine handles the prefix-marker style
+// (`P:[part_no];Q:[qty];DC:[date_code(yyyymmdd)]`) and the delimiter style
+// (`[part_no]:[date_code(yyyymmdd)]:[cus_item_no]`).
+//
+// Pure module — no DB. Comparison against package expected values lives in
+// labelApply.ts.
+
+import { dateCodeRank } from "./dateCode.js";
+
+// ---------------------------------------------------------------------------
+// Built-in field roles
+// ---------------------------------------------------------------------------
+
+/** Built-in field roles. A field row without `role` is the builtin role named
+ *  by its key; `role: "custom"` fields are parsed + displayed but never
+ *  compared. */
+export const VERIFY_ROLES = [
+  "part_no",
+  "wcl_item_no",
+  "cus_item_no",
+  "qty",
+  "coo",
+  "date_code",
+  "lot_code",
+] as const;
+export type VerifyRole = (typeof VERIFY_ROLES)[number];
+
+const VERIFY_ROLE_SET = new Set<string>(VERIFY_ROLES);
+/** Part-identity roles — hard gates, they also select the target package. */
+export const VERIFY_IDENTITY_ROLES: readonly VerifyRole[] = ["part_no", "wcl_item_no", "cus_item_no"];
+
+export interface VerifyField {
+  key: string;
+  /** Absent = the builtin role named by `key`; "custom" = informational. */
+  role?: string;
+}
+
+export interface VerifyConfig {
+  fields: VerifyField[];
+  template: string;
+  /** The field whose code content the operator scans (UI intent; the
+   *  template describes that code's content). */
+  codeField?: string | null;
+  /** "qr" | "code128" — metadata only (keyboard-wedge scanners deliver text
+   *  regardless of symbology; no hard symbology check). */
+  codeType?: string | null;
+}
+
+/** Shape guard for a stored/draft verify_config (resolution must not break
+ *  on a malformed rule). */
+export function isUsableVerifyConfig(config: unknown): config is VerifyConfig {
+  if (typeof config !== "object" || config === null || Array.isArray(config)) return false;
+  const c = config as VerifyConfig;
+  if (typeof c.template !== "string" || c.template.trim() === "") return false;
+  if (!Array.isArray(c.fields) || c.fields.length === 0) return false;
+  return c.fields.every((f) => f && typeof f.key === "string" && f.key !== "");
+}
+
+export function roleOf(field: VerifyField): string {
+  return field.role && field.role !== "" ? field.role : field.key;
+}
+
+export function isCustomField(field: VerifyField): boolean {
+  return !VERIFY_ROLE_SET.has(roleOf(field));
+}
+
+// ---------------------------------------------------------------------------
+// Template grammar: tokenize + validate
+// ---------------------------------------------------------------------------
+
+export interface TemplateFieldToken {
+  kind: "field";
+  key: string;
+  /** Inline format specifier: `[date_code(yyyymmdd)]` — parse-time value
+   *  validation (mismatch = parse failure; optional fields degrade to null). */
+  format: string | null;
+  /** `?` suffix: the anchor is not found → value null, never an error. */
+  optional: boolean;
+}
+
+export type TemplateToken = string | TemplateFieldToken;
+
+/** `[key]` / `[key(format)]` / `[key]?` tokens plus literal text between
+ *  them. Unclosed brackets / empty / malformed inner text throw with the
+ *  position (the admin editor surfaces the message verbatim). */
+export function tokenizeVerifyTemplate(template: string): TemplateToken[] {
+  const tokens: TemplateToken[] = [];
+  let literal = "";
+  let i = 0;
+  while (i < template.length) {
+    const open = template.indexOf("[", i);
+    if (open < 0) {
+      literal += template.slice(i);
+      break;
+    }
+    literal += template.slice(i, open);
+    const close = template.indexOf("]", open);
+    if (close < 0) throw new Error(`unclosed "[" (position ${open})`);
+    const inner = template.slice(open + 1, close);
+    const m = inner.match(/^([A-Za-z0-9_]+)(?:\(([A-Za-z0-9_]+)\))?$/);
+    if (!m) {
+      throw new Error(`invalid field "${inner}" (expected [key] or [key(format)] at position ${open})`);
+    }
+    // The optional marker rides OUTSIDE the bracket: `DC:[date_code]?`.
+    const optional = template[close + 1] === "?";
+    if (literal !== "") {
+      tokens.push(literal);
+      literal = "";
+    }
+    tokens.push({
+      kind: "field",
+      key: m[1],
+      format: m[2] ?? null,
+      optional,
+    });
+    i = close + (optional ? 2 : 1);
+  }
+  if (literal !== "") tokens.push(literal);
+  return tokens;
+}
+
+// ---------------------------------------------------------------------------
+// Format specifiers (parse-time value validation)
+// ---------------------------------------------------------------------------
+
+/** Value must match the format; label date codes compare through
+ *  dateCodeCompareKey afterwards (week codes vs exact dates reconcile). */
+const FORMAT_PATTERNS: Record<string, RegExp> = {
+  yyyymmdd: /^\d{8}$/,
+  yymmdd: /^\d{6}$/,
+  yymm: /^\d{4}$/,
+  yyww: /^\d{4}$/,
+  wwyy: /^\d{4}$/,
+  // "YYYY/MM/DD" — the slashDate render transform's output shape.
+  slashDate: /^\d{4}\/\d{2}\/\d{2}$/,
+  upper: /^.*$/,
+};
+
+export const VERIFY_FORMATS = Object.keys(FORMAT_PATTERNS);
+
+function formatMatches(format: string, value: string): boolean {
+  const pattern = FORMAT_PATTERNS[format];
+  if (!pattern) return false;
+  if (!pattern.test(value)) return false;
+  // Week formats validate the week range (dateCodeRank rejects week > 53).
+  if ((format === "yyww" || format === "wwyy") && dateCodeRank(value) === null) return false;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// validateVerifyConfig — save-time + validate-verify endpoint
+// ---------------------------------------------------------------------------
+
+export interface Validation {
+  ok: boolean;
+  errors: string[];
+}
+
+export function validateVerifyConfig(config: unknown): Validation {
+  const errors: string[] = [];
+  if (config === null || config === undefined) return { ok: true, errors };
+  if (!isUsableVerifyConfig(config)) {
+    return { ok: false, errors: ["verify_config must carry a non-empty fields list and template"] };
+  }
+  const c = config as VerifyConfig;
+  const keys = new Set<string>();
+  for (const f of c.fields) {
+    if (keys.has(f.key)) errors.push(`fields: duplicate key "${f.key}"`);
+    keys.add(f.key);
+    const role = roleOf(f);
+    if (role !== "custom" && !VERIFY_ROLE_SET.has(role)) {
+      errors.push(`fields.${f.key}: unknown role "${role}"`);
+    }
+  }
+  let tokens: TemplateToken[];
+  try {
+    tokens = tokenizeVerifyTemplate(c.template);
+  } catch (e) {
+    return { ok: false, errors: [`template: ${(e as Error).message}`] };
+  }
+  for (const token of tokens) {
+    if (typeof token === "string") continue;
+    if (!keys.has(token.key)) errors.push(`template: field "[${token.key}]" is not in the field list`);
+    if (token.format && !FORMAT_PATTERNS[token.format]) {
+      errors.push(`template: unknown format "${token.format}" on [${token.key}]`);
+    }
+  }
+  const fieldTokens = tokens.filter((t): t is TemplateFieldToken => typeof t !== "string");
+  if (fieldTokens.length === 0) errors.push("template: no [field] tokens");
+  if (
+    fieldTokens.length > 0 &&
+    !fieldTokens.some((t) => {
+      const f = c.fields.find((x) => x.key === t.key);
+      return f && VERIFY_IDENTITY_ROLES.includes(roleOf(f) as VerifyRole);
+    })
+  ) {
+    errors.push("template: at least one identity field (part_no / wcl_item_no / cus_item_no) is required");
+  }
+  if (c.codeField != null && !keys.has(c.codeField)) {
+    errors.push(`codeField: "${c.codeField}" is not in the field list`);
+  }
+  if (c.codeType != null && c.codeType !== "" && c.codeType !== "qr" && c.codeType !== "code128") {
+    errors.push(`codeType: "${c.codeType}" must be qr or code128`);
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+// ---------------------------------------------------------------------------
+// Parse a scanned label raw against a template
+// ---------------------------------------------------------------------------
+
+export interface ParsedLabel {
+  /** Parsed field values by key; optional-but-absent fields are null. */
+  values: Record<string, string | null>;
+  /** The builtin role each parsed key resolves to (for the compare step). */
+  roles: Record<string, string>;
+}
+
+export interface ParseFailure {
+  field?: string;
+  position?: number;
+  message: string;
+}
+
+export type ParseResult = { ok: true; parsed: ParsedLabel } | { ok: false; error: ParseFailure };
+
+/** Reverse-parse one scanned code. Algorithm (spec Part 1): walk the raw with
+ *  a cursor; each field consumes its preceding literal anchor, then captures
+ *  up to the next literal anchor (first occurrence at/after the cursor) or
+ *  end of string. Optional fields whose anchor is missing parse as null;
+ *  required misses are parse failures. */
+export function parseLabelWithTemplate(tokens: TemplateToken[], raw: string): ParseResult {
+  const values: Record<string, string | null> = {};
+  const roles: Record<string, string> = {};
+  // Field tokens with their preceding literal (the anchor to find in the raw).
+  const steps: { token: TemplateFieldToken; anchor: string }[] = [];
+  let pendingAnchor = "";
+  for (const token of tokens) {
+    if (typeof token === "string") {
+      pendingAnchor = token;
+      continue;
+    }
+    steps.push({ token, anchor: pendingAnchor });
+    pendingAnchor = "";
+  }
+  // A trailing literal after the last field is asserted at the end.
+  const tailAnchor = pendingAnchor;
+
+  let cursor = 0;
+  for (let i = 0; i < steps.length; i++) {
+    const { token, anchor } = steps[i];
+    const nextAnchor = steps[i + 1]?.anchor ?? "";
+    if (anchor !== "") {
+      const at = raw.indexOf(anchor, cursor);
+      if (at < 0) {
+        if (token.optional) {
+          values[token.key] = null;
+          roles[token.key] = token.key;
+          continue;
+        }
+        return { ok: false, error: { field: token.key, position: cursor, message: `anchor "${anchor}" not found` } };
+      }
+      cursor = at + anchor.length;
+    }
+    // Value = text up to the next field's anchor (first occurrence at/after
+    // the cursor) or end of string. A missing next anchor is NOT an error
+    // here — the field greedily takes the rest (an empty required capture
+    // fails its own checks downstream; a later required anchor missing
+    // surfaces on that field).
+    let end = raw.length;
+    if (nextAnchor !== "") {
+      const at = raw.indexOf(nextAnchor, cursor);
+      if (at >= 0) end = at;
+    }
+    const value = raw.slice(cursor, end);
+    cursor = end;
+    if (token.format && !formatMatches(token.format, value)) {
+      if (token.optional) {
+        values[token.key] = null;
+        roles[token.key] = token.key;
+        continue;
+      }
+      return {
+        ok: false,
+        error: { field: token.key, position: cursor - value.length, message: `value "${value}" does not match format ${token.format}` },
+      };
+    }
+    values[token.key] = value;
+    roles[token.key] = token.key;
+  }
+  if (tailAnchor !== "" && !raw.endsWith(tailAnchor)) {
+    // Trailing literal: tolerate it missing only when the raw ended exactly
+    // at the previous capture and the anchor is the raw's own tail is absent —
+    // strict per spec: a present-but-unmatched tail is a parse failure.
+    return { ok: false, error: { position: cursor, message: `tail anchor "${tailAnchor}" not found` } };
+  }
+  return { ok: true, parsed: { values, roles } };
+}
+
+// ---------------------------------------------------------------------------
+// Comparison helpers (normalizePartNo lives in decode/codecs — the caller
+// passes its own comparators; only date-code canonicalization is here).
+// ---------------------------------------------------------------------------
+
+/** Comparable date-code key: exact dates ("YYYY-MM-DD", "YYYYMMDD") compact
+ *  to YYYYMMDD; a recognizable 4-digit week code maps to its week's Monday
+ *  (both sides then compare day-precision); anything else passes through
+ *  trimmed + uppercased. */
+export function dateCodeCompareKey(value: string | null | undefined): string | null {
+  if (value == null) return null;
+  const v = String(value).trim();
+  if (v === "") return null;
+  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v);
+  if (m) return `${m[1]}${m[2]}${m[3]}`;
+  if (/^\d{8}$/.test(v)) return v;
+  if (/^\d{4}$/.test(v)) {
+    const rank = dateCodeRank(v);
+    if (rank === null) return v.toUpperCase();
+    const fullYear = Math.floor(rank / 100);
+    const week = rank % 100;
+    const jan4 = new Date(Date.UTC(fullYear, 0, 4));
+    const jan4Day = (jan4.getUTCDay() + 6) % 7;
+    const monday = new Date(jan4);
+    monday.setUTCDate(jan4.getUTCDate() - jan4Day + (week - 1) * 7);
+    return `${monday.getUTCFullYear()}${String(monday.getUTCMonth() + 1).padStart(2, "0")}${String(monday.getUTCDate()).padStart(2, "0")}`;
+  }
+  return v.toUpperCase();
+}
+
+/** Loose string compare for coo / lot_code / cus_item_no: trim +
+ *  case-insensitive. */
+export function looseEqual(a: string | null | undefined, b: string | null | undefined): boolean {
+  const va = (a ?? "").trim().toUpperCase();
+  const vb = (b ?? "").trim().toUpperCase();
+  return va !== "" && vb !== "" && va === vb;
+}

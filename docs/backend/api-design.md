@@ -148,10 +148,13 @@ CRUD over the `label_print_rules` table; `conditions` is a JSON object
 |---|---|---|
 | `GET /admin/label-print-rules` | — → `[rule]` | sorted `priority` asc, then `created_date` asc |
 | `GET /admin/label-print-rules/:id` | — → rule / 404 | |
-| `POST /admin/label-print-rules` | `{name, labelType, conditions, printTemplateId, priority?, active?, remark?}` → rule | `labelType` ∈ `carton|item_box|item`; `priority` default 100, `active` default true |
-| `PATCH /admin/label-print-rules/:id` | partial rule → rule / 404 | used by the admin Activate/Deactivate row action (`{active}`) |
+| `POST /admin/label-print-rules` | `{name, labelType, conditions, printTemplateId, priority?, active?, remark?, verifyConfig?}` → rule | `labelType` ∈ `carton|item_box|item`; `priority` default 100, `active` default true; `verifyConfig` (spec `docs/superpowers/specs/2026-12-04-label-verify-template-decode-design.md`) = `{fields: [{key, role?}], template, codeField?, codeType?}` (role omitted = the builtin role named by key, `custom` = display-only; template references only listed fields, needs ≥1 identity field; `codeType` ∈ `qr|code128`) — absent/null = legacy raw-exact-match pairing; invalid → 400 `verify_config_invalid` |
+| `PATCH /admin/label-print-rules/:id` | partial rule → rule / 404 | used by the admin Activate/Deactivate row action (`{active}`); `verifyConfig` normalizes like create |
 | `DELETE /admin/label-print-rules/:id` | — → `{deleted: 1}` / 404 | |
 | `POST /admin/label-print-rules/test-match` | `{conditions, keyword?, limit?}` → `{rows: [{id, orderNo, poNo, customerCode, orgId, subInventoryCode, pickingOrderType, status}], total}` | evaluates DRAFT conditions against `picking_orders` for the edit-page match preview (`testLabelPrintRuleMatch` in `src/db/labelPrint.ts`); `keyword` ILIKEs `order_no`/`po_no`; rows ordered by `priority_seq`, `limit` default 50 cap 200, `total` = count of all matches; `supplier` condition = EXISTS over `picking_items` JOIN `parts` on `wcl_item_no` (ANY item's brand matches); 400 on invalid conditions |
+| `POST /admin/label-print-rules/validate-params` | `{printParams}` → `{ok, errors}` | mapping-grammar validation (spec `docs/superpowers/specs/2026-12-02-label-print-field-mapping-design.md`) |
+| `POST /admin/label-print-rules/preview-params` | `{printParams, chunkBy?, labelType, orderId}` → `{rows}` | rendered mapping rows against a real order |
+| `POST /admin/label-print-rules/validate-verify` | `{verifyConfig, sample?}` → `{ok, errors, parsed}` | verify-template grammar + field/format validation always; with `sample`, the trial parse returns the parsed per-field values (the「貼樣本試 parse」preview; parse failure → `ok: false` + errors) |
 
 ### Admin: inventory labels
 

@@ -7,6 +7,7 @@
 import { HTTPException } from "hono/http-exception";
 import { sql } from "drizzle-orm";
 import type { AppDb } from "../db.js";
+import type { DbOrTx } from "./query.js";
 import { isStepEnabled } from "../config.js";
 import { labelApplyRecords } from "./schema/index.js";
 import { queryAll, queryGet, queryRun } from "./query.js";
@@ -14,6 +15,21 @@ import { newId } from "./id.js";
 import { now } from "./now.js";
 import { normalizePartNo } from "../decode/codecs.js";
 import { emitEvent } from "./events.js";
+import { partsMasterByWcl } from "./partsMaster.js";
+import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
+import { lookupCustItems, lookupWclItemByCusItem } from "./custItemLookup.js";
+import { decodeScan } from "../decode/index.js";
+import {
+  dateCodeCompareKey,
+  isUsableVerifyConfig,
+  looseEqual,
+  parseLabelWithTemplate,
+  roleOf,
+  tokenizeVerifyTemplate,
+  VERIFY_IDENTITY_ROLES,
+  type VerifyConfig,
+  type VerifyRole,
+} from "./labelVerify.js";
 // Cyclic import (picking ⇄ labelApply) is safe: logTransition is a hoisted
 // function declaration, used only at call time.
 import { logTransition } from "./picking.js";
@@ -110,18 +126,33 @@ export async function listPrintedLabels(db: AppDb, orderId: string): Promise<Lab
 }
 
 /** Un-applied printed-label count for a labeled order — the pack gate (0 =
- *  labeling apply complete, pack may proceed). */
-export async function unappliedLabelCount(db: AppDb, orderId: string): Promise<number> {
+ *  labeling apply complete, pack may proceed). External verify targets (qty
+ *  budget) count in too when the external rule carries the verify settings. */
+export async function unappliedLabelCount(db: DbOrTx, orderId: string): Promise<number> {
   const labels = await listPrintedLabels(db, orderId);
-  return labels.filter((l) => !l.applied).length;
+  let count = labels.filter((l) => !l.applied).length;
+  const external = await listExternalVerifyTargets(db, orderId);
+  if (external) count += external.targets.reduce((sum, t) => sum + t.remaining, 0);
+  return count;
 }
 
 /** True when the order still matches an item-type internal label rule (the
- *  "requires printed inner labels" definition). */
-export async function isLabelRequiredOrder(db: AppDb, orderId: string): Promise<boolean> {
-  const { resolveLabelPrintRulesForOrder } = await import("./labelPrint.js");
+ *  "requires printed inner labels" definition), or an external rule carrying
+ *  verify settings (customer labels verify too, spec 2026-12-04). */
+export async function isLabelRequiredOrder(db: DbOrTx, orderId: string): Promise<boolean> {
   const { matches } = await resolveLabelPrintRulesForOrder(db, orderId);
-  return matches.some((m) => m.labelType === "item" && m.labelSource === "internal");
+  const internal = matches.some((m) => m.labelType === "item" && m.labelSource === "internal");
+  if (internal) return true;
+  return matches.some(
+    (m) => (m.labelType === "item" || m.labelType === "item_box") && isUsableVerifyConfig(m.verifyConfig)
+  );
+}
+
+/** True when the order has pairing work (printed inner labels OR external
+ *  verify targets) — finishLabeling's check-queue condition. */
+export async function hasPairingWork(db: DbOrTx, orderId: string): Promise<boolean> {
+  if ((await listPrintedLabels(db, orderId)).length > 0) return true;
+  return (await listExternalVerifyTargets(db, orderId)) !== null;
 }
 
 export interface VerifyLabelApplyResult {
@@ -131,9 +162,513 @@ export interface VerifyLabelApplyResult {
   moqWarning: boolean;
   moq: number;
   reelQty: number;
+  /** Template mode (spec 2026-12-04): the parsed label fields and the
+   *  per-field compare report. Absent on the legacy raw-match branch. */
+  parsed?: Record<string, string | null>;
+  compared?: LabelFieldCompare[];
 }
 
-/** Apply ONE printed label (the labeling stage's pairing scan): the raw must
+/** One field's label-vs-expected outcome for the PDA per-field diff. */
+export interface LabelFieldCompare {
+  field: string;
+  labelValue: string | null;
+  expected: string | null;
+  status: "match" | "mismatch" | "skipped";
+}
+
+// ---------------------------------------------------------------------------
+// Template verify engine (spec 2026-12-04-label-verify-template-decode):
+// truth source = rule template parse + expected-value comparison, one engine
+// for internal AND external labels. Rules without verify settings keep the
+// legacy raw-exact-match branch below, untouched.
+// ---------------------------------------------------------------------------
+
+/** Structured 409 body (same shape as pack.ts label_item_mismatch) — the PDA
+ *  renders the per-field diff from it. */
+function verifyError(status: 409, body: Record<string, unknown>): HTTPException {
+  return new HTTPException(status, {
+    res: new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    }),
+  });
+}
+
+export interface VerifyRuleSelection {
+  match: LabelPrintRuleMatch;
+  config: VerifyConfig;
+  source: "internal" | "external";
+}
+
+/** The order's verify rule: first matched item/item_box rule carrying usable
+ *  verify settings — internal preferred over external (decision 2026-12-05).
+ *  Null → the legacy raw-exact-match branch. */
+export async function resolveVerifyRule(db: DbOrTx, orderId: string): Promise<VerifyRuleSelection | null> {
+  const { matches } = await resolveLabelPrintRulesForOrder(db, orderId);
+  const usable = matches.filter(
+    (m) => (m.labelType === "item" || m.labelType === "item_box") && isUsableVerifyConfig(m.verifyConfig)
+  );
+  if (usable.length === 0) return null;
+  const internal = usable.find((m) => m.labelSource !== "external");
+  const chosen = internal ?? usable[0];
+  return {
+    match: chosen,
+    config: chosen.verifyConfig as VerifyConfig,
+    source: chosen.labelSource === "external" ? "external" : "internal",
+  };
+}
+
+interface VerifyCandidate {
+  id: string;
+  qty: number;
+  partNo: string;
+  wclItemNo: string | null;
+  dateCode: string | null;
+  lotCode: string | null;
+  coo: string | null;
+  moq: number | null;
+}
+
+/** The order's non-cancelled packages with identity + batch expected values
+ *  (scanned values preferred — the same anchor source the pack re-scan
+ *  compare uses) and the master MOQ. */
+async function loadVerifyCandidates(tx: DbOrTx, orderId: string): Promise<VerifyCandidate[]> {
+  return queryAll<VerifyCandidate>(
+    tx,
+    sql`
+      SELECT pp.id, pp.qty,
+             COALESCE(pp.scanned_part_no, pi.part_no, pp.picking_part_no) AS "partNo",
+             COALESCE(pp.scanned_wcl_item_no, pm.wcl_item_no, pp.picking_part_no) AS "wclItemNo",
+             COALESCE(NULLIF(pp.scanned_date_code, ''), pp.date_code) AS "dateCode",
+             COALESCE(NULLIF(pp.scanned_lot_code, ''), pp.lot_code) AS "lotCode",
+             COALESCE(NULLIF(pp.scanned_coo, ''), pp.coo) AS "coo",
+             pmi.moq
+      FROM picking_packages pp
+      LEFT JOIN picking_items pi ON pi.id = pp.picking_item_id AND pi.status <> 'cancelled'
+      LEFT JOIN ${partsMasterByWcl} pm ON pm.wcl_item_no = COALESCE(NULLIF(pp.scanned_wcl_item_no, ''), pi.part_no, pp.picking_part_no)
+      LEFT JOIN parts pmi ON pmi.wcl_item_no = COALESCE(NULLIF(pp.scanned_wcl_item_no, ''), pi.part_no, pp.picking_part_no)
+      WHERE pp.picking_order_id = ${orderId}
+      ORDER BY pp.created_date, pp.id
+    `
+  );
+}
+
+export interface ExternalVerifyTarget {
+  packageId: string;
+  partNo: string;
+  wclItemNo: string;
+  /** Budget: the package qty (rule template carries a qty field) or 1. */
+  qty: number;
+  appliedQty: number;
+  remaining: number;
+}
+
+/** Per-package external pairing targets (external verify rule only):
+ *  applied = the sum of NULL-pair apply-record qtys for the package.
+ *  Internal-rule orders return null (their pairing list is the payload
+ *  rows). */
+export async function listExternalVerifyTargets(
+  db: DbOrTx,
+  orderId: string
+): Promise<{ source: "external"; targets: ExternalVerifyTarget[]; codeType: string | null } | null> {
+  const rule = await resolveVerifyRule(db, orderId);
+  if (!rule || rule.source !== "external") return null;
+  const candidates = await loadVerifyCandidates(db, orderId);
+  const hasQtyField = rule.config.fields.some((f) => roleOf(f) === "qty");
+  const appliedRows = candidates.length
+    ? await queryAll<{ packageId: string; appliedQty: number }>(
+        db,
+        sql`SELECT package_id AS "packageId", SUM(COALESCE(qty, 1))::int AS "appliedQty"
+            FROM label_apply_records
+            WHERE label_print_id IS NULL
+              AND package_id IN (${sql.join(candidates.map((c) => sql`${c.id}`), sql`, `)})
+            GROUP BY package_id`
+      )
+    : [];
+  const appliedByPkg = new Map(appliedRows.map((r) => [r.packageId, r.appliedQty]));
+  const targets = candidates.map((c) => {
+    const budget = hasQtyField ? c.qty : 1;
+    const appliedQty = Math.min(appliedByPkg.get(c.id) ?? 0, budget);
+    return {
+      packageId: c.id,
+      partNo: c.partNo ?? "",
+      wclItemNo: c.wclItemNo ?? "",
+      qty: budget,
+      appliedQty,
+      remaining: Math.max(budget - appliedQty, 0),
+    };
+  });
+  return { source: "external", targets, codeType: rule.config.codeType ?? null };
+}
+
+/** Which field keys the config maps to a builtin verify role. */
+function fieldKeysByRole(config: VerifyConfig): Map<VerifyRole, string[]> {
+  const map = new Map<VerifyRole, string[]>();
+  for (const f of config.fields) {
+    const role = roleOf(f);
+    if ((VERIFY_IDENTITY_ROLES as readonly string[]).includes(role) || ["qty", "coo", "date_code", "lot_code"].includes(role)) {
+      const list = map.get(role as VerifyRole) ?? [];
+      list.push(f.key);
+      map.set(role as VerifyRole, list);
+    }
+  }
+  return map;
+}
+
+/** Compare the parsed label fields against the target package's expected
+ *  values (spec Part 2): identity roles are hard gates; batch roles reject
+ *  only when BOTH sides carry a value; custom fields are skipped. */
+async function compareLabelFields(
+  tx: DbOrTx,
+  input: {
+    config: VerifyConfig;
+    parsed: Record<string, string | null>;
+    orderNo: string;
+    target: VerifyCandidate;
+    /** The qty unit this label is applied as (payload-row qty for internal
+     *  applies, the package's remaining budget for external ones). */
+    qtyExpected: number | null;
+    /** "equal" = payload-row equality (internal); "budget" = each label ≤
+     *  the remaining budget (external). */
+    qtyMode: "equal" | "budget";
+    /** Product-scan decoded values (best effort) — fill batch gaps only. */
+    product?: { qty?: number | null; coo?: string | null; dateCode?: string | null; lotCode?: string | null } | null;
+  }
+): Promise<LabelFieldCompare[]> {
+  const { config, parsed, target } = input;
+  const keysByRole = fieldKeysByRole(config);
+  const out: LabelFieldCompare[] = [];
+  const push = (field: string, labelValue: string | null, expected: string | null, status: LabelFieldCompare["status"]) =>
+    out.push({ field, labelValue, expected, status });
+
+  // Identity roles: expected from the package identity (the candidate was
+  // SELECTED by these, so they compare equal unless partially provided).
+  const cusItemKey = keysByRole.get("cus_item_no")?.[0];
+  const cusExpected = cusItemKey
+    ? (await lookupCustItems(tx, [{ orderNo: input.orderNo, wclItemNo: target.wclItemNo ?? target.partNo }]))[0]
+        ?.custItemNumber ?? null
+    : null;
+  for (const role of VERIFY_IDENTITY_ROLES) {
+    const key = keysByRole.get(role)?.[0];
+    if (!key) continue;
+    const labelValue = parsed[key];
+    if (labelValue == null) continue; // optional field absent
+    let expected: string | null = null;
+    let matched = false;
+    if (role === "part_no") {
+      expected = target.partNo;
+      matched = normalizePartNo(labelValue) === normalizePartNo(expected ?? "");
+    } else if (role === "wcl_item_no") {
+      expected = target.wclItemNo;
+      matched = expected != null && normalizePartNo(labelValue) === normalizePartNo(expected);
+    } else {
+      expected = cusExpected;
+      matched = expected != null && looseEqual(labelValue, expected);
+    }
+    push(key, labelValue, expected, matched ? "match" : "mismatch");
+  }
+
+  // Batch roles: both-present soft compare.
+  const batchExpected: Partial<Record<"coo" | "date_code" | "lot_code", string | null>> = {
+    coo: target.coo ?? input.product?.coo ?? null,
+    date_code: target.dateCode ?? input.product?.dateCode ?? null,
+    lot_code: target.lotCode ?? input.product?.lotCode ?? null,
+  };
+  for (const role of ["coo", "date_code", "lot_code"] as const) {
+    const key = keysByRole.get(role)?.[0];
+    if (!key) continue;
+    const labelValue = parsed[key];
+    const expected = batchExpected[role] ?? null;
+    if (labelValue == null || (expected ?? "") === "") {
+      if (labelValue != null || expected) push(key, labelValue, expected, "skipped");
+      continue;
+    }
+    const matched =
+      role === "date_code"
+        ? dateCodeCompareKey(labelValue) !== null &&
+          dateCodeCompareKey(labelValue) === dateCodeCompareKey(expected)
+        : looseEqual(labelValue, expected);
+    push(key, labelValue, expected, matched ? "match" : "mismatch");
+  }
+
+  // qty: hard gate (decision 2026-12-05) against the qty unit. Internal =
+  // the payload row's qty (equality — the row IS the label's qty);
+  // external = the package's remaining budget (each label ≤ remaining, the
+  // cumulative sum reaching the package qty completes it).
+  const qtyKey = keysByRole.get("qty")?.[0];
+  if (qtyKey) {
+    const labelValue = parsed[qtyKey];
+    const qty = Number(labelValue);
+    if (labelValue == null || !Number.isFinite(qty) || qty <= 0) {
+      push(qtyKey, labelValue, input.qtyExpected != null ? String(input.qtyExpected) : null, "mismatch");
+    } else if (input.qtyExpected != null) {
+      const matched = input.qtyMode === "budget" ? qty <= input.qtyExpected : qty === input.qtyExpected;
+      push(qtyKey, labelValue, String(input.qtyExpected), matched ? "match" : "mismatch");
+    }
+    // No qty unit (defensive — callers always pass one in template mode).
+  }
+
+  // Custom/informational fields: parsed for the diff, never compared.
+  for (const f of config.fields) {
+    if (roleOf(f) !== "custom") continue;
+    if (parsed[f.key] != null) push(f.key, parsed[f.key], null, "skipped");
+  }
+  return out;
+}
+
+/** The template branch of verifyLabelApply. Any hard-gate mismatch → 409
+ *  label_verify_mismatch with the per-field diff; parse failures → 409
+ *  label_unparsable. */
+async function verifyLabelApplyTemplate(
+  tx: DbOrTx,
+  db: AppDb,
+  input: { orderId: string; raw: string; productRaw?: string | null; actorId: string },
+  rule: VerifyRuleSelection
+): Promise<VerifyLabelApplyResult> {
+  const { config } = rule;
+  let parsedLabel: ReturnType<typeof parseLabelWithTemplate>;
+  try {
+    parsedLabel = parseLabelWithTemplate(tokenizeVerifyTemplate(config.template), input.raw);
+  } catch (e) {
+    throw verifyError(409, { error: "label_unparsable", message: (e as Error).message });
+  }
+  if (!parsedLabel.ok) {
+    throw verifyError(409, { error: "label_unparsable", ...parsedLabel.error });
+  }
+  const parsed = parsedLabel.parsed.values;
+  const keysByRole = fieldKeysByRole(config);
+
+  // Identity: resolve cus_item_no → our wcl item no (reverse chain) so the
+  // target selection can run on part keys alone.
+  const cusRaw = parsed[keysByRole.get("cus_item_no")?.[0] ?? ""];
+  let cusWcl: string | null = null;
+  if (cusRaw) {
+    const orderNoRow = await queryGet<{ orderNo: string }>(
+      tx,
+      sql`SELECT order_no AS "orderNo" FROM picking_orders WHERE id = ${input.orderId}`
+    );
+    const map = await lookupWclItemByCusItem(tx, orderNoRow?.orderNo ?? "", [cusRaw]);
+    cusWcl = map.get(cusRaw.trim()) ?? null;
+  }
+
+  const candidates = await loadVerifyCandidates(tx, input.orderId);
+  const parsedKeys = [
+    parsed[keysByRole.get("part_no")?.[0] ?? ""],
+    parsed[keysByRole.get("wcl_item_no")?.[0] ?? ""],
+    cusWcl,
+  ]
+    .filter((v): v is string => !!v)
+    .map(normalizePartNo);
+  if (parsedKeys.length === 0) {
+    throw verifyError(409, { error: "label_unparsable", message: "no identity field parsed" });
+  }
+  // A candidate matches when every PROVIDED identity field agrees with its
+  // own identity (part_no ↔ partNo, wcl/cus ↔ wclItemNo).
+  const providedIdentities: { role: VerifyRole; value: string }[] = (
+    [
+      { role: "part_no", value: parsed[keysByRole.get("part_no")?.[0] ?? ""] ?? "" },
+      { role: "wcl_item_no", value: parsed[keysByRole.get("wcl_item_no")?.[0] ?? ""] ?? "" },
+      { role: "cus_item_no", value: cusWcl ?? "" },
+    ] as { role: VerifyRole; value: string }[]
+  ).filter((e) => e.value !== "");
+  const matchesCandidate = (c: VerifyCandidate): boolean => {
+    for (const { role, value } of providedIdentities) {
+      const expected = role === "part_no" ? c.partNo : c.wclItemNo;
+      if (!expected || normalizePartNo(expected) !== normalizePartNo(value)) return false;
+    }
+    return true;
+  };
+  const matched = candidates.filter(matchesCandidate);
+  if (matched.length === 0) {
+    throw verifyError(409, {
+      error: "label_verify_mismatch",
+      fields: providedIdentities.map(({ role, value }) => ({
+        field: keysByRole.get(role)?.[0] ?? role,
+        labelValue: value,
+        expected: null,
+      })),
+    });
+  }
+
+  // Target selection: internal = first candidate with an un-applied payload
+  // row (identical packages fall through one by one); external = first with
+  // remaining qty budget.
+  let target: VerifyCandidate | null = null;
+  let qtyExpected: number | null = null;
+  let targetRow: { labelPrintId: string; rowIndex: number; qtyPerLabel: number } | null = null;
+  if (rule.source === "internal") {
+    const labels = await listPrintedLabels(tx, input.orderId);
+    for (const c of matched) {
+      const row = labels.find((l) => l.packageId === c.id && !l.applied);
+      if (row) {
+        target = c;
+        targetRow = { labelPrintId: row.labelPrintId, rowIndex: row.rowIndex, qtyPerLabel: row.qtyPerLabel };
+        qtyExpected = row.qtyPerLabel;
+        break;
+      }
+    }
+    if (!target) throw new HTTPException(409, { message: "label_already_applied" });
+  } else {
+    const hasQtyField = keysByRole.has("qty");
+    const appliedRows = await queryAll<{ packageId: string; appliedQty: number }>(
+      tx,
+      sql`SELECT package_id AS "packageId", SUM(COALESCE(qty, 1))::int AS "appliedQty"
+          FROM label_apply_records
+          WHERE label_print_id IS NULL
+            AND package_id IN (${sql.join(matched.map((c) => sql`${c.id}`), sql`, `)})
+          GROUP BY package_id`
+    );
+    const appliedByPkg = new Map(appliedRows.map((r) => [r.packageId, r.appliedQty]));
+    for (const c of matched) {
+      const budget = hasQtyField ? c.qty : 1;
+      const remaining = budget - (appliedByPkg.get(c.id) ?? 0);
+      if (remaining <= 0) continue;
+      target = c;
+      qtyExpected = remaining;
+      break;
+    }
+    if (!target) throw new HTTPException(409, { message: "label_already_applied" });
+  }
+
+  // Product pairing (unchanged semantics): the product raw must decode to the
+  // package's part keys. Best-effort brand decode fills batch expected gaps.
+  let productFields: { qty?: number | null; coo?: string | null; dateCode?: string | null; lotCode?: string | null } | null = null;
+  if (input.productRaw?.trim()) {
+    const prod = input.productRaw.trim();
+    const keys = [target.wclItemNo, target.partNo].filter((v): v is string => !!v).map(normalizePartNo);
+    const segments = prod.split(/[:#|,/]+/).filter(Boolean);
+    const brandStripped = (v: string) => v.replace(/^[A-Za-z0-9]+[+/|-]/, "");
+    const prodKeys = new Set<string>([prod, ...segments].flatMap((v) => [normalizePartNo(v), normalizePartNo(brandStripped(v))]));
+    if (![...prodKeys].some((k) => keys.includes(k))) {
+      throw new HTTPException(409, { message: "product_mismatch" });
+    }
+    try {
+      const decoded = await decodeScan(db, { raw: prod, targets: keys });
+      if (decoded.matched) {
+        productFields = {
+          qty: decoded.parsed.qty ?? null,
+          coo: decoded.parsed.coo ?? null,
+          dateCode: decoded.parsed.dateCode ?? null,
+          lotCode: decoded.parsed.lotCode ?? null,
+        };
+      }
+    } catch {
+      // Best effort — the package snapshot covers the expected values.
+    }
+  }
+
+  const compared = await compareLabelFields(tx, {
+    config,
+    parsed,
+    orderNo: (await queryGet<{ orderNo: string }>(
+      tx,
+      sql`SELECT order_no AS "orderNo" FROM picking_orders WHERE id = ${input.orderId}`
+    ))?.orderNo ?? "",
+    target,
+    qtyExpected,
+    qtyMode: rule.source === "internal" ? "equal" : "budget",
+    product: productFields,
+  });
+  const mismatches = compared.filter((f) => f.status === "mismatch");
+  if (mismatches.length > 0) {
+    throw verifyError(409, { error: "label_verify_mismatch", fields: mismatches });
+  }
+
+  // Record the apply. Internal rows keep the payload linkage + row qty;
+  // external rows are NULL-pair with the parsed qty (budget bookkeeping).
+  const appliedQty = rule.source === "internal" ? targetRow!.qtyPerLabel : Number(parsed[keysByRole.get("qty")?.[0] ?? ""]) || 1;
+  await tx.insert(labelApplyRecords).values({
+    id: newId(),
+    labelPrintId: targetRow?.labelPrintId ?? null,
+    rowIndex: targetRow?.rowIndex ?? null,
+    packageId: target.id,
+    productRaw: input.productRaw?.trim() || null,
+    qty: appliedQty,
+    appliedBy: input.actorId,
+    appliedAt: now(),
+    createdDate: now(),
+    lastUpdateDate: now(),
+  });
+
+  // Package verified: internal = every payload row applied; external = the
+  // cumulative applied qty reached the package qty (budget exhausted).
+  const packageVerified = await isPackagePairingDone(tx, input.orderId, rule, target, config);
+  if (packageVerified) {
+    await tx.execute(
+      sql`UPDATE picking_packages SET label_verified = true, label_verified_at = now(), label_verified_by = ${input.actorId}, last_update_date = now()
+          WHERE id = ${target.id} AND label_verified = false`
+    );
+  }
+
+  await emitEvent(tx, {
+    type: "labeling.applied",
+    topics: ["/labeling-orders", "/pack-orders", "/picking-orders"],
+    data: { orderId: input.orderId, packageId: target.id, packageVerified, actorId: input.actorId },
+  });
+
+  // Standalone label-check: the LAST pairing of the order clears its task
+  // (same trigger as the legacy branch).
+  const orderUnapplied = await unappliedLabelCount(tx, input.orderId);
+  if (isStepEnabled("label-check") && orderUnapplied === 0) {
+    await queryRun(
+      tx,
+      sql`UPDATE picking_orders SET label_check_pending = false, last_update_date = ${now()}
+          WHERE id = ${input.orderId} AND label_check_pending = true`
+    );
+    await logTransition(tx, {
+      entityType: "picking_order",
+      entityId: input.orderId,
+      fromState: "label_check_pending",
+      toState: "label_check_done",
+      actorId: input.actorId,
+    });
+    await emitEvent(tx, {
+      type: "picking.label_check_finished",
+      topics: ["/picking-orders", "/label-check-orders", "/pack-orders"],
+      data: { orderId: input.orderId, actorId: input.actorId },
+    });
+  }
+
+  const moq = target.moq != null ? target.moq : 0;
+  return {
+    applied: 1,
+    packageVerified,
+    moqWarning: moq > 0 && target.qty % moq !== 0,
+    moq,
+    reelQty: target.qty,
+    parsed,
+    compared,
+  };
+}
+
+/** Pairing-done check for ONE package under the template engine: internal =
+ *  no un-applied payload row left; external = the applied qty reached the
+ *  budget (no qty field → one apply per package). */
+async function isPackagePairingDone(
+  tx: DbOrTx,
+  orderId: string,
+  rule: VerifyRuleSelection,
+  target: VerifyCandidate,
+  config: VerifyConfig
+): Promise<boolean> {
+  if (rule.source === "internal") {
+    const labels = await listPrintedLabels(tx, orderId);
+    return labels.filter((l) => l.packageId === target.id).every((l) => l.applied);
+  }
+  const hasQtyField = config.fields.some((f) => roleOf(f) === "qty");
+  const budget = hasQtyField ? target.qty : 1;
+  const applied = await queryGet<{ appliedQty: number }>(
+    tx,
+    sql`SELECT SUM(COALESCE(qty, 1))::int AS "appliedQty" FROM label_apply_records
+        WHERE label_print_id IS NULL AND package_id = ${target.id}`
+  );
+  return (applied?.appliedQty ?? 0) >= budget;
+}
+
+/** Apply ONE printed label (the labeling stage's pairing scan). Template mode
+ *  (rule carries verify settings, spec 2026-12-04): the raw is parsed by the
+ *  rule template and compared against the package's expected values — one
+ *  engine for internal AND external labels. Legacy mode: the raw must
  *  exact-match an un-applied payload row; the optional product raw pairs the
  *  reel (normalized part keys must equal the package's). Sets the package's
  *  `label_verified` when all its labels are applied. */
@@ -144,6 +679,8 @@ export async function verifyLabelApply(
   const raw = input.raw.trim();
   if (!raw) throw new HTTPException(400, { message: "raw_required" });
   return db.transaction(async (tx) => {
+    const rule = await resolveVerifyRule(tx, input.orderId);
+    if (rule) return verifyLabelApplyTemplate(tx, db, { ...input, raw }, rule);
     const labels = await listPrintedLabels(tx, input.orderId);
     // Duplicate printed raws (same part/lot/qty across labels — found SZ
     // test-0012 2026-12-19) must not shadow the un-applied twins behind the

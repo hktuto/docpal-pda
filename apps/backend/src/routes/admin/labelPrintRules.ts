@@ -9,6 +9,11 @@ import {
   validatePrintParams,
   buildMappedLabelPrintParams,
 } from "../../db/labelPrintMapping.js";
+import {
+  parseLabelWithTemplate,
+  tokenizeVerifyTemplate,
+  validateVerifyConfig,
+} from "../../db/labelVerify.js";
 import { getPickingOrderDetail } from "../../db/picking.js";
 
 // ---------------------------------------------------------------------------
@@ -48,6 +53,23 @@ export function normalizePrintParams(body: Record<string, unknown>): Record<stri
   return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
+/** CRUD create/update hook for verify_config (spec 2026-12-04-label-verify-
+ *  template-decode): absent/empty → NULL (legacy raw-match fallback);
+ *  present → validated (400 with the error list — a broken template must
+ *  never save; the sample trial parse is the admin editor's gate). */
+export function normalizeVerifyConfig(body: Record<string, unknown>): unknown {
+  const raw = body.verifyConfig;
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new HTTPException(400, { message: "verify_config must be an object" });
+  }
+  const validation = validateVerifyConfig(raw);
+  if (!validation.ok) {
+    throw new HTTPException(400, { message: `verify_config_invalid: ${validation.errors.join("; ")}` });
+  }
+  return raw;
+}
+
 async function readJson(c: Context): Promise<Record<string, unknown>> {
   try {
     return await c.req.json<Record<string, unknown>>();
@@ -81,6 +103,25 @@ adminLabelPrintRulesRoute.get("/field-catalog", (c) => c.json({ fields: FIELD_CA
 adminLabelPrintRulesRoute.post("/validate-params", async (c) => {
   const body = await readJson(c);
   return c.json(validatePrintParams(body.printParams));
+});
+
+// Verify template validation + the「貼樣本 QR 內容試 parse」preview (spec
+// 2026-12-04): syntax/field/format checks always; with `sample`, the parsed
+// per-field table the admin editor shows (pass = the rule is valid).
+adminLabelPrintRulesRoute.post("/validate-verify", async (c) => {
+  const body = await readJson(c);
+  const validation = validateVerifyConfig(body.verifyConfig);
+  if (!validation.ok) return c.json({ ...validation, parsed: null });
+  const sample = typeof body.sample === "string" ? body.sample : "";
+  if (sample.trim() === "") return c.json({ ...validation, parsed: null });
+  const config = body.verifyConfig as { fields: { key: string; role?: string }[]; template: string };
+  try {
+    const result = parseLabelWithTemplate(tokenizeVerifyTemplate(config.template), sample);
+    if (!result.ok) return c.json({ ok: false, errors: [result.error.message], parsed: null, error: result.error });
+    return c.json({ ok: true, errors: [], parsed: result.parsed.values });
+  } catch (e) {
+    return c.json({ ok: false, errors: [(e as Error).message], parsed: null });
+  }
 });
 
 // Rendered-rows preview: builds the mapped rows against a real order using a

@@ -34,7 +34,8 @@
            With the standalone label-check step (檢查, spec
            2026-12-01-label-check-step-design.md) the pairing moves to its
            own queue — this page stays print + confirm only. -->
-      <div v-if="applyVisible && applyLabels.length > 0" class="apply-section">
+      <div v-if="applyVisible && (applyLabels.length > 0 || externalTargets.length > 0)" class="apply-section">
+        <p v-if="codeType" class="apply-section__hint">{{ $t(codeType === 'qr' ? 'labeling.apply.scanQr' : 'labeling.apply.scanBarcode') }}</p>
         <h3 class="apply-section__title">{{ $t('labeling.apply.title') }}</h3>
         <p v-if="pendingProduct" class="apply-section__product">
           {{ $t('labeling.apply.product', { raw: pendingProduct }) }}
@@ -54,7 +55,30 @@
             </button>
           </li>
         </ul>
+        <!-- External verify targets (spec 2026-12-04): customer labels pair
+             per package against a qty budget — scan-driven only, no tap
+             fallback (there is no registered raw to send). -->
+        <template v-if="externalTargets.length > 0">
+          <p class="apply-section__hint">{{ $t('labeling.apply.externalHint') }}</p>
+          <ul class="apply-list">
+            <li
+              v-for="t in externalTargets"
+              :key="t.packageId"
+              :class="{ 'apply-list__row--done': t.remaining === 0 }"
+            >
+              <span class="apply-list__row apply-list__row--static">
+                <span class="apply-list__raw">{{ t.wclItemNo || t.partNo }}</span>
+                <span class="apply-list__meta">
+                  {{ $t('labeling.apply.externalMeta', { done: t.appliedQty, total: t.qty }) }}
+                </span>
+                <span v-if="t.remaining === 0" class="apply-list__done">✓</span>
+              </span>
+            </li>
+          </ul>
+        </template>
       </div>
+
+      <VerifyDiffDialog :open="diffOpen" :fields="diffFields" :message="diffMessage" @close="diffOpen = false" />
 
       <footer class="labeling-footer">
         <button class="btn labeling-footer__finish" :disabled="finishing" @click="finish">
@@ -74,10 +98,19 @@ import EmptyState from "~/components/EmptyState.vue";
 import DetailRow from "~/components/DetailRow.vue";
 import InlineSpinner from "~/components/InlineSpinner.vue";
 import LabelPrintRulesPanel from "~/components/picking/LabelPrintRulesPanel.vue";
+import VerifyDiffDialog from "~/components/labeling/VerifyDiffDialog.vue";
 import { badgeClass } from "~/composables/useStatusBadge";
 import { computed, ref } from "vue";
 import { finishLabelingOrAlreadyDone } from "~/utils/labeling";
-import type { LabelingApplyEntry, LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
+import { extractVerifyDiff } from "~/utils/labelVerifyDiff";
+import type {
+  ExternalVerifyTarget,
+  LabelFieldCompare,
+  LabelingApplyEntry,
+  LabelingApplyList,
+  LabelPrintRuleMatch,
+  PickingOrderDetail,
+} from "~/services/types";
 
 // Standalone label-check (檢查): when the label-check step is on, the
 // pairing verify happens in its own queue — no apply section here.
@@ -106,14 +139,27 @@ const panel = ref<InstanceType<typeof LabelPrintRulesPanel> | null>(null);
 // 貼標 apply+verify (spec 2026-11-28-labeling-apply-verify): sticky product
 // reel scan, then one printed-label QR per apply (one scan = one MOQ).
 const applyLabels = ref<LabelingApplyEntry[]>([]);
+const externalTargets = ref<ExternalVerifyTarget[]>([]);
+const codeType = ref<string | null>(null);
 const pendingProduct = ref<string | null>(null);
+
+// Verify-diff overlay (spec 2026-12-04): label_verify_mismatch bodies render
+// label-vs-expected per field; label_unparsable shows the parse reason.
+const diffOpen = ref(false);
+const diffFields = ref<LabelFieldCompare[]>([]);
+const diffMessage = ref<string | null>(null);
 
 const applyScanning = ref(false);
 async function loadApplyList() {
   try {
-    applyLabels.value = (await warehouse.getLabelingApplyList(orderId)).labels;
+    const list: LabelingApplyList = await warehouse.getLabelingApplyList(orderId);
+    applyLabels.value = list.labels;
+    externalTargets.value = list.externalTargets ?? [];
+    codeType.value = list.codeType ?? null;
   } catch {
     applyLabels.value = [];
+    externalTargets.value = [];
+    codeType.value = null;
   }
 }
 
@@ -152,24 +198,64 @@ async function applyLabel(l: LabelingApplyEntry) {
     pendingProduct.value = null;
     await loadApplyList();
   } catch (e) {
-    showToast(errorMessage(e));
+    if (!showVerifyDiff(e)) showToast(errorMessage(e));
+  } finally {
+    applyScanning.value = false;
+  }
+}
+
+/** Structured verify 409s: a per-field mismatch opens the diff overlay;
+ *  a parse failure toasts the unparsable key. Returns false for others. */
+function showVerifyDiff(e: unknown): boolean {
+  const diff = extractVerifyDiff(e);
+  if (!diff) return false;
+  if (diff.kind === "unparsable") {
+    showToast(t("labeling.apply.unparsable"));
+    return true;
+  }
+  diffFields.value = diff.fields;
+  diffMessage.value = diff.message;
+  diffOpen.value = true;
+  return true;
+}
+
+async function scanRawLabel(raw: string) {
+  applyScanning.value = true;
+  try {
+    const r = await warehouse.verifyLabelingLabel(orderId, raw, pendingProduct.value);
+    if (r.moqWarning) showToast(t("labeling.apply.moqWarning", { qty: r.reelQty, moq: r.moq }));
+    showToast(t(r.packageVerified ? "labeling.apply.packageDone" : "common.scanSuccess"));
+    pendingProduct.value = null;
+    await loadApplyList();
+  } catch (e) {
+    if (!showVerifyDiff(e)) showToast(errorMessage(e));
   } finally {
     applyScanning.value = false;
   }
 }
 
 useHardwareScanner({
-  enabled: () => !finishing.value && !applyScanning.value,
+  enabled: () => !finishing.value && !applyScanning.value && !diffOpen.value,
   onScan: async (raw) => {
-    // The printed-label QRs are exact keys — a match applies; anything else
-    // is the product reel (sticks as the pairing context).
-    const l = applyLabels.value.find((x) => x.raw === raw.trim() && !x.applied);
+    const trimmed = raw.trim();
+    // Template mode (spec 2026-12-04): in template/external-template mode the
+    // scanned label is parsed by the rule template — raw keys no longer
+    // preselect the row. Anything that is not a printed-label raw key stays
+    // the product reel (sticky pairing context).
+    const l = applyLabels.value.find((x) => x.raw === trimmed && !x.applied);
     if (l) {
       await applyLabel(l);
       return;
     }
-    pendingProduct.value = raw.trim();
-    showToast(t("labeling.apply.product", { raw: raw.trim() }));
+    // External customer labels: no registered raw keys — every scan is a
+    // label attempt; only an exact printed-label key misses fall back to the
+    // product context when the verify mode is raw.
+    if (externalTargets.value.length > 0 || codeType.value) {
+      await scanRawLabel(trimmed);
+      return;
+    }
+    pendingProduct.value = trimmed;
+    showToast(t("labeling.apply.product", { raw: trimmed }));
   },
 });
 
@@ -324,6 +410,9 @@ useVisibleReload(load, ["/labeling-orders", "/picking-orders"]);
   border-radius: 0.5rem;
   background: var(--bg, #fff);
   font: inherit;
+}
+.apply-list__row--static {
+  cursor: default;
 }
 .apply-list__row:disabled {
   opacity: 0.55;

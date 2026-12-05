@@ -156,6 +156,9 @@ export interface LabelPrintRuleMatch {
    *  shape-validated by the mapping engine, not here — resolution also runs
    *  in pack-side flows where a malformed mapping must not break matching. */
   printParams?: unknown;
+  /** Raw verify settings (spec 2026-12-04-label-verify-template-decode); shape
+   *  validated by the verify engine, same rationale as printParams. */
+  verifyConfig?: unknown;
 }
 
 export async function resolveLabelPrintRulesForOrder(
@@ -199,13 +202,15 @@ export async function resolveLabelPrintRulesForOrder(
     printTemplateId: string;
     labelSource: string;
     printParams: unknown;
+    verifyConfig: unknown;
   }>(
     db,
     sql`
       SELECT id, name, label_type AS "labelType", conditions,
              print_template_id AS "printTemplateId",
              label_source AS "labelSource",
-             print_params AS "printParams"
+             print_params AS "printParams",
+             verify_config AS "verifyConfig"
       FROM label_print_rules
       WHERE active
       ORDER BY priority ASC, created_date ASC
@@ -225,6 +230,7 @@ export async function resolveLabelPrintRulesForOrder(
       printTemplateId: rule.printTemplateId,
       labelSource: rule.labelSource,
       printParams: rule.printParams,
+      verifyConfig: rule.verifyConfig,
     });
   }
   return { matches };

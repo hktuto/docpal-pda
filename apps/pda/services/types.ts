@@ -470,6 +470,40 @@ export interface LabelingVerifyResult {
   moqWarning: boolean;
   moq: number;
   reelQty: number;
+  /** Template mode (spec 2026-12-04): the parsed label fields. */
+  parsed?: Record<string, string | null>;
+  /** Template mode: the per-field compare report. */
+  compared?: LabelFieldCompare[];
+}
+
+/** One field's label-vs-expected outcome (label_verify_mismatch bodies and
+ *  the verify response share the shape). */
+export interface LabelFieldCompare {
+  field: string;
+  labelValue: string | null;
+  expected: string | null;
+  status: "match" | "mismatch" | "skipped";
+}
+
+/** Per-package external pairing target (external verify rule): the qty
+ *  budget is consumed label by label. */
+export interface ExternalVerifyTarget {
+  packageId: string;
+  partNo: string;
+  wclItemNo: string;
+  qty: number;
+  appliedQty: number;
+  remaining: number;
+}
+
+export interface LabelingApplyList {
+  labels: LabelingApplyEntry[];
+  unapplied: number;
+  /** "raw" = legacy exact-match; "template" = internal rule verify
+   *  settings; "external-template" = customer labels with verify settings. */
+  verifyMode: "raw" | "template" | "external-template";
+  codeType: string | null;
+  externalTargets: ExternalVerifyTarget[];
 }
 
 export interface LabelPrintRuleMatch {

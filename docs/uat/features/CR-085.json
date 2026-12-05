@@ -1,0 +1,14 @@
+{
+ "id": "CR-085",
+ "dateRaised": "2026-12-04",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-017",
+ "feature": "Label verify via template reverse-parse (template 反推) — internal AND customer-supplied (external) labels verify through the label rule's verify settings instead of the registered-raw exact match: `label_print_rules.verify_config` declares the label's field list (builtin roles part_no/wcl_item_no/cus_item_no/qty/coo/date_code/lot_code + display-only custom fields), a reverse-parse template (literals are anchors, `[...]` fields; prefix-marker and delimiter styles in one engine; inline format specifiers validate parse-time; optional `?` fields parse null), the verify code field and its code type (QR/Code128, metadata only). A scan is parsed into fields, the target package is selected by part identity (cus_item_no resolved back through mtl_cross_references), and fields are hard-compared against the package's expected values (identity + qty hard gates; coo/date_code/lot_code compare only when both sides carry a value; qty = payload-row equality for internal labels, per-package remaining qty budget for external ones so multi-label/chunked pairing works symmetrically). Rules without verify settings keep the legacy raw-exact-match branch unchanged.",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "External (customer) labels had no system-level verify at all, and internal verify depended on registered raw equality — Sean decided both verify through one template engine, with qty as a hard compare and external labels supporting multiple per package.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-04-label-verify-template-decode-design.md (approved 2026-12-05). Backend: migrations 0093 (verify_config) + 0094 (label_apply_records nullable print linkage + qty column); grammar module src/db/labelVerify.ts; engine branch in src/db/labelApply.ts (resolveVerifyRule internal-preferred, listExternalVerifyTargets, structured 409s label_unparsable/label_verify_mismatch with per-field diff); POST /labeling/verify-label response gains parsed+compared, GET /labeling/:id/apply-list gains verifyMode/codeType/externalTargets; admin editor verify section + mandatory sample trial parse (POST /admin/label-print-rules/validate-verify). PDA: components/labeling/VerifyDiffDialog.vue per-field diff overlay + utils/labelVerifyDiff.ts on labeling + label-check pages; external targets render as qty-budget progress rows. Tests: backend labelVerify.test.ts (12 grammar cases) + labelVerifyEngine.test.ts (6 engine cases) + admin/labelPrintRules.test.ts (4 route cases) all pass; PDA vitest 536/536 incl. labelVerifyDiff.test.ts."
+}

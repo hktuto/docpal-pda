@@ -17,6 +17,7 @@ import type {
   MappedPartSummary,
   PrintLabelOverride,
   LabelingApplyEntry,
+  LabelingApplyList,
   LabelingVerifyResult,
   PrintPickingLabelResult,
   AutoLabelingJob,
@@ -126,7 +127,7 @@ export interface WarehouseService {
   getMappedLabelPreview(orderId: string, ruleId: string): Promise<{ parts: MappedPartSummary[] }>;
   // Label apply + verify (spec 2026-11-28-labeling-apply-verify): the printed
   // inner labels with apply state + the pack-gate unapplied count.
-  getLabelingApplyList(orderId: string): Promise<{ labels: LabelingApplyEntry[]; unapplied: number }>;
+  getLabelingApplyList(orderId: string): Promise<LabelingApplyList>;
   // 貼標 pairing: apply ONE printed label (exact raw match; productRaw pairs
   // the reel). Sets label_verified when the package's labels are all applied.
   verifyLabelingLabel(orderId: string, raw: string, productRaw?: string | null): Promise<LabelingVerifyResult>;
