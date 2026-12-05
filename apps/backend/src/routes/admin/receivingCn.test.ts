@@ -216,7 +216,7 @@ test("excel upload: blank brand derives from the first item's parts master", asy
   const res = await postExcel(token, [excelFile({ brand: "", payload })]);
   assert.equal(res.status, 201);
   const { orders } = (await res.json()) as { orders: { batchNo: string }[] };
-  assert.match(orders[0].batchNo, /^KOA-\d{8}-\d{2}$/);
+  assert.match(orders[0].batchNo, /^HK-KOA-\d{8}-\d{2}$/); // [WH]-[brand]-yyyymmdd-seq
 
   // No unique parts-master brand → 400 naming the item.
   const bad = await postExcel(token, [
@@ -254,7 +254,7 @@ test("excel upload: one file → pending order + items + completed tracking row,
   const { orders } = (await res.json()) as { orders: { id: string; batchNo: string }[] };
   assert.equal(orders.length, 1);
   const batchNo = orders[0].batchNo;
-  assert.match(batchNo, /^TE-\d{8}-\d{2}$/);
+  assert.match(batchNo, /^HK-TE-\d{8}-\d{2}$/); // [WH]-[brand]-yyyymmdd-seq
   // The local path never touches the DocPal workflow server.
   assert.equal(fake.requests.length, 0);
 
@@ -348,8 +348,8 @@ test("excel upload: multi-file → N pending orders, same-brand numbering contin
   assert.equal(res.status, 201);
   const { orders } = (await res.json()) as { orders: { id: string; batchNo: string }[] };
   const ymd = new Date().getFullYear().toString() + String(new Date().getMonth() + 1).padStart(2, "0") + String(new Date().getDate()).padStart(2, "0");
-  assert.equal(orders[0].batchNo, `KOA-${ymd}-01`); // brand uppercased
-  assert.equal(orders[1].batchNo, `KOA-${ymd}-02`);
+  assert.equal(orders[0].batchNo, `HK-KOA-${ymd}-01`); // brand uppercased, WH prefix
+  assert.equal(orders[1].batchNo, `HK-KOA-${ymd}-02`);
   const n = await queryGet<{ c: number }>(client.db, sql`SELECT COUNT(*)::int AS c FROM receiving_orders_cn`);
   assert.equal(n!.c, 2);
 });
@@ -599,7 +599,7 @@ test("packlist upload: one file → ONE pending order + N invoices, no put-away 
   assert.equal(orders.length, 1);
   const orderId = orders[0].id;
   const ymd = ymdToday();
-  assert.equal(orders[0].batchNo, `KOA-${ymd}-01`); // branded numbering, brand = KOA
+  assert.equal(orders[0].batchNo, `HK-KOA-${ymd}-01`); // branded numbering, brand = KOA, WH prefix
 
   const order = await queryGet<{ status: string; arrivedAt: Date | null; deliveryDate: Date }>(
     client.db,
@@ -631,9 +631,10 @@ test("packlist upload: one file → ONE pending order + N invoices, no put-away 
   assert.equal(items.length, 3);
   assert.ok(items.every((i) => i.receivedQty === 0)); // pending — the scan fills these
   assert.ok(items.every((i) => i.additionalData.source === "excel-packlist"));
+  // ORDER BY i.po_no (ASCII): 339083898K2-1 < 339084533K2 < 339A08365K2
   assert.deepEqual(
     items.map((i) => `${i.invoiceNo}:${i.poNo}`),
-    ["2026032515:339084533K2", "2026032515:339A08365K2", "2026032545:339083898K2-1"]
+    ["2026032545:339083898K2-1", "2026032515:339084533K2", "2026032515:339A08365K2"]
   );
 
   // No put-away task yet — it comes from the scan finalize.
@@ -663,12 +664,19 @@ test("packlist upload: one file → ONE pending order + N invoices, no put-away 
 
 test("packlist upload: blank brand derives from the first item's parts-master brand", async () => {
   await reseed(client);
+  // iC-HAUS-001 has no seeded master — insert one (same pattern as the TE
+  // blank-brand test) so the brand can derive from the first item.
+  await client.db.execute(
+    sql`INSERT INTO parts (id, brand, part_no, wcl_item_no)
+        VALUES ('p-packlist-derive', 'iC-HAUS', 'iC-HAUS-001', 'WCL-IC-HAUS-DERIVE')`
+  );
   const token = await login("admin", "DocPalAdmin2026!");
   const res = await postExcel(token, [packlistFile({ brand: undefined })]);
   assert.equal(res.status, 201);
   const { orders } = (await res.json()) as { orders: { id: string; batchNo: string }[] };
-  // iC-HAUS-001's master brand (uppercase, sanitized) prefixes the number.
-  assert.match(orders[0].batchNo, /^WH1-[A-Z0-9]+-\d{8}-01$/);
+  // iC-HAUS-001's master brand (uppercase, sanitized) prefixes the number,
+  // behind the warehouse prefix (spec 2026-11-19-cn-numbering-warehouse-prefix).
+  assert.match(orders[0].batchNo, /^HK-ICHAUS-\d{8}-01$/);
 });
 
 test("packlist upload: wcl_item_no resolves the canonical keys; ambiguous part_no keeps the raw key", async () => {
@@ -834,7 +842,7 @@ test("pdf upload: upload + kick → 201 tracking row; kick carries pdfFiles and 
     assert.equal(row!.filename, "TE扫描原件1.pdf");
     assert.equal(row!.docpalDocumentId, "doc-1");
     assert.equal(row!.docpalProcessId, "proc-1");
-    assert.match(row!.batchNo, /^TE-\d{8}-01$/); // pdf uploads number like manual receipts
+    assert.match(row!.batchNo, /^HK-TE-\d{8}-01$/); // pdf uploads number like manual receipts
     assert.equal(row!.createdBy, "admin");
     assert.deepEqual(row!.payload, {}); // no verified payload in phase 2
 
@@ -890,7 +898,7 @@ test("pdf upload: multiple files → one kick carrying every entry under pdfFile
       );
       assert.equal(row!.filename, "TE扫描原件1.pdf, TE扫描原件2.pdf");
       assert.equal(row!.docpalDocumentId, "doc-a"); // first document id
-      assert.match(row!.batchNo, /^TE-\d{8}-01$/);
+      assert.match(row!.batchNo, /^HK-TE-\d{8}-01$/);
 
       const startBody = JSON.parse(kicks[0]!.body);
       assert.equal(startBody.variables.batch_no, row!.batchNo);
@@ -1661,7 +1669,7 @@ test("pdf upload: batch_no numbers TE-yyyymmdd-seq, continuing the shared namesp
   // order) — the next pdf upload continues after it.
   await client.db.execute(
     sql`INSERT INTO receiving_orders_cn (id, batch_no, status, delivery_date, org_id)
-        VALUES ('cn-order-seq-taken', ${`TE-${ymd}-04`}, 'in_hand', '2026-10-10', 2)`
+        VALUES ('cn-order-seq-taken', ${`HK-TE-${ymd}-04`}, 'in_hand', '2026-10-10', 2)`
   );
   fake.requests = [];
   await withWorkflowFake(async () => {
@@ -1672,7 +1680,7 @@ test("pdf upload: batch_no numbers TE-yyyymmdd-seq, continuing the shared namesp
       client.db,
       sql`SELECT batch_no AS "batchNo" FROM receiving_cn_workflows WHERE id = ${id}`
     );
-    assert.equal(row!.batchNo, `TE-${ymd}-05`);
+    assert.equal(row!.batchNo, `HK-TE-${ymd}-05`);
   });
 });
 

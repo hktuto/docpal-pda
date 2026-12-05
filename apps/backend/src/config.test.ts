@@ -8,8 +8,9 @@ import { FLOW_STEPS, parseFlowConfig, mergeFlowConfigJson, applyFlowConfig, cnRe
 test("parseFlowConfig: unset → defaults (all steps enabled, dock stock allowed)", () => {
   const cfg = parseFlowConfig(undefined);
   for (const step of FLOW_STEPS) {
-    // Opt-in flows default disabled: CN receiving + the packaging stage.
-    if (step === "receiving-cn" || step === "packaging") continue;
+    // Opt-in flows default disabled: CN receiving + the packaging stage + the
+    // standalone label-check stage (spec 2026-12-01-label-check-step-design).
+    if (step === "receiving-cn" || step === "packaging" || step === "label-check") continue;
     assert.equal(cfg.steps[step].enabled, true, step);
   }
   assert.equal(cfg.pickingAllocation.allowDockStock, true);
@@ -41,10 +42,12 @@ test("parseFlowConfig: packaging opt-in default-off; shipping default-on", () =>
 });
 
 test("parseFlowConfig: partial JSON merges over defaults", () => {
+  // measuring is a retired step key (pack-at-verify phase 2) — the validator
+  // silently skips it, so a live step is used here.
   const cfg = parseFlowConfig(
-    '{"steps":{"measuring":{"enabled":false},"picking":{"allocation":{"allowDockStock":false}}}}'
+    '{"steps":{"goods-verify":{"enabled":false},"picking":{"allocation":{"allowDockStock":false}}}}'
   );
-  assert.equal(cfg.steps.measuring.enabled, false);
+  assert.equal(cfg.steps["goods-verify"].enabled, false);
   assert.equal(cfg.steps.receiving.enabled, true);
   assert.equal(cfg.steps.picking.enabled, true);
   assert.equal(cfg.pickingAllocation.allowDockStock, false);
@@ -315,8 +318,8 @@ test("parseFlowConfig: pdaListTemplates defaults", () => {
     assert.equal(cfg.pdaListTemplates.picking.title, "[order_no]");
     assert.equal(cfg.pdaListTemplates["put-away"].meta, "[supplier_name]");
     assert.equal(cfg.pdaListTemplates["goods-verify"].title, "[wcl_item_no]");
-    assert.equal(cfg.pdaListTemplates.verify.title, "[shipping_box_id]");
-    assert.equal(cfg.pdaListTemplates.measuring.meta, "[order_nos]");
+    // Pack queue default since pack-at-verify (2026-11-20): order no + progress.
+    assert.equal(cfg.pdaListTemplates.verify.title, "[order_no]");
   }
 });
 
