@@ -126,7 +126,11 @@ test("validate: template must reference listed fields and an identity role", () 
   assert.ok(noIdentity.errors.some((e) => e.includes("identity")));
   const dupKeys = validateVerifyConfig({ fields: [{ key: "part_no" }, { key: "part_no" }], template: "[part_no]" });
   assert.equal(dupKeys.ok, false);
-  const badCodeType = validateVerifyConfig({ ...config("[part_no]"), codeType: "pdf417" });
+  // codeType is free-form admin-entered text (2026-12: was the enum
+  // qr|code128) — any non-empty string is accepted; only non-strings fail.
+  assert.deepEqual(validateVerifyConfig({ ...config("[part_no]"), codeType: "pdf417" }), { ok: true, errors: [] });
+  assert.deepEqual(validateVerifyConfig({ ...config("[part_no]"), codeType: "" }), { ok: true, errors: [] });
+  const badCodeType = validateVerifyConfig({ ...config("[part_no]"), codeType: 42 });
   assert.equal(badCodeType.ok, false);
   const badFormat = validateVerifyConfig(config("P:[part_no(format?)][qty]"));
   assert.equal(badFormat.ok, false);

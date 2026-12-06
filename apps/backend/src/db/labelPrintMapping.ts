@@ -75,7 +75,7 @@ const SEQ_SCOPES = new Set(["run", "package_id", "box_id"]);
 // Grammar: parse + validate + render.
 // ---------------------------------------------------------------------------
 
-interface ExprToken {
+export interface ExprToken {
   field: string;
   transform: string | null;
   args: { value: string; literal: boolean }[];
@@ -86,7 +86,7 @@ interface ExprToken {
  *  save time). Paren contents are interpreted per field: `seq` takes a scope
  *  name, `pipejoin` takes a quoted separator + quoted literals / field
  *  names, every other field takes a transform name (no args). */
-function tokenizeExpression(expr: string): (ExprToken | string)[] {
+export function tokenizeExpression(expr: string): (ExprToken | string)[] {
   const out: (ExprToken | string)[] = [];
   let literal = "";
   let i = 0;

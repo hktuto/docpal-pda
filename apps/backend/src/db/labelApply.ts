@@ -21,6 +21,7 @@ import { lookupCustItems, lookupWclItemByCusItem } from "./custItemLookup.js";
 import { decodeScan } from "../decode/index.js";
 import {
   dateCodeCompareKey,
+  isDeriveVerifyConfig,
   isUsableVerifyConfig,
   looseEqual,
   parseLabelWithTemplate,
@@ -30,6 +31,8 @@ import {
   type VerifyConfig,
   type VerifyRole,
 } from "./labelVerify.js";
+import { effectiveDeriveConfig } from "./labelVerifyDerive.js";
+import { isUsablePrintParams } from "./labelPrintMapping.js";
 // Cyclic import (picking ⇄ labelApply) is safe: logTransition is a hoisted
 // function declaration, used only at call time.
 import { logTransition } from "./picking.js";
@@ -43,12 +46,18 @@ function str(v: unknown): string {
   return typeof v === "string" ? v : v == null ? "" : String(v);
 }
 
-/** Label raw for a payload row: known QR param keys first (qrcode1/qrcode2/
- *  barcodeValue), then the LONGEST string param — jsonb re-orders object keys
- *  by length, so positional order is meaningless (found 2026-11-28: the
- *  serial "S-1" beat "RAW-INNER-1"). */
-function labelRawOf(el: PayloadRow): string {
+/** Label raw for a payload row: a designated qr param first (derive-mode
+ *  rules, spec 2026-12-06 — the explicit「邊個 param 係 QR 值」setting), then
+ *  the known QR param keys (qrcode1/qrcode2/barcodeValue/raw), then the
+ *  LONGEST string param — jsonb re-orders object keys by length, so
+ *  positional order is meaningless (found 2026-11-28: the serial "S-1" beat
+ *  "RAW-INNER-1"). */
+function labelRawOf(el: PayloadRow, qrParam?: string | null): string {
   const params = el.params ?? {};
+  if (qrParam) {
+    const v = str(params[qrParam]);
+    if (v !== "") return v;
+  }
   for (const key of ["qrcode1", "qrcode2", "barcodeValue", "raw"]) {
     const v = str(params[key]);
     if (v !== "") return v;
@@ -73,8 +82,10 @@ export interface LabelApplyEntry {
 }
 
 /** The order's printed inner labels with apply state — the labeling page's
- *  pairing list and the pack detail's printedLabels rows. */
-export async function listPrintedLabels(db: AppDb, orderId: string): Promise<LabelApplyEntry[]> {
+ *  pairing list and the pack detail's printedLabels rows. `qrParam` (derive
+ *  verify mode) reads the raw from the designated param; absent = the
+ *  known-keys/longest heuristic (legacy + display-only callers). */
+export async function listPrintedLabels(db: AppDb, orderId: string, qrParam?: string | null): Promise<LabelApplyEntry[]> {
   const prints = await queryAll<{ id: string; payload: PayloadRow[] }>(
     db,
     sql`SELECT id, payload FROM label_prints
@@ -114,7 +125,7 @@ export async function listPrintedLabels(db: AppDb, orderId: string): Promise<Lab
         labelPrintId: lp.id,
         rowIndex,
         packageId: el.packageId,
-        raw: labelRawOf(el),
+        raw: labelRawOf(el, qrParam),
         qtyPerLabel: Number(el.params?.qty) > 0 ? Number(el.params?.qty) : 1,
         applied: applied.get(lp.id)?.has(rowIndex) ?? false,
         partNo: packageParts.get(el.packageId)?.split("\u0000")[0] ?? "",
@@ -198,24 +209,53 @@ export interface VerifyRuleSelection {
   match: LabelPrintRuleMatch;
   config: VerifyConfig;
   source: "internal" | "external";
+  /** "manual" = stored template (2026-12-04); "derive" = runtime-derived
+   *  from print_params[qrParam] (spec 2026-12-06). */
+  mode: "manual" | "derive";
+  /** The designated QR-value param (derive mode) — payload rows read their
+   *  raw from it instead of the labelRawOf heuristic. */
+  qrParam: string | null;
 }
 
-/** The order's verify rule: first matched item/item_box rule carrying usable
- *  verify settings — internal preferred over external (decision 2026-12-05).
- *  Null → the legacy raw-exact-match branch. */
+/** The order's verify rule, walked in match order (internal preferred over
+ *  external, decision 2026-12-05):
+ *
+ *  1. a rule with a stored `verify_config.template` → manual template mode
+ *     (2026-12-04 engine, byte-for-byte);
+ *  2. a rule with the derive shape ({source:"derive", qrParam}) + usable
+ *     print_params → derive mode: the template derives at RESOLVE TIME
+ *     (never stored — spec 2026-12-06);
+ *  3. else → the legacy raw-exact-match branch.
+ *
+ *  A derive rule whose derivation breaks (mapping edited to a non-derivable
+ *  expression, param removed) degrades: the next matched rule is tried, then
+ *  the legacy branch — degrade, not block (same pattern as the product-QR
+ *  decode). */
 export async function resolveVerifyRule(db: DbOrTx, orderId: string): Promise<VerifyRuleSelection | null> {
   const { matches } = await resolveLabelPrintRulesForOrder(db, orderId);
-  const usable = matches.filter(
-    (m) => (m.labelType === "item" || m.labelType === "item_box") && isUsableVerifyConfig(m.verifyConfig)
-  );
-  if (usable.length === 0) return null;
-  const internal = usable.find((m) => m.labelSource !== "external");
-  const chosen = internal ?? usable[0];
-  return {
-    match: chosen,
-    config: chosen.verifyConfig as VerifyConfig,
-    source: chosen.labelSource === "external" ? "external" : "internal",
-  };
+  const items = matches.filter((m) => m.labelType === "item" || m.labelType === "item_box");
+  const ordered = [...items.filter((m) => m.labelSource !== "external"), ...items.filter((m) => m.labelSource === "external")];
+  for (const m of ordered) {
+    const raw = m.verifyConfig as VerifyConfig | null;
+    if (!raw || typeof raw !== "object") continue;
+    if (isUsableVerifyConfig(raw)) {
+      return { match: m, config: raw, source: m.labelSource === "external" ? "external" : "internal", mode: "manual", qrParam: null };
+    }
+    if (isDeriveVerifyConfig(raw) && isUsablePrintParams(m.printParams)) {
+      const effective = effectiveDeriveConfig(raw, m.printParams as Record<string, string>);
+      if ("config" in effective) {
+        return {
+          match: m,
+          config: effective.config,
+          source: m.labelSource === "external" ? "external" : "internal",
+          mode: "derive",
+          qrParam: (raw as VerifyConfig).qrParam!.trim(),
+        };
+      }
+      console.warn(`[labelVerify] derive rule ${m.ruleId} degraded: ${effective.error}`);
+    }
+  }
+  return null;
 }
 
 interface VerifyCandidate {
@@ -497,7 +537,7 @@ async function verifyLabelApplyTemplate(
   let qtyExpected: number | null = null;
   let targetRow: { labelPrintId: string; rowIndex: number; qtyPerLabel: number } | null = null;
   if (rule.source === "internal") {
-    const labels = await listPrintedLabels(tx, input.orderId);
+    const labels = await listPrintedLabels(tx, input.orderId, rule.qrParam);
     for (const c of matched) {
       const row = labels.find((l) => l.packageId === c.id && !l.applied);
       if (row) {
@@ -652,7 +692,7 @@ async function isPackagePairingDone(
   config: VerifyConfig
 ): Promise<boolean> {
   if (rule.source === "internal") {
-    const labels = await listPrintedLabels(tx, orderId);
+    const labels = await listPrintedLabels(tx, orderId, rule.qrParam);
     return labels.filter((l) => l.packageId === target.id).every((l) => l.applied);
   }
   const hasQtyField = config.fields.some((f) => roleOf(f) === "qty");

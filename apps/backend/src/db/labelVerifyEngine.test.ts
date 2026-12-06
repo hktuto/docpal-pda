@@ -331,6 +331,71 @@ test("external rule: qty-budget pairing, several labels per package, symmetric g
   assert.equal(after!.targets.reduce((s, t) => s + t.remaining, 0), 800);
 });
 
+test("derive rule: the template derives from print_params at resolve time (spec 2026-12-06)", async () => {
+  const ruleId = randomUUID();
+  // The mapping's qrcode1 expression is the forward direction; the verify
+  // template derives from it (untransformed [date_code] → yyww).
+  await client.db.execute(sql`
+    INSERT INTO label_print_rules
+      (id, name, label_type, conditions, print_template_id, priority, active, label_source,
+       print_params, verify_config)
+    VALUES
+      (${ruleId}, ${`rule-${ruleId}`}, 'item',
+       ${JSON.stringify({ combinator: "and", conditions: [{ field: "order_no", operator: "match", value: "SO-DEMO-*" }] })}::jsonb,
+       ${`tpl-${ruleId}`}, 100, true, 'internal',
+       ${JSON.stringify({ qrcode1: "P:[part_no];Q:[qty];DC:[date_code]", qty: "[qty]" })}::jsonb,
+       ${JSON.stringify({ source: "derive", qrParam: "qrcode1", codeType: "qr" })}::jsonb)
+  `);
+  const fx = await finishedOrder();
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[0]!, "P:640385-8;Q:2000;DC:2550");
+  // Batch compares are both-sides: anchor the package's date code.
+  await client.db.execute(sql`UPDATE picking_packages SET date_code = '2550' WHERE id = ${fx.packageIds[0]!}`);
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  // The scanned content parses through the DERIVED template; the payload
+  // row is read via the designated param, not the longest-string heuristic.
+  const result = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};Q:${PART_QTY};DC:2550`,
+    productRaw: null,
+    actorId: fx.actorId,
+  });
+  assert.equal(result.packageVerified, true);
+  assert.equal(result.parsed?.part_no, PART);
+  assert.equal(result.parsed?.date_code, "2550");
+  assert.equal(await labelVerifiedOf(fx.packageIds[0]!), true);
+  assert.equal(await labelingApplyGate(client.db, fx.orderId), 0);
+});
+
+test("derive rule: mapping edited to a non-derivable expression degrades to the legacy raw match", async () => {
+  const ruleId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO label_print_rules
+      (id, name, label_type, conditions, print_template_id, priority, active, label_source,
+       print_params, verify_config)
+    VALUES
+      (${ruleId}, ${`rule-${ruleId}`}, 'item',
+       ${JSON.stringify({ combinator: "and", conditions: [{ field: "order_no", operator: "match", value: "SO-DEMO-*" }] })}::jsonb,
+       ${`tpl-${ruleId}`}, 100, true, 'internal',
+       ${JSON.stringify({ qrcode1: "[pipejoin('#',part_no,qty)]" })}::jsonb,
+       ${JSON.stringify({ source: "derive", qrParam: "qrcode1" })}::jsonb)
+  `);
+  const fx = await finishedOrder();
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[0]!, "RAW-INNER-1");
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  // pipejoin is not derivable → resolveVerifyRule returns null → the legacy
+  // branch pairs by raw equality (degrade, never block).
+  const applied = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: "RAW-INNER-1",
+    productRaw: null,
+    actorId: fx.actorId,
+  });
+  assert.equal(applied.packageVerified, true);
+  assert.equal(applied.parsed, undefined);
+});
+
 test("fallback: a rule without verify settings keeps the raw exact-match branch", async () => {
   const ruleId = await insertRule("SO-DEMO-*", { template: "P:[part_no];Q:[qty]" });
   // Remove the verify settings → legacy raw-match pairing.

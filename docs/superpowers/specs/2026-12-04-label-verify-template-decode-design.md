@@ -76,7 +76,7 @@ verifyConfig: jsonb("verify_config"), // NULL = raw-exact-match fallback
   ],
   "template": "P:[part_no];Q:[qty];DC:[date_code(yyyymmdd)];C:[cus_item_no]",
   "codeField": "cus_item_no",   // which field's code the operator scans
-  "codeType": "qr"              // "qr" | "code128" — metadata only
+  "codeType": "qr"              // free-form text (e.g. qr / code128 / datamatrix) — metadata only
 }
 ```
 
@@ -91,9 +91,13 @@ verifyConfig: jsonb("verify_config"), // NULL = raw-exact-match fallback
   verify. A label can carry several codes (a QR with everything, a separate
   Code128 with only the customer part number, …); the template describes the
   content of the code carrying `codeField`. UI hint + admin intent record.
-- `codeType` — `qr` | `code128`. **Metadata only**: the scanner gun (keyboard
-  wedge) delivers text regardless of symbology, so no hard symbology check is
-  possible; this drives the UI prompt (「請掃 QR」) and documents intent.
+- `codeType` — free-form admin-entered text (e.g. `qr` / `code128` /
+  `datamatrix`; stored trimmed, blank → null; 2026-12: was the `qr` |
+  `code128` enum, now a free-text input — no data migration needed).
+  **Metadata only**: the scanner gun (keyboard wedge) delivers text regardless
+  of symbology, so no hard symbology check is possible; the PDA prompt shows
+  「請掃 QR」 only for `qr`, everything else (including unknown values) falls
+  back to the generic scan prompt.
 
 ### Template grammar (reverse-parse)
 

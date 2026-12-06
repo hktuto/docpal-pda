@@ -48,9 +48,49 @@ export interface VerifyConfig {
   /** The field whose code content the operator scans (UI intent; the
    *  template describes that code's content). */
   codeField?: string | null;
-  /** "qr" | "code128" — metadata only (keyboard-wedge scanners deliver text
-   *  regardless of symbology; no hard symbology check). */
+  /** Free-form code type entered by the admin (e.g. "qr", "code128",
+   *  "datamatrix") — metadata only (keyboard-wedge scanners deliver text
+   *  regardless of symbology; no hard symbology check). Stored trimmed;
+   *  blank → null; length-capped at MAX_CODE_TYPE_LENGTH (save error, no
+   *  silent truncation); the PDA prompt matches "qr" case-insensitively. */
   codeType?: string | null;
+  // ---- derive mode (spec 2026-12-06-verify-template-derive-from-qr-param):
+  // template ABSENT + source:"derive" = the template derives at resolve time
+  // from the rule's print_params[qrParam] expression. Manual template
+  // present → this shape is ignored (manual wins). Not stored: fields and
+  // fieldRoles only.
+  source?: string;
+  /** The print param carrying the QR value (derive mode only). */
+  qrParam?: string;
+  /** Role overrides on top of the derived defaults (key → role), applied at
+   *  resolve time. Keys the derivation no longer produces are ignored. */
+  fieldRoles?: Record<string, string> | null;
+}
+
+/** Free-form code type length cap (save error, never silent truncation). */
+export const MAX_CODE_TYPE_LENGTH = 32;
+
+/** Derive-mode shape: source:"derive" + a designated qr param, with NO
+ *  manual template (a non-empty template wins — manual precedence). */
+export function isDeriveVerifyConfig(
+  config: { source?: unknown; qrParam?: unknown; template?: unknown } | null | undefined
+): boolean {
+  if (!config || config.source !== "derive") return false;
+  if (typeof config.template === "string" && config.template.trim() !== "") return false;
+  return typeof config.qrParam === "string" && config.qrParam.trim() !== "";
+}
+
+/** Apply stored role overrides on top of derived field defaults. Keys the
+ *  derivation no longer produces are ignored (the mapping is the truth
+ *  source; the editor re-derives). */
+export function applyFieldRoles(
+  fields: VerifyField[],
+  fieldRoles: Record<string, string> | null | undefined
+): VerifyField[] {
+  if (!fieldRoles || typeof fieldRoles !== "object" || Array.isArray(fieldRoles)) return fields;
+  return fields.map((f) =>
+    Object.prototype.hasOwnProperty.call(fieldRoles, f.key) ? { ...f, role: fieldRoles[f.key] } : f
+  );
 }
 
 /** Shape guard for a stored/draft verify_config (resolution must not break
@@ -206,8 +246,15 @@ export function validateVerifyConfig(config: unknown): Validation {
   if (c.codeField != null && !keys.has(c.codeField)) {
     errors.push(`codeField: "${c.codeField}" is not in the field list`);
   }
-  if (c.codeType != null && c.codeType !== "" && c.codeType !== "qr" && c.codeType !== "code128") {
-    errors.push(`codeType: "${c.codeType}" must be qr or code128`);
+  // codeType is free-form admin-entered metadata (2026-12: was the enum
+  // qr|code128 — any non-empty string is accepted; blank is stored as null;
+  // length-capped at MAX_CODE_TYPE_LENGTH, a save error — no silent
+  // truncation).
+  if (c.codeType != null && c.codeType !== "" && typeof c.codeType !== "string") {
+    errors.push("codeType: must be a string");
+  }
+  if (typeof c.codeType === "string" && c.codeType.length > MAX_CODE_TYPE_LENGTH) {
+    errors.push(`codeType: must be at most ${MAX_CODE_TYPE_LENGTH} characters`);
   }
   return { ok: errors.length === 0, errors };
 }
