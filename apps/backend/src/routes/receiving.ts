@@ -21,6 +21,7 @@ import { getUserScope, receivingOrderScopeFilter, userScopeFilter } from "../db/
 import { receivingOrderNameTemplate, outdatedStockYears, dateCodeFormat } from "../config.js";
 import { formatReceivingOrderName } from "../receivingOrderName.js";
 import { dateCodeRank, outdatedThresholdRank, toCanonicalDateCode } from "../db/dateCode.js";
+import { businessDateText } from "../db/dates.js";
 
 // Empty bodies parse as {} — after the auth migration several mutations no
 // longer carry any body fields (the actor comes from the token).
@@ -120,7 +121,7 @@ receivingRoute.get("/receiving-orders", async (c) => {
         ro.id,
         ro.batch_no AS "batchNo",
         ro.status,
-        ro.delivery_date AS "deliveryDate",
+        ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate",
         ro.date_code AS "dateCode",
         s.code AS "supplierCode",
         s.name AS "supplierName",
@@ -278,7 +279,7 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
     sql`
       SELECT
         ro.id, ro.batch_no AS "batchNo", ro.status,
-        ro.delivery_date AS "deliveryDate", ro.date_code AS "dateCode",
+        ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate", ro.date_code AS "dateCode",
         ro.org_id AS "orgId",
         ro.arrived_at AS "arrivedAt", ro.arrived_by AS "arrivedBy",
         ro.created_date AS "createdDate", ro.last_update_date AS "lastUpdateDate",
@@ -303,7 +304,7 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
       SELECT
         id, invoice_no AS "invoiceNo", supplier_code AS "supplierCode",
         wcl_company_name AS "wclCompanyName", total_qty AS "totalQty", total_ctn AS "totalCtn",
-        delivery_date AS "deliveryDate", org_id AS "orgId",
+        ${businessDateText(sql`delivery_date`)} AS "deliveryDate", org_id AS "orgId",
         created_date AS "createdDate", last_update_date AS "lastUpdateDate"
       FROM receiving_invoices
       WHERE receiving_order_id = ${id}

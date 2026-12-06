@@ -29,12 +29,15 @@ import { sql } from "drizzle-orm";
 import type { AppDb } from "../../db.js";
 import { queryAll, queryGet } from "../../db/query.js";
 import type { ShipperDocument, ShipperGroup, ShipperSlot } from "./model.js";
+import { businessDateText } from "../../db/dates.js";
 
 interface OrderHeadRow {
   orderId: string;
   batchNo: string;
   status: string;
-  deliveryDate: Date | null;
+  /** Date-only YYYY-MM-DD (delivery_date holds a UTC wall-clock timestamp;
+   *  the select renders ::date::text so the sheet shows the calendar date). */
+  deliveryDate: string | null;
   supplierCode: string | null;
   supplierName: string | null;
   totalCtn: number | null;
@@ -83,9 +86,12 @@ interface RelatedAllocRow {
   dateCode: string | null;
 }
 
-function ymd(d: Date | null): string {
+function ymd(d: Date | string | null): string {
   if (!d) return "";
-  return d.toISOString().slice(0, 10);
+  // Date params come from JSON round-trips; timestamps parse as UTC (see
+  // db/client.ts), so toISOString keeps the calendar day for both shapes.
+  const iso = d instanceof Date ? d.toISOString() : d;
+  return iso.slice(0, 10);
 }
 
 interface ShipperData {
@@ -105,7 +111,7 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
         ro.id AS "orderId",
         ro.batch_no AS "batchNo",
         ro.status,
-        ro.delivery_date AS "deliveryDate",
+        ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate",
         ro.supplier_code AS "supplierCode",
         s.name AS "supplierName",
         (SELECT SUM(ri.total_ctn)::int FROM receiving_invoices ri WHERE ri.receiving_order_id = ro.id) AS "totalCtn"

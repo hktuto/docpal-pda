@@ -11,6 +11,7 @@ import { cnOrderPair } from "./receivingCn.js";
 import { assigneeFilter } from "./user-scope.js";
 import { normalizePartNo } from "../decode/codecs.js";
 import { bumpCnScanRevision, lockCnScanningOrder } from "./cnScanConcurrency.js";
+import { businessDateText } from "./dates.js";
 
 // CN receiving scan (收貨掃描): every operator shares the existing order. All
 // mutations serialize on its row; additive scans recalculate after the lock,
@@ -20,7 +21,9 @@ export interface CnScanTaskRow {
   id: string;
   batchNo: string;
   invoiceNos: string | null;
-  deliveryDate: Date | null;
+  /** Date-only YYYY-MM-DD (delivery_date holds a UTC wall-clock timestamp;
+   *  selects render ::date::text so clients never shift days). */
+  deliveryDate: string | null;
   orgId: number;
   itemCount: number;
   resolvedCount: number;
@@ -35,7 +38,7 @@ export async function listCnScanTasks(db: AppDb, username?: string): Promise<CnS
       SELECT
         ro.id, ro.batch_no AS "batchNo",
         string_agg(DISTINCT ri.invoice_no, ', ') AS "invoiceNos",
-        ro.delivery_date AS "deliveryDate",
+        ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate",
         ro.org_id AS "orgId",
         COUNT(rii.id)::int AS "itemCount",
         COUNT(rii.id) FILTER (WHERE rii.scan_status IS NOT NULL)::int AS "resolvedCount",
@@ -92,7 +95,8 @@ interface CnScanningOrder {
   batchNo: string;
   status: string;
   orgId: number;
-  deliveryDate: Date | null;
+  /** Date-only YYYY-MM-DD (see CnScanTaskRow). */
+  deliveryDate: string | null;
   dateCode: string | null;
   assignee: string | null;
   scanRevision: number;
@@ -102,7 +106,7 @@ async function loadCnOrder(db: DbOrTx, orderId: string): Promise<CnScanningOrder
   const row = await queryGet<CnScanningOrder>(
     db,
     sql`SELECT id, batch_no AS "batchNo", status, org_id AS "orgId",
-               delivery_date AS "deliveryDate", date_code AS "dateCode", assignee,
+               ${businessDateText(sql`delivery_date`)} AS "deliveryDate", date_code AS "dateCode", assignee,
                scan_revision AS "scanRevision"
         FROM receiving_orders_cn WHERE id = ${orderId}`
   );
@@ -130,7 +134,8 @@ export interface CnScanTaskDetail {
     id: string;
     batchNo: string;
     status: string;
-    deliveryDate: Date | null;
+    /** Date-only YYYY-MM-DD (see CnScanTaskRow). */
+    deliveryDate: string | null;
     invoiceNos: string | null;
     dateCode: string | null;
     assignee: string | null;

@@ -30,6 +30,15 @@ describe("formatListRowTemplate", () => {
     ).toBe("Supplier Ltd · 2026-09-21");
   });
 
+  // BUG regression: the backend now returns delivery_date as a plain
+  // "YYYY-MM-DD" string; the [delivery_date] token must render it verbatim
+  // (no Date/TZ round-trip), so the PDA and admin show the same calendar day.
+  it("date kind renders a plain YYYY-MM-DD string verbatim", () => {
+    expect(
+      formatListRowTemplate({ ...RECEIVING_ROW, deliveryDate: "2026-12-08" }, "[delivery_date]", "receiving")
+    ).toBe("2026-12-08");
+  });
+
   it("empty field renders empty (no dangling separator)", () => {
     expect(formatListRowTemplate(RECEIVING_ROW, "[date_code]-[batch_no]", "receiving")).toBe("-BATCH-1");
   });

@@ -1,0 +1,121 @@
+// Route-level regression tests for the date-only delivery_date contract
+// (BUG: PDA picking list showed the delivery date one day earlier than the
+// admin console). delivery_date is date-only semantics stored as a UTC
+// wall-clock timestamp (schema-tables.md: all timestamps are UTC wall-clock) —
+// upstream sync writes e.g. HK midnight 2026-12-08 as '2026-12-07 16:00:00'.
+// The list/detail selects now render `::date::text`, so the API returns a
+// plain "YYYY-MM-DD" and both frontends display the string verbatim — a UTC
+// backend + a +0800 client agree on the same calendar day. Dynamic app import
+// so DATABASE_URL points at the test DB first (same pattern as
+// admin/pickingList.test.ts).
+
+import { test, before } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { setupTestDb, reseed, TEST_DATABASE_URL, type TestDb } from "../db/test-helper.js";
+import { insertPickingOrder, insertReceivingOrder } from "../db/test-fixtures.js";
+
+process.env.DATABASE_URL = TEST_DATABASE_URL;
+process.env.WAREHOUSE_CODE = "hk";
+
+let client: TestDb;
+let app: (typeof import("../index.js"))["app"];
+let token: string;
+
+before(async () => {
+  client = await setupTestDb();
+  ({ app } = await import("../index.js"));
+  const res = await app.request("/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: "admin", password: "DocPalAdmin2026!" }),
+  });
+  token = (await res.json()).token;
+});
+
+function req(path: string, init?: RequestInit) {
+  return app.request(path, {
+    ...init,
+    headers: { Authorization: `Bearer ${token}`, ...init?.headers },
+  });
+}
+
+/** Insert a picking order and stamp delivery_date exactly like the upstream
+ *  sync writes it (raw UTC wall-clock text). */
+async function seedPickingOrder(orderNo: string, deliveryTimestamp: string | null): Promise<string> {
+  const orderId = randomUUID();
+  await insertPickingOrder(client.db, orderId, {
+    order: { orderNo, customerCode: "ACME", orgId: 2, subInventoryCode: "STORE1" },
+    items: [{ partNo: "RK73H2ATTD1372F", qty: 10 }],
+  });
+  if (deliveryTimestamp !== null) {
+    await client.db.execute(
+      sql`UPDATE picking_orders SET delivery_date = ${deliveryTimestamp}::timestamp WHERE id = ${orderId}`
+    );
+  }
+  return orderId;
+}
+
+test("GET /picking-orders renders a UTC-shifted delivery_date as its calendar day", async () => {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM picking_orders`);
+  // HK midnight 2026-12-08, as the upstream sync stores it (UTC wall-clock):
+  const id = await seedPickingOrder("SO-DD-SHIFT", "2026-12-07 16:00:00");
+
+  const list = await (await req("/picking-orders")).json();
+  const row = list.rows.find((r: { id: string }) => r.id === id);
+  assert.ok(row, "seeded order in list");
+  assert.equal(row.deliveryDate, "2026-12-08");
+
+  const detail = await (await req(`/picking-orders/${id}`)).json();
+  assert.equal(detail.deliveryDate, "2026-12-08");
+});
+
+test("GET /picking-orders renders midnight-stored delivery_date unchanged", async () => {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM picking_orders`);
+  const id = await seedPickingOrder("SO-DD-MIDNIGHT", "2026-12-08 00:00:00");
+
+  const list = await (await req("/picking-orders")).json();
+  const row = list.rows.find((r: { id: string }) => r.id === id);
+  assert.equal(row.deliveryDate, "2026-12-08");
+});
+
+test("delivery-date range filter matches the date-only value", async () => {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM picking_orders`);
+  const id = await seedPickingOrder("SO-DD-FILTER", "2026-12-07 16:00:00");
+
+  const inRange = await (
+    await req("/picking-orders?deliveryDateFrom=2026-12-08&deliveryDateTo=2026-12-08")
+  ).json();
+  assert.ok(
+    inRange.rows.some((r: { id: string }) => r.id === id),
+    "HK-day 2026-12-08 order is inside its own day's range"
+  );
+  const nextDay = await (await req("/picking-orders?deliveryDateFrom=2026-12-09")).json();
+  assert.ok(
+    !nextDay.rows.some((r: { id: string }) => r.id === id),
+    "the order is not inside the next day's range"
+  );
+});
+
+test("GET /receiving-orders renders a UTC-shifted delivery_date as its calendar day", async () => {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM receiving_orders`);
+  const batchNo = "DD-SHIFT-01";
+  await insertReceivingOrder(client.db, batchNo, {
+    order: { supplierCode: "DAITO", deliveryDate: "2026-12-08" },
+    invoices: [{ invoiceNo: "INV-DD-1", totalCtn: 1, items: [] }],
+  });
+  // Overwrite with the raw UTC wall-clock the external sync would write:
+  await client.db.execute(
+    sql`UPDATE receiving_orders SET delivery_date = '2026-12-07 16:00:00'::timestamp WHERE batch_no = ${batchNo}`
+  );
+
+  const list = await (await req("/receiving-orders")).json();
+  const row = list.rows.find((r: { batchNo: string }) => r.batchNo === batchNo);
+  assert.ok(row, "seeded receiving order in list");
+  assert.equal(row.deliveryDate, "2026-12-08");
+});

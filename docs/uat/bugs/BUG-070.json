@@ -1,0 +1,14 @@
+{
+  "id": "BUG-070",
+  "dateFound": "2026-12-21",
+  "functionId": "PDA-013",
+  "description": "PDA picking list delivery-date sections showed the delivery date one day earlier than the admin picking-order list on the prod server (local dev was fine). delivery_date is date-only business semantics stored as a UTC wall-clock timestamp: the upstream sync writes HK midnight 2026-12-08 as '2026-12-07 16:00:00'. The API serialized the full instant ('2026-12-07T16:00:00.000Z'); the PDA list grouped/labelled by the UTC date part (slice(0,10) → Dec 7) while the admin formatted the +0800 local date (formatDate → Dec 8) — they diverge whenever the stored value is not midnight UTC. Local runs saw midnight values (admin-edited/demo data), hence no visible mismatch. (Note: the backend's timestamp parsing is TZ-independent by design — db/client.ts patchTimestampHandling parses oid 1114 as UTC — so the container timezone was never the mechanism.)",
+  "reproSteps": "1. Prod (UTC) instance: an upstream-synced picking order whose delivery date is HK 2026-12-08 (stored '2026-12-07 16:00:00'). 2. Admin /picking-orders shows 08/Dec/2026; PDA picking list groups it under 7/12/2026 (and a [delivery_date] list-template token renders 2026-12-07). 3. Same data on a local +0800 backend shows consistent dates.",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "dev",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fixed: date-only fields now round-trip as plain YYYY-MM-DD end to end — every UI-facing delivery_date select (picking list/detail, labeling/label-printing/label-check queues, pack queue, put-away HK/CN, receiving list/detail/invoices, receiving-cn list/detail, part-demand, picking-list/shipper exports) renders businessDateText(col) = (col AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Hong_Kong')::date::text (new src/db/dates.ts, business calendar HK/SZ +08:00); the picking delivery-date range filter compares the same business day. PDA picking list section labels render the date-only string parts directly (utils/formatDateOnly.ts, no new Date()/TZ conversion); admin formatDate already renders date-only strings via the per-user date pattern. Regression tests: routes/pickingDeliveryDate.test.ts (UTC-shifted + midnight storage, list/detail/range-filter/receiving) run green under TZ=UTC and TZ=Asia/Hong_Kong full suites; PDA formatDateOnly + listRowTemplate date-only-string tests. Affected-but-unchanged: receivingCnRemotePull (raw remote→local data pipe) keeps Date semantics by design."
+}

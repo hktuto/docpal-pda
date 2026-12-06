@@ -11,6 +11,7 @@ import { isStepEnabled, putAwayConfig } from "../config.js";
 import { receivingOrderNameTemplate } from "../config.js";
 import { formatReceivingOrderName } from "../receivingOrderName.js";
 import { assigneeFilter } from "./user-scope.js";
+import { businessDateText } from "./dates.js";
 
 // ---------------------------------------------------------------------------
 // Put-away tasks (spec 2026-08-10-put-away-tasks-design.md). One task per
@@ -95,7 +96,9 @@ export interface PutAwayTaskListRow {
   supplierCode: string | null;
   supplierName: string | null;
   invoiceNos: string | null;
-  deliveryDate: Date | null;
+  /** Date-only YYYY-MM-DD (delivery_date holds a UTC wall-clock timestamp;
+   *  selects render ::date::text so clients never shift days). */
+  deliveryDate: string | null;
   dateCode: string | null;
   orgId: number | null;
   subInventoryCode: string | null;
@@ -124,7 +127,7 @@ export async function listPutAwayTasks(db: AppDb, status?: string, username?: st
         s.code AS "supplierCode",
         s.name AS "supplierName",
         string_agg(DISTINCT ri.invoice_no, ', ') AS "invoiceNos",
-        ro.delivery_date AS "deliveryDate",
+        ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate",
         ro.date_code AS "dateCode",
         t.org_id AS "orgId",
         t.sub_inventory_code AS "subInventoryCode",

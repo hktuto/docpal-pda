@@ -13,6 +13,7 @@ import { formatReceivingOrderName } from "../receivingOrderName.js";
 import { allowedOrgFilter } from "./org-filter.js";
 import { assigneeFilter } from "./user-scope.js";
 import { releaseUnconfirmedDockAllocations } from "./putawayRelease.js";
+import { businessDateText } from "./dates.js";
 import {
   checkOutdatedDateCode,
   recordOutdatedWarning,
@@ -335,7 +336,9 @@ export interface PutAwayCandidateRow {
   supplierCode: string | null;
   supplierName: string | null;
   invoiceNos: string | null;
-  deliveryDate: Date | null;
+  /** Date-only YYYY-MM-DD (delivery_date holds a UTC wall-clock timestamp;
+   *  selects render ::date::text so clients never shift days). */
+  deliveryDate: string | null;
   dateCode: string | null;
   orgId: number | null;
   subInventoryCode: string | null;
@@ -362,7 +365,7 @@ export async function listPutAwayCandidates(db: AppDb, username?: string): Promi
         s.code AS "supplierCode",
         s.name AS "supplierName",
         string_agg(DISTINCT ri.invoice_no, ', ') AS "invoiceNos",
-        ro.delivery_date AS "deliveryDate",
+        ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate",
         ro.date_code AS "dateCode",
         pair."orgId" AS "orgId",
         pair."subInventoryCode" AS "subInventoryCode",

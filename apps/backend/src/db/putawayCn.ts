@@ -11,6 +11,7 @@ import { putAwayConfig, dateCodeFormat } from "../config.js";
 import { toCanonicalDateCode } from "./dateCode.js";
 import { assigneeFilter } from "./user-scope.js";
 import { normalizePartNo } from "../decode/codecs.js";
+import { businessDateText } from "./dates.js";
 
 /** SQL mirror of normalizePartNo (codecs.ts): whitespace collapsed out,
  *  uppercase, TE "AMP(...)"/"TE-AMP(...)" wrapper unwrapped. */
@@ -50,7 +51,9 @@ export interface CnPutAwayTaskListRow {
   receivingOrderCnId: string;
   batchNo: string;
   invoiceNos: string | null;
-  deliveryDate: Date | null;
+  /** Date-only YYYY-MM-DD (delivery_date holds a UTC wall-clock timestamp;
+   *  selects render ::date::text so clients never shift days). */
+  deliveryDate: string | null;
   orgId: number | null;
   subInventoryCode: string | null;
   receivedItems: number;
@@ -74,7 +77,7 @@ export async function listCnPutAwayTasks(db: AppDb, status?: string, username?: 
         t.receiving_order_cn_id AS "receivingOrderCnId",
         ro.batch_no AS "batchNo",
         string_agg(DISTINCT ri.invoice_no, ', ') AS "invoiceNos",
-        ro.delivery_date AS "deliveryDate",
+        ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate",
         t.org_id AS "orgId",
         t.sub_inventory_code AS "subInventoryCode",
         COUNT(rii.id) FILTER (WHERE rii.received_qty > 0)::int AS "receivedItems",
@@ -141,7 +144,8 @@ export interface CnPutAwayTaskDetail {
     id: string;
     batchNo: string;
     status: string;
-    deliveryDate: Date | null;
+    /** Date-only YYYY-MM-DD (see CnPutAwayTaskRow). */
+    deliveryDate: string | null;
     /** Comma-joined invoice numbers (same string_agg as the task list). */
     invoiceNos: string | null;
     dateCode: string | null;
@@ -168,7 +172,7 @@ export async function getCnPutAwayTaskDetail(db: AppDb, taskId: string, username
   if (!task) throw new HTTPException(404, { message: "put_away_task_cn_not_found" });
   const order = await queryGet<CnPutAwayTaskDetail["order"]>(
     db,
-    sql`SELECT ro.id, ro.batch_no AS "batchNo", ro.status, ro.delivery_date AS "deliveryDate",
+    sql`SELECT ro.id, ro.batch_no AS "batchNo", ro.status, ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate",
                ro.date_code AS "dateCode",
                (SELECT string_agg(DISTINCT ri.invoice_no, ', ')
                 FROM receiving_invoices_cn ri WHERE ri.receiving_order_id = ro.id) AS "invoiceNos"
