@@ -23,6 +23,7 @@ import {
 import { docpalCnExcelWorkflowId, docpalCnPdfWorkflowId, putAwayConfig } from "../config.js";
 import { computeItemShelfSuggestions } from "./putaway.js";
 import { bumpCnScanRevision, lockCnOrderRow } from "./cnScanConcurrency.js";
+import { businessDateText } from "./dates.js";
 
 // ---------------------------------------------------------------------------
 // Customer receiving (CN) upload domain (spec
@@ -1350,7 +1351,9 @@ export interface CnOrderListRow {
   invoiceNo: string | null;
   supplier: string | null;
   status: string;
-  deliveryDate: Date | null;
+  /** Date-only YYYY-MM-DD (delivery_date holds a UTC wall-clock timestamp;
+   *  selects render ::date::text so clients never shift days). */
+  deliveryDate: string | null;
   arrivedAt: Date | null;
   arrivedBy: string | null;
   /** users.display_name of arrivedBy (NULL when unset/unknown). */
@@ -1408,7 +1411,7 @@ export async function listCnOrders(
     db,
     sql`SELECT ro.batch_no AS "batchNo",
                wf.invoice_no AS "invoiceNo", wf.supplier, ro.status,
-               ro.delivery_date AS "deliveryDate", ro.arrived_at AS "arrivedAt", ro.arrived_by AS "arrivedBy",
+               ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate", ro.arrived_at AS "arrivedAt", ro.arrived_by AS "arrivedBy",
                ua.display_name AS "arrivedByName",
                t.status AS "putAwayStatus", wf.docpal_business_key AS "docpalBusinessKey",
                ro.created_date AS "createdDate",
@@ -1500,7 +1503,8 @@ export interface CnOrderDetail {
     id: string;
     batchNo: string;
     status: string;
-    deliveryDate: Date | null;
+    /** Date-only YYYY-MM-DD (see CnOrderListRow). */
+    deliveryDate: string | null;
     arrivedAt: Date | null;
     arrivedBy: string | null;
     /** users.display_name of arrivedBy (NULL when unset/unknown). */
@@ -1509,7 +1513,7 @@ export interface CnOrderDetail {
     dateCode: string | null;
     createdDate: Date;
   };
-  invoices: { id: string; invoiceNo: string; totalQty: number | null; totalCtn: number | null; deliveryDate: Date | null }[];
+  invoices: { id: string; invoiceNo: string; totalQty: number | null; totalCtn: number | null; /** Date-only YYYY-MM-DD. */ deliveryDate: string | null }[];
   items: CnOrderDetailItem[];
   putAway: { id: string; status: string } | null;
   /** The matched upload workflow (newest batch_no match, legacy invoice_no
@@ -1529,7 +1533,7 @@ export interface CnOrderDetail {
 export async function getCnOrderDetail(db: AppDb, batchNo: string): Promise<CnOrderDetail> {
   const order = await queryGet<CnOrderDetail["order"]>(
     db,
-    sql`SELECT ro.id, ro.batch_no AS "batchNo", ro.status, ro.delivery_date AS "deliveryDate",
+    sql`SELECT ro.id, ro.batch_no AS "batchNo", ro.status, ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate",
                ro.arrived_at AS "arrivedAt", ro.arrived_by AS "arrivedBy",
                ua.display_name AS "arrivedByName",
                ro.org_id AS "orgId", ro.date_code AS "dateCode", ro.created_date AS "createdDate"
@@ -1542,7 +1546,7 @@ export async function getCnOrderDetail(db: AppDb, batchNo: string): Promise<CnOr
   const invoices = await queryAll<CnOrderDetail["invoices"][number]>(
     db,
     sql`SELECT id, invoice_no AS "invoiceNo", total_qty AS "totalQty", total_ctn AS "totalCtn",
-               delivery_date AS "deliveryDate"
+               ${businessDateText(sql`delivery_date`)} AS "deliveryDate"
         FROM receiving_invoices_cn
         WHERE receiving_order_id = ${order.id}
         ORDER BY invoice_no, id`

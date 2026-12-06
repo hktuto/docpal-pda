@@ -18,6 +18,7 @@ import { getPickingOrderDetail, type PickingOrderDetail } from "./picking.js";
 import { assigneeFilter, type UserScopeEntry } from "./user-scope.js";
 import { assertBoxCooCompatible, lockHeldResponse, logTransition, pickingOrderOrgFilter, releaseWorkLock } from "./picking.js";
 import { dynamicPrint } from "../print.js";
+import { businessDateText } from "./dates.js";
 
 // ---------------------------------------------------------------------------
 // Pack-at-verify (spec docs/superpowers/specs/2026-11-20-pack-at-verify-design.md):
@@ -77,7 +78,9 @@ export interface PackOrderListRow {
   pickingOrderType: string | null;
   customerCode: string | null;
   shipTo: string | null;
-  deliveryDate: Date | null;
+  /** Date-only YYYY-MM-DD (delivery_date holds a UTC wall-clock timestamp;
+   *  selects render ::date::text so clients never shift days). */
+  deliveryDate: string | null;
   assignee: string | null;
   packageCount: number;
   totalQty: number;
@@ -143,7 +146,8 @@ export interface PackOrderDetail {
     status: string;
     customerCode: string | null;
     shipTo: string | null;
-    deliveryDate: Date | null;
+    /** Date-only YYYY-MM-DD (see PackQueueRow). */
+    deliveryDate: string | null;
     assignee: string | null;
     labelMode: boolean;
     packConfirmedAt: Date | null;
@@ -211,7 +215,7 @@ export async function listPackOrders(
     sql`
       SELECT
         po.id, po.order_no AS "orderNo", po.picking_order_type AS "pickingOrderType",
-        po.customer_code AS "customerCode", po.ship_to AS "shipTo", po.delivery_date AS "deliveryDate",
+        po.customer_code AS "customerCode", po.ship_to AS "shipTo", ${businessDateText(sql`po.delivery_date`)} AS "deliveryDate",
         pt.assignee,
         COUNT(pp.id)::int AS "packageCount",
         COALESCE(SUM(pp.qty), 0)::int AS "totalQty",
@@ -255,7 +259,8 @@ export async function getPackOrderDetail(
     status: string;
     customerCode: string | null;
     shipTo: string | null;
-    deliveryDate: Date | null;
+    /** Date-only YYYY-MM-DD (see PackQueueRow). */
+    deliveryDate: string | null;
     packConfirmedAt: Date | null;
     assignee: string | null;
     workingBy: string | null;
@@ -265,7 +270,7 @@ export async function getPackOrderDetail(
     db,
     sql`
       SELECT po.id, po.order_no AS "orderNo", po.status, po.customer_code AS "customerCode",
-             po.ship_to AS "shipTo", po.delivery_date AS "deliveryDate",
+             po.ship_to AS "shipTo", ${businessDateText(sql`po.delivery_date`)} AS "deliveryDate",
              po.pack_confirmed_at AS "packConfirmedAt",
              pt.assignee,
              po.working_by AS "workingBy", wu.display_name AS "workingByName", po.working_at AS "workingAt"

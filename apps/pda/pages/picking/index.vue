@@ -89,6 +89,7 @@
 import { useWarehouse } from "~/composables/useWarehouse";
 import { badgeClass } from "~/composables/useStatusBadge";
 import { viewListChip, viewListRow } from "~/utils/viewConfig";
+import { formatDateOnly } from "~/utils/formatDateOnly";
 import PickingFilterModal from "~/components/picking/PickingFilterModal.vue";
 import PickingIssueReportModal from "~/components/PickingIssueReportModal.vue";
 import type {
@@ -185,9 +186,9 @@ const groupedRows = computed(() => {
       const first = groupRows[0]!;
       return {
         key,
-        label: first.deliveryDate
-          ? new Date(first.deliveryDate).toLocaleDateString()
-          : t("common.noDate"),
+        // deliveryDate is a date-only "YYYY-MM-DD" string — format the parts
+        // directly (never through new Date(), which shifts the day by TZ).
+        label: formatDateOnly(first.deliveryDate) || t("common.noDate"),
         rows: groupRows,
       };
     });
