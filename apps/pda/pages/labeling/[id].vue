@@ -35,7 +35,9 @@
            2026-12-01-label-check-step-design.md) the pairing moves to its
            own queue — this page stays print + confirm only. -->
       <div v-if="applyVisible && (applyLabels.length > 0 || externalTargets.length > 0)" class="apply-section">
-        <p v-if="codeType" class="apply-section__hint">{{ $t(codeType === 'qr' ? 'labeling.apply.scanQr' : 'labeling.apply.scanBarcode') }}</p>
+        <!-- codeType is free-form admin text (2026-12) — "qr" (any case) gets
+             the QR prompt, everything else falls back to the generic one. -->
+        <p v-if="codeType" class="apply-section__hint">{{ $t(codeType.toLowerCase() === 'qr' ? 'labeling.apply.scanQr' : 'labeling.apply.scanBarcode') }}</p>
         <h3 class="apply-section__title">{{ $t('labeling.apply.title') }}</h3>
         <p v-if="pendingProduct" class="apply-section__product">
           {{ $t('labeling.apply.product', { raw: pendingProduct }) }}

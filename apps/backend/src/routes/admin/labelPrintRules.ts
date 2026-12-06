@@ -10,10 +10,11 @@ import {
   buildMappedLabelPrintParams,
 } from "../../db/labelPrintMapping.js";
 import {
+  isDeriveVerifyConfig,
   parseLabelWithTemplate,
   tokenizeVerifyTemplate,
-  validateVerifyConfig,
 } from "../../db/labelVerify.js";
+import { applyFieldRoles, deriveVerifyTemplateFromExpression, validateVerifyConfigDraft } from "../../db/labelVerifyDerive.js";
 import { getPickingOrderDetail } from "../../db/picking.js";
 
 // ---------------------------------------------------------------------------
@@ -54,20 +55,48 @@ export function normalizePrintParams(body: Record<string, unknown>): Record<stri
 }
 
 /** CRUD create/update hook for verify_config (spec 2026-12-04-label-verify-
- *  template-decode): absent/empty → NULL (legacy raw-match fallback);
- *  present → validated (400 with the error list — a broken template must
- *  never save; the sample trial parse is the admin editor's gate). */
+ *  template-decode; derive mode spec 2026-12-06): absent/empty → NULL
+ *  (legacy raw-match fallback); present → validated (400 with the error
+ *  list — a broken template must never save; the sample trial parse is the
+ *  admin editor's gate). A derive draft validates against the request's
+ *  print_params (the editor always sends both — a derive save without them
+ *  is an error, not a silent shape-only pass). */
 export function normalizeVerifyConfig(body: Record<string, unknown>): unknown {
   const raw = body.verifyConfig;
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== "object" || Array.isArray(raw)) {
     throw new HTTPException(400, { message: "verify_config must be an object" });
   }
-  const validation = validateVerifyConfig(raw);
+  if (isDeriveVerifyConfig(raw as Record<string, unknown>) && body.printParams === undefined) {
+    throw new HTTPException(400, {
+      message: "verify_config_invalid: a derive verify_config requires print_params in the same request",
+    });
+  }
+  const validation = validateVerifyConfigDraft(raw, body.printParams);
   if (!validation.ok) {
     throw new HTTPException(400, { message: `verify_config_invalid: ${validation.errors.join("; ")}` });
   }
-  return raw;
+  return normalizeQrParam(normalizeCodeType(raw));
+}
+
+/** Derive mode: store the designated param trimmed. */
+function normalizeQrParam(config: unknown): unknown {
+  const c = config as { source?: unknown; qrParam?: unknown };
+  if (c.source !== "derive" || typeof c.qrParam !== "string") return config;
+  const trimmed = c.qrParam.trim();
+  if (trimmed === c.qrParam) return config;
+  return { ...(config as Record<string, unknown>), qrParam: trimmed };
+}
+
+/** codeType is free-form admin-entered text (2026-12: was the qr|code128
+ *  enum): trim it, blank → null (stored, but inert — the PDA prompt falls
+ *  back to the generic label scan prompt for anything but "qr"). */
+function normalizeCodeType(config: unknown): unknown {
+  const c = config as { codeType?: unknown };
+  if (typeof c.codeType !== "string") return config;
+  const trimmed = c.codeType.trim();
+  if (trimmed === c.codeType && trimmed !== "") return config;
+  return { ...c, codeType: trimmed === "" ? null : trimmed };
 }
 
 async function readJson(c: Context): Promise<Record<string, unknown>> {
@@ -106,21 +135,57 @@ adminLabelPrintRulesRoute.post("/validate-params", async (c) => {
 });
 
 // Verify template validation + the「貼樣本 QR 內容試 parse」preview (spec
-// 2026-12-04): syntax/field/format checks always; with `sample`, the parsed
-// per-field table the admin editor shows (pass = the rule is valid).
+// 2026-12-04; derive drafts spec 2026-12-06): syntax/field/format checks
+// always; with `sample`, the parsed per-field table the admin editor shows
+// (pass = the rule is valid). A derive draft validates against the draft
+// print_params in the body and returns the derived template (read-only
+// preview) + the effective field list for the editor.
 adminLabelPrintRulesRoute.post("/validate-verify", async (c) => {
   const body = await readJson(c);
-  const validation = validateVerifyConfig(body.verifyConfig);
-  if (!validation.ok) return c.json({ ...validation, parsed: null });
+  const validation = validateVerifyConfigDraft(body.verifyConfig, body.printParams);
+  const derivedTemplate = (validation as { derivedTemplate?: string }).derivedTemplate ?? null;
+  if (!validation.ok) return c.json({ ...validation, derivedTemplate, parsed: null });
+  // Derive draft: expose the derived template (read-only preview) and the
+  // derived field list with each field's default vs effective role — the
+  // editor renders the fields table and the role overrides on top.
+  let derivedFields: { key: string; role: string; defaultRole: string }[] | null = null;
+  let template: string;
+  let fields: { key: string; role?: string }[];
+  if (isDeriveVerifyConfig(body.verifyConfig as Record<string, unknown>)) {
+    if (!derivedTemplate) {
+      return c.json({ ok: false, errors: ["derive: printParams required for the sample parse"], derivedTemplate: null, parsed: null });
+    }
+    const expr = (body.printParams as Record<string, string>)[(body.verifyConfig as { qrParam: string }).qrParam.trim()];
+    const derived = deriveVerifyTemplateFromExpression(expr);
+    if (!derived.ok) return c.json({ ok: false, errors: [derived.error], derivedTemplate: null, parsed: null });
+    const overrides = (body.verifyConfig as { fieldRoles?: Record<string, string> }).fieldRoles;
+    fields = applyFieldRoles(derived.derived.fields, overrides);
+    derivedFields = fields.map((f, i) => {
+      const defaultRole = derived.derived.fields[i]!.role ?? derived.derived.fields[i]!.key;
+      return { key: f.key, role: f.role ?? f.key, defaultRole };
+    });
+    template = derivedTemplate;
+  } else {
+    const config = body.verifyConfig as { fields: { key: string; role?: string }[]; template: string };
+    template = config.template;
+    fields = config.fields;
+  }
   const sample = typeof body.sample === "string" ? body.sample : "";
-  if (sample.trim() === "") return c.json({ ...validation, parsed: null });
-  const config = body.verifyConfig as { fields: { key: string; role?: string }[]; template: string };
+  if (sample.trim() === "") {
+    return c.json({ ok: true, errors: [], derivedTemplate, derivedFields, parsed: null });
+  }
   try {
-    const result = parseLabelWithTemplate(tokenizeVerifyTemplate(config.template), sample);
-    if (!result.ok) return c.json({ ok: false, errors: [result.error.message], parsed: null, error: result.error });
-    return c.json({ ok: true, errors: [], parsed: result.parsed.values });
+    const result = parseLabelWithTemplate(tokenizeVerifyTemplate(template), sample);
+    if (!result.ok) return c.json({ ok: false, errors: [result.error.message], derivedTemplate, parsed: null, error: result.error });
+    return c.json({
+      ok: true,
+      errors: [],
+      derivedTemplate,
+      derivedFields,
+      parsed: result.parsed.values,
+    });
   } catch (e) {
-    return c.json({ ok: false, errors: [(e as Error).message], parsed: null });
+    return c.json({ ok: false, errors: [(e as Error).message], derivedTemplate, derivedFields, parsed: null });
   }
 });
 

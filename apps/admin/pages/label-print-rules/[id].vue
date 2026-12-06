@@ -30,14 +30,91 @@ const form = reactive({
   remark: "",
   // 對照表 rows: [{ param, expr }] — null mapping on the rule = no rows.
   printParams: [] as { param: string; expr: string }[],
-  // 標籤驗證 (verify, spec 2026-12-04-label-verify-template-decode):
-  // fields + reverse-parse template + code field/type; empty template = off
-  // (legacy raw-match pairing).
+  // 標籤驗證 (verify, spec 2026-12-04-label-verify-template-decode;
+  // derive mode spec 2026-12-06): 手動 = fields + reverse-parse template;
+  // 從對照表派生 = designated qr param, the template derives at runtime
+  // (never stored). Empty = off (legacy raw-match pairing).
+  verifyMode: "manual" as "manual" | "derive",
+  verifyQrParam: "",
   verifyFields: [] as { key: string; role: string }[],
   verifyTemplate: "",
   verifyCodeField: "",
   verifyCodeType: "",
 });
+
+// ---- derive mode (從對照表派生, spec 2026-12-06) ----
+// The derived template + fields come from POST validate-verify with the
+// DRAFT print_params (mapping edits may be unsaved); the server re-derives
+// at every resolve, so the editor preview is display-only.
+const deriveFields = ref<{ key: string; defaultRole: string }[]>([]);
+const derivedTemplatePreview = ref<string | null>(null);
+/** Selected role per derived field key — "" = follow the derived default. */
+const deriveRoleSelection = ref<Record<string, string>>({});
+/** Load-time derivation failure (mapping edited after opting in) — verify
+ *  degrades to the legacy raw match at runtime; the editor warns. */
+const deriveBroken = ref("");
+
+const qrParamOptions = computed(() =>
+  form.printParams
+    .map((r) => r.param.trim())
+    .filter((p) => p !== "" && p !== "chunkBy")
+);
+
+function draftPrintParams(): Record<string, string> | null {
+  const rows = form.printParams
+    .map((r) => ({ param: r.param.trim(), expr: r.expr }))
+    .filter((r) => r.param !== "" && r.expr.trim() !== "");
+  return rows.length ? Object.fromEntries(rows.map((r) => [r.param, r.expr])) : null;
+}
+
+/** fieldRoles to store: only selections that differ from the derived
+ *  default (a stored same-as-default override would freeze a role the
+ *  mapping later changes). */
+function deriveFieldRolesOverrides(): Record<string, string> | null {
+  const overrides: Record<string, string> = {};
+  for (const f of deriveFields.value) {
+    const selected = deriveRoleSelection.value[f.key] ?? "";
+    if (selected !== "" && selected !== f.defaultRole) overrides[f.key] = selected;
+  }
+  return Object.keys(overrides).length ? overrides : null;
+}
+
+async function refreshDerivePreview(): Promise<boolean> {
+  deriveBroken.value = "";
+  derivedTemplatePreview.value = null;
+  const params = draftPrintParams();
+  if (!params || form.verifyQrParam.trim() === "") {
+    deriveFields.value = [];
+    return false;
+  }
+  try {
+    const res = await api.post<{
+      ok: boolean;
+      errors: string[];
+      derivedTemplate: string | null;
+      derivedFields?: { key: string; role: string; defaultRole: string }[] | null;
+    }>("/admin/label-print-rules/validate-verify", {
+      verifyConfig: {
+        source: "derive",
+        qrParam: form.verifyQrParam.trim(),
+        fieldRoles: deriveFieldRolesOverrides(),
+      },
+      printParams: params,
+    });
+    if (!res.ok) {
+      deriveBroken.value = res.errors.join("; ");
+      deriveFields.value = [];
+      return false;
+    }
+    derivedTemplatePreview.value = res.derivedTemplate;
+    deriveFields.value = (res.derivedFields ?? []).map((f) => ({ key: f.key, defaultRole: f.defaultRole }));
+    return true;
+  } catch (e: any) {
+    deriveBroken.value = e.message;
+    deriveFields.value = [];
+    return false;
+  }
+}
 
 // ---- verify sample trial parse (貼樣本試 parse) ----
 let suppressVerifyWatch = false;
@@ -79,8 +156,23 @@ function insertVerifyField(name: string) {
   form.verifyTemplate = form.verifyTemplate ? `${form.verifyTemplate}[${name}]` : `[${name}]`;
 }
 
-/** Draft verify_config; null = verify off (legacy raw-match). */
+/** Draft verify_config; null = verify off (legacy raw-match). Derive mode
+ *  stores only the designation + role overrides — template/fields are
+ *  runtime-derived. */
 function draftVerifyConfig(): Record<string, unknown> | null {
+  const codeField = form.verifyCodeField.trim() || null;
+  const codeType = form.verifyCodeType.trim() || null;
+  if (form.verifyMode === "derive") {
+    const qrParam = form.verifyQrParam.trim();
+    if (qrParam === "") return null;
+    return {
+      source: "derive",
+      qrParam,
+      fieldRoles: deriveFieldRolesOverrides(),
+      codeField,
+      codeType,
+    };
+  }
   const template = form.verifyTemplate.trim();
   if (template === "") return null;
   const fields = form.verifyFields
@@ -90,8 +182,8 @@ function draftVerifyConfig(): Record<string, unknown> | null {
   return {
     fields,
     template,
-    codeField: form.verifyCodeField.trim() || null,
-    codeType: form.verifyCodeType.trim() || null,
+    codeField,
+    codeType,
   };
 }
 
@@ -107,7 +199,7 @@ async function trialParseVerify() {
   try {
     const res = await api.post<{ ok: boolean; errors: string[]; parsed: Record<string, string | null> | null }>(
       "/admin/label-print-rules/validate-verify",
-      { verifyConfig: config, sample: verifySample.value }
+      { verifyConfig: config, sample: verifySample.value, printParams: draftPrintParams() }
     );
     if (!res.ok) {
       verifyPreviewError.value = res.errors.join("; ") || t("admin.pages.labelPrintRules.verifySampleFailed");
@@ -128,11 +220,30 @@ async function trialParseVerify() {
 // gate re-arms until the operator re-runs the preview. Suppressed while a
 // rule loads (the stored template counts as previously valid).
 watch(
-  () => [form.verifyTemplate, form.verifyFields, form.verifyCodeField, form.verifyCodeType],
+  () => [
+    form.verifyMode,
+    form.verifyTemplate,
+    form.verifyFields,
+    form.verifyCodeField,
+    form.verifyCodeType,
+    form.verifyQrParam,
+    deriveRoleSelection.value,
+  ],
   () => {
     if (suppressVerifyWatch) return;
     verifySamplePassed.value = false;
     verifyPreviewRows.value = null;
+  }
+);
+
+// Entering derive mode (or the mapping rows changing underneath) refreshes
+// the derived template/fields preview; the qrParam select re-fetches via
+// its own @change.
+watch(
+  () => [form.verifyMode, form.printParams.length],
+  ([mode]) => {
+    if (suppressVerifyWatch) return;
+    if (mode === "derive") refreshDerivePreview();
   }
 );
 
@@ -171,17 +282,33 @@ async function load() {
     form.printParams = Object.entries(params).map(([param, expr]) => ({ param, expr: String(expr) }));
     suppressVerifyWatch = true;
     const verify = rule.value.verifyConfig && typeof rule.value.verifyConfig === "object" ? rule.value.verifyConfig : null;
+    const storedTemplate = verify && typeof verify.template === "string" ? verify.template : "";
+    form.verifyMode = !storedTemplate && verify?.source === "derive" ? "derive" : "manual";
+    form.verifyQrParam = verify?.qrParam ? String(verify.qrParam) : "";
     form.verifyFields = Array.isArray(verify?.fields)
       ? verify.fields.map((f: any) => ({ key: String(f?.key ?? ""), role: f?.role && f.role !== f.key ? String(f.role) : "" }))
       : [];
-    form.verifyTemplate = verify && typeof verify.template === "string" ? verify.template : "";
+    form.verifyTemplate = storedTemplate;
     form.verifyCodeField = verify?.codeField ? String(verify.codeField) : "";
     form.verifyCodeType = verify?.codeType ? String(verify.codeType) : "";
+    // Stored role overrides seed the derive selection ("" = follow the
+    // derived default; refreshDerivePreview fills the defaults).
+    deriveRoleSelection.value =
+      verify?.fieldRoles && typeof verify.fieldRoles === "object"
+        ? Object.fromEntries(Object.entries(verify.fieldRoles).map(([k, v]) => [k, String(v)]))
+        : {};
     // A loaded template counts as previously valid — the operator edits
     // re-arm the sample gate only when something changes (watch above).
     if (form.verifyTemplate !== "") verifySamplePassed.value = true;
     await nextTick();
     suppressVerifyWatch = false;
+    // Derive mode: fetch the derived template/fields from the STORED rule
+    // (silent, no sample). Failure = the mapping drifted after opting in —
+    // verify degrades to the legacy raw match at runtime; warn here.
+    if (form.verifyMode === "derive") {
+      await refreshDerivePreview();
+      if (!deriveBroken.value) verifySamplePassed.value = true;
+    }
     // Reserved chunkBy key: the draft's default chunk mode for the mapping
     // preview ("mpq" = 最小包裝 chunking since 2026-12-04).
     draftChunkBy.value = params.chunkBy === "mpq" ? "mpq" : "moq";
@@ -236,13 +363,20 @@ async function save() {
     ? Object.fromEntries(paramRows.map((r) => [r.param, r.expr]))
     : null;
   // 標籤驗證: template on → a passed sample trial is required (server
-  // re-validates the grammar + field names at save).
+  // re-validates the grammar + field names at save). Derive mode: a
+  // designated param is mandatory (empty = derive mode without a param
+  // would silently disable verify) and the same sample gate applies (the
+  // server re-derives + re-validates at save against print_params).
+  if (form.verifyMode === "derive" && form.verifyQrParam.trim() === "") {
+    error.value = t("admin.pages.labelPrintRules.verifyDeriveQrParamRequired");
+    return;
+  }
   const verifyConfig = draftVerifyConfig();
   if (verifyConfig && !verifySamplePassed.value) {
     error.value = t("admin.pages.labelPrintRules.verifySampleRequired");
     return;
   }
-  if (verifyConfig && form.verifyFields.some((r) => r.key.trim() === "")) {
+  if (verifyConfig && form.verifyMode === "manual" && form.verifyFields.some((r) => r.key.trim() === "")) {
     error.value = t("admin.pages.labelPrintRules.verifyFieldKeyRequired");
     return;
   }
@@ -511,44 +645,111 @@ async function previewMapping() {
               </button>
             </div>
           </div>
-          <!-- 標籤驗證 (verify, spec 2026-12-04-label-verify-template-decode):
-               field list + reverse-parse template + code field/type + the
-               mandatory sample trial parse. Empty template = legacy pairing. -->
+          <!-- 標籤驗證 (verify, spec 2026-12-04-label-verify-template-decode;
+               derive mode spec 2026-12-06): field list + reverse-parse
+               template + code field/type + the mandatory sample trial parse;
+               rules with a print_params mapping may derive the template from
+               a designated QR param instead (runtime, never stored). -->
           <div class="form-row">
             <label>{{ $t("admin.pages.labelPrintRules.verifyTitle") }}</label>
             <p class="hint">{{ $t("admin.pages.labelPrintRules.verifyHint") }}</p>
-            <div v-for="(row, i) in form.verifyFields" :key="i" class="mapping-row">
-              <input
-                v-model="row.key"
-                type="text"
-                class="mapping-row__param"
-                :placeholder="$t('admin.pages.labelPrintRules.verifyFieldKeyPlaceholder')"
-              />
-              <select v-model="row.role" class="mapping-row__expr" :aria-label="$t('admin.pages.labelPrintRules.verifyFieldRole')">
-                <option v-for="r in verifyRoles" :key="r.value" :value="r.value">{{ r.label }}</option>
-              </select>
-              <button type="button" class="btn btn-sm" @click="removeVerifyFieldRow(i)">×</button>
-            </div>
-            <div>
-              <button type="button" class="btn" @click="addVerifyFieldRow">
-                {{ $t("admin.pages.labelPrintRules.verifyAddField") }}
-              </button>
+            <div v-if="qrParamOptions.length > 0" class="preview-controls">
+              <label style="margin-right: 1rem">
+                <input v-model="form.verifyMode" type="radio" value="manual" />
+                {{ $t("admin.pages.labelPrintRules.verifyModeManual") }}
+              </label>
+              <label>
+                <input v-model="form.verifyMode" type="radio" value="derive" />
+                {{ $t("admin.pages.labelPrintRules.verifyModeDerive") }}
+              </label>
             </div>
           </div>
-          <div class="form-row">
-            <label for="lpr-verify-template">{{ $t("admin.pages.labelPrintRules.verifyTemplate") }}</label>
-            <input id="lpr-verify-template" v-model="form.verifyTemplate" type="text" />
-            <div style="margin-top: 0.25rem">
+          <template v-if="form.verifyMode === 'derive'">
+            <div class="form-row">
+              <label for="lpr-verify-qr-param">{{ $t("admin.pages.labelPrintRules.verifyQrParam") }}</label>
               <select
-                class="mapping-row__picker"
-                :aria-label="$t('admin.pages.labelPrintRules.verifyInsertField')"
-                @change="insertVerifyField(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''"
+                id="lpr-verify-qr-param"
+                v-model="form.verifyQrParam"
+                @change="refreshDerivePreview()"
               >
-                <option value="">{{ $t("admin.pages.labelPrintRules.verifyInsertField") }}</option>
-                <option v-for="f in form.verifyFields.filter((r) => r.key.trim() !== '')" :key="f.key" :value="f.key">{{ f.key }}</option>
+                <option value="">—</option>
+                <option v-for="p in qrParamOptions" :key="p" :value="p">{{ p }}</option>
               </select>
+              <p class="hint">{{ $t("admin.pages.labelPrintRules.verifyDeriveHint") }}</p>
             </div>
-          </div>
+            <div class="form-row">
+              <label>{{ $t("admin.pages.labelPrintRules.verifyDerivedTemplate") }}</label>
+              <code v-if="derivedTemplatePreview" class="mapping-row__expr">{{ derivedTemplatePreview }}</code>
+              <p v-else class="hint">—</p>
+            </div>
+            <div class="form-row">
+              <label>{{ $t("admin.pages.labelPrintRules.verifyDerivedFields") }}</label>
+              <table v-if="deriveFields.length" class="data">
+                <thead>
+                  <tr>
+                    <th>{{ $t("admin.pages.labelPrintRules.verifyColField") }}</th>
+                    <th>{{ $t("admin.pages.labelPrintRules.verifyFieldRole") }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="f in deriveFields" :key="f.key">
+                    <td>{{ f.key }}</td>
+                    <td>
+                      <select
+                        :value="deriveRoleSelection[f.key] ?? ''"
+                        :aria-label="$t('admin.pages.labelPrintRules.verifyFieldRole')"
+                        @change="deriveRoleSelection = { ...deriveRoleSelection, [f.key]: ($event.target as HTMLSelectElement).value }"
+                      >
+                        <option value="">({{ f.defaultRole === "custom" ? $t("admin.pages.labelPrintRules.verifyRoleCustom") : f.defaultRole }})</option>
+                        <option v-for="r in verifyRoles.slice(1)" :key="r.value" :value="r.value">{{ r.label }}</option>
+                      </select>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <p v-else class="hint">—</p>
+            </div>
+            <div v-if="deriveBroken" class="error-banner">
+              {{ $t("admin.pages.labelPrintRules.verifyDeriveBroken") }}
+              <br />
+              {{ deriveBroken }}
+            </div>
+          </template>
+          <template v-else>
+            <div class="form-row">
+              <div v-for="(row, i) in form.verifyFields" :key="i" class="mapping-row">
+                <input
+                  v-model="row.key"
+                  type="text"
+                  class="mapping-row__param"
+                  :placeholder="$t('admin.pages.labelPrintRules.verifyFieldKeyPlaceholder')"
+                />
+                <select v-model="row.role" class="mapping-row__expr" :aria-label="$t('admin.pages.labelPrintRules.verifyFieldRole')">
+                  <option v-for="r in verifyRoles" :key="r.value" :value="r.value">{{ r.label }}</option>
+                </select>
+                <button type="button" class="btn btn-sm" @click="removeVerifyFieldRow(i)">×</button>
+              </div>
+              <div>
+                <button type="button" class="btn" @click="addVerifyFieldRow">
+                  {{ $t("admin.pages.labelPrintRules.verifyAddField") }}
+                </button>
+              </div>
+            </div>
+            <div class="form-row">
+              <label for="lpr-verify-template">{{ $t("admin.pages.labelPrintRules.verifyTemplate") }}</label>
+              <input id="lpr-verify-template" v-model="form.verifyTemplate" type="text" />
+              <div style="margin-top: 0.25rem">
+                <select
+                  class="mapping-row__picker"
+                  :aria-label="$t('admin.pages.labelPrintRules.verifyInsertField')"
+                  @change="insertVerifyField(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''"
+                >
+                  <option value="">{{ $t("admin.pages.labelPrintRules.verifyInsertField") }}</option>
+                  <option v-for="f in form.verifyFields.filter((r) => r.key.trim() !== '')" :key="f.key" :value="f.key">{{ f.key }}</option>
+                </select>
+              </div>
+            </div>
+          </template>
           <div class="form-row">
             <label for="lpr-verify-code-field">{{ $t("admin.pages.labelPrintRules.verifyCodeField") }}</label>
             <input id="lpr-verify-code-field" v-model="form.verifyCodeField" type="text" :list="'verify-field-keys'" />
@@ -557,12 +758,16 @@ async function previewMapping() {
             </datalist>
           </div>
           <div class="form-row">
-            <label>{{ $t("admin.pages.labelPrintRules.verifyCodeType") }}</label>
-            <select v-model="form.verifyCodeType" class="mapping-row__expr">
-              <option value="">—</option>
-              <option value="qr">QR</option>
-              <option value="code128">Code128</option>
-            </select>
+            <label for="lpr-verify-code-type">{{ $t("admin.pages.labelPrintRules.verifyCodeType") }}</label>
+            <!-- Free-form text (2026-12: was the qr/code128 dropdown) — the
+                 value is metadata only; the PDA prompt falls back to the
+                 generic scan prompt for anything but "qr". -->
+            <input
+              id="lpr-verify-code-type"
+              v-model="form.verifyCodeType"
+              type="text"
+              :placeholder="$t('admin.pages.labelPrintRules.verifyCodeTypePlaceholder')"
+            />
           </div>
           <div class="form-row">
             <label>{{ $t("admin.pages.labelPrintRules.verifySampleTitle") }}</label>

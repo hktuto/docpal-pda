@@ -25,7 +25,9 @@
            label QR per check (one scan = one label = one MOQ). Completion is
            automatic server-side: the last check clears the task to pack. -->
       <div v-if="labels.length > 0 || externalTargets.length > 0" class="apply-section">
-        <p v-if="codeType" class="apply-section__hint">{{ $t(codeType === 'qr' ? 'labeling.apply.scanQr' : 'labeling.apply.scanBarcode') }}</p>
+        <!-- codeType is free-form admin text (2026-12) — "qr" (any case) gets
+             the QR prompt, everything else falls back to the generic one. -->
+        <p v-if="codeType" class="apply-section__hint">{{ $t(codeType.toLowerCase() === 'qr' ? 'labeling.apply.scanQr' : 'labeling.apply.scanBarcode') }}</p>
         <p v-if="pendingProduct" class="apply-section__product">
           {{ $t('labeling.apply.product', { raw: pendingProduct }) }}
           <button class="btn btn--small btn--secondary" @click="pendingProduct = null">

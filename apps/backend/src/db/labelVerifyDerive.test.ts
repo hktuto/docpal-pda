@@ -1,0 +1,135 @@
+// Verify template derivation from a print_params QR expression (spec
+// 2026-12-06-verify-template-derive-from-qr-param-design.md) — pure unit
+// tests, no DB.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { deriveVerifyTemplateFromExpression, effectiveDeriveConfig, validateVerifyConfigDraft } from "./labelVerifyDerive.js";
+import { MAX_CODE_TYPE_LENGTH } from "./labelVerify.js";
+
+test("derive: flat prefix-marker expression mirrors into a template", () => {
+  const r = deriveVerifyTemplateFromExpression("P:[part_no];Q:[qty];DC:[date_code(yyyymmdd)];C:[batch_ref]");
+  assert.ok(r.ok);
+  assert.equal(r.derived.template, "P:[part_no];Q:[qty];DC:[date_code(yyyymmdd)];C:[batch_ref]");
+  assert.deepEqual(r.derived.fields, [
+    { key: "part_no" },
+    { key: "qty" },
+    { key: "date_code" },
+    { key: "batch_ref", role: "custom" },
+  ]);
+});
+
+test("derive: delimiter style + literal-only suffix", () => {
+  const r = deriveVerifyTemplateFromExpression("[cus_item_no]#P#[lot_code]#[qty] PCS");
+  assert.ok(r.ok);
+  assert.equal(r.derived.template, "[cus_item_no]#P#[lot_code]#[qty] PCS");
+  assert.deepEqual(r.derived.fields, [
+    { key: "cus_item_no" },
+    { key: "lot_code" },
+    { key: "qty" },
+  ]);
+});
+
+test("derive: transform names carry over as format specifiers", () => {
+  const r = deriveVerifyTemplateFromExpression("[part_no]-[delivery_date(yymmdd)]-[print_date(slashDate)]");
+  assert.ok(r.ok);
+  assert.equal(r.derived.template, "[part_no]-[delivery_date(yymmdd)]-[print_date(slashDate)]");
+});
+
+test("derive: untransformed [date_code] auto-fills the yyww format", () => {
+  const r = deriveVerifyTemplateFromExpression("P:[part_no];DC:[date_code]");
+  assert.ok(r.ok);
+  assert.equal(r.derived.template, "P:[part_no];DC:[date_code(yyww)]");
+});
+
+test("derive: non-invertible structures are rejected with a named error", () => {
+  const pipe = deriveVerifyTemplateFromExpression("[pipejoin('#',cus_item_no,'P',lot_code,qty)]");
+  assert.equal(pipe.ok, false);
+  assert.match(pipe.error, /pipejoin/);
+  const seq = deriveVerifyTemplateFromExpression("[seq(run)];[part_no]");
+  assert.equal(seq.ok, false);
+  assert.match(seq.error, /seq/);
+  const dup = deriveVerifyTemplateFromExpression("[part_no];[part_no]");
+  assert.equal(dup.ok, false);
+  assert.match(dup.error, /twice/);
+  const literal = deriveVerifyTemplateFromExpression("JUST-LITERALS");
+  assert.equal(literal.ok, false);
+  assert.match(literal.error, /no \[field\]/);
+  const badSyntax = deriveVerifyTemplateFromExpression("P:[part_no");
+  assert.equal(badSyntax.ok, false);
+  assert.match(badSyntax.error, /expression:/);
+});
+
+test("effectiveDeriveConfig: applies fieldRoles overrides and validates the result", () => {
+  const base = { source: "derive", qrParam: "qrcode1" };
+  const params = { qrcode1: "P:[part_no];Q:[qty];X:[order_no]" };
+  // Default: order_no derives as custom (display-only).
+  const plain = effectiveDeriveConfig(base as never, params);
+  assert.ok("config" in plain);
+  assert.deepEqual(plain.config.fields, [{ key: "part_no" }, { key: "qty" }, { key: "order_no", role: "custom" }]);
+
+  // A stored override promotes order_no to a builtin role.
+  const promoted = effectiveDeriveConfig({ ...base, fieldRoles: { order_no: "lot_code" } } as never, params);
+  assert.ok("config" in promoted);
+  assert.equal(promoted.config.fields[2]!.role, "lot_code");
+
+  // Demoting every identity field fails validation → degrade signal.
+  const broken = effectiveDeriveConfig(
+    { ...base, fieldRoles: { part_no: "custom" } } as never,
+    params
+  );
+  assert.ok(!("config" in broken));
+});
+
+test("effectiveDeriveConfig: missing param / non-derivable expression degrade", () => {
+  const missing = effectiveDeriveConfig({ source: "derive", qrParam: "nope" } as never, { qrcode1: "[part_no]" });
+  assert.ok(!("config" in missing));
+  const pipe = effectiveDeriveConfig({ source: "derive", qrParam: "qrcode1" } as never, {
+    qrcode1: "[pipejoin('#',part_no,qty)]",
+  });
+  assert.ok(!("config" in pipe));
+});
+
+test("validateVerifyConfigDraft: derive shape validates against the draft print_params", () => {
+  const config = { source: "derive", qrParam: "qrcode1" };
+  const good = validateVerifyConfigDraft(config, { qrcode1: "P:[part_no];Q:[qty]" });
+  assert.equal(good.ok, true);
+  assert.equal(good.derivedTemplate, "P:[part_no];Q:[qty]");
+
+  const noParam = validateVerifyConfigDraft(config, { other: "[part_no]" });
+  assert.equal(noParam.ok, false);
+  assert.ok(noParam.errors[0]!.includes("qrcode1"));
+
+  const pipejoin = validateVerifyConfigDraft(config, { qrcode1: "[pipejoin('#',part_no)]" });
+  assert.equal(pipejoin.ok, false);
+
+  const noPrintParams = validateVerifyConfigDraft(config, undefined);
+  assert.equal(noPrintParams.ok, true); // shape-only without mapping context
+
+  const badRoles = validateVerifyConfigDraft({ ...config, fieldRoles: { part_no: "mystery" } }, {
+    qrcode1: "P:[part_no]",
+  });
+  assert.equal(badRoles.ok, false);
+});
+
+test("validateVerifyConfigDraft: manual shape delegates unchanged", () => {
+  const manual = { fields: [{ key: "part_no" }], template: "P:[part_no]" };
+  assert.deepEqual(validateVerifyConfigDraft(manual, { qrcode1: "[part_no]" }), {
+    ok: true,
+    errors: [],
+  });
+});
+
+test("codeType: length cap is a save error, never a silent truncation", () => {
+  const ok = validateVerifyConfigDraft(
+    { fields: [{ key: "part_no" }], template: "P:[part_no]", codeType: "d".repeat(MAX_CODE_TYPE_LENGTH) },
+    undefined
+  );
+  assert.equal(ok.ok, true);
+  const over = validateVerifyConfigDraft(
+    { fields: [{ key: "part_no" }], template: "P:[part_no]", codeType: "d".repeat(MAX_CODE_TYPE_LENGTH + 1) },
+    undefined
+  );
+  assert.equal(over.ok, false);
+  assert.match(over.errors[0]!, /32 characters/);
+});
