@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "exceljs": "^4.4.0",
+    "sass-embedded": "^1.108.2",
     "xlsx": "^0.18.5"
   }
 }
