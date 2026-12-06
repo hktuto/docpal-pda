@@ -49,10 +49,14 @@ function qtyOf(input: LabLabelInput): number {
   return qty;
 }
 
-/** YYYY-MM-DD → Date, defaulting to today. */
+/** YYYY-MM-DD → Date, defaulting to today. Anchored at LOCAL NOON so every
+ *  calendar read (local getMonth/getDay in the builders AND the UTC-based
+ *  week codecs in codecs.ts) stays on the intended day regardless of the
+ *  host time zone — local midnight on a UTC+8 host drifts the UTC date back
+ *  one day (found building /dev/picking-order previews 2026-12-06). */
 function dateOf(input: LabLabelInput): Date {
   if (!input.date) return new Date();
-  const d = new Date(`${input.date}T00:00:00`);
+  const d = new Date(`${input.date}T12:00:00`);
   if (Number.isNaN(d.getTime())) throw new Error(`invalid date "${input.date}"`);
   return d;
 }

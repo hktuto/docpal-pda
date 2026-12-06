@@ -52,7 +52,7 @@ function str(v: unknown): string {
  *  LONGEST string param — jsonb re-orders object keys by length, so
  *  positional order is meaningless (found 2026-11-28: the serial "S-1" beat
  *  "RAW-INNER-1"). */
-function labelRawOf(el: PayloadRow, qrParam?: string | null): string {
+export function labelRawOf(el: PayloadRow, qrParam?: string | null): string {
   const params = el.params ?? {};
   if (qrParam) {
     const v = str(params[qrParam]);
