@@ -378,9 +378,12 @@ function partKeyOf(item: PickingItemDetail): string {
 }
 
 function orderValues(order: PickingOrderDetail): Record<string, string> {
-  const deliveryDate = order.deliveryDate
-    ? new Date(order.deliveryDate).toISOString().slice(0, 10)
-    : "";
+  // deliveryDate is already a plain "YYYY-MM-DD" string (businessDateText
+  // select, see db/dates.ts) — render the parts directly. A new Date()
+  // round-trip is TZ-stable only for date-only strings and read the UTC day
+  // for pre-fix UTC-shifted instants (BUG-070 follow-up: IqcDate label rule
+  // sources this param, e.g. the SZ 广东日丰电缆 rule).
+  const deliveryDate = order.deliveryDate ? order.deliveryDate.slice(0, 10) : "";
   return {
     order_no: str(order.orderNo),
     po_no: str(order.poNo),
