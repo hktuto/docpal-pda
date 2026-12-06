@@ -29,7 +29,10 @@ function isOpenPath(path: string, method: string): boolean {
   // rationale as /scan/decode — external systems resolve a part_no /
   // wcl_item_no to the master row(s) (identity, brand, description, MOQ).
   if (path === "/scan/part-details" && method === "POST") return true;
-  if (path.startsWith("/dev/lab")) return true; // Dev Lab stays open (browser page, read-only)
+  // Dev Lab + dev preview routes stay open (browser pages, read-only —
+  // devPreview.ts only ever runs GET reads over real order data).
+  if (path.startsWith("/dev/lab") || path.startsWith("/dev/picking-order") || path.startsWith("/dev/label"))
+    return true;
   // /dev/allocate requires a bearer token (audit 2026-11-06 #1).
   return false;
 }

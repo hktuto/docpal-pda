@@ -28,6 +28,7 @@ import { printRoute } from "./routes/print.js";
 import { autoLabelingRoute } from "./routes/autoLabeling.js";
 import { devRoute } from "./routes/dev.js";
 import { devLabRoute } from "./routes/devLab.js";
+import { devPreviewRoute } from "./routes/devPreview.js";
 import { bugReportsRoute } from "./routes/bugReports.js";
 
 export const app = new Hono<{ Variables: AuthVariables }>();
@@ -77,4 +78,5 @@ app.route("/", bugReportsRoute);
 if (process.env.DEV_ROUTES !== "off") {
   app.route("/", devRoute);
   app.route("/", devLabRoute);
+  app.route("/", devPreviewRoute);
 }
