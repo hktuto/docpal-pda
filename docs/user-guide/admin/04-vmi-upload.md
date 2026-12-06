@@ -8,6 +8,7 @@
 
 - 你已有 admin 群组账号，并已通过浏览器登录 Admin 控制台。
 - 已收到客户的 VMI Excel 文件（`.xlsx` 或 `.xls`），文件内需有一个工作表，表头必须包含以下四列（列次序可任意）：**VMI Ref.No**、**Item**、**Qty**、**Sub Inventory**；其余列（Customer Code、Customer Name、Ship To Address、Customer PO、PO Line、Customer Item）如有会一并导入，没有也不妨碍上传。
+- **Customer Item** 会保存为拣货单料项的客户料号（`cust_part_no`），**Customer PO** 按行保存；SZ 仓库下载拣货清单（下載揀貨清單）时，这两项分别打印在「Cust Part No」「Cust PO No」列，Order No 列留空（VMI 单没有真正的订单号）。
 - Excel 内的 **Item** 必须是零件主档中已有的型号；**Sub Inventory** 必须是本仓库已设定的子库代码，否则会被拦截，创建按钮无法点击。
 - 创建出来的拣货单类型会标记为 `vmi`，初始状态为「待處理」，必须先完成库存分配（Re-allocate），PDA 同事才能看到并进行拣货。
 

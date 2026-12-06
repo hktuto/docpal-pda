@@ -2201,6 +2201,8 @@ export default {
         deliveryDate: "交货日期",
         deliveryDateFrom: "交货日期从",
         deliveryDateTo: "交货日期至",
+        custPartNo: "客户料号",
+        deliveryDateAutoSaveFailed: "自动保存交货日期失败",
         labeling: "贴标签",
         labelingPending: "待贴标签（拣货完成起）",
         labelingDone: "贴标签已于 {at} 由 {by} 完成",

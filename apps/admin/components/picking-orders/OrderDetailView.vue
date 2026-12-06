@@ -40,7 +40,19 @@ const error = ref("");
 // mutations that write logs (both view-internal and page-head actions).
 const fetchLogs = (p: OrderLogsParams): Promise<OrderLogsPage> => flow.listPickingOrderLogs(orderId, p);
 
-const deliveryDate = ref("");
+// Delivery date AUTO-SAVE (owner request 2026-12-19): the SZ picking-list
+// download prints picking_orders.delivery_date, and edits used to be lost
+// when the admin forgot the info section's Save button. A date change now
+// PATCHes immediately (composable: optimistic, rolls back + banner on
+// failure); ship-to / location pair keep the manual Save.
+const deliveryAuto = useDeliveryDateAutoSave({
+  save: (d) => flow.updatePickingOrder(orderId, { deliveryDate: d }),
+  refresh: () => props.refresh(),
+  failureMessage: (e: unknown) => `${t("admin.pages.pickingOrders.deliveryDateAutoSaveFailed")}: ${e?.message ?? String(e)}`,
+});
+const deliveryDate = deliveryAuto.value;
+const deliverySaving = deliveryAuto.saving;
+const deliveryError = deliveryAuto.error;
 
 // Info-section edit (delivery date, ship-to, location pair) — one Save
 // button at the section's bottom right PATCHes all three in one call.
@@ -271,6 +283,12 @@ const itemsColumnDefs = computed<AdminColumnDef<PickingOrderDetail["items"][numb
     label: t("admin.fields.partNo"),
     accessor: (item) => item.wclItemNo ?? item.partNo,
     size: 150,
+  },
+  {
+    key: "custPartNo",
+    label: t("admin.pages.pickingOrders.custPartNo"),
+    accessor: (item) => item.custPartNo ?? "",
+    size: 110,
   },
   {
     key: "line",
@@ -670,7 +688,7 @@ onMounted(() => {
 watch(
   () => props.order,
   (o) => {
-    deliveryDate.value = o.deliveryDate ? o.deliveryDate.slice(0, 10) : "";
+    deliveryAuto.syncFrom(o);
     shipToInput.value = o.shipTo ?? "";
     editOrgId.value = o.orgId != null ? String(o.orgId) : "";
     editSubInventory.value = o.subInventoryCode ?? "";
@@ -696,6 +714,7 @@ defineExpose({
 <template>
   <div>
     <div v-if="error" class="error-banner">{{ error }}</div>
+    <div v-if="deliveryError" class="error-banner">{{ deliveryError }}</div>
     <div v-if="reallocDoneMs" class="alloc-done-banner">
       {{ $t("admin.pages.pickingOrders.allocationDoneIn", { ms: reallocDoneMs }) }}
     </div>
@@ -840,9 +859,12 @@ defineExpose({
         <div v-if="locationError" class="field-error">{{ locationError }}</div>
       </div>
       <div>
-        <div class="dt">{{ $t("admin.pages.pickingOrders.deliveryDate") }}</div>
+        <div class="dt">
+          {{ $t("admin.pages.pickingOrders.deliveryDate") }}
+          <span v-if="deliverySaving" class="muted">{{ $t("admin.common.saving") }}</span>
+        </div>
         <div class="dd date-edit">
-          <input v-model="deliveryDate" type="date" />
+          <input v-model="deliveryDate" type="date" :disabled="deliverySaving" @change="deliveryAuto.onChange" />
         </div>
       </div>
     </div>

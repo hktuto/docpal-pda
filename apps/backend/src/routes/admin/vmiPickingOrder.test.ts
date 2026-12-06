@@ -1,7 +1,8 @@
 // Route-level tests for POST /admin/picking-orders/vmi-create (spec
 // 2026-11-09-vmi-picking-excel-upload-design.md): batch-create one picking
 // order per VMI Ref.No — type 'vmi', pending/unallocated, PO Line →
-// line_number, Customer Item → additional_data, batch duplicate-order_no 409,
+// line_number, Customer Item → cust_part_no (+ additional_data passthrough),
+// Customer PO → additional_data.customer_po, batch duplicate-order_no 409,
 // invalid org+sub-inventory pair 400. Same auth/fixture pattern as
 // pickingStatusOverride.test.ts.
 
@@ -48,7 +49,7 @@ const vmiOrder = (orderNo: string, extra: Record<string, unknown> = {}) => ({
   shipTo: "Huawei Technologies Co.,Ltd.",
   poNo: "VHWH00022045",
   items: [
-    { partNo: "VMI-TEST-PART", qty: 2000, lineNumber: 1, customerItem: "07092612" },
+    { partNo: "VMI-TEST-PART", qty: 2000, lineNumber: 1, customerItem: "07092612", customerPo: "PO-4501888" },
     { partNo: "VMI-TEST-PART", qty: 4000, lineNumber: 2 },
   ],
   ...extra,
@@ -67,16 +68,24 @@ test("creates one order per VMI group with type vmi and item passthrough", async
   assert.equal(row!.type, "vmi");
   assert.equal(row!.status, "pending");
 
-  const items = await queryAll<{ line: number | null; qty: number; extra: { customerItem?: string } | null }>(
+  const items = await queryAll<{
+    line: number | null;
+    qty: number;
+    custPartNo: string | null;
+    extra: { customerItem?: string; customer_po?: string } | null;
+  }>(
     client.db,
-    sql`SELECT pi.line_number AS line, pi.qty, pi.additional_data AS extra
+    sql`SELECT pi.line_number AS line, pi.qty, pi.cust_part_no AS "custPartNo", pi.additional_data AS extra
         FROM picking_items pi JOIN picking_orders po ON po.id = pi.picking_order_id
         WHERE po.order_no = 'VMI-58051' ORDER BY pi.line_number`
   );
   assert.equal(items.length, 2);
   assert.equal(items[0]!.line, 1);
   assert.equal(items[0]!.qty, 2000);
-  assert.equal(items[0]!.extra?.customerItem, "07092612");
+  assert.equal(items[0]!.custPartNo, "07092612"); // Customer Item → the column
+  assert.equal(items[0]!.extra?.customerItem, "07092612"); // legacy passthrough kept
+  assert.equal(items[0]!.extra?.customer_po, "PO-4501888"); // Customer PO per row
+  assert.equal(items[1]!.custPartNo, null);
   assert.equal(items[1]!.extra, null);
 });
 

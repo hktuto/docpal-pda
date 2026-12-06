@@ -47,9 +47,14 @@ export interface PickingListLine {
   orderNo: string | null; // upstream customer order no (additional_data passthrough)
   lineNumber: number | null; // upstream Oracle line number
   mfrPartNo: string | null; // same parts-master lookup as the group's
-  // Customer refs from the DocPal oracle order-item-refs API — SZ layout
-  // only, filled by route-level enrichment after data assembly; null when
-  // the line has no order_no or the API was unreachable.
+  // Customer refs for the SZ layout: pre-filled from the VMI upload columns
+  // (additional_data.customer_po / picking_items.cust_part_no) by data
+  // assembly — the VMI line's orderNo is blank (no real order no), so VMI
+  // lines never reach the DocPal lookup — then the route-level enrich
+  // (custRefs.ts) fills what is still null from the DocPal oracle
+  // order-item-refs API; null when unfillable (no order_no / API down). On
+  // legacy VMI rows without per-row customer_po the order-level po_no
+  // pre-fills custPoNo instead.
   custPoNo: string | null;
   custPartNo: string | null;
   qty: number;

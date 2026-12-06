@@ -659,6 +659,13 @@
       "when": 1796446188129,
       "tag": "0094_giant_iron_lad",
       "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1796533356482,
+      "tag": "0095_mighty_jasper_sitwell",
+      "breakpoints": true
     }
   ]
 }

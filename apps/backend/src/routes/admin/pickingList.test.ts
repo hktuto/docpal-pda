@@ -458,6 +458,77 @@ test("GET picking-list: WAREHOUSE_CODE=sz renders the per-line SZ layout", async
   }
 });
 
+// VMI orders on the SZ layout print the UPLOAD-sourced customer refs: the
+// per-line Order No stays blank (no real order no) while Cust PO No carries
+// the per-row Customer PO (additional_data.customer_po, legacy rows fall back
+// to the order-level po_no) and Cust Part No carries picking_items.cust_part_no
+// (additional_data.customerItem passthrough for pre-column rows). Also covers
+// the delivery-date source: the header prints picking_orders.delivery_date as
+// updated through PATCH /admin/picking-orders/:id (the admin auto-saves it).
+test("GET picking-list: SZ VMI lines print upload cust refs and the updated delivery date", async () => {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM picking_orders`);
+  const orderId = randomUUID();
+  await insertPickingOrder(client.db, orderId, {
+    order: { orderNo: "VMI-58051", customerCode: "华为技术有限公司", orgId: 2, subInventoryCode: "STORE1" },
+    items: [
+      { partNo: "RK73H2ATTD1372F", qty: 2000, lineNumber: 1 },
+      { partNo: "RK73H2ATTD1372F", qty: 4000, lineNumber: 2 },
+      { partNo: "RK73H2ATTD1372F", qty: 100, lineNumber: 3 },
+    ],
+  });
+  // VMI order shape: type + order-level Customer PO + an admin-set delivery
+  // date (the value PATCH would persist).
+  await client.db.execute(sql`
+    UPDATE picking_orders SET picking_order_type = 'vmi', po_no = 'VHWH00022045',
+      delivery_date = '2026-12-25 00:00:00+08'
+    WHERE id = ${orderId}
+  `);
+  // Line 1: full new-shape upload data (column + per-row Customer PO).
+  await client.db.execute(sql`
+    UPDATE picking_items SET cust_part_no = '07092612',
+      additional_data = jsonb_build_object('customer_po', 'PO-4501888')
+    WHERE picking_order_id = ${orderId} AND line_number = 1
+  `);
+  // Line 2: legacy row — no per-row PO → falls back to the order-level po_no.
+  // Line 3: pre-column Customer Item rides additional_data.customerItem only.
+  await client.db.execute(sql`
+    UPDATE picking_items SET additional_data = jsonb_build_object('customerItem', '07092613')
+    WHERE picking_order_id = ${orderId} AND line_number = 3
+  `);
+
+  process.env.WAREHOUSE_CODE = "sz";
+  try {
+    // The delivery date the admin sets through the info editor must be what
+    // the download prints (source: picking_orders.delivery_date).
+    const patch = await req(`/admin/picking-orders/${orderId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deliveryDate: "2026-12-31" }),
+    });
+    assert.equal(patch.status, 200);
+
+    const res = await req(`/admin/picking-orders/${orderId}/picking-list`);
+    assert.equal(res.status, 200);
+    const rows = await sheetRows(await res.arrayBuffer());
+    assert.deepEqual(rows[3]!.slice(0, 2), ["Delivery Date", "2026-12-31"]);
+
+    const data = rows
+      .slice(8)
+      .filter((r) => r[0] !== "Generated At" && !r.every((c) => c === ""));
+    assert.deepEqual(
+      data.map((r) => r.slice(0, 5)).sort((a, b) => Number(a[2]) - Number(b[2])),
+      [
+        ["RK73H2ATTD1372F", "", 1, "PO-4501888", "07092612"],
+        ["RK73H2ATTD1372F", "", 2, "VHWH00022045", ""],
+        ["RK73H2ATTD1372F", "", 3, "VHWH00022045", "07092613"],
+      ]
+    );
+  } finally {
+    process.env.WAREHOUSE_CODE = "hk";
+  }
+});
+
 // --- itemOrder + dateCodes options (spec
 // 2026-12-03-sz-picking-per-line-and-picking-list-options-design.md) ---------
 

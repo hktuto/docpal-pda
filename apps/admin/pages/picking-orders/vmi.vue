@@ -174,6 +174,9 @@ async function create() {
         // additional_data.poLine passthrough (sequence fallback server-side).
         ...vmiLineFields(item.lineNumber),
         customerItem: item.customerItem || undefined,
+        // Per-row Customer PO → additional_data.customer_po (order-level poNo
+        // keeps the group's first non-blank cell).
+        customerPo: item.customerPo || undefined,
       })),
     }));
     await flow.createVmiPickingOrders(body);

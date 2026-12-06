@@ -2203,6 +2203,8 @@ export default {
         deliveryDate: "Delivery Date",
         deliveryDateFrom: "Delivery from",
         deliveryDateTo: "Delivery to",
+        custPartNo: "Customer Item No.",
+        deliveryDateAutoSaveFailed: "Auto-save delivery date failed",
         labeling: "Labeling",
         labelingPending: "Labeling pending (since picking finish)",
         labelingDone: "Labeling done {at} by {by}",

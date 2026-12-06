@@ -3,10 +3,15 @@
 // DocPal oracle order-item-refs API. Called by the picking-list routes AFTER
 // data assembly, only on the SZ instance — the HK layout doesn't print these.
 //
+// Data assembly pre-fills lines from the VMI upload columns
+// (picking_items.cust_part_no / additional_data.customer_po); this enrich
+// only fills what is left null — an uploaded value always wins over the
+// DocPal lookup.
+//
 // Fail-soft by design: the picking list is an operational document, so a
-// DocPal outage must not break the download — on any error the fields stay
-// null and the sheet prints with blank customer-ref columns (the failure is
-// logged for follow-up).
+// DocPal outage must not break the download — on any error the unfilled
+// fields stay null and the sheet prints with blank customer-ref columns
+// (the failure is logged for follow-up).
 
 import { docpalBaseUrl, docpalFetchTimeoutMs } from "../../config.js";
 import type { PickingListDocument } from "./model.js";
@@ -56,8 +61,8 @@ export async function enrichCustRefs(doc: PickingListDocument): Promise<void> {
       for (const l of g.lines) {
         if (!l.orderNo) continue;
         const hit = byKey.get(`${l.orderNo}${g.partNo}`);
-        l.custPoNo = hit?.cust_po_no ?? null;
-        l.custPartNo = hit?.cust_part_no ?? null;
+        if (l.custPoNo == null) l.custPoNo = hit?.cust_po_no ?? null;
+        if (l.custPartNo == null) l.custPartNo = hit?.cust_part_no ?? null;
       }
     }
   } catch (err) {
