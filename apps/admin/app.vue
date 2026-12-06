@@ -88,7 +88,9 @@ function navLinkVisible(linkRoute: string): boolean {
 const isLogin = computed(() => route.path === "/login");
 
 // 2-level sidebar: section (expand/collapse) → page links. The section
-// containing the active route always stays expanded.
+// containing the active route starts expanded; a manual toggle overrides that
+// (the active section can be collapsed too), and navigating to a page clears
+// its section's override so the active section is expanded again by default.
 const collapsed = ref<Record<string, boolean>>({});
 
 function isActive(linkRoute: string): boolean {
@@ -102,13 +104,26 @@ function isActive(linkRoute: string): boolean {
 }
 
 function isCollapsed(sectionTitle: string, links: { route: string }[]): boolean {
-  if (links.some((l) => isActive(l.route))) return false;
-  return collapsed.value[sectionTitle] ?? true;
+  const override = collapsed.value[sectionTitle];
+  if (override !== undefined) return override;
+  return !links.some((l) => isActive(l.route));
 }
 
 function toggle(sectionTitle: string, links: { route: string }[]) {
   collapsed.value[sectionTitle] = !isCollapsed(sectionTitle, links);
 }
+
+// Clear the manual override for the section containing the new route so the
+// active section re-expands on navigation (manual collapse only sticks while
+// the user stays put).
+watch(
+  () => route.path,
+  () => {
+    for (const s of navSections) {
+      if (s.links.some((l) => isActive(l.route))) delete collapsed.value[s.title];
+    }
+  }
+);
 
 function logout() {
   disconnectAdminEvents();
