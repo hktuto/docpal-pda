@@ -546,6 +546,9 @@
 - Admin order-field edits: the admin picking-order detail page inline-edits
   the delivery date, the ship-to (single-select dropdown over
   `GET /admin/countries` — shows the `country_list` name, stores the code),
+  (delivery date AUTO-SAVES on change — `composables/useDeliveryDateAutoSave.ts`,
+  owner request 2026-12-19: date edits used to be lost when the info section's
+  Save button was forgotten; ship-to / location pair keep the manual Save),
   and the ship-from location pair
   (org + sub-inventory, chosen from `GET /admin/sub-inventories`; the pair is
   a composite FK to `org_info` so both must be set together, both empty

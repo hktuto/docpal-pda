@@ -12,8 +12,13 @@
 
 export interface VmiItemDraft {
   /** Customer Item cell (the customer's own item number) — carried into
-   *  picking_items.additional_data.customerItem. */
+   *  picking_items.cust_part_no (the SZ picking-list Cust Part No column)
+   *  plus the legacy additional_data.customerItem passthrough. */
   customerItem: string;
+  /** This row's Customer PO cell — carried into
+   *  picking_items.additional_data.customer_po (per row; the order-level
+   *  poNo keeps the group's first non-blank cell). */
+  customerPo: string;
   /** Item cell — the parts key (wcl_item_no form, e.g. "KOA/TLR3APDTE L500F75"). */
   partNo: string;
   qty: string;
@@ -124,6 +129,7 @@ export function parseVmiAoa(aoa: unknown[][]): VmiOrderDraft[] {
     }
     draft.items.push({
       customerItem: text(vals.customerItem),
+      customerPo: text(vals.poNo),
       partNo: text(vals.partNo),
       qty: text(vals.qty),
       lineNumber: text(vals.lineNumber),

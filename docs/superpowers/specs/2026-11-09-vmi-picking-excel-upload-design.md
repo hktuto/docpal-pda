@@ -29,13 +29,29 @@ Qty, Sub Inventory — anything else maps to nullable columns.
 | Item | `picking_items.part_no` (wcl_item_no form) |
 | Qty | `picking_items.qty` (positive integer) |
 | PO Line | `picking_items.line_number` when the cell is a positive integer; otherwise the text (e.g. `18/1`, `1.1`) rides `picking_items.additional_data.poLine` and `line_number` falls back to the row sequence |
-| Customer Item | `picking_items.additional_data.customerItem` (jsonb passthrough) |
+| Customer Item | `picking_items.cust_part_no` (2026-12-19 owner request — the SZ picking list's Cust Part No column prints it; the legacy `additional_data.customerItem` passthrough is still written and stays the fallback for pre-column rows) |
+| Customer PO | order-level `po_no` keeps the group's first non-blank cell; each row's own cell additionally rides `picking_items.additional_data.customer_po` (2026-12-19 owner request — the SZ picking list's Cust PO No column prints it, falling back to `po_no` on rows without it) |
 
 `picking_order_type` is fixed to `'vmi'` by the backend. deliveryDate/priority
 defaults (null / 0). Visibility: `pickingOrderOrgFilter` (db/picking.ts) rides
 `vmi` on the invoice branch — allowedOrgIds + the caller's exact
 (org, sub-inventory) scope pairs; without that branch VMI orders are hidden
 from every picking list/detail query.
+
+### SZ picking-list print (2026-12-19 owner alignment)
+
+On the SZ per-line layout a VMI order prints the upload-sourced refs, not the
+DocPal oracle lookup (VMI orders don't exist in Oracle): the per-line
+**Order No stays blank** (no real order no — it used to print the Customer
+PO), **Cust PO No** = the row's `additional_data.customer_po` (legacy rows
+fall back to the order-level `po_no`), and **Cust Part No** =
+`picking_items.cust_part_no` (legacy rows fall back to
+`additional_data.customerItem`). `enrichCustRefs` only fills what the upload
+left null, so non-VMI orders keep the DocPal lookup behavior unchanged. The
+header's Delivery Date prints `picking_orders.delivery_date` — the admin
+detail page auto-saves date changes (composable
+`useDeliveryDateAutoSave`, owner request: edits used to be lost when the
+Save button was forgotten).
 
 ## Flow (mirrors the CN Excel upload, spec 2026-11-08)
 

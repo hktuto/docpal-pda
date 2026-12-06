@@ -47,6 +47,7 @@ describe("parseVmiAoa", () => {
     expect(first.items).toHaveLength(2); // PO lines 1 + 2 of the same ref
     expect(first.items[0]).toEqual({
       customerItem: "07092612",
+      customerPo: "VHWH00022045", // per-row Customer PO cell
       partNo: "KOA/TLR3APDTE L500F75",
       qty: "2000",
       lineNumber: "1",
@@ -78,7 +79,7 @@ describe("checkVmiDrafts", () => {
     poNo: "",
     subInventoryCode: "HUAWEI",
     orgId: null,
-    items: [{ customerItem: "", partNo: "KOA/A", qty: "100", lineNumber: "1" }],
+    items: [{ customerItem: "", customerPo: "", partNo: "KOA/A", qty: "100", lineNumber: "1" }],
     ...over,
   });
 
@@ -90,8 +91,8 @@ describe("checkVmiDrafts", () => {
     const issues = checkVmiDrafts(
       [
         order({ orderNo: "" }),
-        order({ items: [{ customerItem: "", partNo: "KOA/A", qty: "1,0X0", lineNumber: "" }] }),
-        order({ items: [{ customerItem: "", partNo: "KOA/NOPE", qty: "0", lineNumber: "" }] }),
+        order({ items: [{ customerItem: "", customerPo: "", partNo: "KOA/A", qty: "1,0X0", lineNumber: "" }] }),
+        order({ items: [{ customerItem: "", customerPo: "", partNo: "KOA/NOPE", qty: "0", lineNumber: "" }] }),
       ],
       (k) => k !== "KOA/NOPE",
       () => [7]

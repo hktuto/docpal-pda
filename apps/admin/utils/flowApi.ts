@@ -61,6 +61,10 @@ export interface PickingItemRow {
   lineNumber: number | null;
   shipmentNumber: number | null;
   status: string;
+  /** 客戶料號 — picking_items.cust_part_no from the VMI upload's "Customer
+   *  Item" column; null on non-VMI/legacy rows (optional — backends predating
+   *  the column omit it). */
+  custPartNo?: string | null;
   allocations: {
     id: string;
     qty: number;
@@ -246,7 +250,16 @@ export interface VmiPickingOrderCreate {
   subInventoryCode: string;
   shipTo?: string;
   poNo?: string;
-  items: { partNo: string; qty: number; lineNumber?: number | null; poLine?: string; customerItem?: string }[];
+  items: {
+    partNo: string;
+    qty: number;
+    lineNumber?: number | null;
+    poLine?: string;
+    /** VMI sheet "Customer Item" → picking_items.cust_part_no. */
+    customerItem?: string;
+    /** VMI sheet "Customer PO" (per row) → additional_data.customer_po. */
+    customerPo?: string;
+  }[];
 }
 
 /** customer_accounts row (GET /admin/customer-accounts) — dropdown source for customer_code. */

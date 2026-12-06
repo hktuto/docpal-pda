@@ -51,7 +51,14 @@ adminVmiPickingOrderRoute.post("/picking-orders/vmi-create", async (c) => {
         // Non-integer PO Line cells ("18/1", "1.1") arrive as poLine text and
         // ride additional_data; line_number falls back to the row sequence.
         poLine: optStr(item, "poLine"),
+        // Customer Item → picking_items.cust_part_no (owner request: the SZ
+        // picking-list Cust Part No column prints the uploaded value; the
+        // additional_data.customerItem passthrough is kept as the legacy
+        // record so pre-column exports keep resolving it).
         customerItem: optStr(item, "customerItem"),
+        // Customer PO → additional_data.customer_po per item (the order-level
+        // po_no keeps the group's first non-blank cell).
+        customerPo: optStr(item, "customerPo"),
       };
     });
     return {
@@ -124,11 +131,13 @@ adminVmiPickingOrderRoute.post("/picking-orders/vmi-create", async (c) => {
             allocatedQty: 0,
             lineNumber: item.lineNumber ?? j + 1,
             status: "pending",
+            custPartNo: item.customerItem || null,
             additionalData:
-              item.customerItem || item.poLine
+              item.customerItem || item.poLine || item.customerPo
                 ? {
                     ...(item.customerItem ? { customerItem: item.customerItem } : {}),
                     ...(item.poLine ? { poLine: item.poLine } : {}),
+                    ...(item.customerPo ? { customer_po: item.customerPo } : {}),
                   }
                 : null,
             createdDate: now,

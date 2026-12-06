@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable, text, bigserial, timestamp, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, text, bigserial, timestamp, jsonb, smallint } from "drizzle-orm/pg-core";
 import { now } from "../now.js";
 
 // SSE outbox (design: docs/superpowers/specs/2026-07-18-sse-events-and-swr-cache-design.md).
@@ -24,6 +24,10 @@ export const syncEvents = pgTable("sync_events", {
   id: bigserial("id", { mode: "number" }).primaryKey(), // monotonic resume cursor
   eventType: text("event_type").notNull(), // <table>.<insert|update|delete>
   eventData: jsonb("event_data").notNull(), // {table, action, new, old}
+  // External sync consumers' per-row processed marker — added by hand on the
+  // live DBs ahead of the repo (like picking_items.cust_part_no); adopted
+  // here so the snapshot matches reality. The backend itself never writes it.
+  processed: smallint("processed"),
   createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
   lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
 });

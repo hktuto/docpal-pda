@@ -895,6 +895,9 @@ export interface PickingItemDetail {
   lineNumber: number;
   shipmentNumber: number;
   status: string;
+  /** 客戶料號 — picking_items.cust_part_no, populated by the VMI upload
+   *  ("Customer Item" column); null on non-VMI/legacy rows. */
+  custPartNo: string | null;
   allocations: PickingAllocationDetail[];
   packages: PickingPackageDetail[];
 }
@@ -1043,7 +1046,8 @@ export async function getPickingOrderDetail(
         pi.id, pi.part_no AS "partNo", COALESCE(p.wcl_item_no, pi.part_no) AS "wclItemNo", p.brand,
         pi.qty, pi.picked_qty AS "pickedQty", pi.allocated_qty AS "allocatedQty",
         pi.line_id AS "lineId", pi.line_number AS "lineNumber",
-        pi.shipment_number AS "shipmentNumber", pi.status
+        pi.shipment_number AS "shipmentNumber", pi.status,
+        pi.cust_part_no AS "custPartNo"
       FROM picking_items pi
       -- Upstream-synced DBs may carry duplicate parts rows per wcl_item_no
       -- (the unique constraint is not enforced everywhere — observed on the

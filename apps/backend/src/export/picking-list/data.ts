@@ -41,6 +41,13 @@ interface ItemRow {
   pickedQty: number;
   lineNumber: number | null;
   orderNo: string | null; // additional_data->>'order_no' (upstream passthrough)
+  // Customer refs captured at VMI upload: cust_part_no is the sheet's
+  // "Customer Item" cell (column on new orders, additional_data.customerItem
+  // passthrough on legacy rows); customer_po is the per-row "Customer PO"
+  // cell. The DocPal order-item-refs enrich (custRefs.ts) only fills what
+  // these leave null.
+  custPartNo: string | null;
+  customerPo: string | null;
 }
 
 interface AllocRow {
@@ -99,7 +106,9 @@ export async function loadPickingListDocument(
         pm.part_no AS "mfrPartNo",
         pi.qty, pi.allocated_qty AS "allocatedQty", pi.picked_qty AS "pickedQty",
         pi.line_number AS "lineNumber",
-        pi.additional_data->>'order_no' AS "orderNo"
+        pi.additional_data->>'order_no' AS "orderNo",
+        COALESCE(pi.cust_part_no, pi.additional_data->>'customerItem') AS "custPartNo",
+        pi.additional_data->>'customer_po' AS "customerPo"
       FROM picking_items pi
       -- picking_items.part_no IS the wcl_item_no; the manufacturer's part_no
       -- comes from the deduplicated parts master (one row per wcl_item_no —
@@ -214,14 +223,18 @@ export async function loadPickingListDocument(
       // merged allocation rows — the SZ layout prints these instead of the
       // merged group block.
       lines: group.items.map((item) => ({
-        orderNo:
-          head.orderType === "vmi"
-            ? head.poNo // VMI: the per-line order no is the Customer PO
-            : item.orderNo,
+        // VMI orders have no real (upstream Oracle) order no — the Order No
+        // column stays blank; their Customer PO prints in the Cust PO No
+        // column instead (per-row additional_data.customer_po, falling back
+        // to the order-level po_no on legacy rows created before per-row
+        // capture). Other types keep the additional_data passthrough.
+        orderNo: head.orderType === "vmi" ? null : item.orderNo,
         lineNumber: item.lineNumber,
         mfrPartNo: item.mfrPartNo,
-        custPoNo: null, // filled by route-level enrichCustRefs (SZ layout)
-        custPartNo: null,
+        // Upload-sourced refs pre-fill the columns; route-level
+        // enrichCustRefs (SZ layout) fills only what is left null.
+        custPoNo: item.customerPo ?? (head.orderType === "vmi" ? head.poNo : null),
+        custPartNo: item.custPartNo,
         qty: item.qty,
         allocatedQty: item.allocatedQty,
         pickedQty: item.pickedQty,

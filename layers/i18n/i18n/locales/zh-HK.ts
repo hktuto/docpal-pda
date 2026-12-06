@@ -2191,6 +2191,8 @@ export default {
         deliveryDate: "交貨日期",
         deliveryDateFrom: "交貨日期由",
         deliveryDateTo: "交貨日期至",
+        custPartNo: "客戶料號",
+        deliveryDateAutoSaveFailed: "自動儲存交貨日期失敗",
         labeling: "貼標籤",
         labelingPending: "待貼標籤（揀貨完成起）",
         labelingDone: "貼標籤已於 {at} 由 {by} 完成",

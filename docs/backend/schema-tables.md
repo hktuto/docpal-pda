@@ -587,6 +587,7 @@ Picking order lines.
 | line_id | bigint | Upstream Oracle order-line id (ingest passes `lineId` through; nullable — reconcile falls back to part_no when upstream omits it) |
 | line_number | integer | Upstream Oracle line number (nullable) |
 | shipment_number | integer | Upstream Oracle shipment number (nullable) |
+| cust_part_no | varchar NULL | 客戶料號 — the VMI upload's "Customer Item" cell (spec 2026-11-09-vmi-picking-excel-upload-design.md); the SZ picking list prints it as Cust Part No. Legacy rows may only carry the `additional_data.customerItem` passthrough — the export COALESCEs column → passthrough. Column was added by hand on the live DBs before migration 0095 (idempotent ADD) |
 | status | text NOT NULL DEFAULT 'pending' | Line status (`pending`/`picked`), backend-maintained from `picked_qty` vs `qty` |
 | additional_data | jsonb NULL | Free-form per-line extension data (ingest passes `additionalData` through on insert; not part of reconcile keys) |
 | created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
@@ -1188,6 +1189,7 @@ Read directly by the external sync service (the `GET /sync-events?since=<id>` po
 | id | bigserial PK | Monotonic row id — the sync service's resume cursor |
 | event_type | text NOT NULL | `<table>.<insert\|update\|delete>` |
 | event_data | jsonb NOT NULL | `{table, action, new, old}` — full row images (`to_jsonb(NEW)`/`to_jsonb(OLD)`; `old` null on INSERT, `new` null on DELETE) |
+| processed | smallint NULL | External sync consumers' per-row processed marker — added by hand on the live DBs ahead of the repo (like `picking_items.cust_part_no`); the backend itself never writes it (migration 0095, idempotent ADD) |
 | created_date | timestamp NOT NULL DEFAULT now() | Commit time (UTC) |
 | last_update_date | timestamp NOT NULL DEFAULT now() | Same as created_date (rows are immutable) |
 

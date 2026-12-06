@@ -131,6 +131,15 @@ export const pickingItems = pgTable(
     lineId: bigint("line_id", { mode: "number" }),
     lineNumber: integer("line_number"),
     shipmentNumber: integer("shipment_number"),
+    // 客戶料號 — the VMI sheet's "Customer Item" cell (spec
+    // 2026-11-09-vmi-picking-excel-upload-design.md). Nullable: only VMI
+    // uploads populate it; legacy rows keep the additional_data.customerItem
+    // passthrough (the export COALESCEs column → passthrough). Already
+    // present on the live DBs (HK/SZ/SH + local dev) — added by hand ahead of
+    // the repo, so migration 0095 uses an idempotent ADD (pattern of 0006/
+    // 0092). Name/casing follows the live column and the existing
+    // cust_part_no usage in custRefs.ts / custPartRefs.ts.
+    custPartNo: varchar("cust_part_no"),
     status: text("status").notNull().default("pending"), // pending | picked — backend-maintained from picked_qty vs qty
     additionalData: jsonb("additional_data"), // 上游额外字段透传（无固定结构）
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
