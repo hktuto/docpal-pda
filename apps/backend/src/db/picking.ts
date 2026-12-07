@@ -19,6 +19,7 @@ import { listDateCodePeriods } from "./dateCodePeriods.js";
 import { allowedOrgCondition, allowedOrgFilter } from "./org-filter.js";
 import { assigneeFilter, userScopeCondition, type UserScopeEntry } from "./user-scope.js";
 import { normalizePartNo } from "../decode/codecs.js";
+import { buildReelIdentity } from "./reelIdentity.js";
 import { matchSubInventoryRule } from "./receiving.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
 import { unappliedLabelCount, hasPairingWork } from "./labelApply.js";
@@ -870,6 +871,10 @@ export interface PickingPackageDetail {
    *  record (reel packages); null on item-bound rows. */
   scannedPartNo?: string | null;
   scannedWclItemNo?: string | null;
+  /** Composite reel-label identity (buildReelIdentity, 2026-12) — the PDA
+   *  scan-time duplicate guard checks it against the committed rows.
+   *  Optional: legacy rows omit it. */
+  reelIdentity?: string | null;
   scannedDrawingNo?: string | null;
   /** Aggregate-scan part key — the raw part_no stored on unbound packages. */
   partNo?: string | null;
@@ -1203,6 +1208,7 @@ export async function getPickingOrderDetail(
             pp.scanned_date_code AS "scannedDateCode", pp.scanned_lot_code AS "scannedLotCode",
             pp.scanned_coo AS "scannedCoo", pp.scanned_cow AS "scannedCow",
             pp.scanned_drawing_no AS "scannedDrawingNo",
+            pp.reel_identity AS "reelIdentity",
             pp.shipping_box_id AS "shippingBoxId",
             pp.source_type AS "sourceType", pp.source_id AS "sourceId",
             il.drawing_no AS "drawingNo",
@@ -1240,6 +1246,7 @@ export async function getPickingOrderDetail(
         pp.scanned_coo AS "scannedCoo", pp.scanned_cow AS "scannedCow",
         pp.scanned_part_no AS "scannedPartNo", pp.scanned_wcl_item_no AS "scannedWclItemNo",
         pp.scanned_drawing_no AS "scannedDrawingNo",
+        pp.reel_identity AS "reelIdentity",
         pp.shipping_box_id AS "shippingBoxId",
         pp.source_type AS "sourceType", pp.source_id AS "sourceId",
         COALESCE(
@@ -1390,6 +1397,11 @@ export interface ScanPickingItemInput {
    *  part stays the displayed/matched identity (legacy behavior). */
   scannedPartNo?: string | null;
   scannedWclItemNo?: string | null;
+  /** The label's parsed serial (template serialNo group — e.g. KOA/NCC/TE).
+   *  Feeds the reel-identity duplicate guard (buildReelIdentity); stored
+   *  nowhere individually. NULL → the identity falls back to the raw-string
+   *  comparison. */
+  serialNo?: string | null;
   /** Pick-time scanned batch fields (2026-10-14): the label's parsed
    *  date/lot/coo/cow as scanned. The date code is canonicalized to YYWW at
    *  this boundary (it arrives in the label format) and stored on every
@@ -2699,6 +2711,37 @@ export async function scanPickingOrderReel(
     // (a carton holding multiple allocated parts commits one reel scan per
     // part with the same barcode) — only a re-scan of the SAME part on the
     // same barcode is a double-count.
+    // Reel-identity guard (2026-12 KOA fix): the unique label identity is
+    // part + lot + serial + qty (buildReelIdentity) — the same physical reel
+    // scanned through DIFFERENT symbologies (QR vs Code128) or noisy raws
+    // yields different raw strings but the same identity, which the
+    // whole-raw guard below cannot catch. Only a full decoded identity
+    // participates (missing serial/lot → NULL → this guard is skipped and
+    // the legacy raw guard alone decides). The identity carries the SCAN's
+    // qty (not the per-portion qty) and is scoped per order + part (the part
+    // is inside the identity). Undo (remove-scan) deletes the rows, so a
+    // legitimate re-scan after an undo passes.
+    const reelIdentity = buildReelIdentity({
+      partNo,
+      lotCode: input.lotCode,
+      serialNo: input.serialNo,
+      qty: input.qty,
+    });
+    if (reelIdentity) {
+      const dupIdentity = await queryGet<{ id: string }>(
+        tx,
+        sql`SELECT id FROM picking_packages
+            WHERE picking_order_id = ${orderId} AND reel_identity = ${reelIdentity} LIMIT 1`
+      );
+      if (dupIdentity) {
+        throw new HTTPException(409, {
+          res: new Response(JSON.stringify({ error: "duplicate_reel_scan", barcode: input.barcode?.trim() ?? null }), {
+            status: 409,
+            headers: { "content-type": "application/json" },
+          }),
+        });
+      }
+    }
     if (input.barcode?.trim()) {
       const dup = await queryGet<{ id: string }>(
         tx,
@@ -2918,12 +2961,13 @@ export async function scanPickingOrderReel(
                                          receiving_invoice_item_id, date_code, lot_code, coo, cow, label_barcode,
                                          scanned_part_no, scanned_wcl_item_no, scanned_drawing_no,
                                          scanned_date_code, scanned_lot_code, scanned_coo, scanned_cow,
-                                         created_date, last_update_date)
+                                         reel_identity, created_date, last_update_date)
             VALUES (${pid}, NULL, ${partNo}, ${orderId}, ${p.sourceType}, ${p.sourceId}, ${p.qty},
                     ${p.receivingInvoiceItemId},
                     ${dateCode}, ${p.lotCode ?? input.lotCode ?? null}, ${p.coo ?? input.coo ?? null}, ${p.cow ?? input.cow ?? null}, ${input.barcode ?? null},
                     ${input.scannedPartNo ?? null}, ${input.scannedWclItemNo ?? null}, ${fields.scannedDrawingNo},
-                    ${fields.scannedDateCode}, ${fields.scannedLotCode}, ${fields.scannedCoo}, ${fields.scannedCow}, ${at}, ${at})`
+                    ${fields.scannedDateCode}, ${fields.scannedLotCode}, ${fields.scannedCoo}, ${fields.scannedCow},
+                    ${reelIdentity}, ${at}, ${at})`
       );
       if (p.divertItpId) {
         await linkDivertedTransferPackage(tx, p.divertItpId, pid, at);

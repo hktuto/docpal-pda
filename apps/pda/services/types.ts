@@ -723,6 +723,10 @@ export interface PickingPackage {
   rescannedQty: number;
   /** Raw scan string of the source label (traceability/display only). */
   labelBarcode: string | null;
+  /** Composite reel-label identity "part|LOT|SERIAL|qty" (2026-12 KOA fix,
+   *  backend buildReelIdentity) — the scan-time duplicate guard checks it
+   *  against committed rows when present; legacy rows omit it. */
+  reelIdentity?: string | null;
   shippingBoxId: string | null;
   sourceType: string;
   sourceId: string;
@@ -891,6 +895,10 @@ export interface ScanPickingOrderReelInput {
   lotCode?: string | null;
   coo?: string | null;
   cow?: string | null;
+  /** The label's parsed serial (2026-12 reel-identity duplicate guard:
+  *  part+lot+serial+qty). Optional — absent → the backend falls back to the
+  *  legacy raw-string guard. */
+  serialNo?: string | null;
   barcode?: string | null;
   scannedPartNo?: string | null;
   scannedWclItemNo?: string | null;

@@ -26,6 +26,12 @@ export const labelApplyRecords = pgTable(
      *  applies; the parsed label qty for external ones — the per-package
      *  budget completion sums it; spec 2026-12-04). NULL on legacy rows. */
     qty: integer("qty"),
+    /** Composite reel-label identity (2026-12 KOA duplicate-scan fix):
+     *  "part|LOT|SERIAL|qty" (buildReelIdentity) — the external budget branch
+     *  dedupes on this so re-scanning one physical label never double-credits
+     *  the budget. NULL for internal applies (their uniqueness rides the
+     *  payload-row linkage) and applies without a full decoded identity. */
+    labelIdentity: text("label_identity"),
     appliedBy: text("applied_by").references(() => users.id).notNull(),
     appliedAt: timestamp("applied_at", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),

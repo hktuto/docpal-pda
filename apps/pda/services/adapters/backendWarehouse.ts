@@ -378,6 +378,7 @@ export function createBackendWarehouseService(
         lotCode: input.lotCode ?? undefined,
         coo: input.coo ?? undefined,
         cow: input.cow ?? undefined,
+        serialNo: input.serialNo ?? undefined,
         barcode: input.barcode ?? undefined,
         scannedPartNo: input.scannedPartNo ?? undefined,
         scannedWclItemNo: input.scannedWclItemNo ?? undefined,

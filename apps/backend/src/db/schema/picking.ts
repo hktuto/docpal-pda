@@ -223,6 +223,15 @@ export const pickingPackages = pgTable(
     // itemId is the numeric drawing code). NULL for legacy rows and labels
     // without a drawing code — consumers fall back to the lot join.
     scannedDrawingNo: text("scanned_drawing_no"),
+    // Composite reel-label identity (2026-12 KOA duplicate-scan fix):
+    // "part|LOT|SERIAL|qty" (buildReelIdentity) — the duplicate guard matches
+    // on this instead of the whole raw string, so the same label scanned
+    // through different symbologies/noisy raws is still caught. NULL for
+    // legacy rows and scans without a full decoded identity — those fall
+    // back to the label_barcode raw comparison. Every portion row of one
+    // scan carries the same scan-level identity (the scan's qty, not the
+    // portion's).
+    reelIdentity: text("reel_identity"),
     verified: boolean("verified").notNull().default(false),
     verifyVerified: boolean("verify_verified").notNull().default(false), // verify-step re-scan flag
     // Aggregate re-scan truth (2026-10-03): credited qty from verify scans —

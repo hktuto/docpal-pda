@@ -6,6 +6,7 @@ import { usePickingScanQueue, type ScanQueueRow } from "~/composables/usePicking
 import { useLabelScan, ocrResultToInput } from "~/composables/useLabelScan";
 import { createShelfStockChecker } from "~/utils/shelfStockCheck";
 import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
+import { buildReelIdentity } from "~/utils/reelIdentity";
 import type { PickFromBoxEntry } from "~/components/picking/PickFromBoxDialog.vue";
 
 export type PickingShelfScanMode = "off" | "require-match" | "require-any";
@@ -205,9 +206,23 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
     // scan record — covers scans from previous sessions), reject here
     // instead of waiting for the backend's commit-time 409.
     if (isAggregate() && parsed.serialNo) {
+      // Reel identity (2026-12 KOA fix): committed rows store
+      // part|LOT|SERIAL|qty, so a re-scan through a different symbology
+      // (different raw string) is still caught here; rows without an
+      // identity (legacy) only match their raw.
+      const identity = buildReelIdentity({
+        partNo: String(parsed.partNo ?? ""),
+        lotCode: parsed.lotCode || null,
+        serialNo: parsed.serialNo ?? null,
+        qty: typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty),
+      });
       const committed =
-        orderItems.value.some((i) => (i.packages ?? []).some((p) => p.labelBarcode === raw)) ||
-        (orderRef?.value?.orderScanRecord ?? []).some((p) => p.labelBarcode === raw);
+        orderItems.value.some((i) =>
+          (i.packages ?? []).some((p) => p.labelBarcode === raw || (!!identity && p.reelIdentity === identity))
+        ) ||
+        (orderRef?.value?.orderScanRecord ?? []).some(
+          (p) => p.labelBarcode === raw || (!!identity && p.reelIdentity === identity)
+        );
       if (committed) return { ok: false, message: "duplicate" };
     }
     const result = isAggregate() ? addScanAggregate(parsed, raw, source) : addScan(parsed, raw, source);
