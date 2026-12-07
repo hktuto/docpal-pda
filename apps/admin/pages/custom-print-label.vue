@@ -3,7 +3,8 @@
 // keyed by the header names; Confirm converts them to A4-LWXY print params
 // (utils/customLabelCsv.ts) paged 12 labels per A4 sheet, then a dialog shows
 // the box/label counts, picks the printer, and sends the dynamic-print job.
-import { parseCustomLabelCsv, convertToPrintData, type CustomLabelCsvError } from "~/utils/customLabelCsv";
+import { parseCustomLabelCsv, parseCustomLabelAoa, convertToPrintData, type CustomLabelCsvError } from "~/utils/customLabelCsv";
+import * as XLSX from "xlsx";
 import {
   listPrinters,
   parsePrinterKey,
@@ -37,6 +38,8 @@ const parsed = ref(false);
 
 function errorText(e: CustomLabelCsvError): string {
   if (e.kind === "empty") return t("admin.pages.customPrintLabel.emptyError");
+  if (e.kind === "missing_columns")
+    return t("admin.pages.customPrintLabel.missingColumnsError", { columns: (e.missing ?? []).join(", ") });
   return t("admin.pages.customPrintLabel.rowCountError", {
     line: e.line,
     actual: e.actual,
@@ -66,11 +69,24 @@ async function onFile(e: Event) {
   if (!file) return;
   parsed.value = true;
   try {
-    const txt = await file.text()
-    const res = await parseCustomLabelCsv(txt);
-    header.value = res.header;
-    rows.value = res.rows;
-    errors.value = res.errors;
+    // Excel uploads decode through SheetJS into an array-of-arrays, then run
+    // the same header-normalization pipeline as the CSV path.
+    const isExcel = /\.(xlsx|xls)$/i.test(file.name);
+    if (isExcel) {
+      const wb = XLSX.read(await file.arrayBuffer());
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
+      const res = parseCustomLabelAoa(aoa as unknown[][]);
+      header.value = res.header;
+      rows.value = res.rows;
+      errors.value = res.errors;
+    } else {
+      const txt = await file.text()
+      const res = await parseCustomLabelCsv(txt);
+      header.value = res.header;
+      rows.value = res.rows;
+      errors.value = res.errors;
+    }
   } catch (err) {
     parseError.value = String(err);
   }
@@ -193,7 +209,7 @@ const sizeLabel = computed(() =>
       <p>{{ t("admin.pages.customPrintLabel.description") }}</p>
       <div class="form-row">
         <label for="custom-label-csv">{{ t("admin.pages.customPrintLabel.chooseFile") }}</label>
-        <input id="custom-label-csv" ref="inputEl" type="file" accept=".csv,text/csv" @change="onFile" />
+        <input id="custom-label-csv" ref="inputEl" type="file" accept=".csv,.xlsx,.xls,text/csv" @change="onFile" />
         <p v-if="fileName" class="hint">
           {{ t("admin.pages.customPrintLabel.selected", { name: fileName, size: sizeLabel }) }}
         </p>

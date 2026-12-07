@@ -1,15 +1,39 @@
 // CSV parsing for the Custom Print Label upload — client-side only, no
 // dependency: the file is a plain RFC4180-style export (UTF-8 BOM, CRLF,
-// quoted fields) with a Chinese header row. Rows are keyed by header NAME,
-// never by column index (the upstream export's column set varies by supplier).
+// quoted fields) with a Chinese or English header row. Rows are keyed by
+// header NAME, never by column index (the upstream export's column set
+// varies by supplier). English header names are normalized to the canonical
+// Chinese keys at parse time, so downstream code only ever sees one set of
+// names; files are single-language (one export format per file), per-column
+// aliasing is just the mechanism, not a mixing contract.
+
+/** Columns the print pipeline actually consumes (canonical Chinese names).
+ *  The export carries ~30 more columns that are parsed but unused. */
+export const REQUIRED_LABEL_COLUMNS = ["單號", "物料號", "數量", "物品序列", "標籤一", "LOTNO", "DATECODE"] as const;
+
+/** English export header name → canonical Chinese key. LOTNO and DATECODE
+ *  are identical in both languages so they need no entry. "Quanity" is a
+ *  tolerated typo seen for "Quantity" in some exports. */
+const HEADER_ALIASES: Record<string, string> = {
+  Invoice: "單號",
+  "Part Number": "物料號",
+  Quantity: "數量",
+  Quanity: "數量",
+  "Item Sequence": "物品序列",
+  "Label 1": "標籤一",
+};
 
 export interface CustomLabelCsvError {
-  /** 1-based physical line of the offending record (blank lines skipped). */
+  /** 1-based physical line of the offending record (blank lines skipped); 0 for file-level errors. */
   line: number;
-  /** "column_count" = cell count ≠ header count, row skipped. "empty" = file has no data rows. */
-  kind: "column_count" | "empty";
+  /** "column_count" = cell count ≠ header count, row skipped. "empty" = file
+   *  has no data rows. "missing_columns" = required label columns absent from
+   *  the header (neither Chinese nor English name matched). */
+  kind: "column_count" | "empty" | "missing_columns";
   expected?: number;
   actual?: number;
+  /** Canonical names of the required columns missing from the header. */
+  missing?: string[];
 }
 
 export interface CustomLabelCsvResult {
@@ -295,18 +319,39 @@ export async function convertToPrintData(csvData: Record<string, string>[]) {
 
 export function parseCustomLabelCsv(text: string): CustomLabelCsvResult {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // BOM would poison the first header name
-  const records = splitRecords(text).filter((r) => r.cells.some((c) => c.trim() !== ""));
+  return buildResult(splitRecords(text));
+}
+
+/** Excel entry point: takes the array-of-arrays from
+ *  XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" }) and feeds it
+ *  through the same header-normalization pipeline as the CSV parser, so a
+ *  Chinese or English Excel export behaves identically to the CSV. The xlsx
+ *  lib itself is imported by the page, not this util. */
+export function parseCustomLabelAoa(aoa: unknown[][]): CustomLabelCsvResult {
+  const records = aoa.map((cells, i) => ({
+    cells: cells.map((c) => String(c ?? "")),
+    line: i + 1,
+  }));
+  return buildResult(records);
+}
+
+/** Shared pipeline: header normalization → rows keyed by header name →
+ *  required-column gate. Used by both the CSV text parser and the Excel
+ *  AOA entry point. */
+function buildResult(allRecords: { cells: string[]; line: number }[]): CustomLabelCsvResult {
+  const records = allRecords.filter((r) => r.cells.some((c) => c.trim() !== ""));
   if (records.length === 0) {
     return { header: [], rows: [], errors: [{ line: 0, kind: "empty" }] };
   }
 
-  // Header → column index. Empty names (trailing comma) and duplicate names
+  // Header → column index. English names are normalized to their canonical
+  // Chinese key first; empty names (trailing comma) and duplicate names
   // (first wins) are dropped from the mapping.
   const headerCells = records[0].cells;
   const header: string[] = [];
   const indexByName = new Map<string, number>();
   headerCells.forEach((raw, i) => {
-    const name = raw.trim();
+    const name = HEADER_ALIASES[raw.trim()] ?? raw.trim();
     if (!name || indexByName.has(name)) return;
     indexByName.set(name, i);
     header.push(name);
@@ -331,6 +376,14 @@ export function parseCustomLabelCsv(text: string): CustomLabelCsvResult {
 
   if (rows.length === 0 && errors.length === 0) {
     errors.push({ line: 0, kind: "empty" });
+  }
+
+  // Required-column gate: a data-bearing file whose header matches neither
+  // the Chinese nor the English names fails loudly instead of printing
+  // empty labels downstream.
+  const missing = REQUIRED_LABEL_COLUMNS.filter((c) => !indexByName.has(c));
+  if (rows.length > 0 && missing.length > 0) {
+    errors.push({ line: 0, kind: "missing_columns", missing });
   }
 
   return { header, rows, errors };
