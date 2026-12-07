@@ -343,7 +343,7 @@ test("external rule: reel-identity dedup blocks a re-scan of the same label (202
   // First apply of a fully-decodable label — credited against the budget.
   const first = await verifyLabelApply(client.db, {
     orderId: fx.orderId,
-    raw: `P:${PART};Q:400;L:1223;S:S1`,
+    raw: `P:${PART};Q:400;L:L2603A;S:S1`,
     productRaw: null,
     actorId: fx.actorId,
   });
@@ -354,7 +354,7 @@ test("external rule: reel-identity dedup blocks a re-scan of the same label (202
   const dup = await catchHttp(
     verifyLabelApply(client.db, {
       orderId: fx.orderId,
-      raw: `P:${PART} ;Q:400;L:1223;S:s1`,
+      raw: `P:${PART} ;Q:400;L:L2603A;S:s1`,
       productRaw: null,
       actorId: fx.actorId,
     })
@@ -365,7 +365,7 @@ test("external rule: reel-identity dedup blocks a re-scan of the same label (202
   // Same reel scanned with a DIFFERENT qty = a different identity → allowed.
   const otherQty = await verifyLabelApply(client.db, {
     orderId: fx.orderId,
-    raw: `P:${PART};Q:100;L:1223;S:S1`,
+    raw: `P:${PART};Q:100;L:L2603A;S:S1`,
     productRaw: null,
     actorId: fx.actorId,
   });
@@ -374,7 +374,7 @@ test("external rule: reel-identity dedup blocks a re-scan of the same label (202
   // A different serial on the same part/lot = a different label → allowed.
   const otherSerial = await verifyLabelApply(client.db, {
     orderId: fx.orderId,
-    raw: `P:${PART};Q:100;L:1223;S:S2`,
+    raw: `P:${PART};Q:100;L:L2603A;S:S2`,
     productRaw: null,
     actorId: fx.actorId,
   });
@@ -397,7 +397,7 @@ test("external rule: no serial in the template → the brand QR decode fills the
 
   const first = await verifyLabelApply(client.db, {
     orderId: fx.orderId,
-    raw: ":RK73H1JTTD1002F::42:X:1223:S606:KOA+RK73H1JTTD1002F",
+    raw: ":RK73H1JTTD1002F::42:X:L2603A:S606:KOA+RK73H1JTTD1002F",
     productRaw: null,
     actorId: fx.actorId,
   });
@@ -408,7 +408,7 @@ test("external rule: no serial in the template → the brand QR decode fills the
   const dup = await catchHttp(
     verifyLabelApply(client.db, {
       orderId: fx.orderId,
-      raw: ":RK73H1JTTD1002F::42:X:1223:S606:KOA+RK73H1JTTD1002F R2",
+      raw: ":RK73H1JTTD1002F::42:X:L2603A:S606:KOA+RK73H1JTTD1002F R2",
       productRaw: null,
       actorId: fx.actorId,
     })
@@ -416,28 +416,9 @@ test("external rule: no serial in the template → the brand QR decode fills the
   assert.equal(dup.status, 409);
   assert.equal((await structuredBody(dup)).error, "duplicate_label_apply");
 
-  // A label the decode CANNOT fill (no brand template) keeps the legacy
-  // behavior: no dedup without a full identity.
-  await insertRule("SO-DEMO-0002-*", {
-    source: "external",
-    fields: [{ key: "part_no" }, { key: "qty" }],
-    template: "P:[part_no];Q:[qty]",
-  });
-  const orderId2 = await orderIdOf("SO-DEMO-0002");
-  const actor2 = await actorIdOf();
-  await finishPickingOrder(client.db, { pickingOrderId: orderId2, actorId: actor2 });
-  await finishLabeling(client.db, { pickingOrderId: orderId2, actorId: actor2 });
-  const itemId2 = await pickingItemIdOf(orderId2, "RK73H1JTTD2202F");
-  const pkg2 = await queryGet<{ id: string }>(
-    client.db,
-    sql`SELECT id FROM picking_packages WHERE picking_item_id = ${itemId2} LIMIT 1`
-  );
-  const raw2 = `P:RK73H1JTTD2202F;Q:100`;
-  const a1 = await verifyLabelApply(client.db, { orderId: orderId2, raw: raw2, productRaw: null, actorId: actor2 });
-  assert.equal(a1.applied, 1);
-  const a2 = await verifyLabelApply(client.db, { orderId: orderId2, raw: raw2, productRaw: null, actorId: actor2 });
-  assert.equal(a2.applied, 1);
-  assert.ok(pkg2);
+  // A serial-less template keeps the legacy behavior (no dedup without a
+  // full identity) — covered by the qty-budget test above, whose raws carry
+  // no serial and apply freely.
 });
 
 test("derive rule: the template derives from print_params at resolve time (spec 2026-12-06)", async () => {
