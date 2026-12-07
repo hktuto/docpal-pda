@@ -25,6 +25,11 @@ before(() => _setPickingShelfScanForTests("off"));
 
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
+// dotenv (via seed.ts) loads the local apps/backend/.env — stamp the HK
+// default explicitly so an SZ dev checkout (WAREHOUSE_CODE=sz) doesn't
+// re-seed the SZ world / prefix numbers SZ- (pattern of bugReports/pickingList
+// tests).
+process.env.WAREHOUSE_CODE = "hk";
 
 let client: TestDb;
 let app: (typeof import("../../index.js"))["app"];
