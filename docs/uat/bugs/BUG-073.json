@@ -1,0 +1,14 @@
+{
+  "id": "BUG-073",
+  "dateFound": "2026-12-07",
+  "functionId": "ADM-039",
+  "description": "Custom Print Label (A4-LWXY): the small label's barcode1 (CUST_ITEM_NUMBER) prints nil. The value came only from a long Oracle chain — picking_orders.customer_code → customer_accounts.account_number → mtl_cross_references.cross_reference — and any broken hop yields null. HK remote evidence (ME2612-0102/0105/0111): the order's customer (惠州市蓝微新源技术有限公司) maps to GZ-LANWEI-01 / SZ-LANWEI-02 accounts, and mtl_cross_references under the LWXY 22058 account has no rows for those items, so the chain always missed; meanwhile picking_items.cust_part_no already carries the expected values (22058-0005250D, 22058-0001369D, 22058-0028895D, …) on every line.",
+  "reproSteps": "1. Admin → Custom Print Label, upload a CSV whose 單號 is an order like ME2612-0102 (customer's account chain lacks the mtl_cross_references rows). 2. Print the A4-LWXY small label. 3. barcode1 prints nil.",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "dev",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fixed per owner direction (PR #24): lookupCustItems now resolves CUST_ITEM_NUMBER from the order's own picking_items.cust_part_no FIRST (batched, keyed by 單號 + 物料號); the mtl_cross_references chain is kept as the fallback when the line or the value is missing (legacy behavior preserved). Matching detail: picking_items.part_no has two production conventions — HK upstream-synced orders store the wcl_item_no itself (e.g. 'KOA+RK73H1ETTP 1000F', leading space included), VMI uploads store the supplier MPN (parts.part_no) — both are matched with the same exact wcl_item_no = 物料號 key as the existing parts lookup (direct pi.part_no match OR parts join; no fuzzy match). Verified read-only on HK remote: ME2612-0102 resolves 22058-0005250D / 22058-0001369D. Regression tests: custItemLookup.test.ts 8/8 (cust_part_no wins under both conventions + null/empty falls back to the chain); labelCheck + labelVerifyEngine + pack 30/30; tsc clean; admin vitest 101/101."
+}
