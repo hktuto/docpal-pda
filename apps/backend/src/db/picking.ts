@@ -2724,6 +2724,10 @@ export async function scanPickingOrderReel(
     const reelIdentity = buildReelIdentity({
       partNo,
       lotCode: input.lotCode,
+      // Lot fallback (2026-12): labels that decode no lot code (KOA and
+      // similar) stand in the scanned date code — the PDA side mirrors it
+      // (apps/pda/utils/reelIdentity.ts), so both guards agree.
+      dateCode: input.dateCode,
       serialNo: input.serialNo,
       qty: input.qty,
     });

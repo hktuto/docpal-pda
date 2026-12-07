@@ -572,11 +572,16 @@ async function verifyLabelApplyTemplate(
       : 1; // no qty field → the label credits exactly 1 (budget = 1)
     const serialField = config.fields.find((f) => /serial/i.test(f.key));
     let identitySerial: string | null = serialField ? (parsed[serialField.key] ?? null) : null;
+    let identityDateCode: string | null = null;
     if ((!identitySerial || !identityLot) && input.raw) {
       try {
         const decoded = await decodeScan(db, { raw: input.raw });
         identitySerial ??= decoded.parsed.serialNo ?? null;
         identityLot ??= decoded.parsed.lotCode ?? null;
+        // Lot fallback (2026-12): when the label decodes no lot code (KOA and
+        // similar brands — its "lot" segment IS the date code), the builder
+        // stands in the date code (apps/pda/utils/reelIdentity.ts mirrors it).
+        identityDateCode = decoded.parsed.dateCode ?? null;
       } catch {
         // Best effort — an incomplete identity simply skips the guard.
       }
@@ -584,6 +589,7 @@ async function verifyLabelApplyTemplate(
     labelIdentity = buildReelIdentity({
       partNo: providedIdentities[0]?.value ?? null,
       lotCode: identityLot,
+      dateCode: identityDateCode,
       serialNo: identitySerial,
       qty: identityQty,
     });
