@@ -288,7 +288,6 @@ export function parseLabelWithTemplate(tokens: TemplateToken[], raw: string): Pa
   let cursor = 0;
   for (let i = 0; i < steps.length; i++) {
     const { token, anchor } = steps[i];
-    const nextAnchor = steps[i + 1]?.anchor ?? "";
     if (anchor !== "") {
       const at = raw.indexOf(anchor, cursor);
       if (at < 0) {
@@ -302,10 +301,15 @@ export function parseLabelWithTemplate(tokens: TemplateToken[], raw: string): Pa
       cursor = at + anchor.length;
     }
     // Value = text up to the next field's anchor (first occurrence at/after
-    // the cursor) or end of string. A missing next anchor is NOT an error
-    // here — the field greedily takes the rest (an empty required capture
-    // fails its own checks downstream; a later required anchor missing
-    // surfaces on that field).
+    // the cursor) or end of string. For the LAST field that "next anchor" is
+    // the template's trailing literal — the capture must stop before it, or
+    // every template ending in a delimiter (customer-printed formats e.g.
+    // `...@D[date_code(yymmdd)]@`) bakes the delimiter into the value. A
+    // missing next anchor is NOT an error here — the field greedily takes the
+    // rest (an empty required capture fails its own checks downstream; a
+    // later required anchor missing surfaces on that field; the trailing
+    // literal itself is asserted after the loop).
+    let nextAnchor = steps[i + 1]?.anchor ?? tailAnchor;
     let end = raw.length;
     if (nextAnchor !== "") {
       const at = raw.indexOf(nextAnchor, cursor);

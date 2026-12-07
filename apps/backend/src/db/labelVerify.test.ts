@@ -39,6 +39,20 @@ test("tokenize: syntax errors carry the position", () => {
   assert.throws(() => tokenizeVerifyTemplate("P:[not a field]"), /invalid field/);
 });
 
+test("parse: trailing literal anchor is asserted but excluded from the last capture", () => {
+  const result = parseLabelWithTemplate(
+    tokenizeVerifyTemplate("@U[batch_ref]@M[part_no]@Q[qty]@D[date_code(yymmdd)]@"),
+    "@UX1@M640385-8@Q2000@D261207@"
+  );
+  assert.ok(result.ok);
+  assert.deepEqual(result.parsed.values, {
+    batch_ref: "X1",
+    part_no: "640385-8",
+    qty: "2000",
+    date_code: "261207",
+  });
+});
+
 const FIELDS = [
   { key: "part_no" },
   { key: "qty" },
