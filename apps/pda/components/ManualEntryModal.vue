@@ -596,6 +596,8 @@ async function onCameraScan() {
           v-model="dateCode"
           class="modal__input"
           type="text"
+          inputmode="numeric"
+          pattern="[0-9]*"
           @focus="focusedField = 'dateCode'"
           @blur="focusedField = null"
         />

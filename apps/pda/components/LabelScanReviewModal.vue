@@ -32,7 +32,7 @@
           </label>
           <label class="field">
             <span>{{ $t('labelScanReviewModal.qty') }}</span>
-            <input @focus="selectAll" v-model.number="editable.qty" type="number" min="1" :placeholder="$t('labelScanReviewModal.placeholderQty')" />
+            <input @focus="selectAll" v-model.number="editable.qty" type="number" inputmode="numeric" min="1" :placeholder="$t('labelScanReviewModal.placeholderQty')" />
             <CandidateChips
               v-model="qtyChipValue"
               :candidates="qtyCandidates"
@@ -41,7 +41,7 @@
           </label>
           <label class="field">
             <span>{{ $t('labelScanReviewModal.dateCode') }}</span>
-            <input @focus="selectAll" v-model="editable.dateCode" type="text" :placeholder="$t('labelScanReviewModal.placeholderDateCode')" />
+            <input @focus="selectAll" v-model="editable.dateCode" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('labelScanReviewModal.placeholderDateCode')" />
             <CandidateChips
               v-model="editable.dateCode"
               :candidates="dateCodeCandidates"

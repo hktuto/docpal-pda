@@ -81,6 +81,8 @@
             <input
               v-model="batchDateCode"
               type="text"
+              inputmode="numeric"
+              pattern="[0-9]*"
               class="batch-input"
               :placeholder="$t('adHocPutAway.dateCode')"
               :disabled="committing"
@@ -119,6 +121,8 @@
               <input
                 v-model="item.dateCode"
                 type="text"
+                inputmode="numeric"
+                pattern="[0-9]*"
                 class="item-input"
                 :placeholder="$t('adHocPutAway.dateCode')"
                 :disabled="committing"

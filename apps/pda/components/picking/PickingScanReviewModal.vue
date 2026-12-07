@@ -58,7 +58,7 @@
               </label>
               <label class="field">
                 <span>{{ $t('labelScanReviewModal.dateCode') }}</span>
-                <input v-model="row.parsed.dateCode" type="text" :placeholder="$t('labelScanReviewModal.placeholderDateCode')" @focus="selectAll" />
+                <input v-model="row.parsed.dateCode" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('labelScanReviewModal.placeholderDateCode')" @focus="selectAll" />
                 <CandidateChips
                   show-single
                   v-model="row.parsed.dateCode"

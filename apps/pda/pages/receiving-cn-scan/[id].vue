@@ -827,7 +827,7 @@ const flagReasons: CnFlagItemInput["reason"][] = [
               ? $t("receivingScan.flagOverQty")
               : $t("receivingScan.flagQty", { max: flagShortfall(flagGroup) ?? 0 })
           }}</span>
-          <input v-model="flagQty" class="modal__input" type="number" min="1" :max="flagReason === 'short_ship' ? (flagShortfall(flagGroup) ?? undefined) : undefined" />
+          <input v-model="flagQty" class="modal__input" type="number" inputmode="numeric" min="1" :max="flagReason === 'short_ship' ? (flagShortfall(flagGroup) ?? undefined) : undefined" />
         </label>
         <label class="modal__field">
           <span>{{ $t("receivingScan.flagNote") }}</span>

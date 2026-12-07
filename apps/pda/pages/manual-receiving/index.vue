@@ -449,7 +449,7 @@ async function submit() {
         </label>
         <label class="modal__field">
           <span>{{ $t("manualReceiving.fields.dateCode") }}</span>
-          <input v-model="editItemDraft.dateCode" class="modal__input" type="text" />
+          <input v-model="editItemDraft.dateCode" class="modal__input" type="text" inputmode="numeric" pattern="[0-9]*" />
         </label>
         <label class="modal__field">
           <span>{{ $t("manualReceiving.fields.lotCode") }}</span>
