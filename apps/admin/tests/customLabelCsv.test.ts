@@ -84,7 +84,7 @@ describe("parseCustomLabelCsv", () => {
     物料號: "Part Number",
     數量: "Quantity",
     物品序列: "Item Sequence",
-    標籤一: "Label 1",
+    標籤一: "Label I",
   };
 
   it("accepts the English header row and normalizes it to the canonical Chinese keys", () => {
@@ -116,10 +116,18 @@ describe("parseCustomLabelCsv", () => {
 
   it("tolerates the \"Quanity\" typo for the Quantity column", () => {
     const res = parseCustomLabelCsv(
-      "Invoice,Part Number,Quanity,Item Sequence,Label 1,LOTNO,DATECODE\nA1,P1,100,1,lbl,L1,DC1\n"
+      "Invoice,Part Number,Quanity,Item Sequence,Label I,LOTNO,DATECODE\nA1,P1,100,1,lbl,L1,DC1\n"
     );
     expect(res.errors).toEqual([]);
     expect(res.rows[0].數量).toBe("100");
+  });
+
+  it("matches English aliases case-insensitively", () => {
+    const res = parseCustomLabelCsv(
+      "INVOICE,part number,QUANTITY,item sequence,LABEL I,lotno,datecode\nA1,P1,100,1,lbl,L1,DC1\n"
+    );
+    expect(res.errors).toEqual([]);
+    expect(res.rows[0]).toMatchObject({ 單號: "A1", 物料號: "P1", 數量: "100", 標籤一: "lbl" });
   });
 
   it("reports exactly which required columns are missing when neither language matches", () => {
@@ -136,7 +144,7 @@ describe("parseCustomLabelCsv", () => {
 
 describe("parseCustomLabelAoa", () => {
   const HEADER_ZH = ["單號", "物料號", "數量", "物品序列", "標籤一", "LOTNO", "DATECODE"];
-  const HEADER_EN = ["Invoice", "Part Number", "Quantity", "Item Sequence", "Label 1", "LOTNO", "DATECODE"];
+  const HEADER_EN = ["Invoice", "Part Number", "Quantity", "Item Sequence", "Label I", "LOTNO", "DATECODE"];
 
   it("parses a Chinese Excel export identically to the CSV path", () => {
     const res = parseCustomLabelAoa([
