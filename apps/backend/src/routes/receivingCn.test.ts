@@ -229,7 +229,7 @@ test("happy path: one order + ONE branded invoice; batch_no = invoice_no; items 
                additional_data AS "additionalData"
         FROM receiving_invoice_items_cn
         WHERE receiving_invoice_id IN (SELECT id FROM receiving_invoices_cn WHERE receiving_order_id = ${created.id})
-        ORDER BY created_date, id`
+        ORDER BY created_date, part_no`
   );
   assert.equal(items.length, 3);
   // The user's order numbers are the items' po_no, driving org/sub.
@@ -265,17 +265,20 @@ test("happy path: one order + ONE branded invoice; batch_no = invoice_no; items 
     sql`SELECT entity_type AS "entityType", to_state AS "toState", metadata FROM transaction_logs
         WHERE (entity_type = 'receiving_order_cn' AND entity_id = ${created.id})
            OR (entity_type = 'put_away_task_cn' AND entity_id = ${created.putAwayTaskId})
-        ORDER BY created_date, id`
+        ORDER BY created_date, entity_type`
   );
   assert.deepEqual(
     logs.map((l) => [l.entityType, l.toState]),
     [
-      ["receiving_order_cn", "in_hand"],
       ["put_away_task_cn", "pending"],
+      ["receiving_order_cn", "in_hand"],
     ]
   );
-  assert.equal(logs[0].metadata.source, "manual");
-  assert.deepEqual(logs[0].metadata.orderNos, ["329063176T3", "319000001T1"]);
+  assert.equal(logs.find((l) => l.entityType === "receiving_order_cn")!.metadata.source, "manual");
+  assert.deepEqual(
+    logs.find((l) => l.entityType === "receiving_order_cn")!.metadata.orderNos,
+    ["329063176T3", "319000001T1"]
+  );
 
   // The order is immediately visible in the admin CN order list (no workflow).
   const adminToken = await login("admin", "DocPalAdmin2026!");
