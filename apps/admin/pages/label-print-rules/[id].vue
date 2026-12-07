@@ -112,23 +112,26 @@ const verifyPreviewRows = ref<{ field: string; value: string | null }[] | null>(
 /** A passing sample trial is required before a verify template can save. */
 const verifySamplePassed = ref(false);
 
-const VERIFY_ROLE_I18N: Record<string, string> = {
-  part_no: "partNo",
-  wcl_item_no: "wclItemNo",
-  cus_item_no: "cusItemNo",
-  date_code: "dateCode",
-  lot_code: "lotCode",
-  coo: "coo",
-  qty: "qty",
-};
+import { builtinRoleI18nKey, VERIFY_ROLE_I18N } from "../../utils/verifyRoles";
 
-const verifyRoles = computed(() => [
-  { value: "", label: t("admin.pages.labelPrintRules.verifyRoleCustom") },
-  ...Object.keys(VERIFY_ROLE_I18N).map((r) => ({
-    value: r,
-    label: t(`pack.labelFields.${VERIFY_ROLE_I18N[r]}`),
-  })),
-]);
+/** Role dropdown for a manual-template field row. An empty role is NOT
+ *  custom: the engine falls back to the builtin role named by the key
+ *  (labelVerify.ts roleOf()). When the key hits a builtin role name, the
+ *  empty option shows that builtin role labelled as auto-matched instead of
+ *  misleadingly showing 自訂. */
+function roleOptions(row: { key: string; role: string }): { value: string; label: string }[] {
+  const autoKey = builtinRoleI18nKey(row.key);
+  const emptyLabel = autoKey
+    ? `${t(`pack.labelFields.${autoKey}`)} · ${t("admin.pages.labelPrintRules.verifyRoleAuto")}`
+    : t("admin.pages.labelPrintRules.verifyRoleCustom");
+  return [
+    { value: "", label: emptyLabel },
+    ...Object.keys(VERIFY_ROLE_I18N).map((r) => ({
+      value: r,
+      label: t(`pack.labelFields.${VERIFY_ROLE_I18N[r]}`),
+    })),
+  ];
+}
 
 /** Display label for a derived field's auto-matched role (readonly —
  *  fieldRoles overrides were removed 2026-12-07). */
@@ -701,7 +704,7 @@ async function previewMapping() {
                   :placeholder="$t('admin.pages.labelPrintRules.verifyFieldKeyPlaceholder')"
                 />
                 <select v-model="row.role" class="mapping-row__expr" :aria-label="$t('admin.pages.labelPrintRules.verifyFieldRole')">
-                  <option v-for="r in verifyRoles" :key="r.value" :value="r.value">{{ r.label }}</option>
+                  <option v-for="r in roleOptions(row)" :key="r.value" :value="r.value">{{ r.label }}</option>
                 </select>
                 <button type="button" class="btn btn-sm" @click="removeVerifyFieldRow(i)">×</button>
               </div>

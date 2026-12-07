@@ -3304,6 +3304,7 @@ export default {
         verifyFieldKeyPlaceholder: "字段 key（例如 part_no）",
         verifyFieldRole: "角色",
         verifyRoleCustom: "自定义（只显示不比对）",
+        verifyRoleAuto: "自动对号（依字段名）",
         verifyAddField: "新增字段",
         verifyTemplate: "反推 template",
         verifyInsertField: "插入字段…",

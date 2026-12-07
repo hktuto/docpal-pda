@@ -3308,6 +3308,7 @@ export default {
         verifyFieldKeyPlaceholder: "field key (e.g. part_no)",
         verifyFieldRole: "Role",
         verifyRoleCustom: "Custom (display only)",
+        verifyRoleAuto: "Auto-matched (by field name)",
         verifyAddField: "Add field",
         verifyTemplate: "Reverse-parse template",
         verifyInsertField: "Insert field…",
