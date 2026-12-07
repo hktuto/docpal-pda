@@ -12,15 +12,20 @@
 export const REQUIRED_LABEL_COLUMNS = ["單號", "物料號", "數量", "物品序列", "標籤一", "LOTNO", "DATECODE"] as const;
 
 /** English export header name → canonical Chinese key. LOTNO and DATECODE
- *  are identical in both languages so they need no entry. "Quanity" is a
- *  tolerated typo seen for "Quantity" in some exports. */
+ *  spelled the same in both languages, but exports case them variably, so
+ *  they alias to themselves. "Quanity" is a tolerated typo seen for
+ *  "Quantity" in some exports. Keys are matched case-insensitively (see the
+ *  lookup in buildResult), so "invoice", "INVOICE", "LABEL I" etc. all hit
+ *  the same alias. */
 const HEADER_ALIASES: Record<string, string> = {
-  Invoice: "單號",
-  "Part Number": "物料號",
-  Quantity: "數量",
-  Quanity: "數量",
-  "Item Sequence": "物品序列",
-  "Label 1": "標籤一",
+  invoice: "單號",
+  "part number": "物料號",
+  quantity: "數量",
+  quanity: "數量",
+  "item sequence": "物品序列",
+  "label i": "標籤一",
+  lotno: "LOTNO",
+  datecode: "DATECODE",
 };
 
 export interface CustomLabelCsvError {
@@ -351,7 +356,7 @@ function buildResult(allRecords: { cells: string[]; line: number }[]): CustomLab
   const header: string[] = [];
   const indexByName = new Map<string, number>();
   headerCells.forEach((raw, i) => {
-    const name = HEADER_ALIASES[raw.trim()] ?? raw.trim();
+    const name = HEADER_ALIASES[raw.trim().toLowerCase()] ?? raw.trim();
     if (!name || indexByName.has(name)) return;
     indexByName.set(name, i);
     header.push(name);
