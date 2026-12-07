@@ -20,6 +20,7 @@ export const DATE_CODE_ENCODING_YYWWD = "yywwd";
 export const DATE_CODE_ENCODING_NCC_LOT_YMMDD = "ncc_lot_ymmdd";
 export const DATE_CODE_ENCODING_YMMDD = "ymmdd";
 export const DATE_CODE_ENCODING_YYYYMM_MIDMONTH = "yyyymm_midmonth";
+export const DATE_CODE_ENCODING_YMD_SLASH = "ymd_slash";
 const qrTemplateRegexCache = new Map<string, RegExp | null>();
 
 /** Fields extracted from a raw scan by a supplier QR template. */
@@ -387,6 +388,23 @@ export function decodeYyyymmMidmonthDateCode(raw: string, dateCodeFormat: DateCo
   return toLabelDateCode(canonical, dateCodeFormat) ?? undefined;
 }
 
+/** Decode a slashed full date "YYYY/M/D" (OKAYA `^` segment, e.g.
+ *  "2026/12/1" = 2026-12-01) to the label date code (WWYY under the default
+ *  "wwyy" label format). The exact calendar day is on the label, so the ISO
+ *  week derives from the date itself — no anchor convention involved.
+ *  Returns undefined for malformed input or impossible dates. */
+export function decodeYmdSlashDateCode(raw: string, dateCodeFormat: DateCodeFormat = "wwyy"): string | undefined {
+  const m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(raw);
+  if (!m) return undefined;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return undefined;
+  const canonical = `${String(getIsoYear(date) % 100).padStart(2, "0")}${String(getIsoWeek(date)).padStart(2, "0")}`;
+  return toLabelDateCode(canonical, dateCodeFormat) ?? undefined;
+}
+
 /** Resolve a 5-digit YMMDD ("61013" = 2026-10-13) to a calendar Date. The
  *  one-digit year windows to the latest matching year not after the
  *  reference year. Undefined for non-5-digit input or impossible dates.
@@ -535,6 +553,8 @@ export function parseQrRaw(
     dateCode = rawLotCode ? decodeYmmddDateCode(rawLotCode, new Date(), dateCodeFormat) : undefined;
   } else if (dateCodeEncoding === DATE_CODE_ENCODING_YYYYMM_MIDMONTH) {
     dateCode = rawDateCode ? decodeYyyymmMidmonthDateCode(rawDateCode, dateCodeFormat) : undefined;
+  } else if (dateCodeEncoding === DATE_CODE_ENCODING_YMD_SLASH) {
+    dateCode = rawDateCode ? decodeYmdSlashDateCode(rawDateCode, dateCodeFormat) : undefined;
   } else {
     dateCode = rawDateCode;
   }

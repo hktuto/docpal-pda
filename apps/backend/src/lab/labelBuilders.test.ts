@@ -125,6 +125,31 @@ test("iC-Haus round-trip: JSON Versandetikett incl. COO", () => {
   assert.equal(d.wclItemNo, "ICHAUS/iC-RZ4248 oQFN38-7x5");
 });
 
+test("OKAYA round-trip: variant-2 form with printed part no, ymd date + serial", () => {
+  const raw = buildLabLabelRaw(
+    "47",
+    { partNo: "02LE334MXXT", wclItemNo: "LE334-MX      XT", qty: 4000, date: DATE, lotCode: "C26X30-4476", serialNo: "0967058" },
+    ctx
+  );
+  assert.equal(raw, `C26X30-4476{02LE334MXXT[LE334-MX      XT!4000^2026/10/15+0967058`);
+  const d = decode("47", raw);
+  assert.equal(d.partNo, "LE334-MXXT"); // printed part no wins; spaces collapse
+  assert.equal(d.qty, 4000);
+  assert.equal(d.lotCode, "C26X30-4476");
+  assert.equal(d.dateCode, labelDate); // exact day → same week code
+  assert.equal(d.serialNo, "0967058");
+});
+
+test("OKAYA round-trip: variant-1 compact form without the ^ tail parts", () => {
+  const raw = buildLabLabelRaw("47", { partNo: "RA-362M-V7-Y", qty: 3600, lotCode: "T6M-0971" }, ctx);
+  assert.match(raw, /^T6M-0971\{RA-362M-V7-Y!3600\^\d{4}\/\d{1,2}\/\d{1,2}$/);
+  const d = decode("47", raw);
+  assert.equal(d.partNo, "RA-362M-V7-Y");
+  assert.equal(d.qty, 3600);
+  assert.equal(d.lotCode, "T6M-0971");
+  assert.equal(d.serialNo, undefined);
+});
+
 test("unknown supplier code is rejected with the raw-text hint", () => {
   assert.throws(() => buildLabLabelRaw("999", { partNo: "X" }, ctx), /raw-text mode/);
 });

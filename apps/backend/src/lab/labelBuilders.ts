@@ -191,6 +191,24 @@ const ICHAUS: LabBuilder = {
   },
 };
 
+// OKAYA `!`-delimited reel QR (owner samples, 2026-12-07): lot`{`part`!`qty
+// with an optional `^YYYY/M/D+serial` tail and an optional `[`-marked
+// space-padded printed part no. `wclItemNo` input = the printed part no
+// ("LE334-MX      XT"); given, the label is the variant-2 form (the printed
+// part no wins as the decode identity); omitted, variant 1 (compact part no).
+const OKAYA: LabBuilder = {
+  fields: ["partNo", "wclItemNo", "qty", "date", "lotCode", "serialNo"],
+  build(input) {
+    const partNo = req(input);
+    const lot = (input.lotCode ?? "").trim() || "LAB0001";
+    const spaced = (input.wclItemNo ?? "").trim();
+    const d = dateOf(input);
+    const datePart = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+    const serial = (input.serialNo ?? "").trim();
+    return `${lot}{${partNo}${spaced ? `[${spaced}` : ""}!${qtyOf(input)}^${datePart}${serial ? `+${serial}` : ""}`;
+  },
+};
+
 /** Builders keyed by supplier_profiles.supplier_code (the seeded codes of
  *  src/db/seed-supplier-profiles.ts). Suppliers absent here have no builder —
  *  the lab page falls back to raw-text rendering for them. */
@@ -203,6 +221,7 @@ export const LAB_BUILDERS: Record<string, LabBuilder> = {
   "84915": SII,
   "15915": TE,
   "69915": NDK,
+  "47": OKAYA,
 };
 
 export function buildLabLabelRaw(supplierCode: string, input: LabLabelInput, ctx: LabBuildContext): string {

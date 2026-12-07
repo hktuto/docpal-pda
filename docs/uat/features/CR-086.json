@@ -1,0 +1,14 @@
+{
+ "id": "CR-086",
+ "dateRaised": "2026-12-07",
+ "raisedBy": "Sean",
+ "app": "PDA",
+ "functionId": "PDA-006",
+ "feature": "OKAYA brand QR decode (OKAYA reel QR codec) — one seeded template covers both observed label variants: lot = left of '{'; the optional '['-marked printed (space-padded) part no wins as the part identity when present, else the compact '{'-right part no (variant 1); '!' = qty (plain integer); the optional '^' tail is a slashed calendar date YYYY/M/D (+ optional '+' serial) decoded by the new 'ymd_slash' date-code encoding to the week code (e.g. 2026/12/1 → WWYY 4926), serial captured for the duplicate-scan check. Brand-level qr_code_profiles row (OKAYA, priority 1, QR CODE whitelist) + supplier_profiles row for supplier 47; /dev/lab gains an OKAYA label builder; one-off script add-okaya-brand-profile.mjs adds the rows to existing warehouses (fresh DBs get them via the builtin seed).",
+ "owner": "dev",
+ "priority": "Must have",
+ "reason": "New OKAYA deliveries scan as no-match today — two owner-provided real reel-QR samples had no template.",
+ "status": "Delivered",
+ "targetDate": "",
+ "remarks": "Spec docs/superpowers/specs/2026-12-07-okaya-qr-decode-design.md. Ambiguity resolved openly (variant 2's '{'-right segment '02LE334MXXT' carries a '02' prefix and no hyphen vs the printed 'LE334-MX      XT' — printed form wins as identity, compact segment only used when no '[' segment exists). Caveat reported to owner: neither variant-2 identity form (LE334-MXXT / 02LE334MXXT) matches any current parts row — decode outputs scan truth; match falls back to manual flow. Sample gate: both real samples round-trip (template.test.ts + labelBuilders.test.ts); check-seed-templates 8/8 (also fixed a pre-existing TE BX* SQL drift); backend tsc clean."
+}
