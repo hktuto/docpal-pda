@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { parseCustomLabelCsv } from "~/utils/customLabelCsv";
+import { parseCustomLabelCsv, parseCustomLabelAoa, REQUIRED_LABEL_COLUMNS } from "~/utils/customLabelCsv";
 
 // The real upload example committed for the custom-print-label handoff
 // (docs/dev-guide-zh/flows/custom-print-label.md §0.1).
@@ -49,7 +49,10 @@ describe("parseCustomLabelCsv", () => {
   it("drops blank lines but keeps their line numbers accurate for mismatch errors", () => {
     const res = parseCustomLabelCsv("h1,h2\n1,2\n\nbad\n3,4\n");
     expect(res.rows).toHaveLength(2);
-    expect(res.errors).toEqual([{ line: 4, kind: "column_count", expected: 2, actual: 1 }]);
+    expect(res.errors).toEqual([
+      { line: 4, kind: "column_count", expected: 2, actual: 1 },
+      { line: 0, kind: "missing_columns", missing: [...REQUIRED_LABEL_COLUMNS] },
+    ]);
   });
 
   it("trims cells and drops the trailing empty header column", () => {
@@ -70,5 +73,95 @@ describe("parseCustomLabelCsv", () => {
     expect(res.header).toEqual(["a", "b"]);
     expect(res.rows).toEqual([]);
     expect(res.errors).toEqual([{ line: 0, kind: "empty" }]);
+  });
+
+  // English export header names → canonical Chinese keys (the file is
+  // single-language; aliasing is applied per column). Only the 7 columns
+  // the print pipeline consumes have English names — the other ~30 columns
+  // keep whatever name the export carries and are unused either way.
+  const EN_HEADER: Record<string, string> = {
+    單號: "Invoice",
+    物料號: "Part Number",
+    數量: "Quantity",
+    物品序列: "Item Sequence",
+    標籤一: "Label 1",
+  };
+
+  it("accepts the English header row and normalizes it to the canonical Chinese keys", () => {
+    const text = readFileSync(FIXTURE, "utf8");
+    const lines = text.split("\n");
+    lines[0] = lines[0]
+      .split(",")
+      .map((name) => EN_HEADER[name.trim()] ?? name)
+      .join(",");
+    const res = parseCustomLabelCsv(lines.join("\n"));
+    expect(res.errors).toEqual([]);
+    expect(res.header).toContain("單號");
+    expect(res.header).toContain("物料號");
+    expect(res.header).toContain("標籤一");
+    expect(res.rows).toHaveLength(178);
+    expect(res.rows[0]).toMatchObject({
+      單號: "HK2610-0450",
+      物料號: "KOA+SG73P2ATTD 4701F",
+      數量: "25000",
+      LOTNO: "1907Q031",
+      DATECODE: "20260907",
+    });
+    // Same parse result as the Chinese fixture for the canonical keys.
+    const zh = parseCustomLabelCsv(text);
+    expect(res.rows.map((r) => [r["單號"], r["物料號"], r["標籤一"]])).toEqual(
+      zh.rows.map((r) => [r["單號"], r["物料號"], r["標籤一"]])
+    );
+  });
+
+  it("tolerates the \"Quanity\" typo for the Quantity column", () => {
+    const res = parseCustomLabelCsv(
+      "Invoice,Part Number,Quanity,Item Sequence,Label 1,LOTNO,DATECODE\nA1,P1,100,1,lbl,L1,DC1\n"
+    );
+    expect(res.errors).toEqual([]);
+    expect(res.rows[0].數量).toBe("100");
+  });
+
+  it("reports exactly which required columns are missing when neither language matches", () => {
+    const res = parseCustomLabelCsv("Invoice,Foo,Bar\nA1,x,y\n");
+    expect(res.errors).toEqual([
+      {
+        line: 0,
+        kind: "missing_columns",
+        missing: REQUIRED_LABEL_COLUMNS.filter((c) => c !== "單號"),
+      },
+    ]);
+  });
+});
+
+describe("parseCustomLabelAoa", () => {
+  const HEADER_ZH = ["單號", "物料號", "數量", "物品序列", "標籤一", "LOTNO", "DATECODE"];
+  const HEADER_EN = ["Invoice", "Part Number", "Quantity", "Item Sequence", "Label 1", "LOTNO", "DATECODE"];
+
+  it("parses a Chinese Excel export identically to the CSV path", () => {
+    const res = parseCustomLabelAoa([
+      HEADER_ZH,
+      ["A1", "P1", 25000, 1, "lbl;1153;", "L1", "20260907"],
+      ["A1", "P1", 25000, 2, "lbl;1153;", "L1", "20260907"],
+    ]);
+    expect(res.errors).toEqual([]);
+    expect(res.rows).toHaveLength(2);
+    // Numeric cells stringify so downstream Number(...) conversions behave
+    // exactly like the CSV path.
+    expect(res.rows[0]).toMatchObject({ 單號: "A1", 數量: "25000", DATECODE: "20260907" });
+  });
+
+  it("parses an English Excel export through the same header normalization", () => {
+    const res = parseCustomLabelAoa([
+      HEADER_EN,
+      ["A1", "P1", 100, 1, "lbl", "L1", "DC1"],
+    ]);
+    expect(res.errors).toEqual([]);
+    expect(res.rows[0]).toMatchObject({ 單號: "A1", 物料號: "P1", 數量: "100", 標籤一: "lbl" });
+  });
+
+  it("reports empty for a sheet with no data rows", () => {
+    expect(parseCustomLabelAoa([]).errors).toEqual([{ line: 0, kind: "empty" }]);
+    expect(parseCustomLabelAoa([HEADER_EN]).errors).toEqual([{ line: 0, kind: "empty" }]);
   });
 });
