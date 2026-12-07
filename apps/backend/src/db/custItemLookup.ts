@@ -1,13 +1,23 @@
 // ---------------------------------------------------------------------------
-// Custom Print Label (A4-LWXY) CSV line enrichment: (單號, 物料號) → Oracle
+// Custom Print Label (A4-LWXY) CSV line enrichment: (單號, 物料號) →
 // CUST_ITEM_NUMBER + part description, batched for the whole upload.
-// Chain: picking_orders.order_no → customer_code (by convention a
-// customer_accounts.party_name) → account_number → mtl_cross_references
-// (description = account_number AND inv_item_concat_segs = 物料號) →
-// cross_reference = the label's CUST_ITEM_NUMBER. Description comes from
-// parts (wcl_item_no = 物料號). mtl_cross_references is externally-managed
-// upstream (like wcl_part_drawno — NOT in the Drizzle schema or migrations;
-// raw sql only, missing-table tolerant).
+//
+// CUST_ITEM_NUMBER source priority (2026-12 owner directive — the Oracle
+// chain alone printed nil whenever any hop missed):
+//   1. PRIMARY: picking_items.cust_part_no of the order's own line (the VMI
+//      upload's "Customer Item"; HK upstream-synced orders carry it too).
+//      picking_items references the part by part_no (plain text, no FK) —
+//      HK rows store the wcl_item_no there, VMI rows the supplier MPN — so
+//      the line match accepts either, both via the same exact wcl_item_no =
+//      物料號 key the parts lookup below uses.
+//   2. FALLBACK (legacy behavior, kept as the safety net when the line or
+//      the cust_part_no value is missing): picking_orders.order_no →
+//      customer_code (by convention a customer_accounts.party_name) →
+//      account_number → mtl_cross_references (description = account_number
+//      AND inv_item_concat_segs = 物料號) → cross_reference.
+// Description comes from parts (wcl_item_no = 物料號). mtl_cross_references
+// is externally-managed upstream (like wcl_part_drawno — NOT in the Drizzle
+// schema or migrations; raw sql only, missing-table tolerant).
 // ---------------------------------------------------------------------------
 
 import { sql } from "drizzle-orm";
@@ -22,7 +32,8 @@ export interface CustItemLookupLine {
 }
 
 export interface CustItemLookupResult extends CustItemLookupLine {
-  /** mtl_cross_references.cross_reference; null when any hop of the chain misses. */
+  /** picking_items.cust_part_no first, else mtl_cross_references.cross_reference;
+   *  null when both the line value and every hop of the fallback chain miss. */
   custItemNumber: string | null;
   /** parts.part_no for wcl_item_no = 物料號; null when no part row. */
   partNo: string | null;
@@ -126,7 +137,7 @@ async function queryCrossRefs(
 
 const PAIR_SEP = String.fromCharCode(0);
 
-/** Resolve every line in one pass (4 batched queries total); echoes the
+/** Resolve every line in one pass (5 batched queries total); echoes the
  *  input lines back in order, trimmed. */
 export async function lookupCustItems(db: DbOrTx, rawLines: CustItemLookupLine[]): Promise<CustItemLookupResult[]> {
   const lines = rawLines.map((l) => ({ orderNo: l.orderNo.trim(), wclItemNo: l.wclItemNo.trim() }));
@@ -185,7 +196,43 @@ export async function lookupCustItems(db: DbOrTx, rawLines: CustItemLookupLine[]
     }
   }
 
-  // 4. 物料號 = parts.wcl_item_no → part_no + description + moq. wcl_item_no is
+  // 4. (單號, 物料號) → picking_items.cust_part_no — the PRIMARY
+  //    CUST_ITEM_NUMBER source. picking_items has no part FK (part_no is
+  //    plain text), and production shows two storage conventions: HK
+  //    upstream-synced orders store the wcl_item_no itself in part_no
+  //    ("KOA+RK73H1ETTP 1000F"), while VMI uploads store the supplier MPN
+  //    (parts.part_no). Both are matched with the same exact keys the parts
+  //    lookup below uses — direct pi.part_no = 物料號 OR the parts join on
+  //    part_no + wcl_item_no — no separate fuzzy match. The parts join
+  //    carries the wcl_item_no filter so a join hit always lands on a
+  //    wanted 物料號; CASE prefers it, else the direct pi.part_no match.
+  //    Duplicate order/item rows collapse via MIN (deterministic).
+  //    NULL/empty cust_part_no rows are excluded here; those lines fall
+  //    through to the mtl_cross_references chain.
+  const custPartByLine = new Map<string, string>();
+  const wclItemNosForCustPart = [...new Set(lines.map((l) => l.wclItemNo).filter(Boolean))];
+  if (orderNos.length > 0 && wclItemNosForCustPart.length > 0) {
+    const wclIn = sql.join(wclItemNosForCustPart.map((v) => sql`${v}`), sql`, `);
+    const rows = await queryAll<{ orderNo: string; wclItemNo: string; custPartNo: string }>(
+      db,
+      sql`SELECT po.order_no AS "orderNo",
+                 CASE WHEN p.wcl_item_no IS NOT NULL THEN p.wcl_item_no ELSE pi.part_no END AS "wclItemNo",
+                 MIN(pi.cust_part_no) AS "custPartNo"
+          FROM picking_items pi
+          JOIN picking_orders po ON po.id = pi.picking_order_id
+          LEFT JOIN parts p ON p.part_no = pi.part_no AND p.wcl_item_no IN (${wclIn})
+          WHERE po.order_no IN (${sql.join(orderNos.map((v) => sql`${v}`), sql`, `)})
+            AND (pi.part_no IN (${wclIn}) OR p.wcl_item_no IS NOT NULL)
+            AND pi.cust_part_no IS NOT NULL AND pi.cust_part_no <> ''
+          GROUP BY po.order_no, 2`
+    );
+    for (const r of rows) {
+      const key = `${r.orderNo}${PAIR_SEP}${r.wclItemNo}`;
+      if (!custPartByLine.has(key)) custPartByLine.set(key, r.custPartNo);
+    }
+  }
+
+  // 5. 物料號 = parts.wcl_item_no → part_no + description + moq. wcl_item_no is
   //    NOT unique in production — DISTINCT ON + id keeps one stable row.
   const partByWcl = new Map<string, { partNo: string; itemDescription: string | null; moq: string | number | null }>();
   const wclItemNos = [...new Set(lines.map((l) => l.wclItemNo).filter(Boolean))];
@@ -212,11 +259,15 @@ export async function lookupCustItems(db: DbOrTx, rawLines: CustItemLookupLine[]
   return lines.map((l) => {
     const accountNumber = accountOf(l);
     const part = partByWcl.get(l.wclItemNo);
+    // cust_part_no on the order's own picking line wins; only when the line
+    // or the value is missing do we fall back to the Oracle cross-ref chain.
+    const custPartNo = custPartByLine.get(`${l.orderNo}${PAIR_SEP}${l.wclItemNo}`) ?? null;
+    const chainCustItem =
+      accountNumber && l.wclItemNo ? custItemByPair.get(`${accountNumber}${PAIR_SEP}${l.wclItemNo}`) ?? null : null;
     return {
       orderNo: l.orderNo,
       wclItemNo: l.wclItemNo,
-      custItemNumber:
-        accountNumber && l.wclItemNo ? custItemByPair.get(`${accountNumber}${PAIR_SEP}${l.wclItemNo}`) ?? null : null,
+      custItemNumber: custPartNo ?? chainCustItem,
       partNo: part?.partNo ?? null,
       itemDescription: part?.itemDescription ?? null,
       moq: extractMoq(part?.moq, part?.itemDescription),

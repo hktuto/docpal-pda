@@ -143,6 +143,54 @@ test("cust-item-lookup: null moq and no MOQ= in description returns null", async
   assert.equal(results[0].moq, null);
 });
 
+// Regression (2026-12): the A4-LWXY label's barcode1 printed nil whenever the
+// Oracle chain broke. picking_items.cust_part_no is now the PRIMARY
+// CUST_ITEM_NUMBER source; the mtl_cross_references chain is only the
+// fallback when the line or the value is missing.
+test("cust-item-lookup: picking_items.cust_part_no wins over the cross-ref chain", async () => {
+  await reseed(client);
+  await seedChain(); // chain alone would resolve 28895
+  // VMI-upload convention: part_no = supplier MPN (parts.part_no)
+  await client.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, cust_part_no)
+    VALUES ('test-cl-i1', 'test-cl-1', 'SG73P2ATTD4701F', 100, 'CUST-ITEM-9001')
+  `);
+  const res = await post({ lines: [{ orderNo: "HK2610-0450", wclItemNo: "KOA+SG73P2ATTD 4701F" }] });
+  assert.equal(res.status, 200);
+  const { results } = await res.json();
+  assert.equal(results[0].custItemNumber, "CUST-ITEM-9001");
+});
+
+test("cust-item-lookup: HK convention — picking_items.part_no holds the wcl_item_no", async () => {
+  await reseed(client);
+  await seedChain();
+  // HK upstream-synced orders store the wcl_item_no itself in part_no
+  // (verified on HK remote: 'KOA+RK73H1ETTP 1000F'), so the parts join
+  // misses and the direct pi.part_no = 物料號 match must catch the line.
+  await client.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, cust_part_no)
+    VALUES ('test-cl-i1', 'test-cl-1', 'KOA+SG73P2ATTD 4701F', 100, '22058-0028895D')
+  `);
+  const res = await post({ lines: [{ orderNo: "HK2610-0450", wclItemNo: "KOA+SG73P2ATTD 4701F" }] });
+  assert.equal(res.status, 200);
+  const { results } = await res.json();
+  assert.equal(results[0].custItemNumber, "22058-0028895D");
+});
+
+test("cust-item-lookup: null/empty cust_part_no falls back to the cross-ref chain", async () => {
+  await reseed(client);
+  await seedChain();
+  await client.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, cust_part_no)
+    VALUES ('test-cl-i1', 'test-cl-1', 'SG73P2ATTD4701F', 100, NULL),
+           ('test-cl-i2', 'test-cl-1', 'SG73P2ATTD4701F', 50, '')
+  `);
+  const res = await post({ lines: [{ orderNo: "HK2610-0450", wclItemNo: "KOA+SG73P2ATTD 4701F" }] });
+  assert.equal(res.status, 200);
+  const { results } = await res.json();
+  assert.equal(results[0].custItemNumber, "28895");
+});
+
 test("cust-item-lookup: rejects invalid payloads", async () => {
   await reseed(client);
   assert.equal((await post({})).status, 400);
