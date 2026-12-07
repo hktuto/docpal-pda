@@ -408,6 +408,7 @@ import { usePackWorkLock } from "~/composables/usePackWorkLock";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import { captureLabel } from "~/composables/useLabelScan";
 import { decodeLabel } from "~/utils/labelDecode";
+import { formatDateOnly } from "~/utils/formatDateOnly";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import {
   listPrinters,
@@ -987,7 +988,7 @@ usePageHeader({
       { label: t("pack.headerShipTo"), value: o.shipTo || t("common.noData") },
     ];
     if (o.deliveryDate) {
-      rows.push({ label: t("pack.headerDeliveryDate"), value: new Date(o.deliveryDate).toLocaleDateString() });
+      rows.push({ label: t("pack.headerDeliveryDate"), value: formatDateOnly(o.deliveryDate) });
     }
     if (o.workingByName) rows.push({ label: t("picking.detail.lockedBy"), value: o.workingByName });
     return rows;

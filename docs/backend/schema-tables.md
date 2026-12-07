@@ -10,7 +10,9 @@ table carries
 `created_date`/`last_update_date` — `parts`, `suppliers`, `supplier_profiles`
 and `org_info` name the first column `creation_date` instead — set by
 the app — spec
-`docs/superpowers/specs/2026-07-29-schema-system-fields-supplier-code-design.md`).
+`docs/superpowers/specs/2026-07-29-schema-system-fields-supplier-code-design.md`)
+— **one exception: `picking_orders.delivery_date` stores the HK wall-clock
+date directly (verified on prod 2026-12-07), see the table entry below**.
 This document mirrors the TS definitions exactly — fields
 commented out in the schema files are omitted even though older migrated
 databases may still carry those legacy columns (e.g. `warehouse_code` on
@@ -526,7 +528,7 @@ upstream database — the sync/dedup key is the caller-supplied UUID `id`
 | --- | --- | --- |
 | id | text PK | Order id (UUID) |
 | order_no | text NOT NULL | Order / invoice / TN number (NOT unique — the upstream sync/dedup key is the caller-supplied `id`) |
-| delivery_date | timestamp | Requested delivery date |
+| delivery_date | timestamp | Requested delivery date — date-only semantics stored as the **HK wall-clock** value (invoice orders store end-of-day `23:59:00`/`23:57:00`, TN orders midnight; verified on HK/SZ/SH prod 2026-12-07). Render with `::date::text` (`deliveryDateText`, `src/db/dates.ts`) — unlike the other date-only columns, NO `AT TIME ZONE 'UTC' → 'Asia/Hong_Kong'` +8 conversion |
 | po_no | text | Customer PO number |
 | ship_to | text | Ship-to description (merged with destination country; unstructured, not a full address) |
 | customer_code | text | Customer — opaque upstream customer text (by convention a `customer_accounts.party_name`; no FK, same convention as `parts.part_no`/`brand`) |

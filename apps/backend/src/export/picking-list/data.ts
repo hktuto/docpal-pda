@@ -14,7 +14,7 @@ import { queryAll, queryGet } from "../../db/query.js";
 import { partsMasterByWcl } from "../../db/partsMaster.js";
 import type { PickingListItemOrder } from "../../config.js";
 import type { PickingListAlloc, PickingListDocument } from "./model.js";
-import { businessDateText } from "../../db/dates.js";
+import { businessDateText, deliveryDateText } from "../../db/dates.js";
 
 interface OrderHeadRow {
   orderId: string;
@@ -86,7 +86,13 @@ export async function loadPickingListDocument(
         po.customer_code AS "customerCode",
         -- VMI (and any other order type) without a delivery date prints the
         -- order created date instead — the header column must not be blank.
-        ${businessDateText(sql`COALESCE(po.delivery_date, po.created_date)`)} AS "deliveryDate",
+        -- delivery_date is stored HK wall-clock (deliveryDateText) while
+        -- created_date is a real UTC instant (businessDateText), so each
+        -- branch renders with its own convention.
+        COALESCE(
+          ${deliveryDateText(sql`po.delivery_date`)},
+          ${businessDateText(sql`po.created_date`)}
+        ) AS "deliveryDate",
         po.ship_to AS "shipTo",
         po.org_id AS "orgId",
         po.sub_inventory_code AS "subInventoryCode",

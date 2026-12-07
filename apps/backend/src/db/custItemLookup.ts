@@ -22,7 +22,7 @@
 
 import { sql } from "drizzle-orm";
 import { queryAll, type DbOrTx } from "./query.js";
-import { businessDateText } from "./dates.js";
+import { deliveryDateText } from "./dates.js";
 
 export interface CustItemLookupLine {
   /** CSV 單號 (picking_orders.order_no). */
@@ -152,7 +152,7 @@ export async function lookupCustItems(db: DbOrTx, rawLines: CustItemLookupLine[]
     const rows = await queryAll<{ orderNo: string; customerCode: string | null; deliveryDate: string | null }>(
       db,
       sql`SELECT order_no AS "orderNo", MIN(customer_code) AS "customerCode",
-                 ${businessDateText(sql`MIN(delivery_date)`)} AS "deliveryDate"
+                 ${deliveryDateText(sql`MIN(delivery_date)`)} AS "deliveryDate"
           FROM picking_orders
           WHERE order_no IN (${sql.join(orderNos.map((v) => sql`${v}`), sql`, `)})
           GROUP BY order_no`

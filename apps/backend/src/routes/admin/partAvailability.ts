@@ -15,7 +15,7 @@ import { transferFromScope } from "../../db/internalTransferAllocate.js";
 import { dateCodeRank, isOutdatedRank, outdatedThresholdRank, toCanonicalDateCode } from "../../db/dateCode.js";
 import { locationMatches, type LocationMatchContext } from "../../db/locationMatch.js";
 import { transferConsumedPackageQtySql } from "../../db/internalTransferAvailability.js";
-import { businessDateText } from "../../db/dates.js";
+import { deliveryDateText } from "../../db/dates.js";
 
 // Admin part-availability lookup: every stock location (inventory_lots) and
 // every receiving line (any status) holding a part, matched exactly by
@@ -221,7 +221,7 @@ adminPartAvailabilityRoute.get("/part-demand", async (c) => {
         po.id AS "pickingOrderId",
         po.order_no AS "orderNo",
         po.status AS "orderStatus",
-        ${businessDateText(sql`po.delivery_date`)} AS "deliveryDate",
+        ${deliveryDateText(sql`po.delivery_date`)} AS "deliveryDate",
         po.org_id AS "orgId",
         po.sub_inventory_code AS "subInventoryCode",
         pi.id AS "pickingItemId",
