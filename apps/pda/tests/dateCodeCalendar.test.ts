@@ -4,7 +4,7 @@
 // flow's label format — the shape the commit endpoint expects (it
 // canonicalizes server-side, same as scanned label codes).
 import { describe, expect, it } from "vitest";
-import { dateToDateCode, labelDateCodeFromDate, parseDateCode, swapDateCode } from "../utils/dateCode";
+import { dateToDateCode, labelDateCodeFromDate, parseDateCode, parseYmdInput, swapDateCode } from "../utils/dateCode";
 
 describe("labelDateCodeFromDate (calendar → week code)", () => {
   it("converts a picked day to the canonical ISO-week YYWW code", () => {
@@ -54,5 +54,41 @@ describe("labelDateCodeFromDate (calendar → week code)", () => {
     for (let d = 7; d <= 13; d++) {
       expect(labelDateCodeFromDate(new Date(2026, 11, d), "yyww")).toBe("2650");
     }
+  });
+});
+
+describe("parseYmdInput (YYYYMMDD quick entry → calendar jump)", () => {
+  it("parses a complete, real YYYYMMDD into the local calendar day", () => {
+    const d = parseYmdInput("20261207");
+    expect(d).not.toBeNull();
+    expect(d!.getFullYear()).toBe(2026);
+    expect(d!.getMonth()).toBe(11); // December (0-based)
+    expect(d!.getDate()).toBe(7);
+    // And it converts through the same label path as a picked day.
+    expect(labelDateCodeFromDate(d!, "yyww")).toBe("2650");
+    expect(labelDateCodeFromDate(d!, "wwyy")).toBe("5026");
+  });
+
+  it("rejects impossible dates instead of rolling over (20261332, 20260231)", () => {
+    // Month 13 / day 32 — and Feb 31, which new Date() would silently
+    // roll into March if unchecked.
+    expect(parseYmdInput("20261332")).toBeNull();
+    expect(parseYmdInput("20260231")).toBeNull();
+    expect(parseYmdInput("20260431")).toBeNull();
+    expect(parseYmdInput("20260010")).toBeNull(); // month 0
+    expect(parseYmdInput("20261200")).toBeNull(); // day 0
+  });
+
+  it("rejects incomplete or non-numeric input without throwing", () => {
+    expect(parseYmdInput("2026")).toBeNull();
+    expect(parseYmdInput("2026120")).toBeNull();
+    expect(parseYmdInput("202612071")).toBeNull();
+    expect(parseYmdInput("2026-1207")).toBeNull();
+    expect(parseYmdInput("")).toBeNull();
+  });
+
+  it("handles leap years", () => {
+    expect(parseYmdInput("20280229")).not.toBeNull(); // 2028 is a leap year
+    expect(parseYmdInput("20270229")).toBeNull(); // 2027 is not
   });
 });
