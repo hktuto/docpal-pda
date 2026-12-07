@@ -4,7 +4,7 @@
   </NuxtLayout>
   <ServerDownOverlay />
   <AppUpdate />
-  <LazyDevScanSimulator v-if="devOnly" />
+  <LazyDevScanSimulator  />
 </template>
 
 <script setup lang="ts">
