@@ -23,7 +23,7 @@ import { buildReelIdentity } from "./reelIdentity.js";
 import { matchSubInventoryRule } from "./receiving.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
 import { unappliedLabelCount, hasPairingWork } from "./labelApply.js";
-import { businessDateText } from "./dates.js";
+import { deliveryDateText } from "./dates.js";
 import {
   assertNoUnresolvedOutdatedWarnings,
   checkPartScanOutdated,
@@ -360,7 +360,7 @@ export interface PickingOrderListRow {
   poNo: string | null;
   shipTo: string | null;
   customerCode: string | null;
-  /** Date-only YYYY-MM-DD (delivery_date holds a UTC wall-clock timestamp;
+  /** Date-only YYYY-MM-DD (delivery_date is stored HK wall-clock;
    *  list/detail selects render ::date::text so clients never shift days). */
   deliveryDate: string | null;
   orgId: number | null;
@@ -486,7 +486,7 @@ export async function listPickingOrders(
         po.picking_order_type AS "pickingOrderType", po.remark,
         po.po_no AS "poNo", po.ship_to AS "shipTo",
         po.customer_code AS "customerCode",
-        ${businessDateText(sql`po.delivery_date`)} AS "deliveryDate",
+        ${deliveryDateText(sql`po.delivery_date`)} AS "deliveryDate",
         po.org_id AS "orgId", po.sub_inventory_code AS "subInventoryCode",
         po.priority_seq AS "prioritySeq",
         po.working_by AS "workingBy", w.display_name AS "workingByName",
@@ -546,8 +546,8 @@ export async function listPickingOrders(
       ${allocations.length ? sql`AND po.allocation_status = ANY(ARRAY[${sql.join(allocations, sql`, `)}])` : sql``}
       ${types.length ? sql`AND po.picking_order_type = ANY(ARRAY[${sql.join(types, sql`, `)}])` : sql``}
       ${search ? sql`AND (po.order_no ILIKE ${"%" + search + "%"} OR po.po_no ILIKE ${"%" + search + "%"} OR po.customer_code ILIKE ${"%" + search + "%"} OR po.ship_to ILIKE ${"%" + search + "%"})` : sql``}
-      ${opts?.deliveryDateFrom ? sql`AND (${businessDateText(sql`po.delivery_date`)}) >= ${opts.deliveryDateFrom}` : sql``}
-      ${opts?.deliveryDateTo ? sql`AND (${businessDateText(sql`po.delivery_date`)}) <= ${opts.deliveryDateTo}` : sql``}
+      ${opts?.deliveryDateFrom ? sql`AND (${deliveryDateText(sql`po.delivery_date`)}) >= ${opts.deliveryDateFrom}` : sql``}
+      ${opts?.deliveryDateTo ? sql`AND (${deliveryDateText(sql`po.delivery_date`)}) <= ${opts.deliveryDateTo}` : sql``}
       ${pickingOrderOrgFilter(sql`po.org_id`, sql`po.sub_inventory_code`, sql`po.picking_order_type`, opts?.scope)}
       ${assigneeFilter(sql`po.assignee`, opts?.username)}
       GROUP BY po.id, w.display_name, fi.to_subinventory, fa.org_id, fa.sub_inventory_code
@@ -588,7 +588,7 @@ export async function listLabelingOrders(
         po.id, po.order_no AS "orderNo",
         po.picking_order_type AS "pickingOrderType",
         po.customer_code AS "customerCode", po.ship_to AS "shipTo",
-        ${businessDateText(sql`po.delivery_date`)} AS "deliveryDate",
+        ${deliveryDateText(sql`po.delivery_date`)} AS "deliveryDate",
         pt.assignee,
         COUNT(pi.id) FILTER (WHERE pi.status <> 'cancelled')::int AS "itemCount",
         COALESCE(SUM(pi.qty) FILTER (WHERE pi.status <> 'cancelled'), 0)::int AS "totalQty",
@@ -630,7 +630,7 @@ export async function listLabelPrintingOrders(
         po.id, po.order_no AS "orderNo",
         po.picking_order_type AS "pickingOrderType",
         po.customer_code AS "customerCode", po.ship_to AS "shipTo",
-        ${businessDateText(sql`po.delivery_date`)} AS "deliveryDate",
+        ${deliveryDateText(sql`po.delivery_date`)} AS "deliveryDate",
         pt.assignee,
         COUNT(pi.id) FILTER (WHERE pi.status <> 'cancelled')::int AS "itemCount",
         COALESCE(SUM(pi.qty) FILTER (WHERE pi.status <> 'cancelled'), 0)::int AS "totalQty",
@@ -1044,7 +1044,7 @@ export async function getPickingOrderDetail(
     sql`
       SELECT
         po.id, po.order_no AS "orderNo", po.status, po.allocation_status AS "allocationStatus",
-        ${businessDateText(sql`po.delivery_date`)} AS "deliveryDate", po.po_no AS "poNo",
+        ${deliveryDateText(sql`po.delivery_date`)} AS "deliveryDate", po.po_no AS "poNo",
         po.ship_to AS "shipTo",
         po.customer_code AS "customerCode",
         po.org_id AS "orgId", po.sub_inventory_code AS "subInventoryCode",
@@ -3670,7 +3670,7 @@ export async function listLabelCheckOrders(
         po.id, po.order_no AS "orderNo",
         po.picking_order_type AS "pickingOrderType",
         po.customer_code AS "customerCode", po.ship_to AS "shipTo",
-        ${businessDateText(sql`po.delivery_date`)} AS "deliveryDate",
+        ${deliveryDateText(sql`po.delivery_date`)} AS "deliveryDate",
         pt.assignee,
         COUNT(pi.id) FILTER (WHERE pi.status <> 'cancelled')::int AS "itemCount",
         COALESCE(SUM(pi.qty) FILTER (WHERE pi.status <> 'cancelled'), 0)::int AS "totalQty",

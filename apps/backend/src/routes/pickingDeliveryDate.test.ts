@@ -1,13 +1,18 @@
-// Route-level regression tests for the date-only delivery_date contract
-// (BUG: PDA picking list showed the delivery date one day earlier than the
-// admin console). delivery_date is date-only semantics stored as a UTC
-// wall-clock timestamp (schema-tables.md: all timestamps are UTC wall-clock) —
-// upstream sync writes e.g. HK midnight 2026-12-08 as '2026-12-07 16:00:00'.
-// The list/detail selects now render `::date::text`, so the API returns a
-// plain "YYYY-MM-DD" and both frontends display the string verbatim — a UTC
-// backend + a +0800 client agree on the same calendar day. Dynamic app import
-// so DATABASE_URL points at the test DB first (same pattern as
-// admin/pickingList.test.ts).
+// Route-level regression tests for the date-only delivery_date contract.
+//
+// picking_orders.delivery_date is stored as the HK wall-clock value directly
+// (verified 2026-12-07 against HK/SZ/SH prod: invoice orders store end-of-day
+// '23:59:00'/'23:57:00', TN orders midnight '00:00:00'; no UTC-converted
+// '16:00:00' rows exist). The list/detail selects render `::date::text` — the
+// stored calendar day, no timezone conversion — so the API returns a plain
+// "YYYY-MM-DD" and both frontends display the string verbatim. (A +8
+// conversion would roll end-of-day values into the next day.)
+//
+// receiving_orders.delivery_date follows the OTHER convention — UTC
+// wall-clock written by the upstream sync (e.g. HK midnight 2026-12-08 as
+// '2026-12-07 16:00:00') — and still renders through businessDateText.
+// Dynamic app import so DATABASE_URL points at the test DB first (same
+// pattern as admin/pickingList.test.ts).
 
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
@@ -42,7 +47,7 @@ function req(path: string, init?: RequestInit) {
 }
 
 /** Insert a picking order and stamp delivery_date exactly like the upstream
- *  sync writes it (raw UTC wall-clock text). */
+ *  sync writes it (raw HK wall-clock text). */
 async function seedPickingOrder(orderNo: string, deliveryTimestamp: string | null): Promise<string> {
   const orderId = randomUUID();
   await insertPickingOrder(client.db, orderId, {
@@ -57,11 +62,11 @@ async function seedPickingOrder(orderNo: string, deliveryTimestamp: string | nul
   return orderId;
 }
 
-test("GET /picking-orders renders a UTC-shifted delivery_date as its calendar day", async () => {
+test("GET /picking-orders renders an end-of-day delivery_date as its stored calendar day", async () => {
   await reseed(client);
   await client.db.execute(sql`DELETE FROM picking_orders`);
-  // HK midnight 2026-12-08, as the upstream sync stores it (UTC wall-clock):
-  const id = await seedPickingOrder("SO-DD-SHIFT", "2026-12-07 16:00:00");
+  // HK end-of-day 2026-12-08, as the upstream sync stores it (wall-clock):
+  const id = await seedPickingOrder("SO-DD-EOD", "2026-12-08 23:59:00");
 
   const list = await (await req("/picking-orders")).json();
   const row = list.rows.find((r: { id: string }) => r.id === id);
@@ -85,7 +90,7 @@ test("GET /picking-orders renders midnight-stored delivery_date unchanged", asyn
 test("delivery-date range filter matches the date-only value", async () => {
   await reseed(client);
   await client.db.execute(sql`DELETE FROM picking_orders`);
-  const id = await seedPickingOrder("SO-DD-FILTER", "2026-12-07 16:00:00");
+  const id = await seedPickingOrder("SO-DD-FILTER", "2026-12-08 23:59:00");
 
   const inRange = await (
     await req("/picking-orders?deliveryDateFrom=2026-12-08&deliveryDateTo=2026-12-08")
@@ -109,7 +114,8 @@ test("GET /receiving-orders renders a UTC-shifted delivery_date as its calendar 
     order: { supplierCode: "DAITO", deliveryDate: "2026-12-08" },
     invoices: [{ invoiceNo: "INV-DD-1", totalCtn: 1, items: [] }],
   });
-  // Overwrite with the raw UTC wall-clock the external sync would write:
+  // Receiving orders keep the OTHER convention: the external sync writes the
+  // UTC wall-clock, and businessDateText still renders the HK business day.
   await client.db.execute(
     sql`UPDATE receiving_orders SET delivery_date = '2026-12-07 16:00:00'::timestamp WHERE batch_no = ${batchNo}`
   );

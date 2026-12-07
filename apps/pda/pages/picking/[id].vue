@@ -52,6 +52,7 @@ import { usePickingWorkLock } from "~/composables/usePickingWorkLock";
 import { useFlowSteps } from "~/composables/useFlowSteps";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import { resolvePickingFinishRoute } from "~/utils/labeling";
+import { formatDateOnly } from "~/utils/formatDateOnly";
 import { ApiError } from "~/services/apiClient";
 import PickingItemsSection from "~/components/picking/PickingItemsSection.vue";
 import PickingIssueBanner from "~/components/picking/PickingIssueBanner.vue";
@@ -164,7 +165,7 @@ usePageHeader({
       { label: t("picking.detail.customer"), value: o.customerCode || t("common.noData") },
       {
         label: t("picking.detail.deliveryDate"),
-        value: o.deliveryDate ? new Date(o.deliveryDate).toLocaleDateString() : t("common.noData"),
+        value: formatDateOnly(o.deliveryDate) || t("common.noData"),
       },
       { label: t("picking.detail.poNo"), value: o.poNo || t("common.noData") },
     ];

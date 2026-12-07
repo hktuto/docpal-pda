@@ -177,6 +177,7 @@ import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import { useBrandSymbologyScope } from "~/composables/useScannerConfig";
 import { usePickingScanSession } from "~/composables/usePickingScanSession";
 import { useViewConfig } from "~/composables/useViewConfig";
+import { formatDateOnly } from "~/utils/formatDateOnly";
 import { useFlowSteps } from "~/composables/useFlowSteps";
 import { captureLabel, ocrResultToInput } from "~/composables/useLabelScan";
 import { badgeClass } from "~/composables/useStatusBadge";
@@ -856,7 +857,7 @@ usePageHeader({
       { label: t("picking.detail.customer"), value: o.customerCode || t("common.noData") },
       {
         label: t("picking.detail.deliveryDate"),
-        value: o.deliveryDate ? new Date(o.deliveryDate).toLocaleDateString() : t("common.noData"),
+        value: formatDateOnly(o.deliveryDate) || t("common.noData"),
       },
       { label: t("picking.detail.poNo"), value: o.poNo || t("common.noData") },
       { label: t("picking.detail.shipTo"), value: o.shipTo || t("common.noData") },
