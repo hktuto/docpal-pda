@@ -138,7 +138,7 @@ import { scrollToItem } from "~/utils/scroll";
 import { rawCode } from "~/utils/text";
 import { decodeLabel } from "~/utils/labelDecode";
 import { listCnBoxes, parseCnBoxQr, resolveCnBox, type CnBoxEntry, type CnBoxQr } from "~/utils/cnBoxQr";
-import { compareByPoLineThenPartNo, findCnPutAwayTargets, findPutAwayTargets, matchPutAwayCarton } from "~/utils/putAwayScan";
+import { findCnPutAwayTargets, findPutAwayTargets, matchPutAwayCarton } from "~/utils/putAwayScan";
 import {
   groupPutAwayItems,
   skipScanLines,
@@ -322,30 +322,21 @@ const matchItems = computed<PutAwayExpectedItem[]>(() => {
 });
 
 // Scan-match pool: items with anything left to put away, or with scans still
-// pending. CN mode orders the pool po_line → part_no (the warehouse works the
-// sheet by PO line); standard keeps the backend order. The DISPLAYED list
+// pending. Order comes straight from the backend (DB-level part_no sort, the
+// picking-detail pattern) — no client-side re-sort. The DISPLAYED list
 // (displayItems → groups) is broader: fully put-away items stay visible,
 // dimmed with a done chip.
 const visibleItems = computed(() => {
-  const list = matchItems.value.filter(
+  return matchItems.value.filter(
     (item) =>
       item.remainingQty > 0 || (stagedQtyByItem.value[item.id] ?? 0) > 0
   );
-  if (cnMode.value) list.sort(compareByPoLineThenPartNo);
-  return list;
 });
 
-// Display list: every item on the order. Standard mode keeps the backend
-// order (po_no → po_line → row id) — the same default as the admin receiving
-// detail; re-sorting by part_no flips mixed letter/digit names (RK73B2… vs
-// RK73H2…) away from the invoice's PO-line order. CN mode keeps its po_line →
-// part_no order. Done groups (nothing remaining, nothing staged) render
-// dimmed instead of disappearing.
-const displayItems = computed(() => {
-  const list = [...matchItems.value];
-  if (cnMode.value) list.sort(compareByPoLineThenPartNo);
-  return list;
-});
+// Display list: every item on the order, in the backend's DB part_no order
+// (same as the picking order detail). Done groups (nothing remaining, nothing
+// staged) render dimmed instead of disappearing.
+const displayItems = computed(() => matchItems.value);
 
 // Display grouping: one card per part, summed qty (spec 2026-10-05). Writes
 // stay per receiving line — scans are split FIFO across the group's lines.

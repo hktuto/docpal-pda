@@ -600,7 +600,11 @@ export async function getPutAwayAggregate(db: AppDb, orderId: string): Promise<P
         GROUP BY sbi.receiving_invoice_item_id
       ) staged ON staged.receiving_invoice_item_id = rii.id
       WHERE ri.receiving_order_id = ${orderId}
-      ORDER BY rii.po_no, rii.po_line, rii.id
+      -- DB-level part_no order (same pattern as the picking detail items,
+      -- ORDER BY pi.part_no ASC, pi.created_date, pi.id): the PDA list must
+      -- not re-sort in JS — a JS compare disagrees with the DB's collation.
+      -- created_date keeps same-part lines in invoice entry order (FIFO).
+      ORDER BY rii.part_no ASC, rii.created_date, rii.id
     `
   );
 
