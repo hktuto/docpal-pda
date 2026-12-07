@@ -1,0 +1,14 @@
+{
+  "id": "BUG-071",
+  "dateFound": "2026-12-17",
+  "functionId": "ADM-022",
+  "description": "Receiving order allocation tooltip and the live shipper download do not show internal-transfer reservations: both reads only joined the picking `allocations` table, so stock reserved by an internal transfer (internal_transfer_allocations — which nets the same dock stock per the shared-pool invariant) was invisible on the receiving detail's allocated-qty cell and missing from the shipper's allocation slots.",
+  "reproSteps": "1. In-hand receiving order with a line reserved by an internal transfer (Re-allocate on the IT order sourcing that line / dock pool). 2. Admin → receiving detail: the allocated-qty cell shows no row for the reservation; allocatedQty ignores it. 3. Download shipper: no slot for the transfer reservation.",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "dev",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fixed 2026-12-17 per owner display spec: a reservation whose transfer item is promised to a picking order (allocations.internal_transfer_item_id — the divert case) shows the PICKING order's number; a pure transfer reservation shows the TRANSFER order's own number. Shared loader src/db/transferReservationDisplay.ts (FIFO attribution of the item's picking promises across its ita rows by created_date) feeds both GET /receiving-orders/:id (new `transfer` field on item allocations; rows are display-only, purple TransferAllocationRow, tooltip links the picking order + via-transfer) and the live shipper (diverted slices merge into the picking order's slot column, standalone reservations get a column under the IT order number); allocatedQty now counts ita reservations (item-level + dock pool). Verified against HK prod (192.168.3.99): BATCH-2026-12-03-001427 / IT SZ2612-0073 — diverted 5000 slice shows picking order ME2612-0113, the remainder and standalone items show SZ2612-0073. Regression tests: src/routes/receivingItAllocationDisplay.test.ts (4 cases)."
+}

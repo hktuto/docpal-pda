@@ -15,6 +15,7 @@ import {
   scanReceivingOrder,
 } from "../db/receiving.js";
 import { allocateForReceivingOrder, awaitAllocationTask } from "../db/allocate.js";
+import { loadTransferReservationSegments } from "../db/transferReservationDisplay.js";
 import { actorFrom } from "../auth/middleware.js";
 import { allowedOrgFilter } from "../db/org-filter.js";
 import { getUserScope, receivingOrderScopeFilter, userScopeFilter } from "../db/user-scope.js";
@@ -316,13 +317,22 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
     db,
     sql`
       WITH order_alloc_pool AS (
-        SELECT pi.part_no, SUM(a.qty)::int AS qty
-        FROM allocations a
-        JOIN picking_items pi ON pi.id = a.picking_item_id
-        JOIN picking_orders po ON po.id = pi.picking_order_id
-        WHERE a.receiving_order_id = ${id}
-          AND po.status IN ('pending', 'picking', 'allocated')
-        GROUP BY pi.part_no
+        SELECT part_no, SUM(qty)::int AS qty FROM (
+          SELECT pi.part_no AS part_no, a.qty
+          FROM allocations a
+          JOIN picking_items pi ON pi.id = a.picking_item_id
+          JOIN picking_orders po ON po.id = pi.picking_order_id
+          WHERE a.receiving_order_id = ${id}
+            AND po.status IN ('pending', 'picking', 'allocated')
+          UNION ALL
+          -- Transfer reservations net the same dock stock (shared-pool
+          -- invariant, allocate.ts) — count them in the pool too.
+          SELECT iti.part_no, ita.qty
+          FROM internal_transfer_allocations ita
+          JOIN internal_transfer_items iti ON iti.id = ita.transfer_item_id
+          WHERE ita.receiving_order_id = ${id} AND ita.qty > 0
+        ) pool_rows
+        GROUP BY part_no
       )
       SELECT
         rii.id, rii.receiving_invoice_id AS "receivingInvoiceId",
@@ -343,15 +353,24 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
         -- The pool is depleted line by line in rii.id order, each line taking
         -- at most its remaining open qty (line_qty − item-level allocated), so
         -- the same pool qty is never counted on two lines.
+        -- Item-level allocations = picking rows + transfer reservations
+        -- (internal_transfer_allocations — same stock, other table).
         (
           COALESCE((
             SELECT SUM(a.qty) FROM allocations a
             WHERE a.receiving_invoice_item_id = rii.id
           ), 0)
+          + COALESCE((
+            SELECT SUM(ita.qty) FROM internal_transfer_allocations ita
+            WHERE ita.receiving_invoice_item_id = rii.id AND ita.qty > 0
+          ), 0)
           + GREATEST(0, LEAST(
               GREATEST(rii.line_qty - COALESCE((
                 SELECT SUM(a.qty) FROM allocations a
                 WHERE a.receiving_invoice_item_id = rii.id
+              ), 0) - COALESCE((
+                SELECT SUM(ita.qty) FROM internal_transfer_allocations ita
+                WHERE ita.receiving_invoice_item_id = rii.id AND ita.qty > 0
               ), 0), 0),
               COALESCE((SELECT SUM(pool.qty) FROM order_alloc_pool pool
                         WHERE pool.part_no IN (rii.part_no, rii.wcl_item_no)), 0)
@@ -360,6 +379,9 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
                   GREATEST(r2.line_qty - COALESCE((
                     SELECT SUM(a2.qty) FROM allocations a2
                     WHERE a2.receiving_invoice_item_id = r2.id
+                  ), 0) - COALESCE((
+                    SELECT SUM(ita2.qty) FROM internal_transfer_allocations ita2
+                    WHERE ita2.receiving_invoice_item_id = r2.id AND ita2.qty > 0
                   ), 0), 0),
                   COALESCE((SELECT SUM(pool2.qty) FROM order_alloc_pool pool2
                             WHERE pool2.part_no IN (r2.part_no, r2.wcl_item_no)), 0)
@@ -442,6 +464,58 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
     if (i.wclItemNo && !firstItemByPart.has(i.wclItemNo)) firstItemByPart.set(i.wclItemNo, i.id);
   }
 
+  // Internal-transfer reservations sourced from this order (owner display
+  // spec 2026-12-17): diverted to picking → row under the PICKING order's
+  // number; pure reservation → row under the TRANSFER order's number.
+  // Rows are display-only (no per-row remove — a divert slice has no 1:1
+  // backing row). Merged per item by target order; dock (order-level) rows
+  // attach to the earliest line of their part, mirroring allocRows.
+  const itSegments = await loadTransferReservationSegments(db, id);
+  const itemIdSet = new Set(itemIds);
+  interface ItDisplayRow {
+    key: string;
+    qty: number;
+    manual: boolean;
+    pickingItemId: string | null;
+    pickingOrderId: string | null;
+    orderNo: string;
+    orderStatus: string;
+    transfer: { orderId: string; orderNo: string; status: string };
+  }
+  const itRowsByItem = new Map<string, ItDisplayRow[]>();
+  for (const seg of itSegments) {
+    let itemId: string | null = null;
+    if (seg.ita.receivingInvoiceItemId && itemIdSet.has(seg.ita.receivingInvoiceItemId)) {
+      itemId = seg.ita.receivingInvoiceItemId;
+    } else if (!seg.ita.receivingInvoiceItemId && seg.ita.receivingOrderId === order.id) {
+      itemId = firstItemByPart.get(seg.ita.partNo) ?? null;
+    }
+    if (!itemId) continue;
+    const key = seg.divert ? `po:${seg.divert.pickingOrderId}` : `it:${seg.ita.transferOrderId}`;
+    const list = itRowsByItem.get(itemId) ?? [];
+    let row = list.find((r) => r.key === key);
+    if (!row) {
+      row = {
+        key,
+        qty: 0,
+        manual: true,
+        pickingItemId: seg.divert?.pickingItemId ?? null,
+        pickingOrderId: seg.divert?.pickingOrderId ?? null,
+        orderNo: seg.divert?.pickingOrderNo ?? seg.ita.transferOrderNo,
+        orderStatus: seg.divert?.pickingOrderStatus ?? seg.ita.transferStatus,
+        transfer: {
+          orderId: seg.ita.transferOrderId,
+          orderNo: seg.ita.transferOrderNo,
+          status: seg.ita.transferStatus,
+        },
+      };
+      list.push(row);
+      itRowsByItem.set(itemId, list);
+    }
+    row.qty += seg.qty;
+    row.manual = row.manual && seg.ita.manual;
+  }
+
   return c.json(
     {
       id: order.id,
@@ -504,25 +578,39 @@ receivingRoute.get("/receiving-orders/:id", async (c) => {
             allocatedQty: i.allocatedQty,
             orgId: i.orgId,
             subInventoryCode: i.subInventoryCode,
-            allocations: allocRows
-              .filter((a) =>
-                a.receivingInvoiceItemId === i.id ||
-                // whole-order (dock) allocations trace by part — show each on
-                // the earliest matching invoice line only
-                (a.receivingOrderId === order.id &&
-                 a.receivingInvoiceItemId === null &&
-                 firstItemByPart.get(a.pickingPartNo) === i.id)
-              )
-              .map((a) => ({
-                id: a.id,
-                qty: a.qty,
-                manual: a.manual,
-                pickingItemId: a.pickingItemId,
-                pickingOrderId: a.pickingOrderId,
-                orderNo: a.orderNo,
-                orderStatus: a.orderStatus,
-                outdated: isOutdatedAllocationSource(a.lotDateCode ?? toCanonicalDateCode(i.dateCode, dateCodeFormat())),
+            allocations: [
+              ...allocRows
+                .filter((a) =>
+                  a.receivingInvoiceItemId === i.id ||
+                  // whole-order (dock) allocations trace by part — show each on
+                  // the earliest matching invoice line only
+                  (a.receivingOrderId === order.id &&
+                   a.receivingInvoiceItemId === null &&
+                   firstItemByPart.get(a.pickingPartNo) === i.id)
+                )
+                .map((a) => ({
+                  id: a.id,
+                  qty: a.qty,
+                  manual: a.manual,
+                  pickingItemId: a.pickingItemId,
+                  pickingOrderId: a.pickingOrderId,
+                  orderNo: a.orderNo,
+                  orderStatus: a.orderStatus,
+                  outdated: isOutdatedAllocationSource(a.lotDateCode ?? toCanonicalDateCode(i.dateCode, dateCodeFormat())),
+                  transfer: null,
+                })),
+              ...(itRowsByItem.get(i.id) ?? []).map((r) => ({
+                id: r.key,
+                qty: r.qty,
+                manual: r.manual,
+                pickingItemId: r.pickingItemId,
+                pickingOrderId: r.pickingOrderId,
+                orderNo: r.orderNo,
+                orderStatus: r.orderStatus,
+                outdated: isOutdatedAllocationSource(toCanonicalDateCode(i.dateCode, dateCodeFormat())),
+                transfer: r.transfer,
               })),
+            ],
             part: {
               id: i.partPk,
               partNo: i.partNo,

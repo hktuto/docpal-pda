@@ -2429,7 +2429,8 @@ export default {
         status: "Status",
         transferOrder: "Internal transfer",
         transferStatus: "Transfer status",
-        transferShelves: "Source shelves"
+        transferShelves: "Source shelves",
+        viaTransfer: "Via transfer"
       },
       reorder: {
         title: "Reorder Picking Priority",

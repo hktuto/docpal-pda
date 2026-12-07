@@ -2417,7 +2417,8 @@ export default {
         status: "狀態",
         transferOrder: "內部轉貨",
         transferStatus: "轉貨狀態",
-        transferShelves: "來源架位"
+        transferShelves: "來源架位",
+        viaTransfer: "經內部轉貨"
       },
       reorder: {
         title: "調整揀貨優先級",

@@ -264,6 +264,11 @@
   per distinct picking order — all customers on the block's first row,
   all order refs on the second, each carton's allocation qty in its
   order's column on its own row, repeat same-order allocations summed;
+  live slots also include internal-transfer reservations
+  (`internal_transfer_allocations` — same loader as the detail tooltip:
+  diverted slices slot under the picking order's number and merge with
+  its direct slots, pure reservations slot under the transfer order's
+  own number);
   finished mode overlays customers/refs/qtys on the block's last three
   rows)
   with per-block slots, per-group Total/Balance, and a group header cell

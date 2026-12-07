@@ -370,13 +370,22 @@ export interface ReceivingItemAllocation {
   id: string;
   qty: number;
   manual: boolean;
-  pickingItemId: string;
-  pickingOrderId: string;
+  /** Null on internal-transfer reservation rows (no picking order behind a
+   *  pure transfer reservation). */
+  pickingItemId: string | null;
+  pickingOrderId: string | null;
   orderNo: string;
   orderStatus: string;
   /** Source date code (canonical YYWW) older than the outdatedStockYears
    *  threshold (spec 2026-10-20). */
   outdated: boolean;
+  /** Internal-transfer reservation display (owner spec 2026-12-17): non-null
+   *  when the row is stock reserved by a transfer
+   *  (internal_transfer_allocations). pickingOrderId set → the transfer item
+   *  is promised to that picking order (divert; orderNo is the picking
+   *  order's number); null → pure transfer reservation (orderNo is the
+   *  transfer order's own number). Display-only — no per-row remove. */
+  transfer: { orderId: string; orderNo: string; status: string } | null;
 }
 
 export interface ReceivingRelatedLot {

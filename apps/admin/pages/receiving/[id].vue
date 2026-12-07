@@ -681,6 +681,9 @@ const removingAlloc = ref<Record<string, boolean>>({});
 
 async function removeAllocation(row: ReceivingItemRow, a: ReceivingItemAllocation) {
   if (removingAlloc.value[a.id]) return;
+  // Transfer-reservation rows are display-only — the (x) is never rendered
+  // for them; guard anyway (their pickingOrderId/pickingItemId are null).
+  if (a.transfer || !a.pickingOrderId || !a.pickingItemId) return;
   const partNo = row.wclItemNo ?? row.partNo;
   if (!window.confirm(t("admin.pages.receiving.removeAllocationConfirm", { orderNo: a.orderNo, qty: a.qty, partNo }))) return;
   removingAlloc.value = { ...removingAlloc.value, [a.id]: true };
@@ -891,33 +894,78 @@ const {
           </template>
           <template #cell-allocatedQty="{ row }">
             <div>{{ row.allocatedQty }}</div>
-            <AllocationsReceivingAllocationRow
-              v-for="a in row.allocations"
-              :key="a.id"
-              class="alloc-line"
-              :qty="a.qty"
-              :removing="!!removingAlloc[a.id]"
-              :remove-title="$t('admin.pages.pickingOrders.removeAllocation')"
-              @remove="removeAllocation(row, a)"
-            >
-              {{ a.orderNo }}
-              <span v-if="a.manual" class="manual-badge">{{ $t("admin.pages.receiving.manualBadge") }}</span>
-              <span v-if="a.outdated" class="shelf-warning" :title="$t('stockAgeWarning.tooltip')">⚠️</span>
-              <template #tooltip>
-                <div class="alloc-tip-row">
-                  <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.pickingOrder") }}</span>
-                  <NuxtLink :to="`/picking-orders/${a.pickingOrderId}`">{{ a.orderNo }}</NuxtLink>
-                </div>
-                <div class="alloc-tip-row">
-                  <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.status") }}</span>
-                  <span>{{ $t(`status.picking.${a.orderStatus}`) }}</span>
-                </div>
-                <div class="alloc-tip-row">
-                  <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.qty") }}</span>
-                  <span>{{ a.qty }}</span>
-                </div>
-              </template>
-            </AllocationsReceivingAllocationRow>
+            <template v-for="a in row.allocations" :key="a.id">
+              <!-- Internal-transfer reservation rows (owner spec 2026-12-17):
+                   divert → picking order number; pure reservation → transfer
+                   order number. Display-only (no per-row remove). -->
+              <AllocationsTransferAllocationRow
+                v-if="a.transfer"
+                :qty="a.qty"
+                :removable="false"
+                :removing="false"
+                remove-title=""
+              >
+                {{ a.orderNo }}
+                <span v-if="a.manual" class="manual-badge">{{ $t("admin.pages.receiving.manualBadge") }}</span>
+                <span v-if="a.outdated" class="shelf-warning" :title="$t('stockAgeWarning.tooltip')">⚠️</span>
+                <template #tooltip>
+                  <template v-if="a.pickingOrderId">
+                    <div class="alloc-tip-row">
+                      <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.pickingOrder") }}</span>
+                      <NuxtLink :to="`/picking-orders/${a.pickingOrderId}`">{{ a.orderNo }}</NuxtLink>
+                    </div>
+                    <div class="alloc-tip-row">
+                      <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.status") }}</span>
+                      <span>{{ $t(`status.picking.${a.orderStatus}`) }}</span>
+                    </div>
+                    <div class="alloc-tip-row">
+                      <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.viaTransfer") }}</span>
+                      <NuxtLink :to="`/internal-transfer-orders/${a.transfer.orderId}`">{{ a.transfer.orderNo }}</NuxtLink>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div class="alloc-tip-row">
+                      <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.transferOrder") }}</span>
+                      <NuxtLink :to="`/internal-transfer-orders/${a.transfer.orderId}`">{{ a.transfer.orderNo }}</NuxtLink>
+                    </div>
+                    <div class="alloc-tip-row">
+                      <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.transferStatus") }}</span>
+                      <span>{{ $t(`internalTransfer.status.${a.transfer.status}`) }}</span>
+                    </div>
+                  </template>
+                  <div class="alloc-tip-row">
+                    <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.qty") }}</span>
+                    <span>{{ a.qty }}</span>
+                  </div>
+                </template>
+              </AllocationsTransferAllocationRow>
+              <AllocationsReceivingAllocationRow
+                v-else
+                class="alloc-line"
+                :qty="a.qty"
+                :removing="!!removingAlloc[a.id]"
+                :remove-title="$t('admin.pages.pickingOrders.removeAllocation')"
+                @remove="removeAllocation(row, a)"
+              >
+                {{ a.orderNo }}
+                <span v-if="a.manual" class="manual-badge">{{ $t("admin.pages.receiving.manualBadge") }}</span>
+                <span v-if="a.outdated" class="shelf-warning" :title="$t('stockAgeWarning.tooltip')">⚠️</span>
+                <template #tooltip>
+                  <div class="alloc-tip-row">
+                    <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.pickingOrder") }}</span>
+                    <NuxtLink :to="`/picking-orders/${a.pickingOrderId}`">{{ a.orderNo }}</NuxtLink>
+                  </div>
+                  <div class="alloc-tip-row">
+                    <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.status") }}</span>
+                    <span>{{ $t(`status.picking.${a.orderStatus}`) }}</span>
+                  </div>
+                  <div class="alloc-tip-row">
+                    <span class="alloc-tip-label">{{ $t("admin.pages.allocationTip.qty") }}</span>
+                    <span>{{ a.qty }}</span>
+                  </div>
+                </template>
+              </AllocationsReceivingAllocationRow>
+            </template>
           </template>
           <template #actions="{ row }">
             <button class="btn btn-small" @click="openEdit(row)">
