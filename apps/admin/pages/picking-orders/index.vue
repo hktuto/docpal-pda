@@ -65,6 +65,16 @@ const columnDefs = computed<AdminColumnDef<PickingOrderRow>[]>(() => [
   { key: "poNo", label: t("admin.pages.pickingOrders.poNo"), size: 130 },
   { key: "shipTo", label: t("admin.pages.pickingOrders.shipTo"), size: 200 },
   {
+    // First-item stock pair (allocation source; TN = item
+    // additional_data.to_subinventory) — combined "org / sub" display like
+    // the stock-search list.
+    key: "orgSubInventory",
+    label: t("admin.pages.pickingOrders.orgSubInventory"),
+    accessor: (r) =>
+      [r.firstItemOrgId, r.firstItemSubInventoryCode].filter((v) => v != null && v !== "").join(" / "),
+    size: 140,
+  },
+  {
     key: "deliveryDate",
     label: t("admin.pages.pickingOrders.deliveryDate"),
     accessor: (r) => r.deliveryDate ?? "",
@@ -394,6 +404,11 @@ const {
       </template>
       <template #cell-deliveryDate="{ row }">
         {{ row.deliveryDate ? formatDate(row.deliveryDate) : "—" }}
+      </template>
+      <template #cell-orgSubInventory="{ row }">
+        {{
+          [row.firstItemOrgId, row.firstItemSubInventoryCode].filter((v) => v != null && v !== "").join(" / ") || "—"
+        }}
       </template>
       <template #cell-pickedRatio="{ row }">{{ row.pickedQty }} / {{ row.totalQty }}</template>
       <template #cell-allocation="{ row }">

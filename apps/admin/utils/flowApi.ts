@@ -19,6 +19,13 @@ export interface PickingOrderRow {
   deliveryDate: string | null;
   orgId: number | null;
   subInventoryCode: string | null;
+  /** First-item stock pair (owner spec 2026-12-17): the earliest
+   *  non-cancelled item's first live allocation source pair (lot →
+   *  receiving-invoice-item); TN orders show the first item's
+   *  additional_data.to_subinventory (org null). Null when the first item
+   *  holds no allocation. Optional — backends predating the field omit it. */
+  firstItemOrgId?: number | null;
+  firstItemSubInventoryCode?: string | null;
   prioritySeq: number;
   workingBy: string | null;
   workingByName: string | null;
