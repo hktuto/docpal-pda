@@ -3285,7 +3285,7 @@ export default {
         verifyQrParam: "QR value param",
         verifyDeriveHint: "The template derives at runtime from the designated param's expression (never stored). Mapping edits flow into the derivation automatically; already-printed labels follow the full-reprint convention. Expressions with pipejoin / seq (non-invertible) refuse to derive — use a manual template.",
         verifyDerivedTemplate: "Derived template (read-only)",
-        verifyDerivedFields: "Derived fields (roles editable; only non-default overrides are stored)",
+        verifyDerivedFields: "Derived fields (roles auto-matched by name; read-only)",
         verifyDeriveBroken: "⚠ Derivation currently fails (mapping changed?): verify temporarily falls back to the raw exact-match. Check the designated param's expression, or switch to a manual template.",
         verifyDeriveQrParamRequired: "Derive mode requires a designated QR value param",
         verifyFieldKeyPlaceholder: "field key (e.g. part_no)",

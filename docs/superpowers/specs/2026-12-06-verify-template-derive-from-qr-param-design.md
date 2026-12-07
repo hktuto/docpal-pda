@@ -56,7 +56,6 @@ invertible** expression, opting into derivation produces template + fields with
 {
   "source": "derive",
   "qrParam": "qrcode1",                    // which print param carries the QR value
-  "fieldRoles": { "batch_ref": "custom" }, // optional role overrides (key → role)
   "codeField": "cus_item_no",              // optional, same semantics as manual mode
   "codeType": "qr"                         // optional — free-form text, see Part 7
 }
@@ -78,8 +77,8 @@ Reasons:
 
 Save-time validation (rule CRUD): derive mode requires a non-empty `qrParam`
 that names a param present in the rule's own `print_params` (minus the reserved
-`chunkBy`), and `fieldRoles` values must be valid roles on keys the derivation
-actually produces.
+`chunkBy`). (`fieldRoles` role overrides were removed 2026-12-07 — see
+決定點 5; the shape now rejects them as an unknown key.)
 
 ## Part 2 — derivation rules
 
@@ -139,20 +138,13 @@ Role assignment at derivation (mirrors the 2026-12-04 role table):
   never compared): `order_no`, `po_no`, `brand`, `moq`, `mpq`, `drawing_no`,
   `cow`, `package_id`, `shipping_box_id`, `delivery_date`, … This covers
   "未對應嘅 field 預設 custom 只顯示唔比對" directly.
-- **Admin can override roles afterwards (recommended: yes).** In derive mode
-  the editor keeps the fields table with role pickers; overrides persist in
-  `verify_config.fieldRoles` (`key → role`) and are applied **on top of** the
-  derivation at resolve time. A `custom` field can be promoted to a builtin
-  role and vice versa; validation requires the key to exist in the derived set
-  and the role to be a valid one. Note: promoting a field to an identity role
-  only takes effect if it also appears in the (derived) template — the
-  identity-gate check of `validateVerifyConfig` runs on the derived template
-  after overrides.
+- **~~Admin can override roles afterwards (recommended: yes).~~** Removed
+  2026-12-07（owner 決定 — 見決定點 5）：derive 模式冇 `fieldRoles` override，
+  roles 純自動對號；改 role 請轉 manual template 模式。
 
 The **derived fields list itself is not stored** — it is re-derived with the
 template at resolve time (Part 6), so a mapping edit that adds/removes a field
-flows into verify without a second save. `fieldRoles` keys that no longer
-derive are ignored (logged), not errors — the mapping is the truth source.
+flows into verify without a second save — the mapping is the truth source.
 
 ## Part 4 — mode precedence & external labels
 
@@ -347,8 +339,8 @@ shape (template present **or** `source:"derive"` + non-empty `qrParam`).
 - Unit (`labelVerify` / new derive module): flat happy path (prefix-marker +
   delimiter styles), transform→format table, untransformed `[date_code]` →
   `yyww`, rejections (pipejoin / seq / duplicate field / no-field / unknown
-  qrParam), `fieldRoles` override validation, `isUsableVerifyConfig` derive
-  shape.
+  qrParam), `fieldRoles` unknown-key rejection (removed 2026-12-07),
+  `isUsableVerifyConfig` derive shape.
 - Engine: derive-mode internal pairing equals the manual-template path
   (row selection, qty equality, per-field diff); legacy rules untouched
   (regression); ladder precedence (manual > derive > legacy); derivation
@@ -378,6 +370,10 @@ shape (template present **or** `source:"derive"` + non-empty `qrParam`).
    pipejoin，該 rule 會留喺手動模式）。
 5. **派生欄位嘅 role** — 推薦內建 7 個 role 自動對號、其餘一律 custom
    （只顯示唔比對），並允許 admin 之後用 `fieldRoles` override。
+   **Owner 決定（2026-12-07）：`fieldRoles` override 係多餘 — expression
+   field 名一向同 role 同名，手動 template 模式已覆蓋任何怪名需要，已徹底刪除
+   （派生變純自動對號；validate 遇到舊 `fieldRoles` key 當未知鍵報錯；
+   改 role 請用 manual template 模式）。**
 6. **手動 template vs 派生優先序** — 推薦手動 template 優先（ explicit
    admin 意圖行先）。
 7. **派生喺 runtime 爛咗（mapping 之後改到不可派生 / param 冇咗）** — 推薦

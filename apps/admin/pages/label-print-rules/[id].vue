@@ -45,11 +45,11 @@ const form = reactive({
 // ---- derive mode (從對照表派生, spec 2026-12-06) ----
 // The derived template + fields come from POST validate-verify with the
 // DRAFT print_params (mapping edits may be unsaved); the server re-derives
-// at every resolve, so the editor preview is display-only.
-const deriveFields = ref<{ key: string; defaultRole: string }[]>([]);
+// at every resolve, so the editor preview is display-only. Roles are
+// auto-matched by name (fieldRoles overrides were removed 2026-12-07) —
+// to change a role, switch the rule to a manual template.
+const deriveFields = ref<{ key: string; role: string }[]>([]);
 const derivedTemplatePreview = ref<string | null>(null);
-/** Selected role per derived field key — "" = follow the derived default. */
-const deriveRoleSelection = ref<Record<string, string>>({});
 /** Load-time derivation failure (mapping edited after opting in) — verify
  *  degrades to the legacy raw match at runtime; the editor warns. */
 const deriveBroken = ref("");
@@ -67,18 +67,6 @@ function draftPrintParams(): Record<string, string> | null {
   return rows.length ? Object.fromEntries(rows.map((r) => [r.param, r.expr])) : null;
 }
 
-/** fieldRoles to store: only selections that differ from the derived
- *  default (a stored same-as-default override would freeze a role the
- *  mapping later changes). */
-function deriveFieldRolesOverrides(): Record<string, string> | null {
-  const overrides: Record<string, string> = {};
-  for (const f of deriveFields.value) {
-    const selected = deriveRoleSelection.value[f.key] ?? "";
-    if (selected !== "" && selected !== f.defaultRole) overrides[f.key] = selected;
-  }
-  return Object.keys(overrides).length ? overrides : null;
-}
-
 async function refreshDerivePreview(): Promise<boolean> {
   deriveBroken.value = "";
   derivedTemplatePreview.value = null;
@@ -92,12 +80,11 @@ async function refreshDerivePreview(): Promise<boolean> {
       ok: boolean;
       errors: string[];
       derivedTemplate: string | null;
-      derivedFields?: { key: string; role: string; defaultRole: string }[] | null;
+      derivedFields?: { key: string; role: string }[] | null;
     }>("/admin/label-print-rules/validate-verify", {
       verifyConfig: {
         source: "derive",
         qrParam: form.verifyQrParam.trim(),
-        fieldRoles: deriveFieldRolesOverrides(),
       },
       printParams: params,
     });
@@ -107,7 +94,7 @@ async function refreshDerivePreview(): Promise<boolean> {
       return false;
     }
     derivedTemplatePreview.value = res.derivedTemplate;
-    deriveFields.value = (res.derivedFields ?? []).map((f) => ({ key: f.key, defaultRole: f.defaultRole }));
+    deriveFields.value = res.derivedFields ?? [];
     return true;
   } catch (e: any) {
     deriveBroken.value = e.message;
@@ -143,6 +130,13 @@ const verifyRoles = computed(() => [
   })),
 ]);
 
+/** Display label for a derived field's auto-matched role (readonly —
+ *  fieldRoles overrides were removed 2026-12-07). */
+function verifyRoleLabel(role: string): string {
+  const i18nKey = VERIFY_ROLE_I18N[role];
+  return i18nKey ? t(`pack.labelFields.${i18nKey}`) : t("admin.pages.labelPrintRules.verifyRoleCustom");
+}
+
 function addVerifyFieldRow() {
   form.verifyFields.push({ key: "", role: "" });
 }
@@ -157,8 +151,7 @@ function insertVerifyField(name: string) {
 }
 
 /** Draft verify_config; null = verify off (legacy raw-match). Derive mode
- *  stores only the designation + role overrides — template/fields are
- *  runtime-derived. */
+ *  stores only the designation — template/fields are runtime-derived. */
 function draftVerifyConfig(): Record<string, unknown> | null {
   const codeField = form.verifyCodeField.trim() || null;
   const codeType = form.verifyCodeType.trim() || null;
@@ -168,7 +161,6 @@ function draftVerifyConfig(): Record<string, unknown> | null {
     return {
       source: "derive",
       qrParam,
-      fieldRoles: deriveFieldRolesOverrides(),
       codeField,
       codeType,
     };
@@ -227,7 +219,6 @@ watch(
     form.verifyCodeField,
     form.verifyCodeType,
     form.verifyQrParam,
-    deriveRoleSelection.value,
   ],
   () => {
     if (suppressVerifyWatch) return;
@@ -291,12 +282,6 @@ async function load() {
     form.verifyTemplate = storedTemplate;
     form.verifyCodeField = verify?.codeField ? String(verify.codeField) : "";
     form.verifyCodeType = verify?.codeType ? String(verify.codeType) : "";
-    // Stored role overrides seed the derive selection ("" = follow the
-    // derived default; refreshDerivePreview fills the defaults).
-    deriveRoleSelection.value =
-      verify?.fieldRoles && typeof verify.fieldRoles === "object"
-        ? Object.fromEntries(Object.entries(verify.fieldRoles).map(([k, v]) => [k, String(v)]))
-        : {};
     // A loaded template counts as previously valid — the operator edits
     // re-arm the sample gate only when something changes (watch above).
     if (form.verifyTemplate !== "") verifySamplePassed.value = true;
@@ -694,16 +679,7 @@ async function previewMapping() {
                 <tbody>
                   <tr v-for="f in deriveFields" :key="f.key">
                     <td>{{ f.key }}</td>
-                    <td>
-                      <select
-                        :value="deriveRoleSelection[f.key] ?? ''"
-                        :aria-label="$t('admin.pages.labelPrintRules.verifyFieldRole')"
-                        @change="deriveRoleSelection = { ...deriveRoleSelection, [f.key]: ($event.target as HTMLSelectElement).value }"
-                      >
-                        <option value="">({{ f.defaultRole === "custom" ? $t("admin.pages.labelPrintRules.verifyRoleCustom") : f.defaultRole }})</option>
-                        <option v-for="r in verifyRoles.slice(1)" :key="r.value" :value="r.value">{{ r.label }}</option>
-                      </select>
-                    </td>
+                    <td>{{ verifyRoleLabel(f.role) }}</td>
                   </tr>
                 </tbody>
               </table>

@@ -57,14 +57,12 @@ export interface VerifyConfig {
   // ---- derive mode (spec 2026-12-06-verify-template-derive-from-qr-param):
   // template ABSENT + source:"derive" = the template derives at resolve time
   // from the rule's print_params[qrParam] expression. Manual template
-  // present → this shape is ignored (manual wins). Not stored: fields and
-  // fieldRoles only.
+  // present → this shape is ignored (manual wins). Not stored: the derived
+  // fields only. (fieldRoles overrides were removed 2026-12-07 — roles are
+  // auto-matched by name; to change a role, use a manual template.)
   source?: string;
   /** The print param carrying the QR value (derive mode only). */
   qrParam?: string;
-  /** Role overrides on top of the derived defaults (key → role), applied at
-   *  resolve time. Keys the derivation no longer produces are ignored. */
-  fieldRoles?: Record<string, string> | null;
 }
 
 /** Free-form code type length cap (save error, never silent truncation). */
@@ -78,19 +76,6 @@ export function isDeriveVerifyConfig(
   if (!config || config.source !== "derive") return false;
   if (typeof config.template === "string" && config.template.trim() !== "") return false;
   return typeof config.qrParam === "string" && config.qrParam.trim() !== "";
-}
-
-/** Apply stored role overrides on top of derived field defaults. Keys the
- *  derivation no longer produces are ignored (the mapping is the truth
- *  source; the editor re-derives). */
-export function applyFieldRoles(
-  fields: VerifyField[],
-  fieldRoles: Record<string, string> | null | undefined
-): VerifyField[] {
-  if (!fieldRoles || typeof fieldRoles !== "object" || Array.isArray(fieldRoles)) return fields;
-  return fields.map((f) =>
-    Object.prototype.hasOwnProperty.call(fieldRoles, f.key) ? { ...f, role: fieldRoles[f.key] } : f
-  );
 }
 
 /** Shape guard for a stored/draft verify_config (resolution must not break

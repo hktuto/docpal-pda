@@ -14,7 +14,7 @@ import {
   parseLabelWithTemplate,
   tokenizeVerifyTemplate,
 } from "../../db/labelVerify.js";
-import { applyFieldRoles, deriveVerifyTemplateFromExpression, validateVerifyConfigDraft } from "../../db/labelVerifyDerive.js";
+import { deriveVerifyTemplateFromExpression, validateVerifyConfigDraft } from "../../db/labelVerifyDerive.js";
 import { getPickingOrderDetail } from "../../db/picking.js";
 
 // ---------------------------------------------------------------------------
@@ -146,9 +146,10 @@ adminLabelPrintRulesRoute.post("/validate-verify", async (c) => {
   const derivedTemplate = (validation as { derivedTemplate?: string }).derivedTemplate ?? null;
   if (!validation.ok) return c.json({ ...validation, derivedTemplate, parsed: null });
   // Derive draft: expose the derived template (read-only preview) and the
-  // derived field list with each field's default vs effective role — the
-  // editor renders the fields table and the role overrides on top.
-  let derivedFields: { key: string; role: string; defaultRole: string }[] | null = null;
+  // derived field list with each field's auto-matched role — the editor
+  // renders the fields table read-only (fieldRoles overrides were removed
+  // 2026-12-07).
+  let derivedFields: { key: string; role: string }[] | null = null;
   let template: string;
   let fields: { key: string; role?: string }[];
   if (isDeriveVerifyConfig(body.verifyConfig as Record<string, unknown>)) {
@@ -158,12 +159,8 @@ adminLabelPrintRulesRoute.post("/validate-verify", async (c) => {
     const expr = (body.printParams as Record<string, string>)[(body.verifyConfig as { qrParam: string }).qrParam.trim()];
     const derived = deriveVerifyTemplateFromExpression(expr);
     if (!derived.ok) return c.json({ ok: false, errors: [derived.error], derivedTemplate: null, parsed: null });
-    const overrides = (body.verifyConfig as { fieldRoles?: Record<string, string> }).fieldRoles;
-    fields = applyFieldRoles(derived.derived.fields, overrides);
-    derivedFields = fields.map((f, i) => {
-      const defaultRole = derived.derived.fields[i]!.role ?? derived.derived.fields[i]!.key;
-      return { key: f.key, role: f.role ?? f.key, defaultRole };
-    });
+    fields = derived.derived.fields;
+    derivedFields = fields.map((f) => ({ key: f.key, role: f.role ?? f.key }));
     template = derivedTemplate;
   } else {
     const config = body.verifyConfig as { fields: { key: string; role?: string }[]; template: string };

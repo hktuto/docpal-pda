@@ -2,13 +2,14 @@
 // 2026-12-06-verify-template-derive-from-qr-param-design.md).
 //
 // A rule's verify_config may carry a derive shape ({source:"derive",
-// qrParam, fieldRoles?}) instead of a hand-typed template: the verify
-// template derives at RESOLVE TIME from the designated param's expression —
-// never stored (a stored snapshot drifts from the mapping; the 2026-12-02
-// full-reprint convention covers the semantics of mapping edits). This
-// module is the pure engine: expression → {template, fields}, field-role
-// override application, and the draft validator the admin editor + save
-// path use (a derived template passes the SAME checks as a hand-typed one).
+// qrParam}) instead of a hand-typed template: the verify template derives
+// at RESOLVE TIME from the designated param's expression — never stored
+// (a stored snapshot drifts from the mapping; the 2026-12-02 full-reprint
+// convention covers the semantics of mapping edits). This module is the
+// pure engine: expression → {template, fields}, and the draft validator
+// the admin editor + save path use (a derived template passes the SAME
+// checks as a hand-typed one). Field roles are auto-matched by name —
+// fieldRoles overrides were removed 2026-12-07.
 //
 // Pure module — no DB (imports labelPrintMapping for the expression
 // tokenizer only).
@@ -17,15 +18,12 @@ import { tokenizeExpression } from "./labelPrintMapping.js";
 import {
   MAX_CODE_TYPE_LENGTH,
   VERIFY_ROLES,
-  applyFieldRoles,
   isDeriveVerifyConfig,
   validateVerifyConfig,
   type VerifyConfig,
   type VerifyField,
   type Validation,
 } from "./labelVerify.js";
-
-export { applyFieldRoles };
 
 /** Expression transform → verify inline format specifier. Both grammars
  *  validate the same value shapes, so the names carry over directly
@@ -101,7 +99,8 @@ export function deriveVerifyTemplateFromExpression(expr: string): DeriveResult {
     templateParts.push(format ? `[${field}(${format})]` : `[${field}]`);
     // Builtin roles auto-match by name (part_no/wcl_item_no/cus_item_no/
     // qty/coo/date_code/lot_code); everything else derives as custom —
-    // parsed + displayed, never compared — until a fieldRoles override.
+    // parsed + displayed, never compared (no overrides; to change a role,
+    // switch the rule to a manual template).
     fields.push((VERIFY_ROLES as readonly string[]).includes(field) ? { key: field } : { key: field, role: "custom" });
   }
   if (fields.length === 0) {
@@ -126,7 +125,7 @@ export function effectiveDeriveConfig(
   const derived = deriveVerifyTemplateFromExpression(expr);
   if (!derived.ok) return { error: derived.error };
   const effective: VerifyConfig = {
-    fields: applyFieldRoles(derived.derived.fields, config.fieldRoles),
+    fields: derived.derived.fields,
     template: derived.derived.template,
     codeField: config.codeField ?? null,
     codeType: config.codeType ?? null,
@@ -139,8 +138,6 @@ export function effectiveDeriveConfig(
 // ---------------------------------------------------------------------------
 // Draft validation — the admin editor + save path (both shapes).
 // ---------------------------------------------------------------------------
-
-const ROLE_VALUES = new Set<string>([...VERIFY_ROLES, "custom"]);
 
 /** Validate a DRAFT verify_config: manual shape → the standard validator;
  *  derive shape → shape checks plus, when the draft print_params are
@@ -164,15 +161,11 @@ export function validateVerifyConfigDraft(
   if (typeof c.qrParam !== "string" || qrParam === "") {
     errors.push("qrParam: a non-empty param name is required");
   }
-  if (c.fieldRoles !== null && c.fieldRoles !== undefined) {
-    if (typeof c.fieldRoles !== "object" || Array.isArray(c.fieldRoles)) {
-      errors.push("fieldRoles: must be an object of field key → role");
-    } else {
-      for (const [key, role] of Object.entries(c.fieldRoles)) {
-        if (key === "") errors.push("fieldRoles: keys must be non-empty");
-        if (!ROLE_VALUES.has(role)) errors.push(`fieldRoles.${key}: unknown role "${role}"`);
-      }
-    }
+  const legacyFieldRoles = (c as { fieldRoles?: unknown }).fieldRoles;
+  if (legacyFieldRoles !== null && legacyFieldRoles !== undefined) {
+    // Removed 2026-12-07: no legacy rows carry fieldRoles (verified across
+    // HK/SZ/SH) — any occurrence is an unknown key, never silently dropped.
+    errors.push("fieldRoles: unknown key — role overrides were removed (2026-12-07); switch this rule to a manual template to change roles");
   }
   if (c.codeType != null && typeof c.codeType !== "string") errors.push("codeType: must be a string");
   if (typeof c.codeType === "string" && c.codeType.length > MAX_CODE_TYPE_LENGTH) {
@@ -195,7 +188,7 @@ export function validateVerifyConfigDraft(
   const derived = deriveVerifyTemplateFromExpression(expr);
   if (!derived.ok) return { ok: false, errors: [derived.error] };
   const effective: VerifyConfig = {
-    fields: applyFieldRoles(derived.derived.fields, c.fieldRoles),
+    fields: derived.derived.fields,
     template: derived.derived.template,
     codeField: c.codeField ?? null,
     codeType: c.codeType ?? null,
