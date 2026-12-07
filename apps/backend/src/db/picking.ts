@@ -365,6 +365,15 @@ export interface PickingOrderListRow {
   deliveryDate: string | null;
   orgId: number | null;
   subInventoryCode: string | null;
+  /** First-item stock pair (owner spec 2026-12-17): the earliest
+   *  non-cancelled item's first (qty > 0) allocation source pair — lot pair,
+   *  else receiving-invoice-item pair. NULL when the first item holds no
+   *  allocation (order never allocated / dock-order-sourced). TN orders have
+   *  no invoice items — the first item's additional_data.to_subinventory
+   *  stands in as the sub-inventory (org stays NULL). Mixed-pair orders show
+   *  the first item's pair only. */
+  firstItemOrgId: number | null;
+  firstItemSubInventoryCode: string | null;
   prioritySeq: number;
   workingBy: string | null;
   workingByName: string | null;
@@ -416,6 +425,9 @@ const PICKING_LIST_SORTS: Record<string, ReturnType<typeof sql>[]> = {
   poNo: [sql`po.po_no`],
   shipTo: [sql`po.ship_to`],
   deliveryDate: [sql`po.delivery_date`],
+  firstItemOrgId: [sql`"firstItemOrgId"`],
+  firstItemSubInventoryCode: [sql`"firstItemSubInventoryCode"`],
+  orgSubInventory: [sql`"firstItemOrgId"`, sql`"firstItemSubInventoryCode"`],
   itemCount: [sql`COUNT(pi.id) FILTER (WHERE pi.status <> 'cancelled')`],
   pickedRatio: [sql`CASE WHEN SUM(pi.qty) FILTER (WHERE pi.status <> 'cancelled') > 0 THEN SUM(pi.picked_qty) FILTER (WHERE pi.status <> 'cancelled')::float8 / SUM(pi.qty) FILTER (WHERE pi.status <> 'cancelled') ELSE 0 END`],
   allocation: [sql`CASE WHEN SUM(pi.qty) FILTER (WHERE pi.status <> 'cancelled') > 0 THEN SUM(pi.allocated_qty) FILTER (WHERE pi.status <> 'cancelled')::float8 / SUM(pi.qty) FILTER (WHERE pi.status <> 'cancelled') ELSE 0 END`],
@@ -479,6 +491,8 @@ export async function listPickingOrders(
         po.priority_seq AS "prioritySeq",
         po.working_by AS "workingBy", w.display_name AS "workingByName",
         po.assignee,
+        CASE WHEN po.picking_order_type = 'tn' THEN NULL ELSE fa.org_id END AS "firstItemOrgId",
+        CASE WHEN po.picking_order_type = 'tn' THEN fi.to_subinventory ELSE fa.sub_inventory_code END AS "firstItemSubInventoryCode",
         po.issue_reason AS "issueReason", po.issue_qty AS "issueQty",
         po.issue_pack_size AS "issuePackSize", po.issue_note AS "issueNote",
         po.issue_reported_at AS "issueReportedAt",
@@ -504,6 +518,29 @@ export async function listPickingOrders(
       FROM picking_orders po
       LEFT JOIN picking_items pi ON pi.picking_order_id = po.id
       LEFT JOIN users w ON w.id = po.working_by
+      -- First-item stock pair: the earliest (entry-order) non-cancelled
+      -- item, then its first live allocation's source pair (lot pair wins
+      -- over the receiving-invoice-item pair on the same row). TN orders
+      -- carry no invoice items — their display pair comes from the first
+      -- item's additional_data.to_subinventory instead (see the SELECT).
+      -- Two single-row lateral lookups, no fan-out against the GROUP BY.
+      LEFT JOIN LATERAL (
+        SELECT fi2.id AS item_id, fi2.additional_data ->> 'to_subinventory' AS to_subinventory
+        FROM picking_items fi2
+        WHERE fi2.picking_order_id = po.id AND fi2.status <> 'cancelled'
+        ORDER BY fi2.created_date, fi2.id
+        LIMIT 1
+      ) fi ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(il.org_id, rii.org_id) AS org_id,
+               COALESCE(il.sub_inventory_code, rii.sub_inventory_code) AS sub_inventory_code
+        FROM allocations a
+        LEFT JOIN inventory_lots il ON il.id = a.inventory_lot_id
+        LEFT JOIN receiving_invoice_items rii ON rii.id = a.receiving_invoice_item_id
+        WHERE a.picking_item_id = fi.item_id AND a.qty > 0
+        ORDER BY a.created_date, a.id
+        LIMIT 1
+      ) fa ON TRUE
       WHERE TRUE
       ${statuses.length ? sql`AND po.status = ANY(ARRAY[${sql.join(statuses, sql`, `)}])` : sql``}
       ${allocations.length ? sql`AND po.allocation_status = ANY(ARRAY[${sql.join(allocations, sql`, `)}])` : sql``}
@@ -513,7 +550,7 @@ export async function listPickingOrders(
       ${opts?.deliveryDateTo ? sql`AND (${businessDateText(sql`po.delivery_date`)}) <= ${opts.deliveryDateTo}` : sql``}
       ${pickingOrderOrgFilter(sql`po.org_id`, sql`po.sub_inventory_code`, sql`po.picking_order_type`, opts?.scope)}
       ${assigneeFilter(sql`po.assignee`, opts?.username)}
-      GROUP BY po.id, w.display_name
+      GROUP BY po.id, w.display_name, fi.to_subinventory, fa.org_id, fa.sub_inventory_code
       ${pickingListOrderBy(opts)}
       ${opts?.limit && opts.limit > 0 ? sql`LIMIT ${opts.limit} OFFSET ${opts.offset ?? 0}` : sql``}
     `

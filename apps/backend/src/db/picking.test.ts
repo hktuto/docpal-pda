@@ -336,6 +336,81 @@ test("list: sort whitelist orders the window; unknown key falls back to the defa
   assert.deepEqual(fallback.rows.map((r) => r.id), def.rows.map((r) => r.id));
 });
 
+test("list: first-item pair — allocation source pair (lot / receiving item), TN to_subinventory, null when unallocated", async () => {
+  await reseed(client);
+
+  // Invoice order whose first item is allocated from a lot — re-stamp the
+  // lot to a distinct org_info pair so the source is unambiguous.
+  const lotOrder = await insertPickingOrder("SO-PAIR-LOT", "pending");
+  const lotItem = await insertPickingItem(lotOrder, "RK73H1JTTD1002F", 10);
+  const lotId = "00000000-0000-4000-9000-000000000044"; // A0101 / BOX-H-20260701-0001
+  await client.db.execute(
+    sql`UPDATE inventory_lots SET org_id = 140, sub_inventory_code = 'HUAWEI' WHERE id = ${lotId}`
+  );
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, inventory_lot_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${lotItem}, ${lotId}, 10, now(), now())`
+  );
+
+  // Invoice order whose first item is allocated from a receiving invoice
+  // item (seeded pair 2/STORE1).
+  const recOrder = await insertPickingOrder("SO-PAIR-REC", "pending");
+  const recItem = await insertPickingItem(recOrder, "RK73H1JTTD2202F", 5);
+  const riiId = await receivingItemIdOf(await receivingOrderIdOf("100001"), "RK73H1JTTD2202F");
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, receiving_invoice_item_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${recItem}, ${riiId}, 5, now(), now())`
+  );
+
+  // First-item anchor: only the SECOND item is allocated → the order shows
+  // no pair (the first item is the anchor, per the owner spec).
+  const anchorOrder = await insertPickingOrder("SO-PAIR-ANCHOR", "pending");
+  const firstItem = await insertPickingItem(anchorOrder, "RK73H1JTTD1002F", 1);
+  const secondItem = await insertPickingItem(anchorOrder, "RK73B1JTTD181G", 1);
+  await client.db.execute(sql`UPDATE picking_items SET created_date = '2026-01-01' WHERE id = ${firstItem}`);
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, inventory_lot_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${secondItem}, ${"00000000-0000-4000-9000-000000000046"}, 1, now(), now())`
+  );
+
+  // TN order: no invoice items — the first item's
+  // additional_data.to_subinventory is the displayed sub-inventory, org NULL.
+  const tnOrder = await insertPickingOrder("SO-PAIR-TN", "pending");
+  await client.db.execute(sql`UPDATE picking_orders SET picking_order_type = 'tn' WHERE id = ${tnOrder}`);
+  const tnItem = await insertPickingItem(tnOrder, "RK73H1JTTD1002F", 3);
+  await client.db.execute(
+    sql`UPDATE picking_items SET additional_data = '{"from_subinventory":"STORE1","to_subinventory":"WSTORE1"}'::jsonb WHERE id = ${tnItem}`
+  );
+
+  // Unallocated order → null pair.
+  const bareOrder = await insertPickingOrder("SO-PAIR-NONE", "pending");
+  await insertPickingItem(bareOrder, "RK73H1JTTD1002F", 1);
+
+  const { rows, total } = await listPickingOrders(client.db, { search: "SO-PAIR-" });
+  assert.equal(total, 5);
+  const byNo = new Map(rows.map((r) => [r.orderNo, r]));
+
+  const lotRow = byNo.get("SO-PAIR-LOT")!;
+  assert.equal(lotRow.firstItemOrgId, 140);
+  assert.equal(lotRow.firstItemSubInventoryCode, "HUAWEI");
+
+  const recRow = byNo.get("SO-PAIR-REC")!;
+  assert.equal(recRow.firstItemOrgId, 2);
+  assert.equal(recRow.firstItemSubInventoryCode, "STORE1");
+
+  const anchorRow = byNo.get("SO-PAIR-ANCHOR")!;
+  assert.equal(anchorRow.firstItemOrgId, null);
+  assert.equal(anchorRow.firstItemSubInventoryCode, null);
+
+  const tnRow = byNo.get("SO-PAIR-TN")!;
+  assert.equal(tnRow.firstItemOrgId, null);
+  assert.equal(tnRow.firstItemSubInventoryCode, "WSTORE1");
+
+  const bareRow = byNo.get("SO-PAIR-NONE")!;
+  assert.equal(bareRow.firstItemOrgId, null);
+  assert.equal(bareRow.firstItemSubInventoryCode, null);
+});
+
 // --- detail ---------------------------------------------------------------------
 
 test("detail: nested shape — order, items with allocations/packages, boxes; 404", async () => {

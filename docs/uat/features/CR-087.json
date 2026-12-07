@@ -1,0 +1,14 @@
+{
+  "id": "CR-087",
+  "dateRaised": "2026-12-17",
+  "raisedBy": "Sean",
+  "app": "Admin",
+  "functionId": "ADM-025",
+  "feature": "Picking order list gains an Org / Sub-inventory column showing the order's FIRST non-cancelled item's stock pair: the item's first live (qty > 0) allocation source pair (inventory_lots pair wins over the receiving_invoice_items pair on the same row). TN (internal transfer) orders have no invoice items — the first item's additional_data.to_subinventory shows as the sub-inventory (org blank). NULL when the first item holds no allocation (never allocated / whole-order dock-sourced); mixed-pair orders show the first item's pair only. Implemented as two single-row LEFT JOIN LATERAL lookups inside GET /picking-orders (no N+1); sortable via the orgSubInventory sort key.",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner request 2026-12-17: admins need the org/sub-inventory partition visible on the picking order list (item-level pair, PR #18 convention).",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Backfill — see PR (feat/picking-list-org-sub). Join path decided after probing the HK remote (192.168.3.99, read-only): picking_items has NO org/sub columns — the chain is picking_items → allocations (first live row) → COALESCE(inventory_lots, receiving_invoice_items); TN → additional_data.to_subinventory (matches the order-level pair on real TN rows). Caveat reported to owner: unallocated orders render blank (no pair source yet); mixed-pair orders show the first item's pair per spec. Reuses the existing i18n key admin.pages.pickingOrders.orgSubInventory (en/zh-HK/zh-CN already present). Verification: picking.test.ts 54/54 (incl. 5 new first-item-pair cases: lot source / receiving-item source / first-item anchor / TN / unallocated), org-filter + user-scope 11/11, backend tsc clean, admin vitest 101/101."
+}
