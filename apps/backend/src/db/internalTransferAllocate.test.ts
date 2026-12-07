@@ -165,15 +165,19 @@ test("reallocate: FIFO prefers the oldest date code, partial across lots", async
   const item = await insertTransferItem(transferId, "RK73H1JTTD1002F", 700);
 
   await allocateForInternalTransferOrder(client.db, transferId);
+  // FIFO semantics show up in WHICH lots get how much (old lot drained first,
+  // LOT_18 partially) — not in row order: both rows share one tx and can land
+  // on the same created_date millisecond, making ORDER BY tie-break on random
+  // v7 bits. Compare as a sorted mapping instead.
   const rows = await client.db.execute(sql`
     SELECT inventory_lot_id AS lot, qty FROM internal_transfer_allocations
-    WHERE transfer_item_id = ${item} ORDER BY created_date, id`);
+    WHERE transfer_item_id = ${item}`);
   assert.deepEqual(
-    rows.map((r: any) => [r.lot, Number(r.qty)]),
+    rows.map((r: any) => [r.lot, Number(r.qty)]).sort((a: any[], b: any[]) => (a[0] < b[0] ? -1 : 1)),
     [
       [oldLot, 300],
       [LOT_18, 400],
-    ]
+    ].sort((a, b) => (a[0] < b[0] ? -1 : 1))
   );
 });
 

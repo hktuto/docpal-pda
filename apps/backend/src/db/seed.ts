@@ -95,6 +95,10 @@ export const ALL_TABLES = [
   "picking_items",
   "picking_orders",
   "allocations",
+  // label_print_rules has no inbound FK so TRUNCATE ... CASCADE never picks it
+  // up — list it explicitly or active rules leak across re-seeds (they are
+  // matched by order_no glob regardless of which test created them).
+  "label_print_rules",
   "allocation_snapshot_rows",
   "allocation_snapshot_batches",
   "inventory_lot_sources",

@@ -21,8 +21,6 @@ before(async () => {
 
 beforeEach(async () => {
   await reseed(client);
-  // resetAndReseed does not truncate label_print_rules — clear between tests.
-  await client.db.execute(sql`DELETE FROM label_print_rules`);
 });
 
 const ORDER_NO = "SO-DEMO-0001";

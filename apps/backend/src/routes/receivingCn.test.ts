@@ -13,6 +13,11 @@ import { queryAll, queryGet } from "../db/query.js";
 import { deriveCnManualOrgSub, nextCnBrandedNo } from "../db/receivingCn.js";
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
+// dotenv (via seed.ts) loads the local apps/backend/.env — on an SZ dev
+// checkout WAREHOUSE_CODE=sz would re-seed the SZ world and prefix every
+// generated number SZ- instead of the HK- default these tests assert. Stamp
+// the default explicitly (same pattern as bugReports/pickingList tests).
+process.env.WAREHOUSE_CODE = "hk";
 
 let client: TestDb;
 let app: (typeof import("../index.js"))["app"];

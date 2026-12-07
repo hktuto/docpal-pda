@@ -324,6 +324,41 @@ export async function loadLotSources(dbOrTx: DbOrTx, d: DemandRow): Promise<LotR
  * engines maintain inventory_lots.allocated_qty.
  */
 /**
+ * Order-level (receiving_order_id) allocation rows are POOL references — the
+ * row does not record which dock line the qty came from; pick time resolves
+ * FIFO across ALL of the RO's lines for the part. Two ctn-less pieces of the
+ * same RO used to become two rows; created in the same millisecond their
+ * (created_date, id) order is random (v7 ties on the ms stamp), so reel
+ * scans consumed them in a random order and split the scan's packages
+ * differently run to run. One row per (item, RO pool) is the invariant —
+ * merge same-RO ctn-less pieces; ctn'd (per-line) pieces stay separate.
+ * Callers keep per-LINE in-run accounting on the ORIGINAL pieces — only the
+ * inserted rows, net-change keys and ledger rows use the merged list.
+ */
+function mergeOrderLevelPieces<T extends { qty: number }>(
+  pieces: T[],
+  poolKeyOf: (p: T) => string | null // non-null → mergeable order-level piece
+): T[] {
+  const merged: T[] = [];
+  const byKey = new Map<string, T>();
+  for (const p of pieces) {
+    const key = poolKeyOf(p);
+    if (key === null) {
+      merged.push(p);
+      continue;
+    }
+    const hit = byKey.get(key);
+    if (hit) {
+      hit.qty += p.qty;
+      continue;
+    }
+    byKey.set(key, p);
+    merged.push(p);
+  }
+  return merged;
+}
+
+/**
  * Load dock (in-hand receiving) source rows for a demand, FIFO ordered.
  *
  * Netting (`opts`):
@@ -864,7 +899,9 @@ export async function allocateAll(db: AppDb): Promise<AllocateSummary> {
       if (remaining <= 0) summary.fullyAllocated += 1;
       else summary.partiallyAllocated += 1;
 
-      for (const alloc of allocatedForItem) {
+      for (const alloc of mergeOrderLevelPieces(allocatedForItem, (a) =>
+        a.recv && !a.recv.ctnNo ? a.recv.receivingOrderId : null
+      )) {
         const id = newId();
         await tx.insert(allocations).values({
           id,
@@ -2219,7 +2256,17 @@ async function runScopedAllocation(
       txnReason: string
     ): Promise<void> => {
       let pinned = 0;
-      for (const p of pieces) {
+      // Per-LINE in-run accounting stays on the ORIGINAL pieces (a merged
+      // order-level row pools several lines; netting is per line).
+      if (orderOnly) {
+        for (const p of pieces) {
+          recvRowUsed.set(
+            p.recv.receivingInvoiceItemId,
+            (recvRowUsed.get(p.recv.receivingInvoiceItemId) ?? 0) + p.qty
+          );
+        }
+      }
+      for (const p of mergeOrderLevelPieces(pieces, (x) => (x.recv.ctnNo ? null : x.recv.receivingOrderId))) {
         const id = newId();
         await tx.insert(allocations).values({
           id,
@@ -2248,15 +2295,6 @@ async function runScopedAllocation(
           // Manual pins are excluded from the keys — count them for the
           // change signal instead.
           prePassPinsCreated += 1;
-        }
-        if (orderOnly) {
-          // The SQL netting excludes this order's non-manual rows, so the
-          // pin's consumption must register in the per-row in-run tracker
-          // (part-key scope pins are MANUAL and stay SQL-netted instead).
-          recvRowUsed.set(
-            p.recv.receivingInvoiceItemId,
-            (recvRowUsed.get(p.recv.receivingInvoiceItemId) ?? 0) + p.qty
-          );
         }
         pinned += p.qty;
         txnRows.push({
@@ -2425,7 +2463,9 @@ async function runScopedAllocation(
       else summary.partiallyAllocated += 1;
 
       await timer.measure("main.writes", async () => {
-        for (const alloc of allocatedForItem) {
+        for (const alloc of mergeOrderLevelPieces(allocatedForItem, (a) =>
+          a.recv && !a.recv.ctnNo ? a.recv.receivingOrderId : null
+        )) {
           const id = newId();
           await tx.insert(allocations).values({
             id,
