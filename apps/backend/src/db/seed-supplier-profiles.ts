@@ -115,6 +115,23 @@ const NDK_TEMPLATE = String.raw`^\[\)>\x1e06\x1dP(?<custPn>[^\x1d\x1e\x04]+)\x1d
 // code (decoded to WWYY via the 'yyww' dateCodeEncoding), Q the qty, AC the
 // lot code, LTS the per-item unique serial (duplicate-scan check), COO the
 // country of origin.
+// OKAYA: `!`-delimited reel QR, two observed variants (2026-12-07, owner
+// samples — NOT in the BVS RegPattern backup):
+//   T6M-0971{RA-362M-V7-Y!3600
+//   C26X30-4476{02LE334MXXT[LE334-MX      XT!4000^2026/12/1+0967058
+// Left of `{` = lot code. Right of `{` = the part no without spaces — but on
+// the second variant that segment carries a leading "02" and drops the hyphen
+// ("02LE334MXXT") while the PRINTED part no follows after the `[` marker with
+// run-of-space padding ("LE334-MX      XT"). The `[`-marked printed form is
+// the part identity (normalizePartNo collapses its internal spaces, matching
+// space-bearing parts.part_no values); the compact `{`-right segment is only
+// the identity when no `[` segment exists (variant 1). `!` = qty (plain
+// integer). The optional `^` tail = a slashed calendar date "YYYY/M/D" plus an
+// optional `+` serial ("2026/12/1+0967058"), decoded by dateCodeEncoding
+// 'ymd_slash' to the week date code ("2026/12/1" = 2026-12-01 → WWYY "4926").
+// Spec: docs/superpowers/specs/2026-12-07-okaya-qr-decode-design.md.
+const OKAYA_TEMPLATE = String.raw`^(?<lotCode>[^{]+)\{(?:[^!\[]+\[)?(?<itemId>[^!\^]+?)!(?<qty>\d+)(?:\^(?<dateCode>\d{4}/\d{1,2}/\d{1,2})(?:\+(?<serialNo>\S+))?)?$`;
+
 const ICHAUS_TEMPLATE = String.raw`^\{(?=.*"CANR"\s*:\s*"(?<wclItemNo>[^"]+)")(?=.*"IANR"\s*:\s*"(?<itemId>[^"]+)")(?=.*"Q"\s*:\s*"(?<qty>\d+)")(?=.*"DC"\s*:\s*"(?<dateCode>\d{4})")(?=.*"COO"\s*:\s*"(?<coo>[^"]+)")(?=.*"LTS"\s*:\s*"(?<serialNo>[^"]+)")(?=.*"AC"\s*:\s*"(?<lotCode>[^"]+)").*\}$`;
 
 export const builtinSupplierProfiles: BuiltinSupplierProfile[] = [
@@ -201,6 +218,16 @@ export const builtinSupplierProfiles: BuiltinSupplierProfile[] = [
     brands: ["TE"],
     remark:
       "Restored from BVSDB RegPattern Id=194 (WHHK), 2026-08-13 backup. Photo-verified only (no BVSDB scans). Parts master stores the PN wrapped as AMP(<pn>) (legacy TE-AMP(<pn>)) while labels carry the bare PN — normalizePartNo unwraps the wrapper so scans match (2026-10-16). DC is a 5-digit YYWWD date code (day digit dropped, decoded to WWYY via 'yywwd', 2026-11-03). Separators accept GS, NBSP, or plain space — a COO variant prints the Data Matrix space-separated with no RS/EOT (2026-11-03).",
+  },
+  {
+    supplierCode: "47", // OKAYA HONG KONG TRADING LIMITED
+    qrTemplate: OKAYA_TEMPLATE,
+    qrType: "qrcode",
+    dateCodeEncoding: "ymd_slash",
+    barcodeTypes: ["QR CODE"],
+    brands: ["OKAYA"],
+    remark:
+      "Created 2026-12 from two owner-provided reel-QR samples (not in the BVS RegPattern backup). lot = left of '{'; the '[...]' printed (space-padded) part no wins as the identity when present, else the compact '{'-right part no; '!' = qty; the optional '^' tail is a YYYY/M/D date (+ optional serial) decoded to the week code by 'ymd_slash'. Neither variant-2 identity form (LE334-MXXT / 02LE334MXXT) currently matches a parts row — see spec 2026-12-07-okaya-qr-decode-design.md.",
   },
   {
     supplierCode: "69915", // NDK ELECTRONICS (HK) LTD.

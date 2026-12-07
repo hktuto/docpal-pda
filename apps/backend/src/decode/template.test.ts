@@ -337,3 +337,71 @@ test("matches any parsed itemId when no targets are provided", () => {
   assert.equal(result.parsed.itemId, "RK73H2ATTD2403F");
   assert.equal(result.parsed.qty, 25000);
 });
+
+// ---------------------------------------------------------------------------
+// OKAYA (2026-12-07, spec docs/superpowers/specs/2026-12-07-okaya-qr-decode-
+// design.md): both owner-provided real samples round-trip through the seeded
+// template — the sample gate for the new brand decode.
+// ---------------------------------------------------------------------------
+
+import { builtinSupplierProfiles } from "../db/seed-supplier-profiles.js";
+
+const okaya = builtinSupplierProfiles.find((p) => p.supplierCode === "47")!;
+const okayaTemplate = row({
+  supplierCode: okaya.supplierCode,
+  qrTemplate: okaya.qrTemplate,
+  dateCodeEncoding: okaya.dateCodeEncoding,
+  brands: okaya.brands,
+});
+
+test("OKAYA variant 1 (owner sample): compact part no, qty, lot, no ^ tail", () => {
+  const result = decode({ raw: "T6M-0971{RA-362M-V7-Y!3600" }, [okayaTemplate]);
+  assert.equal(result.matched, true);
+  assert.equal(result.parsed.itemId, "RA-362M-V7-Y");
+  assert.equal(result.parsed.qty, 3600);
+  assert.equal(result.parsed.lotCode, "T6M-0971");
+  assert.equal(result.parsed.dateCode, undefined);
+  assert.equal(result.parsed.serialNo, undefined);
+});
+
+test("OKAYA variant 2 (owner sample): printed part no wins, ymd_slash date + serial", () => {
+  const result = decode(
+    { raw: "C26X30-4476{02LE334MXXT[LE334-MX      XT!4000^2026/12/1+0967058" },
+    [okayaTemplate]
+  );
+  assert.equal(result.matched, true);
+  // The `[`-marked printed part no is the identity — normalizePartNo collapses
+  // its space padding ("LE334-MX      XT" → "LE334-MXXT"); the compact
+  // `{`-right segment ("02LE334MXXT", with its "02" prefix and missing
+  // hyphen) is NOT used when a `[` segment exists.
+  assert.equal(result.parsed.itemId, "LE334-MXXT");
+  assert.equal(result.parsed.qty, 4000);
+  assert.equal(result.parsed.lotCode, "C26X30-4476");
+  // 2026-12-01 = ISO week 49 → canonical YYWW "2649" → label "wwyy" "4926".
+  assert.equal(result.parsed.dateCode, "4926");
+  assert.equal(result.parsed.serialNo, "0967058");
+});
+
+test("OKAYA targets gate passes on the printed part no and rejects others", () => {
+  assert.equal(
+    // Scan pages target plain part_no values (e.g. put-away groups) — the
+    // printed compact part no matches the order part_no directly.
+    decode({ raw: "T6M-0971{RA-362M-V7-Y!3600", targets: ["RA-362M-V7-Y"] }, [okayaTemplate]).matched,
+    true
+  );
+  assert.equal(
+    decode({ raw: "T6M-0971{RA-362M-V7-Y!3600", targets: ["RA-362MX-V7-Y(HIS)"] }, [okayaTemplate]).matched,
+    false
+  );
+});
+
+test("OKAYA impossible dates decode to no dateCode (same convention as yyww) but still match", () => {
+  // Same convention as the other decoders: a structurally matching label with
+  // an impossible date loses the dateCode (never the whole scan).
+  assert.equal(decode({ raw: "T6M-0971{RA-362M-V7-Y!3600^2026/13/1+X" }, [okayaTemplate]).parsed.dateCode, undefined);
+  assert.equal(decode({ raw: "T6M-0971{RA-362M-V7-Y!3600^2026/2/30" }, [okayaTemplate]).parsed.dateCode, undefined);
+  // A month 13 still structurally matches the template...
+  assert.equal(decode({ raw: "T6M-0971{RA-362M-V7-Y!3600^2026/13/1" }, [okayaTemplate]).matched, true);
+  // ...while a non-date ^ tail does not match the template at all.
+  assert.equal(decode({ raw: "T6M-0971{RA-362M-V7-Y!3600^NOTADATE" }, [okayaTemplate]).matched, false);
+});
