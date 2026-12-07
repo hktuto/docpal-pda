@@ -5,9 +5,13 @@ export function formatShelf(code: string | null | undefined, displayName?: strin
   return displayName || code || "";
 }
 
-/** Compact allocation qty for the tooltip summary line — 30000 → "30K", 1500 → "1.5K", 500 → "500". */
+/** Compact allocation qty for the tooltip summary line — 30000 → "30K", 1500 → "1.5K", 500 → "500".
+ *  Up to 3 decimals, trailing zeros stripped — mirrors the PDA's
+ *  formatCompactQty (apps/pda/utils/formatNumber.ts). Was toFixed(1), which
+ *  rounded allocations away (1234 → "1.2K") while the PDA showed the exact
+ *  value (2026-12 admin receiving/picking detail precision report). */
 export function formatCompactQty(qty: number): string {
-  const trim = (n: number): string => n.toFixed(1).replace(/\.0$/, "");
+  const trim = (n: number): string => n.toFixed(3).replace(/\.?0+$/, "");
   if (qty >= 1_000_000) return `${trim(qty / 1_000_000)}M`;
   if (qty >= 1_000) return `${trim(qty / 1_000)}K`;
   return String(qty);
