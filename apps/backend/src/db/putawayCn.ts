@@ -194,7 +194,10 @@ export async function getCnPutAwayTaskDetail(db: AppDb, taskId: string, username
       FROM receiving_invoice_items_cn rii
       JOIN receiving_invoices_cn ri ON ri.id = rii.receiving_invoice_id
       WHERE ri.receiving_order_id = ${task.receivingOrderCnId}
-      ORDER BY rii.po_no, rii.po_line, rii.id
+      -- DB-level part_no order, same pattern as the standard put-away
+      -- aggregate and the picking detail (ORDER BY pi.part_no ASC,
+      -- pi.created_date, pi.id) — the PDA list must not re-sort in JS.
+      ORDER BY rii.part_no ASC, rii.created_date, rii.id
     `
   );
   const suggestions =
