@@ -341,6 +341,7 @@ pickingRoute.post("/picking-orders/:id/scan-reel", async (c) => {
     lotCode?: string;
     coo?: string;
     cow?: string;
+    serialNo?: string;
     barcode?: string;
     scannedPartNo?: string;
     scannedWclItemNo?: string;
@@ -364,6 +365,7 @@ pickingRoute.post("/picking-orders/:id/scan-reel", async (c) => {
     lotCode: body.lotCode ?? null,
     coo: body.coo ?? null,
     cow: body.cow ?? null,
+    serialNo: body.serialNo ?? null,
     barcode: body.barcode ?? null,
     scannedPartNo: body.scannedPartNo ?? null,
     scannedWclItemNo: body.scannedWclItemNo ?? null,

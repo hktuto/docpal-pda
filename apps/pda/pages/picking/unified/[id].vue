@@ -736,6 +736,7 @@ async function confirm() {
           lotCode: row.lotCode ?? undefined,
           coo: row.coo ?? undefined,
           cow: row.cow ?? undefined,
+          serialNo: row.serialNo ?? undefined,
           barcode: row.source === "qr" ? row.raw : undefined,
           scannedPartNo: row.scannedPartNo ?? undefined,
           scannedWclItemNo: row.scannedWclItemNo ?? undefined,
@@ -899,8 +900,12 @@ async function removeScan(packageId: string) {
   try {
     await warehouse.removeScannedPackage(packageId);
     // Let the operator re-scan the same label: the queue's duplicate guard
-    // remembers applied raws, so undoing a scan must forget this one.
-    if (pkg.labelBarcode) session.forgetAppliedRaw(pkg.labelBarcode);
+    // remembers applied raws AND reel identities (2026-12), so undoing a
+    // scan must forget both — the re-scan may produce a different raw
+    // (other symbology) and would otherwise stay blocked by identity.
+    if (pkg.labelBarcode || pkg.reelIdentity) {
+      session.forgetAppliedRaw(pkg.labelBarcode ?? "", pkg.reelIdentity);
+    }
     await load();
   } catch (e) {
     error.value = errorMessage(e);

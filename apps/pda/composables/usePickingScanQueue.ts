@@ -1,6 +1,7 @@
 import { computed, ref, type Ref } from "vue";
 import { normalize, normalizeCode, type OcrInput } from "~/utils/ocrNormalize";
 import { normalizePartNo, filterScannedPartMatches } from "~/utils/text";
+import { buildReelIdentity } from "~/utils/reelIdentity";
 import { compareDateCodes, parseDateCode, toCanonicalDateCode, toLabelDateCode, type DateCodeFormat } from "~/utils/dateCode";
 import type { PickingAllocation, PickingOrderDetail } from "~/services/types";
 
@@ -118,6 +119,13 @@ export interface ScanQueueRow {
   /** The label's own drawing code as scanned (2026-11-19 scan-truth: NCC's
    *  itemId is the numeric drawing code). NULL for whole-carton rows. */
   scannedDrawingNo: string | null;
+  /** The label's parsed serial (template serialNo group). NULL for carton
+   *  rows and OCR paths without one. */
+  serialNo: string | null;
+  /** Scan-level reel identity "part|LOT|SERIAL|qty" (2026-12 KOA fix) — all
+   *  portion rows of one scan share it. NULL when the label decodes without
+   *  a full identity → only the raw-string guard applies. */
+  reelIdentity: string | null;
   raw: string;
   source: "qr" | "ocr";
   status: "queued" | "applied" | "failed";
@@ -165,6 +173,13 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
   // recorded, so the operator can fix the cause, remove the row and re-scan
   // the same label.
   const appliedRaws = new Set<string>();
+  // Reel-identity guard (2026-12 KOA fix): labels whose full
+  // part+lot+serial+qty identity decodes are tracked by identity too, so a
+  // re-scan producing a DIFFERENT raw string (other symbology, noisy raw) is
+  // still rejected. The by-raw map lets forgetAppliedRaw (undo) drop the
+  // identity again.
+  const appliedIdentities = new Set<string>();
+  const appliedIdentitiesByRaw = new Map<string, Set<string>>();
 
   const queuedRows = computed(() => rows.value.filter((r) => r.status !== "applied"));
 
@@ -295,10 +310,19 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     raw: string,
     source: ScanQueueRow["source"]
   ): { ok: boolean; message?: string; params?: Record<string, string> } {
+    const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
+    const identity = buildReelIdentity({
+      partNo: String(parsed.partNo ?? ""),
+      lotCode: parsed.lotCode || null,
+      serialNo: parsed.serialNo ?? null,
+      qty,
+    });
     if (appliedRaws.has(raw) || rows.value.some((r) => r.status === "queued" && r.raw === raw)) {
       return { ok: false, message: "duplicate" };
     }
-    const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
+    if (identity && (appliedIdentities.has(identity) || rows.value.some((r) => r.status === "queued" && r.reelIdentity === identity))) {
+      return { ok: false, message: "duplicate" };
+    }
     if (!normalize(String(parsed.partNo ?? "")) || !Number.isInteger(qty) || qty <= 0) {
       return { ok: false, message: "invalid" };
     }
@@ -348,6 +372,8 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
         scannedCoo: parsed.coo || null,
         scannedCow: parsed.cow || null,
         scannedDrawingNo: parsed.drawingNo || null,
+        serialNo: parsed.serialNo || null,
+        reelIdentity: identity,
         raw,
         source,
         status: "queued",
@@ -368,10 +394,19 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     raw: string,
     source: ScanQueueRow["source"]
   ): { ok: boolean; message?: string; params?: Record<string, string> } {
+    const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
+    const identity = buildReelIdentity({
+      partNo: String(parsed.partNo ?? ""),
+      lotCode: parsed.lotCode || null,
+      serialNo: parsed.serialNo ?? null,
+      qty,
+    });
     if (appliedRaws.has(raw) || rows.value.some((r) => r.status === "queued" && r.raw === raw)) {
       return { ok: false, message: "duplicate" };
     }
-    const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
+    if (identity && (appliedIdentities.has(identity) || rows.value.some((r) => r.status === "queued" && r.reelIdentity === identity))) {
+      return { ok: false, message: "duplicate" };
+    }
     if (!normalize(String(parsed.partNo ?? "")) && !normalize(String(parsed.wclItemNo ?? ""))) {
       return { ok: false, message: "invalid" };
     }
@@ -398,6 +433,8 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
       scannedCoo: parsed.coo || null,
       scannedCow: parsed.cow || null,
       scannedDrawingNo: parsed.drawingNo || null,
+      serialNo: parsed.serialNo || null,
+      reelIdentity: identity,
       raw,
       source,
       status: "queued",
@@ -412,9 +449,13 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
 
   /** Forget an applied label so it can be re-scanned after its package is
    *  removed (un-scan) — otherwise the duplicate guard would reject the
-   *  legitimate re-pick. */
-  function forgetAppliedRaw(raw: string) {
+   *  legitimate re-pick. The re-scan may produce a different raw string
+   *  (other symbology), so the reel identity is forgotten too (2026-12). */
+  function forgetAppliedRaw(raw: string, identity?: string | null) {
     appliedRaws.delete(raw);
+    if (identity) appliedIdentities.delete(identity);
+    for (const id of appliedIdentitiesByRaw.get(raw) ?? []) appliedIdentities.delete(id);
+    appliedIdentitiesByRaw.delete(raw);
   }
 
   function matchBy(
@@ -503,13 +544,22 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     raw: string,
     source: ScanQueueRow["source"]
   ): { ok: boolean; message?: string; params?: Record<string, string> } {
-    if (appliedRaws.has(raw) || rows.value.some((r) => r.status === "queued" && r.raw === raw)) {
-      return { ok: false, message: "duplicate" };
-    }
     const item = items.value.find((i) => i.id === itemId);
     const allocation = item?.allocations?.find((a) => a.id === allocationId);
     if (!item || !allocation) return { ok: false, message: "no_match" };
     const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
+    const identity = buildReelIdentity({
+      partNo: String(parsed.partNo ?? ""),
+      lotCode: parsed.lotCode || null,
+      serialNo: parsed.serialNo ?? null,
+      qty,
+    });
+    if (appliedRaws.has(raw) || rows.value.some((r) => r.status === "queued" && r.raw === raw)) {
+      return { ok: false, message: "duplicate" };
+    }
+    if (identity && (appliedIdentities.has(identity) || rows.value.some((r) => r.status === "queued" && r.reelIdentity === identity))) {
+      return { ok: false, message: "duplicate" };
+    }
     if (!normalize(String(parsed.partNo ?? "")) || !Number.isInteger(qty) || qty <= 0) {
       return { ok: false, message: "invalid" };
     }
@@ -547,6 +597,8 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
       scannedCoo: parsed.coo || null,
       scannedCow: parsed.cow || null,
       scannedDrawingNo: parsed.drawingNo || null,
+      serialNo: parsed.serialNo || null,
+      reelIdentity: identity,
       raw,
       source,
       status: "queued",
@@ -597,6 +649,8 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
         scannedCoo: null,
         scannedCow: null,
         scannedDrawingNo: null,
+        serialNo: null,
+        reelIdentity: null,
         raw,
         source: "qr",
         status: "queued",
@@ -655,6 +709,8 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
         scannedCoo: null,
         scannedCow: null,
         scannedDrawingNo: null,
+        serialNo: null,
+        reelIdentity: null,
         raw,
         source: "qr",
         status: "queued",
@@ -731,6 +787,12 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
           await scanFn(row);
           row.status = "applied";
           appliedRaws.add(row.raw);
+          if (row.reelIdentity) {
+            appliedIdentities.add(row.reelIdentity);
+            const ids = appliedIdentitiesByRaw.get(row.raw) ?? new Set<string>();
+            ids.add(row.reelIdentity);
+            appliedIdentitiesByRaw.set(row.raw, ids);
+          }
           if (afterApply) await afterApply();
         } catch (e) {
           row.status = "failed";

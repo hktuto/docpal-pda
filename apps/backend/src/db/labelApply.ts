@@ -14,6 +14,7 @@ import { queryAll, queryGet, queryRun } from "./query.js";
 import { newId } from "./id.js";
 import { now } from "./now.js";
 import { normalizePartNo } from "../decode/codecs.js";
+import { buildReelIdentity } from "./reelIdentity.js";
 import { emitEvent } from "./events.js";
 import { partsMasterByWcl } from "./partsMaster.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
@@ -536,6 +537,10 @@ async function verifyLabelApplyTemplate(
   let target: VerifyCandidate | null = null;
   let qtyExpected: number | null = null;
   let targetRow: { labelPrintId: string; rowIndex: number; qtyPerLabel: number } | null = null;
+  // Composite reel-label identity (buildReelIdentity, 2026-12 KOA fix) —
+  // computed in the external branch only (internal applies already dedupe
+  // through the payload-row linkage + label_already_applied).
+  let labelIdentity: string | null = null;
   if (rule.source === "internal") {
     const labels = await listPrintedLabels(tx, input.orderId, rule.qrParam);
     for (const c of matched) {
@@ -549,6 +554,51 @@ async function verifyLabelApplyTemplate(
     }
     if (!target) throw new HTTPException(409, { message: "label_already_applied" });
   } else {
+    // Reel-identity duplicate guard (2026-12 KOA fix): a full
+    // part+lot+serial+qty identity blocks a RE-SCAN of the same physical
+    // label before it can double-credit the qty budget (the budget branch
+    // has no other dedup — two different raws of one label both credit).
+    // The serial comes from a template field named after it; when the
+    // template doesn't capture one, the brand QR decode fills it (and the
+    // lot) best-effort. Without a full identity no dedup happens — legacy
+    // budget behavior, so labels with identical raws across reels (no serial
+    // anywhere) keep applying as before.
+    const lotKey = keysByRole.get("lot_code")?.[0];
+    const qtyKey = keysByRole.get("qty")?.[0];
+    let identityLot: string | null = lotKey ? parsed[lotKey] : null;
+    const qtyValue = qtyKey ? Number(parsed[qtyKey]) : NaN;
+    const identityQty = qtyKey
+      ? (Number.isFinite(qtyValue) && qtyValue > 0 ? qtyValue : null)
+      : 1; // no qty field → the label credits exactly 1 (budget = 1)
+    const serialField = config.fields.find((f) => /serial/i.test(f.key));
+    let identitySerial: string | null = serialField ? (parsed[serialField.key] ?? null) : null;
+    if ((!identitySerial || !identityLot) && input.raw) {
+      try {
+        const decoded = await decodeScan(db, { raw: input.raw });
+        identitySerial ??= decoded.parsed.serialNo ?? null;
+        identityLot ??= decoded.parsed.lotCode ?? null;
+      } catch {
+        // Best effort — an incomplete identity simply skips the guard.
+      }
+    }
+    labelIdentity = buildReelIdentity({
+      partNo: providedIdentities[0]?.value ?? null,
+      lotCode: identityLot,
+      serialNo: identitySerial,
+      qty: identityQty,
+    });
+    if (labelIdentity) {
+      const dupApply = await queryGet<{ id: string }>(
+        tx,
+        sql`SELECT lap.id FROM label_apply_records lap
+            JOIN picking_packages pp ON pp.id = lap.package_id
+            WHERE pp.picking_order_id = ${input.orderId} AND lap.label_identity = ${labelIdentity}
+            LIMIT 1`
+      );
+      if (dupApply) {
+        throw verifyError(409, { error: "duplicate_label_apply", message: "the same label was already applied" });
+      }
+    }
     const hasQtyField = keysByRole.has("qty");
     const appliedRows = await queryAll<{ packageId: string; appliedQty: number }>(
       tx,
@@ -623,6 +673,7 @@ async function verifyLabelApplyTemplate(
     rowIndex: targetRow?.rowIndex ?? null,
     packageId: target.id,
     productRaw: input.productRaw?.trim() || null,
+    labelIdentity,
     qty: appliedQty,
     appliedBy: input.actorId,
     appliedAt: now(),

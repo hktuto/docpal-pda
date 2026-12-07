@@ -847,6 +847,75 @@ test("scan-reel: one scan = one unbound package row, per-part room check, finish
   assert.equal(picked!.pickedQty, 0);
 });
 
+test("scan-reel: reel-identity duplicate guard (part+lot+serial+qty, 2026-12 KOA fix)", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const orderId = await insertPickingOrder("SO-REEL-ID-1", "pending");
+  await insertPickingItem(orderId, "RK73H1JTTD1002F", 1000);
+  await allocateForPickingOrder(client.db, orderId);
+
+  // Scan 1: full identity — the same reel's QR and Code128 render different
+  // raw strings, but part+lot+serial+qty are the label's identity.
+  const scan1 = await scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 300, partNo: "RK73H1JTTD1002F",
+    lotCode: "1223", serialNo: "S606",
+    barcode: ":RK73H1JTTD1002F::303:X:1223:S606:KOA+RK73H1JTTD1002F",
+  });
+  const stored = await queryGet<{ reelIdentity: string | null }>(
+    client.db,
+    sql`SELECT reel_identity AS "reelIdentity" FROM picking_packages WHERE id = ${scan1.packageIds[0]}`
+  );
+  assert.equal(stored!.reelIdentity, "RK73H1JTTD1002F|1223|S606|300");
+
+  // Same identity, DIFFERENT raw (other symbology / noisy scan) → duplicate.
+  const dupIdentity = await catchHttp(scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 300, partNo: "rk73h1jttd1002f", // case-insensitive part
+    lotCode: "1223", serialNo: "s606",
+    barcode: "RK73H1JTTD1002F,303,1223,S606", // Code128-style raw
+  }));
+  assert.equal(dupIdentity.status, 409);
+  assert.ok((await dupIdentity.res!.text()).includes("duplicate_reel_scan"));
+
+  // Same reel scanned with a DIFFERENT qty = a different identity (owner
+  // decision 2026-12) — not blocked, and no raw match either.
+  await scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 100, partNo: "RK73H1JTTD1002F",
+    lotCode: "1223", serialNo: "S606",
+    barcode: "RK73H1JTTD1002F,100,1223,S606",
+  });
+
+  // No serial decoded → identity NULL → no reel-identity guard; the legacy
+  // raw guard alone decides (same raw → blocked, different raw → allowed).
+  const dupRaw = await catchHttp(scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 50, partNo: "RK73H1JTTD1002F",
+    lotCode: "1223",
+    barcode: ":RK73H1JTTD1002F::303:X:1223:S606:KOA+RK73H1JTTD1002F", // scan1's raw verbatim
+  }));
+  assert.equal(dupRaw.status, 409);
+  assert.ok((await dupRaw.res!.text()).includes("duplicate_reel_scan"));
+  await scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 50, partNo: "RK73H1JTTD1002F",
+    lotCode: "1223",
+    barcode: "other-symbology-raw-1",
+  });
+
+  // Undo (remove-scan) deletes the rows — the legitimate re-scan passes.
+  const before = await queryGet<{ n: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS n FROM picking_packages WHERE picking_order_id = ${orderId} AND reel_identity = 'RK73H1JTTD1002F|1223|S606|100'`
+  );
+  assert.equal(before!.n, 1);
+  await removeScannedPackage(client.db, { packageId: (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_packages WHERE picking_order_id = ${orderId} AND reel_identity = 'RK73H1JTTD1002F|1223|S606|100'`
+  ))!.id, actorId });
+  await scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 100, partNo: "RK73H1JTTD1002F",
+    lotCode: "1223", serialNo: "S606",
+    barcode: "RK73H1JTTD1002F,100-again,1223,S606",
+  });
+});
+
 // --- internal-transfer promise sources (2026-11-21) ---------------------------
 
 test("detail: transfer-sourced allocations carry the transfer order identity", async () => {

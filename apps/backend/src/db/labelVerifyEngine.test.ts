@@ -331,6 +331,115 @@ test("external rule: qty-budget pairing, several labels per package, symmetric g
   assert.equal(after!.targets.reduce((s, t) => s + t.remaining, 0), 800);
 });
 
+test("external rule: reel-identity dedup blocks a re-scan of the same label (2026-12 KOA fix)", async () => {
+  await insertRule("SO-DEMO-*", {
+    source: "external",
+    fields: [{ key: "part_no" }, { key: "qty" }, { key: "lot_code" }, { key: "serial", role: "custom" }],
+    template: "P:[part_no];Q:[qty];L:[lot_code];S:[serial]",
+  });
+  const fx = await finishedOrder();
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  // First apply of a fully-decodable label — credited against the budget.
+  const first = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};Q:400;L:1223;S:S1`,
+    productRaw: null,
+    actorId: fx.actorId,
+  });
+  assert.equal(first.applied, 1);
+
+  // Same part+lot+serial+qty through a DIFFERENT raw (noise/case) → the
+  // same physical label re-scanned → blocked before it double-credits.
+  const dup = await catchHttp(
+    verifyLabelApply(client.db, {
+      orderId: fx.orderId,
+      raw: `P:${PART} ;Q:400;L:1223;S:s1`,
+      productRaw: null,
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(dup.status, 409);
+  assert.equal((await structuredBody(dup)).error, "duplicate_label_apply");
+
+  // Same reel scanned with a DIFFERENT qty = a different identity → allowed.
+  const otherQty = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};Q:100;L:1223;S:S1`,
+    productRaw: null,
+    actorId: fx.actorId,
+  });
+  assert.equal(otherQty.applied, 1);
+
+  // A different serial on the same part/lot = a different label → allowed.
+  const otherSerial = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};Q:100;L:1223;S:S2`,
+    productRaw: null,
+    actorId: fx.actorId,
+  });
+  assert.equal(otherSerial.applied, 1);
+});
+
+test("external rule: no serial in the template → the brand QR decode fills the identity (fallback), legacy labels stay unblocked", async () => {
+  // KOA-shaped colon label; the serial segment is a custom junk field (no
+  // /serial/i key) so the identity needs the brand QR decode to fill it.
+  await insertRule("SO-DEMO-*", {
+    source: "external",
+    fields: [
+      { key: "part_no" }, { key: "qty" }, { key: "lot_code" },
+      { key: "s", role: "custom" }, { key: "n", role: "custom" },
+    ],
+    template: ":[part_no]::[qty]:X:[lot_code]:[s]:[n]",
+  });
+  const fx = await finishedOrder();
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  const first = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: ":RK73H1JTTD1002F::42:X:1223:S606:KOA+RK73H1JTTD1002F",
+    productRaw: null,
+    actorId: fx.actorId,
+  });
+  assert.equal(first.applied, 1);
+
+  // Same identity through a different raw (different tail) → the decode
+  // fallback supplies the same serial → duplicate.
+  const dup = await catchHttp(
+    verifyLabelApply(client.db, {
+      orderId: fx.orderId,
+      raw: ":RK73H1JTTD1002F::42:X:1223:S606:KOA+RK73H1JTTD1002F R2",
+      productRaw: null,
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(dup.status, 409);
+  assert.equal((await structuredBody(dup)).error, "duplicate_label_apply");
+
+  // A label the decode CANNOT fill (no brand template) keeps the legacy
+  // behavior: no dedup without a full identity.
+  await insertRule("SO-DEMO-0002-*", {
+    source: "external",
+    fields: [{ key: "part_no" }, { key: "qty" }],
+    template: "P:[part_no];Q:[qty]",
+  });
+  const orderId2 = await orderIdOf("SO-DEMO-0002");
+  const actor2 = await actorIdOf();
+  await finishPickingOrder(client.db, { pickingOrderId: orderId2, actorId: actor2 });
+  await finishLabeling(client.db, { pickingOrderId: orderId2, actorId: actor2 });
+  const itemId2 = await pickingItemIdOf(orderId2, "RK73H1JTTD2202F");
+  const pkg2 = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_packages WHERE picking_item_id = ${itemId2} LIMIT 1`
+  );
+  const raw2 = `P:RK73H1JTTD2202F;Q:100`;
+  const a1 = await verifyLabelApply(client.db, { orderId: orderId2, raw: raw2, productRaw: null, actorId: actor2 });
+  assert.equal(a1.applied, 1);
+  const a2 = await verifyLabelApply(client.db, { orderId: orderId2, raw: raw2, productRaw: null, actorId: actor2 });
+  assert.equal(a2.applied, 1);
+  assert.ok(pkg2);
+});
+
 test("derive rule: the template derives from print_params at resolve time (spec 2026-12-06)", async () => {
   const ruleId = randomUUID();
   // The mapping's qrcode1 expression is the forward direction; the verify
