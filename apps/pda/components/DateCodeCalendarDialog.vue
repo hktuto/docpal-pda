@@ -3,6 +3,24 @@
     <div class="modal date-code-picker">
       <h3 class="picker__title">{{ $t("adHocPutAway.picker.title") }}</h3>
 
+      <!-- Quick entry: full date YYYYMMDD. A complete, valid 8-digit date
+           jumps the calendar to that month and selects the day; an
+           impossible date shows an explicit error instead of silently
+           rolling over (e.g. 20261332). -->
+      <label class="picker__fulldate">
+        <span class="picker__fulldate-label">{{ $t("adHocPutAway.picker.fullDateLabel") }}</span>
+        <input
+          v-model="fullDate"
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          class="picker__manual"
+          :placeholder="$t('adHocPutAway.picker.fullDatePlaceholder')"
+          @input="onFullDateInput"
+        />
+      </label>
+      <div v-if="dateError" class="picker__error">{{ $t("adHocPutAway.picker.dateError") }}</div>
+
       <!-- Month header + grid. Hand-rolled Monday-first calendar — no
            <input type="date"> (ugly/inconsistent in the Chrome 101 fleet
            WebView) and no new dependency. -->
@@ -40,6 +58,7 @@
         pattern="[0-9]*"
         class="picker__manual"
         :placeholder="$t('adHocPutAway.picker.manualPlaceholder')"
+        @input="onOverrideInput"
       />
 
       <div class="picker__actions">
@@ -60,7 +79,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { labelDateCodeFromDate } from "~/utils/dateCode";
+import { labelDateCodeFromDate, parseYmdInput } from "~/utils/dateCode";
 
 // Date-code picker for ad-hoc put-away (owner request 2026-12): tapping the
 // item card's date code opens a calendar; picking a day previews and applies
@@ -82,6 +101,8 @@ const { locale } = useI18n();
 const view = ref<{ year: number; month: number }>({ year: 0, month: 0 });
 const selectedDate = ref<Date | null>(null);
 const override = ref("");
+const fullDate = ref("");
+const dateError = ref(false);
 
 watch(
   () => props.open,
@@ -91,6 +112,8 @@ watch(
     view.value = { year: now.getFullYear(), month: now.getMonth() };
     selectedDate.value = null;
     override.value = props.initialCode ?? "";
+    fullDate.value = "";
+    dateError.value = false;
   },
   { immediate: true }
 );
@@ -102,6 +125,41 @@ function close() {
 function select(date: Date) {
   selectedDate.value = date;
   override.value = "";
+  fullDate.value = "";
+  dateError.value = false;
+}
+
+// Last action wins among the three quick entries (YYYYMMDD / 4-digit week
+// code / calendar day): each one clears the others.
+function onFullDateInput() {
+  const raw = fullDate.value.trim();
+  if (!raw) {
+    dateError.value = false;
+    return;
+  }
+  if (!/^\d{8}$/.test(raw)) {
+    // Incomplete — wait for the full 8 digits before jumping.
+    if (/^\d+$/.test(raw)) dateError.value = false;
+    return;
+  }
+  const parsed = parseYmdInput(raw);
+  if (!parsed) {
+    dateError.value = true;
+    return;
+  }
+  dateError.value = false;
+  selectedDate.value = parsed;
+  override.value = "";
+  view.value = { year: parsed.getFullYear(), month: parsed.getMonth() };
+}
+
+function onOverrideInput() {
+  // Typing the 4-digit week code is a new choice — drop the picked day.
+  if (override.value.trim()) {
+    selectedDate.value = null;
+    fullDate.value = "";
+    dateError.value = false;
+  }
 }
 
 function clearCode() {
@@ -188,6 +246,28 @@ const preview = computed<string | null>(() => {
 .picker__title {
   margin: 0 0 0.75rem;
   font-size: 1rem;
+}
+
+.picker__fulldate {
+  display: block;
+  margin-bottom: 0.75rem;
+}
+
+.picker__fulldate-label {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--text-secondary, #777);
+  margin-bottom: 0.25rem;
+}
+
+.picker__fulldate .picker__manual {
+  margin-top: 0;
+}
+
+.picker__error {
+  margin: -0.5rem 0 0.5rem;
+  font-size: 0.8125rem;
+  color: var(--danger, #dc2626);
 }
 
 .picker__header {
