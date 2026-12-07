@@ -40,6 +40,27 @@
         />
       </section>
 
+      <!-- Shelf-scan mode (BUG-072): with a locked brand the decoder
+           whitelist excludes the shelf-code symbologies during item
+           scanning, so wrong-symbology labels (e.g. QR in a PDF417-only KOA
+           batch) cannot decode at all; this button temporarily re-enables
+           them for a shelf scan and the mode exits after one shelf scan. -->
+      <section class="section">
+        <button
+          type="button"
+          class="scope-btn"
+          :class="{ 'scope-btn--shelf-mode': shelfScanMode }"
+          :disabled="committing"
+          :aria-label="$t('adHocPutAway.scanShelf')"
+          @click="toggleShelfMode"
+        >
+          <span class="scope-btn__label">{{ $t('adHocPutAway.scanShelf') }}</span>
+          <span class="scope-btn__value" :class="{ 'scope-btn__value--any': !shelfScanMode }">
+            {{ shelfScanMode ? $t('adHocPutAway.shelfModeActive') : $t('adHocPutAway.scanShelfHint') }}
+          </span>
+        </button>
+      </section>
+
       <!-- Shelf banner (scan-only selection) -->
       <section v-if="selectedShelf" class="section">
         <div class="shelf-banner">
@@ -186,9 +207,10 @@
       </div>
     </div>
 
-    <!-- Blocking duplicate-scan dialog (like picking's ScanBlockDialog): a
-         duplicate scan must be acknowledged manually with a full-page red
-         flash — hardware intake pauses while it is open. -->
+    <!-- Blocking scan dialog (like picking's ScanBlockDialog): a failed
+         scan (duplicate / wrong symbology on the camera path) must be
+         acknowledged manually with a full-page red flash — hardware intake
+         pauses while it is open. -->
     <ScanBlockDialog
       :open="!!scanBlock"
       :raw="scanBlock?.raw ?? ''"
@@ -203,12 +225,17 @@ import { computed, ref, toRaw } from "vue";
 import { useWarehouse } from "~/composables/useWarehouse";
 import { useToast } from "~/composables/useToast";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
-import { useBrandSymbologyScope } from "~/composables/useScannerConfig";
+import { useBrandSymbologyScope, brandWhitelistUnion } from "~/composables/useScannerConfig";
 import { I18nError } from "~/composables/i18nError";
 import { parseAndIdentify, type OcrParseResult } from "~/utils/parseOcrScan";
 import { decodeLabel } from "~/utils/labelDecode";
 import { dateToDateCode, toLabelDateCode } from "~/utils/dateCode";
 import { buildReelIdentity } from "~/utils/reelIdentity";
+import {
+  isUnexpectedSymbology,
+  mlKitFormatToSymbology,
+  normalizeSymbologyName,
+} from "~/utils/scannerSymbology";
 import { useFlowSteps } from "~/composables/useFlowSteps";
 import { captureLabel, getCachedSupplierQrTemplates } from "~/composables/useLabelScan";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
@@ -237,6 +264,9 @@ const locations = ref<{ orgId: number; subInventoryCode: string }[]>([]);
 const selectedBrand = ref("");
 // Brands with a configured QR template — the scope picker's options.
 const templateBrands = ref<string[]>([]);
+// Full /scan-templates rows (templates + per-brand barcodeTypes) — the
+// source of the locked brand's expected scanner symbologies (BUG-072).
+const scanTemplates = ref<Awaited<ReturnType<typeof getCachedSupplierQrTemplates>>>([]);
 const scopeOpen = ref(false);
 const selectedLocation = ref("");
 const selectedShelf = ref("");
@@ -244,10 +274,22 @@ const items = ref<AdHocPutAwayItem[]>([]);
 const batchDateCode = ref("");
 const batchLotCode = ref("");
 const committing = ref(false);
-// Blocking duplicate-scan dialog (same UX as picking order detail): a
-// duplicate scan opens the blocking modal + red flash and pauses hardware
-// intake until the operator acknowledges it.
+// Blocking scan dialog (same UX as picking order detail): a failed scan
+// (duplicate, camera-path symbology mismatch) opens the blocking modal +
+// red flash and pauses hardware intake until the operator acknowledges it.
 const scanBlock = ref<{ raw: string; reason: string } | null>(null);
+
+// Shelf-scan mode (BUG-072): while active, the decoder whitelist
+// temporarily re-includes the shelf-code symbologies and the scan handler
+// only accepts shelf codes. Off (default) = shelf-code symbologies are
+// hardware-ignored under a locked brand, so wrong-symbology item labels
+// (QR in a PDF417-only batch) cannot decode at all.
+const shelfScanMode = ref(false);
+
+function toggleShelfMode() {
+  shelfScanMode.value = !shelfScanMode.value;
+  if (shelfScanMode.value) showToast(t("adHocPutAway.shelfModeActive"));
+}
 // Uniqueness guard (2026-12 reel-identity extension): the primary key is
 // the label's reel identity part|LOT|SERIAL|qty (buildReelIdentity) — two
 // different raw strings of the SAME physical label (KOA QR tail variants,
@@ -313,8 +355,42 @@ async function commitManualEntry(payload: {
 
 // Brand symbology scope — watches selectedBrand internally; 沒有指定 leaves
 // the device unrestricted, a locked brand applies its template whitelist.
+// The shelf-code symbologies only join the whitelist in shelf-scan mode
+// (BUG-072): during item scanning they are hardware-ignored, so a QR label
+// in a PDF417-only KOA batch cannot decode at all.
 const brandList = computed(() => (selectedBrand.value ? [selectedBrand.value] : []));
-useBrandSymbologyScope(brandList, { withShelfCodes: true });
+useBrandSymbologyScope(brandList, { withShelfCodes: shelfScanMode });
+
+// Expected scanner symbologies of the locked brand (BUG-072) — the same
+// whitelist union useBrandSymbologyScope applies to the hardware decoder.
+// null = no whitelist data for the brand → the symbology gate is skipped.
+const expectedSymbologies = computed(() =>
+  selectedBrand.value
+    ? brandWhitelistUnion(scanTemplates.value, [selectedBrand.value])
+    : null
+);
+
+// Symbology gate (BUG-072) — camera path only. The gun path is covered by
+// the decoder whitelist itself (unexpected symbologies stay disabled until
+// shelf-scan mode), but the camera decodes every symbology, so a wrong-
+// symbology label (e.g. a QR in a PDF417-only KOA batch) must be blocked in
+// software using the capture's ML Kit format. Hard-block with the same
+// dialog pattern as duplicate scans; unknown format (OCR-only captures)
+// passes. Known shelf codes are exempt — legitimately QR whatever the
+// locked brand expects.
+function blockUnexpectedSymbology(symbology: string | null | undefined, raw: string): boolean {
+  if (shelves.value.some((s) => s.code === raw)) return false;
+  if (!isUnexpectedSymbology(symbology, expectedSymbologies.value)) return false;
+  scanBlock.value = {
+    raw,
+    reason: t("adHocPutAway.wrongSymbology", {
+      brand: selectedBrand.value,
+      actual: normalizeSymbologyName(symbology) ?? symbology ?? "?",
+      expected: (expectedSymbologies.value ?? []).join(", "),
+    }),
+  };
+  return true;
+}
 
 // Scope picker options: 沒有指定 first, then the template-covered brands.
 const scopeOptions = computed(() => [
@@ -346,6 +422,7 @@ async function load() {
     ]);
     shelves.value = shs;
     locations.value = locs.locations;
+    scanTemplates.value = templates;
     // Scope picker: every brand covered by a configured QR template.
     templateBrands.value = [
       ...new Set(templates.flatMap((tpl) => (tpl.qrcodeTemplate ? tpl.brands ?? [] : []))),
@@ -428,20 +505,11 @@ async function addParsedItem(result: OcrParseResult, rawScan?: string): Promise<
   return added;
 }
 
-// Hardware scan handler. useHardwareScanner owns the beep and drives it off
-// the return value (audit 2026-11-03 #13) — no beeps in here; the old void
-// return read as "success" to the composable even right after the error buzz.
-async function handleHardwareScan(code: string): Promise<boolean> {
-  // Check if it's a shelf code
-  const shelf = shelves.value.find((s) => s.code === code);
-  if (shelf) {
-    selectedShelf.value = code;
-    showToast(t("adHocPutAway.shelfSelected", { shelf: code }));
-    return true;
-  }
-
+// Shared item-scan tail (gun + camera): backend decode, brand check, stage.
+// Returns whether the item was accepted — callers own the beep.
+async function acceptScanValue(rawValue: string): Promise<boolean> {
   // Parse as item label via the backend decode authority (POST /scan/decode)
-  const result = await decodeLabel(warehouse, code, decodeOptions());
+  const result = await decodeLabel(warehouse, rawValue, decodeOptions());
   if (!result.matched) {
     showToast(t("adHocPutAway.scanError"));
     return false;
@@ -450,7 +518,36 @@ async function handleHardwareScan(code: string): Promise<boolean> {
     showToast(t("adHocPutAway.wrongBrand", { brand: selectedBrand.value }));
     return false;
   }
-  return addParsedItem(result, code);
+  return addParsedItem(result, rawValue);
+}
+
+// Hardware scan handler. useHardwareScanner owns the beep and drives it off
+// the return value (audit 2026-11-03 #13) — no beeps in here; the old void
+// return read as "success" to the composable even right after the error buzz.
+async function handleHardwareScan(code: string): Promise<boolean> {
+  const shelf = shelves.value.find((s) => s.code === code);
+  // Shelf-scan mode (BUG-072): ONLY shelf codes are accepted — an item label
+  // scanned here is rejected so the mode can't re-open the symbology hole.
+  if (shelfScanMode.value) {
+    if (shelf) {
+      selectedShelf.value = code;
+      shelfScanMode.value = false;
+      showToast(t("adHocPutAway.shelfSelected", { shelf: code }));
+      return true;
+    }
+    showToast(t("adHocPutAway.shelfModeRejected"));
+    return false;
+  }
+  // Outside shelf mode a shelf code still works when the decoder can read it
+  // (沒有指定 brand = unrestricted whitelist; camera/gun with an unrestricted
+  // brand) — with a locked brand the whitelist keeps shelf symbologies off.
+  if (shelf) {
+    selectedShelf.value = code;
+    showToast(t("adHocPutAway.shelfSelected", { shelf: code }));
+    return true;
+  }
+
+  return acceptScanValue(code);
 }
 
 // OCR capture handler (camera path — beeps are explicit; no composable here)
@@ -464,12 +561,23 @@ async function openScan() {
   // parsing needs an expected part number to match against, which this
   // blind page does not have.
   const single = barcodes.length === 1 ? barcodes[0] : undefined;
-  const result = single
-    ? await decodeLabel(warehouse, single.value, decodeOptions())
-    : parseAndIdentify(
-        { text: capture.text, barcodes },
-        []
-      );
+  // Symbology gate (BUG-072): the camera capture carries the ML Kit format,
+  // so a wrong-symbology label (e.g. QR in a PDF417-only KOA batch) is
+  // blocked before the decode round-trip. The gun path does not need this —
+  // its whitelist keeps the unexpected symbologies disabled entirely.
+  if (single && blockUnexpectedSymbology(mlKitFormatToSymbology(single.format), single.value)) {
+    playScanError();
+    return;
+  }
+  if (single) {
+    if (await acceptScanValue(single.value)) playScanSuccess();
+    else playScanError();
+    return;
+  }
+  const result = parseAndIdentify(
+    { text: capture.text, barcodes },
+    []
+  );
 
   if (!result.matched) {
     playScanError();
@@ -483,7 +591,7 @@ async function openScan() {
     showToast(t("adHocPutAway.wrongBrand", { brand: selectedBrand.value }));
     return;
   }
-  const added = await addParsedItem(result, single?.value);
+  const added = await addParsedItem(result);
   if (added) playScanSuccess();
   else playScanError();
 }
@@ -607,6 +715,7 @@ async function confirmCommit() {
     itemScanKeys.clear();
     selectedShelf.value = "";
     selectedBrand.value = "";
+    shelfScanMode.value = false;
   } catch (err) {
     const msg = err instanceof I18nError ? err.message : (err instanceof Error ? err.message : "unknown error");
     showToast(t("adHocPutAway.commitError", { message: msg }));
@@ -658,6 +767,16 @@ async function confirmCommit() {
 
 .scope-btn__lock {
   font-size: 0.875rem;
+}
+
+.scope-btn--shelf-mode {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.scope-btn--shelf-mode .scope-btn__label,
+.scope-btn--shelf-mode .scope-btn__value {
+  color: white;
 }
 
 .modal-backdrop {

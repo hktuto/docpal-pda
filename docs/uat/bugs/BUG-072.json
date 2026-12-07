@@ -1,0 +1,14 @@
+{
+  "id": "BUG-072",
+  "dateFound": "2026-12-22",
+  "functionId": "PDA-011",
+  "description": "Ad-hoc put-away: after the scan scope is locked to a brand (e.g. KOA, whose brand_config.barcode_types = [\"PDF417\"]), labels of an unexpected symbology (e.g. a QR code) still scan in without any block or warning. The hardware decoder whitelist (useBrandSymbologyScope) deliberately kept \"QR CODE\" enabled via withShelfCodes so shelf QR labels remain scannable — that carve-out let wrong-symbology item labels decode at the gun, and neither the xcheng broadcast receiver nor the Honeywell DCS client reports the decoded symbology to JS (scan events carry only {value}), so no software-side symbology check was possible. The decode layer's brands option is template-priority only; a QR whose content matches the locked brand's own template is accepted silently.",
+  "reproSteps": "1. Ad-hoc put-away: pick brand KOA in the scan scope. 2. Scan a QR code label whose content matches the KOA template (colon-delimited). 3. It is staged into the batch with no warning, even though KOA labels are expected as PDF417.",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "dev",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fixed per owner direction — shelf-scan mode instead of confirm-override: the decoder whitelist now EXCLUDES the shelf-code symbologies during item scanning (withShelfCodes became a reactive flag), so wrong-symbology labels cannot decode at all on the gun; a new 掃貨架 button enters shelf-scan mode (temporarily re-enables shelf QR, accepts only shelf codes, exits after one successful shelf scan / on cancel / on commit). Camera path additionally gates in software using the capture's ML Kit format (utils/scannerSymbology.ts, hard-block via the existing ScanBlockDialog — no override). Expected symbologies come from real data: the same brandWhitelistUnion over /scan-templates (brand_config.barcode_types / supplier barcode_types) that drives the hardware whitelist — nothing hardcoded. Native symbology reporting was explored (Honeywell barcode-event fields, xcheng broadcast extras) and dropped as dead code under this design. Regression tests: PDA scannerSymbology.test.ts (9) + useScannerConfig/useHardwareScanner/useLabelScan/labelDecode/putAwayScan suites (108 total) green; nuxt build OK; nuxt typecheck error count unchanged vs master (66 pre-existing, none new)."
+}

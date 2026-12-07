@@ -1,5 +1,5 @@
 import { registerPlugin } from "@capacitor/core";
-import { onUnmounted, watch, type Ref } from "vue";
+import { computed, onUnmounted, watch, type Ref } from "vue";
 import { getCachedSupplierQrTemplates } from "~/composables/useLabelScan";
 import { useWarehouse } from "~/composables/useWarehouse";
 
@@ -98,12 +98,21 @@ export function brandWhitelistUnion(
  * (e.g. a picking order's item brands) while the calling screen is mounted.
  * Unmounting after a restriction was applied restores the full symbology set.
  * `withShelfCodes` additionally keeps the shelf-code symbologies decodable
- * (screens that must scan shelf/box QR labels).
+ * (screens that must scan shelf/box QR labels). It may be a Ref — ad-hoc
+ * put-away toggles it with its shelf-scan mode (BUG-072): off = shelf-code
+ * symbologies are hardware-ignored so wrong-symbology item labels cannot
+ * decode; on = shelf codes decodable. Changing the flag re-applies the
+ * whitelist immediately.
  */
-export function useBrandSymbologyScope(brands: Ref<string[]>, opts?: { withShelfCodes?: boolean }) {
+export function useBrandSymbologyScope(brands: Ref<string[]>, opts?: { withShelfCodes?: boolean | Ref<boolean> }) {
   const warehouse = useWarehouse();
   let applied = false;
   let disposed = false;
+
+  const shelfCodesOn = computed(() => {
+    const wsc = opts?.withShelfCodes;
+    return typeof wsc === "object" ? wsc.value : !!wsc;
+  });
 
   async function applyFor(list: string[]): Promise<void> {
     let whitelist = list.length
@@ -113,7 +122,7 @@ export function useBrandSymbologyScope(brands: Ref<string[]>, opts?: { withShelf
     // restrict the device-global decoder with nobody left to restore it
     // (audit 2026-11-03 #14).
     if (disposed) return;
-    if (whitelist && opts?.withShelfCodes) whitelist = withShelfSymbologies(whitelist);
+    if (whitelist && shelfCodesOn.value) whitelist = withShelfSymbologies(whitelist);
     if (whitelist) {
       await ScannerConfig.setSymbologies({ enabled: whitelist });
       applied = true;
@@ -123,7 +132,7 @@ export function useBrandSymbologyScope(brands: Ref<string[]>, opts?: { withShelf
     }
   }
 
-  watch(brands, (list) => enqueue(() => applyFor(list)), { immediate: true });
+  watch([brands, shelfCodesOn], () => enqueue(() => applyFor(brands.value)), { immediate: true });
 
   onUnmounted(() => {
     disposed = true;

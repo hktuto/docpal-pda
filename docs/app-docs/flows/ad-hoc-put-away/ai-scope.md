@@ -25,7 +25,8 @@
 - `useToast()` — success/error messages
 - `useHardwareScanner()` — hardware scanner input
 - `useLabelScan()` — `captureLabel()` camera OCR only (no review modal on this page — parsed labels go straight into the staged list; multi-line OCR text falls back to local `utils/parseOcrScan.ts`, single codes to `POST /scan/decode` via `utils/labelDecode.ts`)
-- `useBrandSymbologyScope()` (from `composables/useScannerConfig.ts`, `{withShelfCodes: true}`) — scanner symbology whitelist for the selected brand
+- `useBrandSymbologyScope()` (from `composables/useScannerConfig.ts`, `{withShelfCodes: shelfScanMode}` — reactive flag, BUG-072) — scanner symbology whitelist for the selected brand; the shelf-code symbologies only join it in shelf-scan mode
+- `utils/scannerSymbology.ts` — ML Kit format → symbology name + `isUnexpectedSymbology()` gate decision (camera path only)
 - `useErrorMessage()` — error display
 
 ## Behavior notes
@@ -35,7 +36,14 @@
 - Commit is brand+shelf required; unknown parts 404 `part_not_found`; on
   match the master's `part_no`/`wcl_item_no` **replace** the scanned identity.
 - Shelf selection is scan-only (no dropdown; `SelectShelfDialog.vue` is
-  unreferenced dead code).
+  unreferenced dead code). Since BUG-072, shelf scanning is an explicit
+  mode: the 掃貨架 button re-enables the shelf symbologies on the decoder
+  whitelist for one scan (exits after a shelf scan / cancel / commit), and
+  while the mode is on ONLY shelf codes are accepted. During item scanning
+  with a locked brand, wrong-symbology labels (e.g. QR in a PDF417-only KOA
+  batch) are hardware-ignored by the whitelist itself; the camera path
+  blocks them in software via the ML Kit format + the blocking
+  ScanBlockDialog (no override).
 - Known naming drift: request field / table column / query param are all
   `brand`, while `docs/backend/api-design.md` and the spec prose say
   `supplierCode` — and the admin list page filters by `supplierCode` which
