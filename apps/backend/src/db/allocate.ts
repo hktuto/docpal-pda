@@ -170,6 +170,10 @@ export interface LotRow {
 interface ReceivingRow {
   receivingInvoiceItemId: string;
   receivingOrderId: string;
+  /** Total receiving-order-level (no-ctn) allocations on this RO for the
+   *  demand's part, netted per the caller's scope. Consumed by the pool
+   *  redistribution below, then irrelevant. */
+  roAllocQty: number;
   ctnNo: string | null;
   dateCode: string | null;
   /** Line-level PO (receiving_invoice_items.po_no) — input to the dock
@@ -319,9 +323,49 @@ export async function loadLotSources(dbOrTx: DbOrTx, d: DemandRow): Promise<LotR
  * sources need no equivalent — lot availability is counter-based and both
  * engines maintain inventory_lots.allocated_qty.
  */
-async function loadReceivingSources(dbOrTx: DbOrTx, d: DemandRow, netAllRemaining = false): Promise<ReceivingRow[]> {
+/**
+ * Load dock (in-hand receiving) source rows for a demand, FIFO ordered.
+ *
+ * Netting (`opts`):
+ *  - default (fleet + part-key scope): only MANUAL allocations and rows of
+ *    orders holding a live work lock are netted — the run wipes/rebuilds
+ *    everything else, and the callers' in-run trackers (recvRowUsed /
+ *    transferUsed) account for rows the run itself creates.
+ *  - `netAllRemaining` + `excludeOrderId` (order-only scope): every OTHER
+ *    order's rows survive the wipe and are netted; this order's own
+ *    NON-manual rows are EXCLUDED from the SQL netting because the
+ *    per-row in-run trackers already account for them — netting in both
+ *    places double-counted and starved later same-part demands (HK report
+ *    2026-12-19: allocation landed on the first same-part line only).
+ *    This order's surviving MANUAL pins stay netted.
+ *
+ * Order-level (receiving_order_id, no-ctn) allocations are ambiguous about
+ * the line they consume — pick time resolves FIFO across ALL of the
+ * receiving order's lines for the part (boxed or not). They are therefore
+ * netted ONCE against the RO's pool total and each row is re-capped FIFO
+ * (redistribution below) instead of the old per-row pooled subtraction,
+ * which over-netted every row of the order (HK report case F: a pinned
+ * order-level allocation zeroed the RO's other pool rows).
+ */
+async function loadReceivingSources(
+  dbOrTx: DbOrTx,
+  d: DemandRow,
+  opts?: { netAllRemaining?: boolean; excludeOrderId?: string }
+): Promise<ReceivingRow[]> {
+  const netAllRemaining = opts?.netAllRemaining ?? false;
+  const excludeOrderId = opts?.excludeOrderId ?? null;
   const expiry = workLockExpiry();
-  return queryAll<ReceivingRow>(
+  // Netting condition for picking-order allocation rows.
+  const allocNet = netAllRemaining
+    ? excludeOrderId
+      ? sql`AND (a.manual OR (po.working_by IS NOT NULL AND po.working_at >= ${expiry}) OR po.id <> ${excludeOrderId})`
+      : sql``
+    : sql`AND (a.manual OR (po.working_by IS NOT NULL AND po.working_at >= ${expiry}))`;
+  // Transfer allocations have no picking order — same split as before.
+  const itaNet = netAllRemaining
+    ? sql``
+    : sql`AND (ita.manual OR (ito.working_by IS NOT NULL AND ito.working_at >= ${expiry}))`;
+  const rows = await queryAll<ReceivingRow>(
     dbOrTx,
     sql`SELECT rii.id AS "receivingInvoiceItemId",
                ro.id AS "receivingOrderId",
@@ -331,7 +375,8 @@ async function loadReceivingSources(dbOrTx: DbOrTx, d: DemandRow, netAllRemainin
                rii.org_id AS "orgId",
                rii.sub_inventory_code AS "subInventoryCode",
                (rii.received_qty - rii.picked_qty
-                 - COALESCE(locked_ii.qty, 0) - COALESCE(locked_ro.qty, 0)) AS "available"
+                 - COALESCE(locked_ii.qty, 0)) AS "available",
+               COALESCE(ro_alloc.qty, 0) AS "roAllocQty"
         FROM receiving_invoice_items rii
         JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
         JOIN receiving_orders ro ON ro.id = ri.receiving_order_id
@@ -342,41 +387,35 @@ async function loadReceivingSources(dbOrTx: DbOrTx, d: DemandRow, netAllRemainin
             JOIN picking_items pi ON pi.id = a.picking_item_id
             JOIN picking_orders po ON po.id = pi.picking_order_id
             WHERE a.receiving_invoice_item_id IS NOT NULL
-              ${netAllRemaining
-                ? sql``
-                : sql`AND (a.manual OR (po.working_by IS NOT NULL AND po.working_at >= ${expiry}))`}
+            ${allocNet}
             UNION ALL
             SELECT ita.receiving_invoice_item_id, ita.qty
             FROM internal_transfer_allocations ita
             JOIN internal_transfer_items iti ON iti.id = ita.transfer_item_id
             JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
             WHERE ita.receiving_invoice_item_id IS NOT NULL
-              ${netAllRemaining
-                ? sql``
-                : sql`AND (ita.manual OR (ito.working_by IS NOT NULL AND ito.working_at >= ${expiry}))`}
+            ${itaNet}
           ) u GROUP BY rii_id
         ) locked_ii ON locked_ii.rii_id = rii.id
         LEFT JOIN (
+          -- Order-level allocations: netted ONCE against the RO's pool
+          -- total (see the redistribution below), never per row.
           SELECT ro_id, SUM(qty)::int AS qty FROM (
             SELECT a.receiving_order_id AS ro_id, a.qty
             FROM allocations a
             JOIN picking_items pi ON pi.id = a.picking_item_id
             JOIN picking_orders po ON po.id = pi.picking_order_id
             WHERE a.receiving_order_id IS NOT NULL AND pi.part_no = ${d.partNo}
-              ${netAllRemaining
-                ? sql``
-                : sql`AND (a.manual OR (po.working_by IS NOT NULL AND po.working_at >= ${expiry}))`}
+            ${allocNet}
             UNION ALL
             SELECT ita.receiving_order_id, ita.qty
             FROM internal_transfer_allocations ita
             JOIN internal_transfer_items iti ON iti.id = ita.transfer_item_id
             JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
             WHERE ita.receiving_order_id IS NOT NULL AND iti.part_no = ${d.partNo}
-              ${netAllRemaining
-                ? sql``
-                : sql`AND (ita.manual OR (ito.working_by IS NOT NULL AND ito.working_at >= ${expiry}))`}
+            ${itaNet}
           ) u GROUP BY ro_id
-        ) locked_ro ON locked_ro.ro_id = ro.id
+        ) ro_alloc ON ro_alloc.ro_id = ro.id
         WHERE (rii.part_no = ${d.partNo} OR rii.wcl_item_no = ${d.partNo})
           AND ro.status IN ('in_hand', 'provisional_received')
           AND (${d.orgId}::int IS NULL OR rii.org_id = ${d.orgId})
@@ -386,10 +425,31 @@ async function loadReceivingSources(dbOrTx: DbOrTx, d: DemandRow, netAllRemainin
                           JOIN sub_inventory_share_members sm_s ON sm_s.share_group = sm_d.share_group
                           WHERE sm_d.org_id = ${d.orgId} AND upper(sm_d.code) = upper(${d.subInventoryCode})
                             AND sm_s.org_id = rii.org_id AND upper(sm_s.code) = upper(rii.sub_inventory_code)))
-          AND (rii.received_qty - rii.picked_qty
-                - COALESCE(locked_ii.qty, 0) - COALESCE(locked_ro.qty, 0)) > 0
+          AND (rii.received_qty - rii.picked_qty - COALESCE(locked_ii.qty, 0)) > 0
         ORDER BY rii.date_code ASC NULLS LAST, rii.id`
   );
+
+  // Pool redistribution: the RO's order-level allocations are netted ONCE
+  // against the pool total, then every row is re-capped FIFO (the rows
+  // arrive date_code ASC NULLS LAST, rii.id — the same order pick time
+  // consumes in). Σ capped availability == the pool total and each row's
+  // physical cap is respected; the old per-row pooled subtraction
+  // over-netted every row of the order.
+  const byOrder = new Map<string, ReceivingRow[]>();
+  for (const r of rows) {
+    const g = byOrder.get(r.receivingOrderId);
+    if (g) g.push(r);
+    else byOrder.set(r.receivingOrderId, [r]);
+  }
+  for (const g of byOrder.values()) {
+    let poolLeft = g.reduce((s, r) => s + r.available, 0) - (g[0]?.roAllocQty ?? 0);
+    for (const r of g) {
+      const capped = Math.max(0, Math.min(r.available, poolLeft));
+      r.available = capped;
+      poolLeft -= capped;
+    }
+  }
+  return rows;
 }
 
 export interface TransferSupplyRow {
@@ -498,9 +558,19 @@ async function lockTransferOrdersForExistingAllocations(
 async function loadTransferSupplySources(
   dbOrTx: DbOrTx,
   d: DemandRow,
-  netAllRemaining = false
+  opts?: { netAllRemaining?: boolean; excludeOrderId?: string }
 ): Promise<TransferSupplyRow[]> {
+  const netAllRemaining = opts?.netAllRemaining ?? false;
+  const excludeOrderId = opts?.excludeOrderId ?? null;
   const expiry = workLockExpiry();
+  // Same netting rule as loadReceivingSources: order-only scope excludes the
+  // order's own non-manual promises (the in-run tracker transferUsed accounts
+  // for them); the order's surviving MANUAL pins stay netted.
+  const allocNet = netAllRemaining
+    ? excludeOrderId
+      ? sql`AND (a.manual OR (po.working_by IS NOT NULL AND po.working_at >= ${expiry}) OR po.id <> ${excludeOrderId})`
+      : sql``
+    : sql`AND (a.manual OR (po.working_by IS NOT NULL AND po.working_at >= ${expiry}))`;
   const rows = await queryAll<TransferSupplyRawRow>(
     dbOrTx,
     sql`SELECT iti.id AS "internalTransferItemId",
@@ -516,9 +586,7 @@ async function loadTransferSupplySources(
           JOIN picking_items pi ON pi.id = a.picking_item_id
           JOIN picking_orders po ON po.id = pi.picking_order_id
           WHERE a.internal_transfer_item_id IS NOT NULL
-            ${netAllRemaining
-              ? sql``
-              : sql`AND (a.manual OR (po.working_by IS NOT NULL AND po.working_at >= ${expiry}))`}
+          ${allocNet}
           GROUP BY a.internal_transfer_item_id
         ) promised ON promised.iti_id = iti.id
         WHERE (iti.part_no = ${d.partNo} OR iti.wcl_item_no = ${d.partNo})
@@ -1969,6 +2037,15 @@ async function runScopedAllocation(
   }
 
   const orderOnly = !!opts?.onlyOrderId;
+  // Order-only scope: the run's own in-run rows must NOT be netted by the
+  // source SQL — the per-row in-run trackers below already account for them;
+  // netting in both places double-counted and starved later same-part
+  // demands (HK report 2026-12: allocation landed on the first same-part
+  // line only). The SQL still nets this order's surviving MANUAL pins and
+  // every other order's rows.
+  const recvSourceOpts = orderOnly
+    ? { netAllRemaining: true, excludeOrderId: opts!.onlyOrderId! }
+    : undefined;
   const demands = await timer.measure("loadDemands", () => loadDemands(tx, partKeys, opts?.onlyOrderId));
   summary.demands = demands.length;
 
@@ -2085,6 +2162,16 @@ async function runScopedAllocation(
     });
     lotDelta.clear();
 
+    // In-run availability trackers (sources are shared across demands and
+    // across the dock pre-passes below).
+    const lotUsed = new Map<string, number>(); // lotId → qty allocated this run
+    const recvRowUsed = new Map<string, number>(); // receiving_invoice_item id → qty allocated this run
+    const transferUsed = new Map<string, number>(); // internal transfer item id → qty allocated this run
+    // Adjusted per-row dock availability: the SQL netting excludes this
+    // order's non-manual rows (order-only scope), so every consumer —
+    // pre-passes AND the main loop — subtracts the in-run usage itself.
+    const rowUsable = (r: ReceivingRow) => r.available - (recvRowUsed.get(r.receivingInvoiceItemId) ?? 0);
+
     // ---- Dock pre-passes (spec
     // docs/superpowers/specs/2026-11-05-allocation-dock-match-ordering-design.md) ----
     // Scoped runs only. Source preference is strictly: shelf lots FIFO
@@ -2162,6 +2249,15 @@ async function runScopedAllocation(
           // change signal instead.
           prePassPinsCreated += 1;
         }
+        if (orderOnly) {
+          // The SQL netting excludes this order's non-manual rows, so the
+          // pin's consumption must register in the per-row in-run tracker
+          // (part-key scope pins are MANUAL and stay SQL-netted instead).
+          recvRowUsed.set(
+            p.recv.receivingInvoiceItemId,
+            (recvRowUsed.get(p.recv.receivingInvoiceItemId) ?? 0) + p.qty
+          );
+        }
         pinned += p.qty;
         txnRows.push({
           id: newId(),
@@ -2182,9 +2278,10 @@ async function runScopedAllocation(
       }
       // Pre-subtract like existing manual pins: the main loop skips the
       // pinned qty and only allocates the rest. In-run visibility for later
-      // demands comes from loadReceivingSources' surviving-rows netting
-      // (manual/locked for part-key scope, every remaining row for
-      // order-only scope — same tx).
+      // demands: part-key scope pins are MANUAL → SQL-netted by
+      // loadReceivingSources; order-only scope pins are non-manual →
+      // registered in recvRowUsed above (the SQL excludes the order's own
+      // non-manual rows).
       manualQtyByItem.set(item.pickingItemId, (manualQtyByItem.get(item.pickingItemId) ?? 0) + pinned);
     };
 
@@ -2207,12 +2304,14 @@ async function runScopedAllocation(
         if (item.remaining <= 0) continue;
         const demandPo = item.d.itemPoNo?.trim() || item.d.orderPoNo?.trim() || null;
         if (!demandPo) continue;
-        const rows = allocatableRows(await timer.measure("passPO.loadRecv", () => loadReceivingSources(tx, item.d, orderOnly)));
+        const rows = allocatableRows(await timer.measure("passPO.loadRecv", () => loadReceivingSources(tx, item.d, recvSourceOpts)));
         const pieces: { qty: number; recv: ReceivingRow }[] = [];
         for (const r of rows) {
           if (item.remaining <= 0) break;
           if (r.poNo?.trim() !== demandPo) continue;
-          const take = Math.min(r.available, item.remaining);
+          const usable = rowUsable(r);
+          if (usable <= 0) continue;
+          const take = Math.min(usable, item.remaining);
           pieces.push({ qty: take, recv: r });
           item.remaining -= take;
         }
@@ -2227,20 +2326,21 @@ async function runScopedAllocation(
       // oldest available dock date code → pin every box of that order.
       for (const item of perfect) {
         if (item.remaining <= 0) continue;
-        const rows = allocatableRows(await timer.measure("passA.loadRecv", () => loadReceivingSources(tx, item.d, orderOnly)));
-        const oldest = oldestDateCode(rows);
+        const rows = allocatableRows(await timer.measure("passA.loadRecv", () => loadReceivingSources(tx, item.d, recvSourceOpts)));
+        const usableRows = rows.filter((r) => rowUsable(r) > 0);
+        const oldest = oldestDateCode(usableRows);
         const groups = new Map<string, { sum: number; rows: ReceivingRow[] }>();
-        for (const r of rows) {
+        for (const r of usableRows) {
           if (!r.ctnNo) continue;
           const g = groups.get(r.receivingOrderId) ?? { sum: 0, rows: [] };
-          g.sum += r.available;
+          g.sum += rowUsable(r);
           g.rows.push(r);
           groups.set(r.receivingOrderId, g);
         }
         for (const g of groups.values()) {
           if (g.sum === item.remaining && g.rows.every((r) => r.dateCode === oldest)) {
             await timer.measure("passA.pin", () =>
-              pinDockRows(item.d, g.rows.map((r) => ({ qty: r.available, recv: r })), "recompute: perfect match")
+              pinDockRows(item.d, g.rows.map((r) => ({ qty: rowUsable(r), recv: r })), "recompute: perfect match")
             );
             summary.perfectMatched += 1;
             item.remaining = 0;
@@ -2253,20 +2353,17 @@ async function runScopedAllocation(
       // oldest dock date code exactly equals the remaining dock qty.
       for (const item of perfect) {
         if (item.remaining <= 0) continue;
-        const rows = allocatableRows(await timer.measure("passB.loadRecv", () => loadReceivingSources(tx, item.d, orderOnly)));
-        const oldest = oldestDateCode(rows);
-        const hit = rows.find((r) => r.available === item.remaining && r.dateCode === oldest);
+        const rows = allocatableRows(await timer.measure("passB.loadRecv", () => loadReceivingSources(tx, item.d, recvSourceOpts)));
+        const usableRows = rows.filter((r) => rowUsable(r) > 0);
+        const oldest = oldestDateCode(usableRows);
+        const hit = usableRows.find((r) => rowUsable(r) === item.remaining && r.dateCode === oldest);
         if (hit) {
-          await timer.measure("passB.pin", () => pinDockRows(item.d, [{ qty: hit.available, recv: hit }], "recompute: perfect match"));
+          await timer.measure("passB.pin", () => pinDockRows(item.d, [{ qty: rowUsable(hit), recv: hit }], "recompute: perfect match"));
           summary.perfectMatched += 1;
           item.remaining = 0;
         }
       }
     }
-
-    const lotUsed = new Map<string, number>();
-    const recvRowUsed = new Map<string, number>(); // receiving_invoice_item id → qty allocated this run
-    const transferUsed = new Map<string, number>();
 
     for (const raw of demands) {
       const d = resolveDemandLocation(raw);
@@ -2286,7 +2383,7 @@ async function runScopedAllocation(
       }
 
       if (remaining > 0 && allowDockStock()) {
-        const rows = await timer.measure("main.loadRecv", () => loadReceivingSources(tx, d, orderOnly));
+        const rows = await timer.measure("main.loadRecv", () => loadReceivingSources(tx, d, recvSourceOpts));
         for (const r of rows) {
           if (remaining <= 0) break;
           if (r.orgId === null || r.subInventoryCode === null) {
@@ -2309,7 +2406,7 @@ async function runScopedAllocation(
       // 2026-11-17-internal-transfer-allocation-supply-design.md). Same
       // allowDockStock() gate and scope netting as the dock tier.
       if (remaining > 0 && allowDockStock()) {
-        const rows = await timer.measure("main.loadTransfer", () => loadTransferSupplySources(tx, d, orderOnly));
+        const rows = await timer.measure("main.loadTransfer", () => loadTransferSupplySources(tx, d, recvSourceOpts));
         for (const r of rows) {
           if (remaining <= 0) break;
           const usable = r.available - (transferUsed.get(r.internalTransferItemId) ?? 0);
