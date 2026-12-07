@@ -28,6 +28,7 @@
             <input
               v-model.number="qty"
               type="number"
+              inputmode="numeric"
               min="0"
               step="1"
               :placeholder="$t('picking.issueModal.actualQtyPlaceholder')"
@@ -41,6 +42,7 @@
             <input
               v-model.number="packSize"
               type="number"
+              inputmode="numeric"
               min="1"
               step="1"
               :placeholder="$t('picking.issueModal.packSizePlaceholder')"

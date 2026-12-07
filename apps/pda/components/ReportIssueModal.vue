@@ -43,7 +43,7 @@
 
           <label v-if="reason === 'expired'" class="field">
             <span>{{ $t('reportIssueModal.dateCode') }}</span>
-            <input v-model="mismatchText" type="text" :placeholder="$t('reportIssueModal.dateCodePlaceholder')" :disabled="isBusy" />
+            <input v-model="mismatchText" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('reportIssueModal.dateCodePlaceholder')" :disabled="isBusy" />
           </label>
 
           <label v-if="reason === 'other'" class="field">

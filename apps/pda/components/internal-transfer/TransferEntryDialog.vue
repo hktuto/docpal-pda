@@ -27,7 +27,7 @@
           <label class="field">
             <span>{{ $t('manualEntry.dateCode') }}</span>
             <strong v-if="lockDate">{{ dateDisplay || dateCode || $t('internalTransfer.batch.dateFifo') }}</strong>
-            <input v-else v-model="dateCode" type="text" :placeholder="$t('internalTransfer.batch.dateFifoPlaceholder')" />
+            <input v-else v-model="dateCode" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('internalTransfer.batch.dateFifoPlaceholder')" />
           </label>
           <p v-if="!lockDate" class="hint">{{ $t('internalTransfer.batch.dateFifoHint') }}</p>
 

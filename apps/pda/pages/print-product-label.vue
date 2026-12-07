@@ -39,11 +39,11 @@
       </label>
       <label class="field">
         <span class="field__label">{{ $t("printProductLabel.qty") }}</span>
-        <input v-model="qty" type="number" min="0" />
+        <input v-model="qty" type="number" inputmode="numeric" min="0" />
       </label>
       <label class="field">
         <span class="field__label">{{ $t("printProductLabel.dateCode") }}</span>
-        <input v-model.trim="dateCode" type="text" autocomplete="off" />
+        <input v-model.trim="dateCode" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" />
       </label>
       <label class="field">
         <span class="field__label">{{ $t("printProductLabel.drawNo") }}</span>
