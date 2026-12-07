@@ -1025,6 +1025,16 @@ export default {
     shelfClear: "清除货架",
     shelfSelected: "已选择货架 {shelf}",
     locationRequired: "请为所有明细选择位置",
+    picker: {
+      title: "选择日期 → 周码",
+      prevMonth: "上个月",
+      nextMonth: "下个月",
+      preview: "日期代码",
+      manualPlaceholder: "或直接输入 4 位周码（例如 2650）",
+      cancel: "取消",
+      confirm: "确认",
+      clear: "清除",
+    },
   },
   shelfExchange: {
     stepSource: "扫描源货架二维码",

@@ -1015,6 +1015,16 @@ export default {
     shelfClear: "清除貨架",
     shelfSelected: "已選擇貨架 {shelf}",
     locationRequired: "請為所有項目選擇位置",
+    picker: {
+      title: "揀日子 → 週碼",
+      prevMonth: "上個月",
+      nextMonth: "下個月",
+      preview: "日期代碼",
+      manualPlaceholder: "或直接輸入 4 位週碼（例如 2650）",
+      cancel: "取消",
+      confirm: "確認",
+      clear: "清除",
+    },
   },
   shelfExchange: {
     stepSource: "掃描源貨架二維碼",

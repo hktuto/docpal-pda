@@ -139,15 +139,19 @@
               <span v-if="item.coo">COO: {{ item.coo }}</span>
             </div>
             <div class="item-card__actions">
-              <input
-                v-model="item.dateCode"
-                type="text"
-                inputmode="numeric"
-                pattern="[0-9]*"
-                class="item-input"
-                :placeholder="$t('adHocPutAway.dateCode')"
+              <!-- Date-code picker (owner request 2026-12): tapping opens a
+                   calendar dialog; picking a day applies the ISO-week YYWW
+                   code (converted to the flow's label format). The dialog
+                   keeps a manual 4-digit override, so the old input-box
+                   entry path still exists inside it. -->
+              <button
+                type="button"
+                class="item-input item-input--picker"
                 :disabled="committing"
-              />
+                @click="openDatePicker(item)"
+              >
+                {{ item.dateCode || $t('adHocPutAway.dateCode') }}
+              </button>
               <input
                 v-model="item.lotCode"
                 type="text"
@@ -181,6 +185,14 @@
       </section>
 
       </template>
+
+    <!-- Calendar date-code picker (owner request 2026-12) -->
+    <DateCodeCalendarDialog
+      v-model:open="datePickerOpen"
+      :initial-code="datePickerItem?.dateCode ?? ''"
+      :format="dateCodeFormat"
+      @confirm="applyDatePicker"
+    />
 
     <ManualEntryModal
       v-model="manualEntryOpen"
@@ -242,6 +254,7 @@ import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import SearchableSelect from "~/components/SearchableSelect.vue";
 import ScanFab from "~/components/ScanFab.vue";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
+import DateCodeCalendarDialog from "~/components/DateCodeCalendarDialog.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import type { AdHocPutAwayItem, Shelf } from "~/services/types";
 
@@ -312,6 +325,22 @@ useHardwareScanner({
 // Manual entry (spec 2026-11-25-manual-entry-receiving-design): free part
 // entry through the shared modal, master-resolved, staged like a scan.
 const manualEntryOpen = ref(false);
+
+// Item date-code calendar picker: the dialog converts a picked day to the
+// flow's label-format YYWW (labelDateCodeFromDate — ISO week + dateCodeFormat
+// pair swap) or accepts a manual 4-digit override; empty confirm clears.
+const datePickerOpen = ref(false);
+const datePickerItem = ref<AdHocPutAwayItem | null>(null);
+
+function openDatePicker(item: AdHocPutAwayItem) {
+  datePickerItem.value = item;
+  datePickerOpen.value = true;
+}
+
+function applyDatePicker(code: string) {
+  if (datePickerItem.value) datePickerItem.value.dateCode = code;
+  datePickerItem.value = null;
+}
 
 async function commitManualEntry(payload: {
   partNo: string;
@@ -975,6 +1004,16 @@ async function confirmCommit() {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   font-size: 0.875rem;
+}
+
+.item-input--picker {
+  text-align: left;
+  background: var(--surface);
+  color: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .btn {

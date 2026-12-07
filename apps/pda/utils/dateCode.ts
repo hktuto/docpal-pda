@@ -226,3 +226,12 @@ export function compareDateCodes(scanned: string | null | undefined, target: str
   if (a.week !== b.week) return a.week < b.week ? "earlier" : "later";
   return "equal";
 }
+
+/** Calendar date → the flow's label-format date code (calendar-picker path,
+ *  e.g. the ad-hoc put-away date-code dialog). ISO-8601 week of the LOCAL
+ *  calendar day (via dateToDateCode), then canonical → label for the flow's
+ *  dateCodeFormat — the posted value matches scanned label codes (the commit
+ *  endpoint canonicalizes server-side). */
+export function labelDateCodeFromDate(date: Date, format: DateCodeFormat): string {
+  return toLabelDateCode(dateToDateCode(date), format) as string;
+}

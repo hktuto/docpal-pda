@@ -1026,6 +1026,16 @@ export default {
     shelfClear: "Clear shelf",
     shelfSelected: "Shelf {shelf} selected",
     locationRequired: "Please select a location for all items",
+    picker: {
+      title: "Pick date → week code",
+      prevMonth: "Previous month",
+      nextMonth: "Next month",
+      preview: "Date code",
+      manualPlaceholder: "Or enter 4-digit code (e.g. 2650)",
+      cancel: "Cancel",
+      confirm: "Confirm",
+      clear: "Clear",
+    },
   },
   shelfExchange: {
     stepSource: "Scan the source shelf QR code",
