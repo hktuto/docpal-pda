@@ -28,8 +28,9 @@ import {
 // row with shelf_code IS NULL, auto-created on first scan; ids from nextBoxId
 // — BOX-H-<YYYYMMDD>-<seq>). Assigning a scan into a real box moves the row
 // and MATERIALIZES the inventory lot (keyed part_no + shelf + box_id + batch
-// attrs + the BOX's org_id/sub_inventory_code pair — the pair lives on
-// shelf_boxes since 2026-07-23, box_id = the shelf box's id) with
+// attrs + the ITEM's own org_id/sub_inventory_code pair (item-level
+// partitioning since 2026-08-18; the box carries an informational pair since
+// 2026-07-23, box_id = the shelf box's id) with
 // inventory_lot_sources +
 // put_away_qty and two ledger rows (PUT_AWAY dock −qty / on_hand +qty);
 // removing a scan reverses all of it.
@@ -125,7 +126,7 @@ async function ensureStagingBox(tx: DbOrTx, receivingOrderId: string): Promise<s
   );
   if (existing) {
     // An empty staging box may be reused across orders — refresh its pair
-    // (informational only; lots are stamped from the real box).
+    // (informational only; lots are stamped from the item's own pair).
     const reusePair = await orderPair(tx, receivingOrderId);
     await queryRun(
       tx,
@@ -173,7 +174,7 @@ async function ensureOrderShelfBoxTx(tx: DbOrTx, receivingOrderId: string, shelf
   );
   if (existing) {
     // An adopted empty box takes this order's pair (informational only; lots
-    // are stamped from the box at assign time).
+    // are informational — lots are stamped from the item's own pair).
     await queryRun(
       tx,
       sql`UPDATE shelf_boxes SET org_id = ${pair.orgId}, sub_inventory_code = ${pair.subInventoryCode} WHERE id = ${existing.id}`
@@ -196,6 +197,11 @@ async function ensureOrderShelfBoxTx(tx: DbOrTx, receivingOrderId: string, shelf
  * partitioning is gone since 2026-08-18). Uniform pair across the order's
  * items → that pair; mixed pairs (or no items) → both NULL. A uniform pair
  * with a NULL component comes back as-is (box pair stamps accept NULL).
+ *
+ * Consumers: staging/shelf-box creation pairs (informational), the put-away
+ * task's denormalized pair and the queue display. Lots are NOT stamped from
+ * this anymore — assignScanToBoxTx uses the item's own pair (a mixed order
+ * would otherwise materialize NULL-pair lots, HK prod 2026-12-07).
  */
 export async function orderPair(tx: DbOrTx, receivingOrderId: string): Promise<{ orgId: number | null; subInventoryCode: string | null }> {
   const rows = await queryAll<{ orgId: number | null; subInventoryCode: string | null }>(
@@ -221,6 +227,10 @@ interface PutAwayItemRow {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  /** The item's own stock-location pair (item-level partitioning since
+   *  2026-08-18) — the authoritative pair for the materialized lot. */
+  orgId: number | null;
+  subInventoryCode: string | null;
 }
 
 async function loadItemForPutAway(tx: DbOrTx, itemId: string): Promise<PutAwayItemRow> {
@@ -228,7 +238,8 @@ async function loadItemForPutAway(tx: DbOrTx, itemId: string): Promise<PutAwayIt
     tx,
     sql`SELECT rii.id, rii.part_no AS "partNo", rii.wcl_item_no AS "wclItemNo", ri.receiving_order_id AS "receivingOrderId",
                rii.received_qty AS "received", rii.picked_qty AS "picked", rii.put_away_qty AS "putAway",
-               rii.date_code AS "dateCode", rii.lot_code AS "lotCode", rii.coo, rii.cow
+               rii.date_code AS "dateCode", rii.lot_code AS "lotCode", rii.coo, rii.cow,
+               rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode"
         FROM receiving_invoice_items rii
         JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
         WHERE rii.id = ${itemId}`
@@ -283,7 +294,8 @@ export async function tryMarkReceivingOrderClear(
     tx,
     sql`SELECT rii.id, rii.part_no AS "partNo", rii.wcl_item_no AS "wclItemNo", ri.receiving_order_id AS "receivingOrderId",
                rii.received_qty AS "received", rii.picked_qty AS "picked", rii.put_away_qty AS "putAway",
-               rii.date_code AS "dateCode", rii.lot_code AS "lotCode", rii.coo, rii.cow
+               rii.date_code AS "dateCode", rii.lot_code AS "lotCode", rii.coo, rii.cow,
+               rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode"
         FROM receiving_invoice_items rii
         JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
         WHERE ri.receiving_order_id = ${order.id}`
@@ -1021,7 +1033,8 @@ export async function createShelfBox(
     if (!shelf) throw new HTTPException(404, { message: "shelf_not_found" });
     await assertActor(tx, input.actorId);
     // The box's stock location pair defaults to the receiving order's pair
-    // (admin can override later); put-away stamps lots with the box's pair.
+    // (admin can override later); lots stamp from the item's own pair with
+    // the box pair as the legacy-item fallback.
     const pair = await orderPair(tx, input.receivingOrderId);
 
     const requestedId = input.boxId?.trim() || null;
@@ -1105,8 +1118,12 @@ async function assignScanToBoxTx(
 
   await queryRun(tx, sql`UPDATE shelf_box_items SET shelf_box_id = ${box.id}, verified = false WHERE id = ${scan.id}`);
 
-  // The box carries the location pair (org_id + sub_inventory_code) stamped
-  // onto the lot (pre-2026-07-23: taken from the shelf).
+  // The lot is stamped with the ITEM's own location pair (org_id +
+  // sub_inventory_code — item-level partitioning since 2026-08-18, matching
+  // the CN put-away semantics). A mixed-pair receiving order yields a NULL
+  // box pair, which previously stamped NULL-pair lots invisible to stock
+  // search (HK prod 2026-12-07) — the box pair is only the fallback for
+  // legacy items that carry no pair at all (org_id IS NULL).
   const boxPair = (
     await queryGet<{ orgId: number | null; subInventoryCode: string | null }>(
       tx,
@@ -1114,6 +1131,7 @@ async function assignScanToBoxTx(
           FROM shelf_boxes WHERE id = ${box.id}`
     )
   )!;
+  const lotPair = item.orgId !== null ? { orgId: item.orgId, subInventoryCode: item.subInventoryCode } : boxPair;
 
   // The lot's wcl_item_no is the parts-master value (stock search joins
   // parts ON p.wcl_item_no = il.wcl_item_no); fall back to the item's copy.
@@ -1149,8 +1167,8 @@ async function assignScanToBoxTx(
           AND lot_code IS NOT DISTINCT FROM ${item.lotCode}
           AND coo IS NOT DISTINCT FROM ${item.coo}
           AND cow IS NOT DISTINCT FROM ${item.cow}
-          AND org_id IS NOT DISTINCT FROM ${boxPair.orgId}
-          AND sub_inventory_code IS NOT DISTINCT FROM ${boxPair.subInventoryCode}`
+          AND org_id IS NOT DISTINCT FROM ${lotPair.orgId}
+          AND sub_inventory_code IS NOT DISTINCT FROM ${lotPair.subInventoryCode}`
   );
   let lotId: string;
   if (lot) {
@@ -1170,7 +1188,7 @@ async function assignScanToBoxTx(
                                      org_id, sub_inventory_code, total_qty, allocated_qty)
           VALUES (${lotId}, ${item.partNo}, ${partWclItemNo}, ${canonicalDateCode}, ${item.lotCode}, ${item.coo}, ${item.cow},
                   ${box.shelfCode}, ${box.id},
-                  ${boxPair.orgId}, ${boxPair.subInventoryCode},
+                  ${lotPair.orgId}, ${lotPair.subInventoryCode},
                   ${scan.qty}, 0)`
     );
   }

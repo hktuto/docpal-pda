@@ -1191,15 +1191,15 @@ test("scan with shelfBoxId: lands directly in the box (lot + ledger); guards rol
   assert.equal(wrongOrder.message, "different_receiving_orders");
 });
 
-test("assign: lot takes the BOX's location pair, not the receiving order's", async () => {
+test("assign: lot takes the ITEM's location pair, not the box's (item-level partitioning)", async () => {
   await reseed(client);
   const { orderId, actorId } = await daitoInHand();
   const itemId = await itemIdOf(orderId, "RK73B1JTTD181G");
   const scan = await recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: itemId, qty: 500 });
 
   const box = await createShelfBox(client.db, { receivingOrderId: orderId, shelfCode: "A0103", actorId });
-  // admin overrides the box's pair after creation (the box decides the stock
-  // partition since 2026-07-23 — not the receiving order)
+  // admin overrides the box's pair after creation — the box pair is
+  // informational only; the lot follows the receiving item's own pair
   await client.db.execute(
     sql`UPDATE shelf_boxes SET org_id = 220, sub_inventory_code = 'THHK2' WHERE id = ${box.id}`
   );
@@ -1210,8 +1210,82 @@ test("assign: lot takes the BOX's location pair, not the receiving order's", asy
     client.db,
     sql`SELECT org_id AS "orgId", sub_inventory_code AS "subInventoryCode" FROM inventory_lots WHERE box_id = ${box.id}`
   );
-  assert.equal(lot!.orgId, 220);
-  assert.equal(lot!.subInventoryCode, "THHK2");
+  assert.equal(lot!.orgId, 2);
+  assert.equal(lot!.subInventoryCode, "STORE1");
+});
+
+test("assign: mixed-pair order materializes per-item pair lots (no NULL-pair lots, HK prod 2026-12-07)", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf("operator");
+  // Mixed sub-inventory order (STORE1 + WSTORE1 — mirrors the prod NCC order):
+  // orderPair() is NULL for the order and its boxes, but the lots must carry
+  // each item's own pair and stay visible to stock search.
+  await insertReceivingOrder(client.db, "04958211", {
+    order: { supplierCode: "DAITO", deliveryDate: "2026-12-07", dateCode: "2649" },
+    invoices: [
+      {
+        invoiceNo: "INV-04958211-01",
+        wclCompanyName: "WCL Components Ltd",
+        totalQty: 1500,
+        totalCtn: 2,
+        items: [
+          { partNo: "ECST451EC3121MM30S", poNo: "PO-MIX-11", poLine: "1", lineQty: 1000, dateCode: "2649", orgId: 2, subInventoryCode: "STORE1" },
+          { partNo: "EKY-250ETD681MJ20S", poNo: "PO-MIX-11", poLine: "2", lineQty: 500, dateCode: "2649", orgId: 2, subInventoryCode: "WSTORE1" },
+        ],
+      },
+    ],
+  });
+  const orderId = await orderIdOf("04958211");
+  await confirmReceivingArrival(client.db, orderId, actorId);
+  const itemA = await itemIdOf(orderId, "ECST451EC3121MM30S");
+  const itemB = await itemIdOf(orderId, "EKY-250ETD681MJ20S");
+  const scanA = await recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: itemA, qty: 1000 });
+  const scanB = await recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: itemB, qty: 500 });
+
+  const box = await createShelfBox(client.db, { receivingOrderId: orderId, shelfCode: "A0103", actorId });
+  // the box's pair is NULL (mixed-pair order — orderPair returns both NULL)
+  const boxPair = await queryGet<{ orgId: number | null; subInventoryCode: string | null }>(
+    client.db,
+    sql`SELECT org_id AS "orgId", sub_inventory_code AS "subInventoryCode" FROM shelf_boxes WHERE id = ${box.id}`
+  );
+  assert.equal(boxPair!.orgId, null);
+  assert.equal(boxPair!.subInventoryCode, null);
+
+  await assignScanToBox(client.db, { scanId: scanA.id, shelfBoxId: box.id, actorId });
+  await assignScanToBox(client.db, { scanId: scanB.id, shelfBoxId: box.id, actorId });
+
+  const lots = await queryAll<{ partNo: string; orgId: number | null; subInventoryCode: string | null; totalQty: number }>(
+    client.db,
+    sql`SELECT part_no AS "partNo", org_id AS "orgId", sub_inventory_code AS "subInventoryCode", total_qty AS "totalQty"
+        FROM inventory_lots WHERE box_id = ${box.id} ORDER BY part_no`
+  );
+  assert.equal(lots.length, 2);
+  assert.deepEqual(
+    lots.map((l) => [l.partNo, l.orgId, l.subInventoryCode, l.totalQty]),
+    [
+      ["ECST451EC3121MM30S", 2, "STORE1", 1000],
+      ["EKY-250ETD681MJ20S", 2, "WSTORE1", 500],
+    ]
+  );
+
+  // stock-search visibility: the lot rows carry a proper pair (the prod bug
+  // was these lots materializing NULL/NULL and vanishing from stock search)
+  const visible = await queryGet<{ n: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS n FROM inventory_lots
+        WHERE box_id = ${box.id} AND org_id IS NOT NULL AND sub_inventory_code IS NOT NULL`
+  );
+  assert.equal(visible.n, 2);
+
+  // removal still reverses the right lot (lookup goes through
+  // inventory_lot_sources, not the pair)
+  await removeScanFromBox(client.db, { shelfBoxId: box.id, scanId: scanB.id, actorId });
+  const left = await queryGet<{ n: number; total: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS n, COALESCE(SUM(total_qty), 0)::int AS total FROM inventory_lots WHERE box_id = ${box.id}`
+  );
+  assert.equal(left.n, 1);
+  assert.equal(left.total, 1000);
 });
 
 // --- shelf-direct flow (spec 2026-10-06) --------------------------------------
