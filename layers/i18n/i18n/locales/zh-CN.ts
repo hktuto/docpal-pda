@@ -3281,7 +3281,7 @@ export default {
         verifyQrParam: "QR 值 param",
         verifyDeriveHint: "Template 由对照表指定 param 的 expression 自动派生（runtime 计算，不会储存）。改动对照表后派生会自动跟新 mapping；已印旧标签照 full reprint 约定处理。含 pipejoin / seq 等不可逆结构的 expression 会拒绝派生，请转用手动 template。",
         verifyDerivedTemplate: "派生 template（只读）",
-        verifyDerivedFields: "派生字段（role 可改，只存同默认不同的 override）",
+        verifyDerivedFields: "派生字段（role 自动对号，只读）",
         verifyDeriveBroken: "⚠ 派生现时失败（对照表改动？）：验证会暂时用回 raw 对照配对。请检查指定 param 的 expression，或转用手动 template。",
         verifyDeriveQrParamRequired: "从对照表派生模式需要指定 QR 值 param",
         verifyFieldKeyPlaceholder: "字段 key（例如 part_no）",

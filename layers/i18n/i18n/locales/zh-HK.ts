@@ -3271,7 +3271,7 @@ export default {
         verifyQrParam: "QR 值 param",
         verifyDeriveHint: "Template 由對照表指定 param 嘅 expression 自動派生（runtime 計算，唔會儲存）。改動對照表後派生會自動跟新 mapping；已印舊標籤照 full reprint 約定處理。含 pipejoin / seq 等不可逆結構嘅 expression 會拒絕派生，請轉用手動 template。",
         verifyDerivedTemplate: "派生 template（唯讀）",
-        verifyDerivedFields: "派生欄位（role 可改，只存同預設唔同嘅 override）",
+        verifyDerivedFields: "派生欄位（role 自動對號，唯讀）",
         verifyDeriveBroken: "⚠ 派生現時失敗（對照表改動？）：驗證會暫時用返 raw 對照配對。請檢查指定 param 嘅 expression，或轉用手動 template。",
         verifyDeriveQrParamRequired: "從對照表派生模式需要指定 QR 值 param",
         verifyFieldKeyPlaceholder: "字段 key（例如 part_no）",

@@ -125,7 +125,7 @@ test("validate-verify: derive drafts derive from the draft print_params and tria
   assert.equal(preview.ok, true);
   assert.equal(preview.derivedTemplate, "P:[part_no];Q:[qty];DC:[date_code(yyww)]");
   assert.deepEqual(
-    preview.derivedFields.map((f: any) => [f.key, f.defaultRole]),
+    preview.derivedFields.map((f: any) => [f.key, f.role]),
     [["part_no", "part_no"], ["qty", "qty"], ["date_code", "date_code"]]
   );
 
@@ -153,13 +153,14 @@ test("validate-verify: derive drafts derive from the draft print_params and tria
   })).json();
   assert.equal(missing.ok, false);
 
-  // Role overrides apply on top of the derived defaults.
+  // fieldRoles overrides were removed 2026-12-07 — the old shape is an
+  // unknown-key error at validate/save.
   const overridden = await (await post("/admin/label-print-rules/validate-verify", {
     verifyConfig: { ...derive, fieldRoles: { part_no: "wcl_item_no" } },
     printParams,
   })).json();
-  assert.equal(overridden.ok, true);
-  assert.equal(overridden.derivedFields.find((f: any) => f.key === "part_no").role, "wcl_item_no");
+  assert.equal(overridden.ok, false);
+  assert.match(overridden.errors[0], /fieldRoles/);
 });
 
 test("CRUD: a derive verify_config round-trips; saving without print_params is a 400", async () => {

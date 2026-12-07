@@ -60,25 +60,13 @@ test("derive: non-invertible structures are rejected with a named error", () => 
   assert.match(badSyntax.error, /expression:/);
 });
 
-test("effectiveDeriveConfig: applies fieldRoles overrides and validates the result", () => {
+test("effectiveDeriveConfig: auto-matched roles and validates the result", () => {
   const base = { source: "derive", qrParam: "qrcode1" };
   const params = { qrcode1: "P:[part_no];Q:[qty];X:[order_no]" };
-  // Default: order_no derives as custom (display-only).
+  // order_no is not a builtin role name → derives as custom (display-only).
   const plain = effectiveDeriveConfig(base as never, params);
   assert.ok("config" in plain);
   assert.deepEqual(plain.config.fields, [{ key: "part_no" }, { key: "qty" }, { key: "order_no", role: "custom" }]);
-
-  // A stored override promotes order_no to a builtin role.
-  const promoted = effectiveDeriveConfig({ ...base, fieldRoles: { order_no: "lot_code" } } as never, params);
-  assert.ok("config" in promoted);
-  assert.equal(promoted.config.fields[2]!.role, "lot_code");
-
-  // Demoting every identity field fails validation → degrade signal.
-  const broken = effectiveDeriveConfig(
-    { ...base, fieldRoles: { part_no: "custom" } } as never,
-    params
-  );
-  assert.ok(!("config" in broken));
 });
 
 test("effectiveDeriveConfig: missing param / non-derivable expression degrade", () => {
@@ -106,10 +94,13 @@ test("validateVerifyConfigDraft: derive shape validates against the draft print_
   const noPrintParams = validateVerifyConfigDraft(config, undefined);
   assert.equal(noPrintParams.ok, true); // shape-only without mapping context
 
-  const badRoles = validateVerifyConfigDraft({ ...config, fieldRoles: { part_no: "mystery" } }, {
+  // fieldRoles was removed 2026-12-07 — any occurrence is an unknown key
+  // error (there are no legacy rows carrying it; verified across warehouses).
+  const fieldRoles = validateVerifyConfigDraft({ ...config, fieldRoles: { part_no: "mystery" } }, {
     qrcode1: "P:[part_no]",
   });
-  assert.equal(badRoles.ok, false);
+  assert.equal(fieldRoles.ok, false);
+  assert.match(fieldRoles.errors[0]!, /fieldRoles/);
 });
 
 test("validateVerifyConfigDraft: manual shape delegates unchanged", () => {
