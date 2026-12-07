@@ -1,0 +1,55 @@
+import { describe, it, expect } from "vitest";
+import { buildReelIdentity } from "~/utils/reelIdentity";
+
+// Client mirror of apps/backend/src/db/reelIdentity.ts — identity rule
+// (owner decision 2026-12): part + lot + serial + qty; a different qty is a
+// DIFFERENT identity, never blocked as a duplicate. Lot-component fallback:
+// when the template decodes no lot code the date code stands in as the lot
+// (KOA and similar brands — its "lot" segment IS the date code).
+
+describe("buildReelIdentity", () => {
+  it("builds part|LOT|SERIAL|qty from four complete fields", () => {
+    expect(
+      buildReelIdentity({ partNo: "RK73H1JTTD1002F", lotCode: "1223", serialNo: "S606", qty: 300 })
+    ).toBe("RK73H1JTTD1002F|1223|S606|300");
+  });
+
+  it("falls back to the date code as the lot component when lotCode is empty (2026-12 KOA leak)", () => {
+    // Owner's regression: two KOA QR variants of one reel differing only in
+    // the tail segment — part 0603Y5VCT334Z / qty 13 / dateCode 2207 /
+    // serial LABMXCPT2VU0, no lotCode — must produce the SAME identity so a
+    // raw-based guard miss becomes an identity hit.
+    const koa = { partNo: "0603Y5VCT334Z", dateCode: "2207", serialNo: "LABMXCPT2VU0", qty: 13 };
+    expect(buildReelIdentity(koa)).toBe("0603Y5VCT334Z|2207|LABMXCPT2VU0|13");
+  });
+
+  it("a different qty is a different identity", () => {
+    expect(
+      buildReelIdentity({ partNo: "0603Y5VCT334Z", dateCode: "2207", serialNo: "LABMXCPT2VU0", qty: 14 })
+    ).not.toBe(
+      buildReelIdentity({ partNo: "0603Y5VCT334Z", dateCode: "2207", serialNo: "LABMXCPT2VU0", qty: 13 })
+    );
+  });
+
+  it("an explicit lotCode wins over the dateCode fallback", () => {
+    expect(
+      buildReelIdentity({ partNo: "P1", lotCode: "LOT9", dateCode: "2207", serialNo: "S1", qty: 5 })
+    ).toBe("P1|LOT9|S1|5");
+  });
+
+  it("returns NULL when any component is still missing (raw fallback applies)", () => {
+    expect(buildReelIdentity({ partNo: "P1", lotCode: "L", serialNo: "S1", qty: 5 })).not.toBeNull();
+    expect(buildReelIdentity({ partNo: "", lotCode: "L", serialNo: "S1", qty: 5 })).toBeNull();
+    expect(buildReelIdentity({ partNo: "P1", serialNo: "S1", qty: 5 })).toBeNull();
+    expect(buildReelIdentity({ partNo: "P1", lotCode: "L", qty: 5 })).toBeNull();
+    expect(buildReelIdentity({ partNo: "P1", lotCode: "L", serialNo: "S1" })).toBeNull();
+    expect(buildReelIdentity({ partNo: "P1", lotCode: "L", serialNo: "S1", qty: 0 })).toBeNull();
+    expect(buildReelIdentity({ partNo: "P1", lotCode: "L", serialNo: "S1", qty: 1.5 })).toBeNull();
+  });
+
+  it("is case/whitespace-insensitive on part/lot/serial", () => {
+    expect(
+      buildReelIdentity({ partNo: " p1 ", lotCode: " lot9 ", serialNo: " s1 ", qty: 5 })
+    ).toBe(buildReelIdentity({ partNo: "P1", lotCode: "LOT9", serialNo: "S1", qty: 5 }));
+  });
+});

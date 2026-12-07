@@ -213,6 +213,7 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
       const identity = buildReelIdentity({
         partNo: String(parsed.partNo ?? ""),
         lotCode: parsed.lotCode || null,
+        dateCode: parsed.dateCode ? String(parsed.dateCode) : null,
         serialNo: parsed.serialNo ?? null,
         qty: typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty),
       });

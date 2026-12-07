@@ -204,6 +204,7 @@ import { I18nError } from "~/composables/i18nError";
 import { parseAndIdentify, type OcrParseResult } from "~/utils/parseOcrScan";
 import { decodeLabel } from "~/utils/labelDecode";
 import { dateToDateCode, toLabelDateCode } from "~/utils/dateCode";
+import { buildReelIdentity } from "~/utils/reelIdentity";
 import { useFlowSteps } from "~/composables/useFlowSteps";
 import { captureLabel, getCachedSupplierQrTemplates } from "~/composables/useLabelScan";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
@@ -243,10 +244,16 @@ const committing = ref(false);
 // duplicate scan opens the blocking modal + red flash and pauses hardware
 // intake until the operator acknowledges it.
 const scanBlock = ref<{ raw: string; reason: string } | null>(null);
-// Uniqueness guard: the full raw scan string (whole QR content) — supplier
-// serials alone (KOA "S601"…) repeat across parts/reels, so serial-only
-// dedupe both false-rejected different reels and missed same-label re-scans.
-// Falls back to the serial for captures without a raw QR value (OCR path).
+// Uniqueness guard (2026-12 reel-identity extension): the primary key is
+// the label's reel identity part|LOT|SERIAL|qty (buildReelIdentity) — two
+// different raw strings of the SAME physical label (KOA QR tail variants,
+// QR vs Code128, whitespace noise) collide on identity, not on raw, which
+// the whole-raw comparison missed (owner's 2026-12 leak: two KOA QRs
+// differing only in the tail segment both passed a raw guard). The builder
+// falls back to the date code as the lot component when the template decodes
+// no lot code (KOA's "lot" segment IS its date code); anything still
+// missing → NULL identity → the legacy whole-raw comparison applies, and
+// serial-only keys cover captures without a raw QR value (OCR path).
 const seenScanKeys = ref<Set<string>>(new Set());
 const itemScanKeys = new Map<AdHocPutAwayItem, string>();
 
@@ -478,13 +485,30 @@ async function openScan() {
 }
 
 function addItem(item: AdHocPutAwayItem, rawScan?: string): boolean {
-  // Reject duplicate labels within the current batch: same reel scanned
-  // twice has an identical raw string; different reels only collide when
-  // every label field (incl. serial) is identical — indistinguishable by
-  // any label content. Returns whether the item was added — the caller owns
-  // the beep.
+  // Reject duplicate labels within the current batch: the reel identity
+  // (part|LOT|SERIAL|qty, with the date code standing in as lot when the
+  // brand decodes no lot code — see seenScanKeys above) blocks the same
+  // physical label whatever raw string it scanned through; a different qty
+  // is a different identity (owner decision 2026-12), never blocked. Without
+  // a full identity the whole raw string decides (same reel scanned twice
+  // has an identical raw; different reels only collide when every label
+  // field incl. serial is identical — indistinguishable by any label
+  // content). Returns whether the item was added — the caller owns the beep.
+  const identity = buildReelIdentity({
+    partNo: item.partNo,
+    lotCode: item.lotCode,
+    dateCode: item.dateCode,
+    serialNo: item.serialNo,
+    qty: item.qty,
+  });
   const trimmed = rawScan?.trim();
-  const key = trimmed ? `raw:${trimmed}` : item.serialNo ? `serial:${item.serialNo}` : undefined;
+  const key = identity
+    ? `id:${identity}`
+    : trimmed
+      ? `raw:${trimmed}`
+      : item.serialNo
+        ? `serial:${item.serialNo}`
+        : undefined;
   if (key && seenScanKeys.value.has(key)) {
     // Blocking dialog instead of a toast — the operator MUST acknowledge a
     // duplicate before scanning resumes (picking order detail UX).

@@ -11,6 +11,7 @@ import { queryGet } from "../db/query.js";
 import { builtinSupplierProfiles } from "../db/seed-supplier-profiles.js";
 import { buildKoaLabelRaw } from "./codecs.js";
 import { decodeScan } from "./index.js";
+import { buildReelIdentity } from "../db/reelIdentity.js";
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
 
@@ -118,6 +119,48 @@ test("decodeScan round-trips a KOA label raw via DB templates + month-counter pe
   assert.deepEqual(result.supplier?.brands, profile!.brands ?? undefined);
   assert.deepEqual(result.options.itemIds, [PART_NO]);
   assert.deepEqual(result.options.qtys, [500]);
+});
+
+// 2026-12 ad-hoc put-away KOA duplicate leak (owner): two QR variants of the
+// SAME KOA label differ only in the tail segment — a whole-raw dedup guard
+// (the old ad-hoc seenScanKeys) never blocked the re-scan. Both variants must
+// decode to identical identity fields so the reel-identity guard collides on
+// part|lot|SERIAL|qty. The seed's koa_zeros qty encoding expands "13" →
+// 1000 (the physical label's qty is 13; profiles may differ per warehouse) —
+// the invariant under test is that BOTH variants decode ALIKE.
+test("decodeScan: the two KOA QR variants of one label decode to identical reel-identity fields", async () => {
+  const rawA = ":0603Y5VCT334Z::13:X:2207:LABMXCPT2VU0:KOA*0603Y5VCT334Z:3512";
+  const rawB = ":0603Y5VCT334Z::13:X:2207:LABMXCPT2VU0:KOA*0603Y5VCT334Z";
+  const a = await decodeScan(client.db, { raw: rawA });
+  const b = await decodeScan(client.db, { raw: rawB });
+  assert.equal(a.matched, true);
+  assert.equal(b.matched, true);
+  assert.equal(a.supplier?.code, "KOA");
+  assert.equal(b.supplier?.code, "KOA");
+  for (const key of ["itemId", "qty", "dateCode", "lotCode", "serialNo", "wclItemNo"] as const) {
+    assert.equal(a.parsed[key], b.parsed[key], `parsed.${key} must match across variants`);
+  }
+  assert.equal(a.parsed.itemId, "0603Y5VCT334Z");
+  assert.equal(a.parsed.serialNo, "LABMXCPT2VU0");
+  assert.equal(a.parsed.lotCode, "2207");
+  // With those fields the reel-identity builder produces the SAME non-null
+  // identity for both raws → the duplicate guard blocks the second scan.
+  const identity = buildReelIdentity({
+    partNo: a.parsed.itemId,
+    lotCode: a.parsed.lotCode,
+    serialNo: a.parsed.serialNo,
+    qty: a.parsed.qty,
+  });
+  assert.ok(identity);
+  assert.equal(
+    identity,
+    buildReelIdentity({
+      partNo: b.parsed.itemId,
+      lotCode: b.parsed.lotCode,
+      serialNo: b.parsed.serialNo,
+      qty: b.parsed.qty,
+    })
+  );
 });
 
 test("decodeScan returns matched=false for a value no template hits", async () => {

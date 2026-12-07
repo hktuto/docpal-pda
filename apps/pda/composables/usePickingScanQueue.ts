@@ -314,6 +314,7 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     const identity = buildReelIdentity({
       partNo: String(parsed.partNo ?? ""),
       lotCode: parsed.lotCode || null,
+      dateCode: parsed.dateCode ? String(parsed.dateCode) : null,
       serialNo: parsed.serialNo ?? null,
       qty,
     });
@@ -398,6 +399,7 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     const identity = buildReelIdentity({
       partNo: String(parsed.partNo ?? ""),
       lotCode: parsed.lotCode || null,
+      dateCode: parsed.dateCode ? String(parsed.dateCode) : null,
       serialNo: parsed.serialNo ?? null,
       qty,
     });
@@ -551,6 +553,7 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
     const identity = buildReelIdentity({
       partNo: String(parsed.partNo ?? ""),
       lotCode: parsed.lotCode || null,
+      dateCode: parsed.dateCode ? String(parsed.dateCode) : null,
       serialNo: parsed.serialNo ?? null,
       qty,
     });
