@@ -30,6 +30,7 @@ import type { AppDb } from "../../db.js";
 import { queryAll, queryGet } from "../../db/query.js";
 import type { ShipperDocument, ShipperGroup, ShipperSlot } from "./model.js";
 import { businessDateText } from "../../db/dates.js";
+import { loadTransferReservationSegments } from "../../db/transferReservationDisplay.js";
 
 interface OrderHeadRow {
   orderId: string;
@@ -248,6 +249,44 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
         GROUP BY pi.part_no, po.id, po.order_no, po.po_no, po.priority_seq, po.customer_code, cp.label, po.org_id, po.sub_inventory_code
       `
     );
+
+    // Internal-transfer reservations sourced from this order (owner display
+    // spec 2026-12-17): diverted to a picking order → slot under the PICKING
+    // order's number (merges with that order's direct slots, same column);
+    // pure reservation → slot under the TRANSFER order's own number. Item
+    // rows follow their carton line; dock rows trace by the transfer item's
+    // part and are section-attributed by the diverting picking order's pair
+    // (or the transfer's from_ pair when standalone).
+    const orderItemIds = new Set(items.map((i) => i.id));
+    const itemItSlots = new Map<string, AllocRow>();
+    const orderItSlots = new Map<string, AllocRow>();
+    for (const seg of await loadTransferReservationSegments(db, id)) {
+      const itemLevel = seg.ita.receivingInvoiceItemId !== null && orderItemIds.has(seg.ita.receivingInvoiceItemId);
+      const orderLevel = seg.ita.receivingInvoiceItemId === null && seg.ita.receivingOrderId === id;
+      if (!itemLevel && !orderLevel) continue;
+      const orderKey = seg.divert?.pickingOrderId ?? seg.ita.transferOrderId;
+      const row: AllocRow = {
+        itemId: itemLevel ? seg.ita.receivingInvoiceItemId : null,
+        demandPartNo: orderLevel ? seg.ita.partNo : null,
+        partKey: null,
+        orderId: orderKey,
+        orderNo: seg.divert?.pickingOrderNo ?? seg.ita.transferOrderNo,
+        poNo: null,
+        prioritySeq: seg.divert?.pickingPrioritySeq ?? seg.ita.transferPrioritySeq,
+        customerCode: seg.divert?.customerCode ?? null,
+        customerLabel: seg.divert?.customerLabel ?? null,
+        orgId: seg.divert?.pickingOrgId ?? seg.ita.transferFromOrgId,
+        subInventoryCode: seg.divert?.pickingSubInventoryCode ?? seg.ita.transferFromSubInventoryCode,
+        qty: seg.qty,
+      };
+      const slots = itemLevel ? itemItSlots : orderItSlots;
+      const mergeKey = itemLevel ? `${row.itemId}|${orderKey}` : `${row.demandPartNo}|${orderKey}`;
+      const existing = slots.get(mergeKey);
+      if (existing) existing.qty += row.qty;
+      else slots.set(mergeKey, row);
+    }
+    itemAllocs.push(...itemItSlots.values());
+    orderAllocs.push(...orderItSlots.values());
 
     // Related-order allocated qty per demand part (spec 2026-09-16, refined by
     // 2026-09-21-shipper-split-by-location-design.md): the group header cell

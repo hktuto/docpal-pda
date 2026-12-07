@@ -3,11 +3,14 @@
 // dot) — the stock is physically still on the transfer until its finish
 // materializes the lots. Same contract as ReceivingAllocationRow: source
 // description in the default slot, detail in the "tooltip" slot, remove (x)
-// always rendered (the parent decides via `removing`).
+// rendered unless `removable` is false (display-only rows, e.g. the
+// receiving detail's transfer-reservation rows whose qty is an attribution,
+// not one backing row).
 defineProps<{
   qty: number;
   removing: boolean;
   removeTitle: string;
+  removable?: boolean;
 }>();
 
 const emit = defineEmits<{ remove: [] }>();
@@ -23,6 +26,7 @@ const emit = defineEmits<{ remove: [] }>();
       </template>
     </AllocationsTooltip>
     <button
+      v-if="removable ?? true"
       class="icon-btn alloc-remove"
       :disabled="removing"
       :title="removeTitle"
