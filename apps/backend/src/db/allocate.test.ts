@@ -586,7 +586,7 @@ test("allocateForPickingOrder: fresh re-allocate takes what is available — oth
 // it after adding their demands).
 async function setupDockWorld(
   partNo: string,
-  rows: { ctnNo: string; qty: number; dateCode: string | null; poNo?: string | null }[]
+  rows: { ctnNo: string | null; qty: number; dateCode: string | null; poNo?: string | null }[]
 ): Promise<{ receivingOrderId: string }> {
   await reseed(client);
   const receivingOrderId = await idOf(sql`SELECT id FROM receiving_orders WHERE batch_no = '100003'`);
@@ -609,6 +609,116 @@ async function dockAllocs(itemId: string): Promise<[string, number, boolean][]> 
     WHERE a.picking_item_id = ${itemId} ORDER BY rii.ctn_no`);
   return rows.map((r: any) => [r.ctn, Number(r.qty), r.manual]);
 }
+
+/** Order-level (receiving_order_id) dock allocations of one picking item — [batch_no, qty, manual]. */
+async function dockOrderAllocs(itemId: string): Promise<[string, number, boolean][]> {
+  const rows = await client.db.execute(sql`
+    SELECT ro.batch_no AS batch, a.qty, a.manual
+    FROM allocations a JOIN receiving_orders ro ON ro.id = a.receiving_order_id
+    WHERE a.picking_item_id = ${itemId} ORDER BY a.created_date, a.id`);
+  return rows.map((r: any) => [r.batch, Number(r.qty), r.manual]);
+}
+
+/** One picking order with SEVERAL lines of the SAME part (HK report shape,
+ *  2026-12-19): the order-only re-allocate used to double-net the run's own
+ *  in-run rows (SQL netAllRemaining AND the recvRowUsed tracker) and
+ *  over-net order-level allocations per row — later same-part lines
+ *  starved while dock stock stranded (allocation appeared on the first
+ *  same-part line only). */
+async function insertSamePartOrder(
+  orderId: string,
+  orderNo: string,
+  partNo: string,
+  qtys: number[]
+): Promise<string[]> {
+  await client.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, customer_code, org_id, sub_inventory_code, status, priority_seq, created_date, last_update_date)
+    VALUES (${orderId}, ${orderNo}, 'ACME', 2, 'STORE1', 'pending', 1, now(), now())`);
+  const itemIds: string[] = [];
+  for (let i = 0; i < qtys.length; i++) {
+    // Deterministic item ids: loadDemands orders same-order demands by pi.id,
+    // so the line code rides chars 28-31 (ascending with the line) while the
+    // order's own tail (chars 32-35) keeps ids unique across test orders.
+    const itemId = orderId.slice(0, 28) + String(11 * (i + 1)).padStart(4, "0") + orderId.slice(32);
+    await client.db.execute(sql`
+      INSERT INTO picking_items (id, picking_order_id, part_no, qty, line_id, line_number, shipment_number, created_date, last_update_date)
+      VALUES (${itemId}, ${orderId}, ${partNo}, ${qtys[i]}, ${900 + i}, ${i + 1}, 1, now(), now())`);
+    itemIds.push(itemId);
+  }
+  return itemIds;
+}
+
+test("allocateForPickingOrder: same-part lines split one dock box exactly (no in-run double netting)", async () => {
+  const PART = "OO-ML-PART";
+  await setupDockWorld(PART, [{ ctnNo: "ML-1", qty: 1200, dateCode: "2602" }]);
+  const ORDER = "00000000-0000-4000-8000-000000002001";
+  const [i1, i2] = await insertSamePartOrder(ORDER, "TEST-ML-1", PART, [500, 700]);
+  const s = await allocateForPickingOrder(client.db, ORDER);
+  assert.equal(s.demands, 2);
+  assert.equal(s.fullyAllocated, 2);
+  assert.deepEqual(await dockAllocs(i1), [["ML-1", 500, false]]);
+  assert.deepEqual(await dockAllocs(i2), [["ML-1", 700, false]]);
+});
+
+test("allocateForPickingOrder: same-part lines split an order-level dock pool exactly", async () => {
+  const PART = "OO-ML-POOL";
+  await setupDockWorld(PART, [{ ctnNo: null, qty: 1200, dateCode: "2602" }]);
+  const ORDER = "00000000-0000-4000-8000-000000002002";
+  const [i1, i2] = await insertSamePartOrder(ORDER, "TEST-ML-2", PART, [500, 700]);
+  const s = await allocateForPickingOrder(client.db, ORDER);
+  assert.equal(s.fullyAllocated, 2);
+  assert.deepEqual(await dockOrderAllocs(i1), [["100003", 500, false]]);
+  assert.deepEqual(await dockOrderAllocs(i2), [["100003", 700, false]]);
+});
+
+test("allocateForPickingOrder: three same-part lines FIFO across two dock boxes, nothing stranded", async () => {
+  const PART = "OO-ML-3L";
+  await setupDockWorld(PART, [
+    { ctnNo: "T-1", qty: 600, dateCode: "2602" },
+    { ctnNo: "T-2", qty: 600, dateCode: "2603" },
+  ]);
+  const ORDER = "00000000-0000-4000-8000-000000002003";
+  const [i1, i2, i3] = await insertSamePartOrder(ORDER, "TEST-ML-3", PART, [400, 400, 400]);
+  const s = await allocateForPickingOrder(client.db, ORDER);
+  assert.equal(s.fullyAllocated, 3);
+  assert.deepEqual(await dockAllocs(i1), [["T-1", 400, false]]);
+  assert.deepEqual(await dockAllocs(i2), [["T-1", 200, false], ["T-2", 200, false]]);
+  assert.deepEqual(await dockAllocs(i3), [["T-2", 400, false]]);
+});
+
+test("allocateForPickingOrder: perfect-match pin on one pool line does not zero the RO's other pool lines", async () => {
+  const PART = "OO-ML-PIN";
+  await setupDockWorld(PART, [
+    { ctnNo: null, qty: 700, dateCode: "2602" },
+    { ctnNo: null, qty: 500, dateCode: "2603" },
+  ]);
+  const ORDER = "00000000-0000-4000-8000-000000002004";
+  const [i1, i2] = await insertSamePartOrder(ORDER, "TEST-ML-4", PART, [700, 500]);
+  const s = await allocateForPickingOrder(client.db, ORDER);
+  assert.equal(s.perfectMatched, 2);
+  assert.deepEqual(await dockOrderAllocs(i1), [["100003", 700, false]]);
+  assert.deepEqual(await dockOrderAllocs(i2), [["100003", 500, false]]);
+});
+
+test("allocateForPickingOrder: another order's order-level dock pin nets ONCE against the RO pool", async () => {
+  const PART = "OO-ML-XO";
+  await setupDockWorld(PART, [
+    { ctnNo: null, qty: 700, dateCode: "2602" },
+    { ctnNo: null, qty: 500, dateCode: "2603" },
+  ]);
+  const ORDER_HI = "00000000-0000-4000-8000-000000002005";
+  const ORDER_LO = "00000000-0000-4000-8000-000000002006";
+  const [hi] = await insertSamePartOrder(ORDER_HI, "TEST-ML-5H", PART, [700]);
+  const [lo] = await insertSamePartOrder(ORDER_LO, "TEST-ML-5L", PART, [500]);
+  await allocateForPickingOrder(client.db, ORDER_HI);
+  assert.deepEqual(await dockOrderAllocs(hi), [["100003", 700, false]]);
+  // LO's re-allocate nets HI's surviving order-level pin once against the
+  // RO pool: 1200 − 700 = 500 still available (the old per-row pooled
+  // subtraction zeroed every pool row of the RO).
+  const s = await allocateForPickingOrder(client.db, ORDER_LO);
+  assert.equal(s.perfectMatched, 1);
+  assert.deepEqual(await dockOrderAllocs(lo), [["100003", 500, false]]);
+});
 
 test("runScopedAllocation: dock perfect match is gated to the oldest dock date code", async () => {
   const PART = "PM-GATE-PART";
