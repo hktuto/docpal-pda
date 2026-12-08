@@ -82,6 +82,9 @@ const shipToInput = ref(""); // country code; "" = none
 const savingInfo = ref(false);
 const infoSaved = ref(false);
 const infoError = ref("");
+// Info editing locks at shipped — the final status (goods out the door);
+// values stay visible, the inputs go read-only.
+const infoEditable = computed(() => props.order.status !== "shipped");
 
 const countries = ref<CountryRow[]>([]);
 const countryOptions = computed<SearchableSelectOption[]>(() =>
@@ -117,6 +120,7 @@ watch(editOrgId, () => {
 });
 
 async function saveInfo() {
+  if (!infoEditable.value) return;
   infoSaved.value = false;
   infoError.value = "";
   locationError.value = "";
@@ -501,6 +505,7 @@ defineExpose({
             :all-label="$t('admin.pages.pickingOrders.locationNone')"
             :aria-label="$t('admin.pages.pickingOrders.shipTo')"
             :multiple="false"
+            :disabled="!infoEditable"
             class="ship-to-select"
           />
         </div>
@@ -514,6 +519,7 @@ defineExpose({
             :all-label="$t('admin.pages.pickingOrders.locationNone')"
             :aria-label="$t('admin.pages.pickingOrders.locationOrg')"
             :multiple="false"
+            :disabled="!infoEditable"
           />
           <SearchableSelect
             v-model="editSubInventory"
@@ -521,6 +527,7 @@ defineExpose({
             :all-label="$t('admin.pages.pickingOrders.locationNone')"
             :aria-label="$t('admin.pages.pickingOrders.locationSubInventory')"
             :multiple="false"
+            :disabled="!infoEditable"
           />
         </div>
         <div v-if="locationError" class="field-error">{{ locationError }}</div>
@@ -531,13 +538,13 @@ defineExpose({
           <span v-if="deliverySaving" class="muted">{{ $t("admin.common.saving") }}</span>
         </div>
         <div class="dd date-edit">
-          <input v-model="deliveryDate" type="date" :disabled="deliverySaving" @change="deliveryAuto.onChange" />
+          <input v-model="deliveryDate" type="date" :disabled="!infoEditable || deliverySaving" @change="deliveryAuto.onChange" />
         </div>
       </div>
     </div>
     <div class="info-actions">
       <span v-if="infoSaved" class="muted">{{ $t("admin.pages.pickingOrders.saved") }}</span>
-      <button class="btn btn-primary" :disabled="savingInfo" @click="saveInfo">
+      <button class="btn btn-primary" :disabled="savingInfo || !infoEditable" @click="saveInfo">
         {{ savingInfo ? $t("admin.common.saving") : $t("admin.common.save") }}
       </button>
     </div>
