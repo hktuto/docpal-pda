@@ -520,8 +520,8 @@ appears in allocation once put-away completes.
 | Endpoint | Description |
 |---|---|
 | `GET /put-away-cn/tasks?status=` | CN task queue (oldest first), `?status=` filters. 404 when `cnReceiving` is off. Rows carry `assignee`; the list (and detail) are filtered by it — NULL visible to all, set = only that username (spec 2026-11-01). |
-| `GET /put-away-cn/tasks/:id` | CN task detail: order + expected items (remaining qty + shelf suggestions) + the on-hand lots this order's put-away created. 404 `put_away_task_cn_not_found` / when off (also 404 when assigned to another user). |
-| `POST /put-away-cn/tasks/:id/complete` | `{items: [{itemId, qty, shelfCode, boxId?}]}` → `{taskCompleted}` — per-item `put_away_qty` updates + on-hand lot upserts + PUT_AWAY `on_hand` ledger rows in one tx; the task completes when every item is fully put away. 404 when off. |
+| `GET /put-away-cn/tasks/:id` | CN task detail: order + expected items (remaining qty + shelf suggestions) + the on-hand lots this order's put-away created + `scannedLabels` (committed physical-label identities `{raw, serialNo, partNo}` — the PDA seeds its duplicate-scan sets from these). 404 `put_away_task_cn_not_found` / when off (also 404 when assigned to another user). |
+| `POST /put-away-cn/tasks/:id/complete` | `{items: [{itemId, qty, shelfCode, boxId?, dateCode?, lotCode?, coo?, cow?, drawingNo?, raw?, serialNo?}]}` → `{taskCompleted}` — per-item `put_away_qty` updates + on-hand lot upserts + PUT_AWAY `on_hand` ledger rows in one tx; the task completes when every item is fully put away. Entries carrying identical `(raw, serialNo)` values are split portions of one physical label: one `put_away_cn_scan_events` row per label is the cross-session duplicate guard — a committed repeat rejects the whole batch with 409 `label_already_scanned` (raw identity; raw-less serials scoped per part). 404 when off. |
 
 ## CN manual receiving (手動收貨)
 

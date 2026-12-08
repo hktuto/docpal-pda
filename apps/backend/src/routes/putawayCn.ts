@@ -3,7 +3,7 @@ import { HTTPException } from "hono/http-exception";
 import type { Context } from "hono";
 import { db } from "../db.js";
 import {
-  completeCnPutAwayTx,
+  completeCnPutAway,
   getCnPutAwayTaskDetail,
   listCnPutAwayTasks,
   type CompleteCnPutAwayItemInput,
@@ -49,13 +49,16 @@ putawayCnRoute.get("/put-away-cn/tasks/:id", async (c) => {
 });
 
 // Complete CN put-away items in one tx: put_away_qty updates + on-hand lot
-// upserts + PUT_AWAY ledger rows; the task completes when every item is fully
-// put away.
+// upserts + PUT_AWAY ledger rows + one put_away_cn_scan_events row per scanned
+// label (the cross-session duplicate guard); the task completes when every
+// item is fully put away.
 putawayCnRoute.post("/put-away-cn/tasks/:id/complete", async (c) => {
   assertCnEnabled();
   const body = await readJson<{ items?: CompleteCnPutAwayItemInput[] }>(c);
-  const result = await db.transaction(async (tx) =>
-    completeCnPutAwayTx(tx, { taskId: c.req.param("id"), items: body.items ?? [], actorId: actorFrom(c).id })
-  );
+  const result = await completeCnPutAway(db, {
+    taskId: c.req.param("id"),
+    items: body.items ?? [],
+    actorId: actorFrom(c).id,
+  });
   return c.json(result, 200);
 });

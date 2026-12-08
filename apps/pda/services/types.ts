@@ -1300,10 +1300,13 @@ export interface PutAwayScan {
   cow: string | null;
   /** Drawing no decoded from the scanned label (NCC); null when absent. */
   drawingNo?: string | null;
-  /** Client-side only (CN staging): the label's serial riding on this scan —
-   *  lets removing a pending piece release its duplicate-serial guard.
-   *  Never sent to the backend (the commit payload has no serial field). */
+  /** Client-side only (CN staging): the label identity riding on this scan —
+   *  the commit payload sends both; the backend writes one
+   *  put_away_cn_scan_events row per label and rejects a repeat with 409
+   *  label_already_scanned. Removing a pending piece releases the guard only
+   *  when no sibling scan still carries the same value. */
   serialNo?: string | null;
+  raw?: string | null;
   /** The shelf the scan is committed to; null = still pending (staging). */
   shelfCode: string | null;
   /** The (invisible) shelf box holding the committed scan; null when pending. */
@@ -1348,6 +1351,10 @@ export interface PutAwayDetail {
    *  put-away page recognizes a scan of this box's QR label as "use staging". */
   stagingBoxId: string | null;
   boxes: PutAwayBox[];
+  /** CN put-away only: physical-label identities already committed on this
+   *  order (spec 2026-12-17-cn-putaway-scan-dedup-design.md) — the PDA seeds
+   *  its duplicate-scan sets from these on load. */
+  cnScannedLabels?: CnScannedLabel[];
 }
 
 /** GET /put-away-tasks/:id — the same aggregate as PutAwayDetail plus the
@@ -1384,6 +1391,21 @@ export interface CnPutAwayCompleteItem {
   coo?: string | null;
   cow?: string | null;
   drawingNo?: string | null;
+  /** Scanned-label identity (spec 2026-12-17-cn-putaway-scan-dedup-design.md) —
+   *  verbatim label string / decoded supplier serial, carried on EVERY split
+   *  portion of one label with identical values. The commit groups by
+   *  equality, writes one put_away_cn_scan_events row per label, and rejects
+   *  a repeat with 409 label_already_scanned. */
+  raw?: string | null;
+  serialNo?: string | null;
+}
+
+/** A committed physical-label identity on a CN put-away order — the task
+ *  detail hands these back so the PDA seeds its session duplicate sets. */
+export interface CnScannedLabel {
+  raw: string | null;
+  serialNo: string | null;
+  partNo: string | null;
 }
 
 // ------------------------------------------------------------------

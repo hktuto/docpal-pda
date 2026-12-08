@@ -680,6 +680,13 @@
       "when": 1796710998690,
       "tag": "0097_label_mapping",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1796712413291,
+      "tag": "0098_put_away_cn_scan_events",
+      "breakpoints": true
     }
   ]
 }

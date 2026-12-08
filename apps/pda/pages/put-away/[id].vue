@@ -267,7 +267,12 @@ const shelves = ref<Shelf[]>([]);
 // pieces awaiting the batch confirm (kept across reloads; cleared on commit).
 const scans = ref<PutAwayScan[]>([]);
 // CN duplicate-serial guard (the standard path's check is backend-side).
+// cnSeenRaws is the same guard for the verbatim label string. Both seed
+// from the backend's committed put_away_cn_scan_events on load (spec
+// 2026-12-17-cn-putaway-scan-dedup-design.md) so already-committed labels
+// are rejected even after the operator leaves the page and returns.
 const cnSeenSerials = ref<Set<string>>(new Set());
+const cnSeenRaws = ref<Set<string>>(new Set());
 let cnLocalSeq = 0;
 // Session guard against re-scanning the same supplier carton: the standard
 // fan-out carries the carton raw on the first line only (the backend dedups
@@ -742,6 +747,7 @@ const boxSelection = ref<{
     cow: string | null;
     drawingNo: string | null;
     serialNo: string | null;
+    raw: string | null;
   };
 } | null>(null);
 
@@ -847,8 +853,15 @@ function removeCnPendingScan(scanId: string) {
   const scan = scans.value.find((s) => s.id === scanId);
   if (!scan) return;
   scans.value = scans.value.filter((s) => s.id !== scanId);
-  // Release the piece's serial so the physical label can be re-scanned.
-  if (scan.serialNo) cnSeenSerials.value.delete(scan.serialNo);
+  // Release the piece's label identity so the physical label can be
+  // re-scanned — but only when no sibling piece of the same label remains
+  // (the identity rides on every split portion).
+  if (scan.serialNo && !scans.value.some((s) => s.serialNo === scan.serialNo)) {
+    cnSeenSerials.value.delete(scan.serialNo);
+  }
+  if (scan.raw && !scans.value.some((s) => s.raw === scan.raw)) {
+    cnSeenRaws.value.delete(scan.raw);
+  }
 }
 
 const boxDialogItems = computed(() =>
@@ -947,7 +960,8 @@ function warnCnBatchMismatch(
  *  lines (declaration mismatches warn but the scanned values win), dedupe
  *  the serial, and select the line. Returns false on any failure. */
 function applyBoxScan(
-  parsed: { partNo: string; qty: string | number | undefined; wclItemNo?: string; dateCode?: string; lotCode?: string; coo?: string; cow?: string; drawingNo?: string; serialNo?: string }
+  parsed: { partNo: string; qty: string | number | undefined; wclItemNo?: string; dateCode?: string; lotCode?: string; coo?: string; cow?: string; drawingNo?: string; serialNo?: string },
+  raw?: string
 ): boolean {
   const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
   // Net the box's lines against locally staged pieces (the server rows don't
@@ -979,6 +993,10 @@ function applyBoxScan(
     showToast(t("adHocPutAway.duplicateSerial", { serialNo: serial }));
     return false;
   }
+  if (raw && cnSeenRaws.value.has(raw)) {
+    showToast(t("putAway.cn.duplicateLabel"));
+    return false;
+  }
   boxSelection.value = {
     portions,
     batch: {
@@ -988,6 +1006,7 @@ function applyBoxScan(
       cow: rawCode(parsed.cow),
       drawingNo: rawCode(parsed.drawingNo),
       serialNo: serial,
+      raw: raw ?? null,
     },
   };
   return true;
@@ -1005,7 +1024,7 @@ async function scanBoxItem(raw: string): Promise<boolean> {
       raw,
       order.value?.supplier?.code ?? undefined
     );
-    return applyBoxScan(ocrResultToInput(parsedResult.parsed));
+    return applyBoxScan(ocrResultToInput(parsedResult.parsed), raw);
   } catch (e) {
     showToast(errorMessage(e));
     return false;
@@ -1037,7 +1056,10 @@ async function onBoxCameraScan() {
       showToast(t("adHocPutAway.scanError"));
       return;
     }
-    if (applyBoxScan(ocrResultToInput(result.parsed))) {
+    // The QR-only capture's barcode value is the verbatim raw; an image OCR
+    // capture has no raw (serial fallback still applies).
+    const scanRaw = isQrOnly ? barcodes[0].value : undefined;
+    if (applyBoxScan(ocrResultToInput(result.parsed), scanRaw)) {
       playScanSuccess();
     } else {
       playScanError();
@@ -1053,10 +1075,10 @@ async function onBoxCameraScan() {
 /** Stage one scanned label's portions onto the locally pending list. */
 function addCnPieces(
   portions: { item: PutAwayExpectedItem; qty: number }[],
-  batch: { dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null; drawingNo?: string | null; serialNo: string | null },
+  batch: { dateCode: string | null; lotCode: string | null; coo: string | null; cow: string | null; drawingNo?: string | null; serialNo: string | null; raw?: string | null },
   opts: { shelfCode?: string | null; boxId?: string | null } = {}
 ) {
-  for (const [idx, portion] of portions.entries()) {
+  for (const portion of portions) {
     scans.value.push({
       id: `cn-${++cnLocalSeq}`,
       receivingInvoiceItemId: portion.item.id,
@@ -1068,19 +1090,21 @@ function addCnPieces(
       coo: batch.coo,
       cow: batch.cow,
       drawingNo: batch.drawingNo ?? null,
-      // The serial rides on the piece (first split portion only, same rule
-      // as the dedup below) so removing it — pending-scan dialog × — can
-      // release the duplicate-serial guard. Client-side only; the commit
-      // payload has no serial field.
-      serialNo: idx === 0 ? batch.serialNo ?? null : null,
+      // The label identity (raw / serial) rides on EVERY split portion with
+      // identical values — the batch commit groups by equality and writes
+      // one put_away_cn_scan_events row per label (the cross-session
+      // duplicate guard; spec 2026-12-17-cn-putaway-scan-dedup-design.md).
+      // Removing a piece releases the guard only when no sibling still
+      // carries it (removeCnPendingScan).
+      serialNo: batch.serialNo ?? null,
+      raw: batch.raw ?? null,
       // Box-dialog pieces carry the resolved carton number so the created
       // lot's box_id matches the allocation view of the box.
       shelfCode: opts.shelfCode ?? selectedShelf.value,
       boxId: opts.boxId ?? null,
     });
-    // The label's serial rides on the first split portion only (same rule as
-    // the standard path's backend-side dedup).
-    if (idx === 0 && batch.serialNo) cnSeenSerials.value.add(batch.serialNo);
+    if (batch.serialNo) cnSeenSerials.value.add(batch.serialNo);
+    if (batch.raw) cnSeenRaws.value.add(batch.raw);
   }
 }
 
@@ -1125,6 +1149,10 @@ async function handleCnItemScan(
     showToast(t("adHocPutAway.duplicateSerial", { serialNo: serial }));
     return false;
   }
+  if (raw && cnSeenRaws.value.has(raw)) {
+    showToast(t("putAway.cn.duplicateLabel"));
+    return false;
+  }
   addCnPieces(portions, {
     dateCode: rawCode(batch.dateCode),
     lotCode: rawCode(batch.lotCode),
@@ -1132,6 +1160,7 @@ async function handleCnItemScan(
     cow: rawCode(batch.cow),
     drawingNo: rawCode(batch.drawingNo),
     serialNo: serial,
+    raw: raw ?? null,
   });
   showToast(t("common.scanSuccess"));
   // Shelf-less piece (nothing scanned yet): keep the pending dialog up so
@@ -1167,6 +1196,7 @@ function handleCnCartonScan(raw: string, cartonItems: PutAwayExpectedItem[]): bo
       coo: rawCode(item.coo),
       cow: rawCode(item.cow),
       serialNo: null,
+      raw,
     });
     qty += item.remainingQty ?? 0;
   }
@@ -1207,6 +1237,9 @@ async function commitCn() {
   try {
     // The staged batch fields ride along — the scanned physical label is the
     // lot's source of truth backend-side (declaration fallback when absent).
+    // raw/serialNo are the label identity: the commit writes one
+    // put_away_cn_scan_events row per label and rejects a repeat with 409
+    // label_already_scanned (spec 2026-12-17-cn-putaway-scan-dedup-design.md).
     const itemsPayload: CnPutAwayCompleteItem[] = scans.value.map((s) => ({
       itemId: s.receivingInvoiceItemId!,
       qty: s.qty,
@@ -1217,6 +1250,8 @@ async function commitCn() {
       coo: s.coo,
       cow: s.cow,
       drawingNo: s.drawingNo ?? null,
+      raw: s.raw ?? null,
+      serialNo: s.serialNo ?? null,
     }));
     const result = await warehouse.completeCnPutAwayTask(taskId, itemsPayload);
     showToast(
@@ -1224,8 +1259,10 @@ async function commitCn() {
         ? t("putAway.cn.taskDone")
         : t("putAway.cn.commitDone", { count: cnPendingQty.value })
     );
+    // The committed identities now live server-side — keep the session sets
+    // (load() reseeds them from scannedLabels anyway) so a re-scan of a
+    // just-committed label is rejected at scan time.
     scans.value = [];
-    cnSeenSerials.value.clear();
     await load();
   } catch (e) {
     showToast(errorMessage(e));
@@ -1379,6 +1416,15 @@ async function load() {
       shelves.value = shelvesData;
       // CN: the locally staged pieces stay in scans[] — never overwritten
       // by the server read (the CN aggregate has no scans section).
+      // Seed the duplicate-scan sets from the committed label identities
+      // (spec 2026-12-17-cn-putaway-scan-dedup-design.md) so a label put
+      // away in an earlier session is rejected at scan time. Union with the
+      // existing sets — pieces staged but not yet committed keep their
+      // guard across reloads.
+      for (const l of detail.cnScannedLabels ?? []) {
+        if (l.serialNo) cnSeenSerials.value.add(l.serialNo);
+        if (l.raw) cnSeenRaws.value.add(l.raw);
+      }
     } else {
       const [orderData, detail, shelvesData] = await Promise.all([
         warehouse.getReceivingOrder(orderId),
@@ -1470,6 +1516,9 @@ async function openScan(group: PutAwayItemGroup) {
         return;
       }
       const qty = result.parsed.qty ?? 1;
+      // QR-only capture: the barcode value is the verbatim raw; an image OCR
+      // capture has no raw (serial fallback still applies).
+      const scanRaw = isQrOnly ? barcodes[0].value : undefined;
       const ok = await handleCnItemScan(
         result.parsed.itemId ?? "",
         result.parsed.wclItemNo,
@@ -1481,7 +1530,8 @@ async function openScan(group: PutAwayItemGroup) {
           cow: result.parsed.cow ?? "",
           drawingNo: result.parsed.drawingNo,
           serialNo: result.parsed.serialNo,
-        }
+        },
+        scanRaw
       );
       if (!ok) {
         playScanError();

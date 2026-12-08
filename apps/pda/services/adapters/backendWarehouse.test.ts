@@ -1278,8 +1278,10 @@ describe('backendWarehouse CN put-away flow', () => {
     const result = await service().completeCnPutAwayTask('task-cn-1', [
       { itemId: 'rii-cn-1', qty: 60, shelfCode: 'A0102', boxId: null },
       // Scanned physical-label batch fields pass through — the backend lot
-      // takes them over the receiving declaration.
-      { itemId: 'rii-cn-2', qty: 5, shelfCode: 'A0103', dateCode: '2501', lotCode: 'L9', coo: 'CN', cow: 'TW', drawingNo: 'D-1' },
+      // takes them over the receiving declaration. The label identity
+      // (raw/serialNo) rides on every split portion — the backend writes one
+      // put_away_cn_scan_events row per label (cross-session dedup).
+      { itemId: 'rii-cn-2', qty: 5, shelfCode: 'A0103', dateCode: '2501', lotCode: 'L9', coo: 'CN', cow: 'TW', drawingNo: 'D-1', raw: 'QR-RAW-2', serialNo: 'SN-2' },
     ]);
 
     expect(lastCall().url).toBe(`${BASE_URL}/put-away-cn/tasks/task-cn-1/complete`);
@@ -1287,7 +1289,7 @@ describe('backendWarehouse CN put-away flow', () => {
     expect(JSON.parse(lastCall().init.body as string)).toEqual({
       items: [
         { itemId: 'rii-cn-1', qty: 60, shelfCode: 'A0102', boxId: null },
-        { itemId: 'rii-cn-2', qty: 5, shelfCode: 'A0103', dateCode: '2501', lotCode: 'L9', coo: 'CN', cow: 'TW', drawingNo: 'D-1' },
+        { itemId: 'rii-cn-2', qty: 5, shelfCode: 'A0103', dateCode: '2501', lotCode: 'L9', coo: 'CN', cow: 'TW', drawingNo: 'D-1', raw: 'QR-RAW-2', serialNo: 'SN-2' },
       ],
     });
     expect(result).toEqual({ taskCompleted: true });

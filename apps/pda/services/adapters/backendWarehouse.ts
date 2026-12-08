@@ -75,6 +75,7 @@ import type {
   ScanPickingOrderReelResult,
   PutAwayScanResult,
   CnPutAwayCompleteItem,
+  CnScannedLabel,
   CnManualReceiptOrder,
   CnManualReceiptResult,
   CnScanGroupFlagInput,
@@ -160,6 +161,7 @@ interface CnPutAwayTaskDetailRaw {
   order: { id: string; batchNo: string; status: string; deliveryDate: string | null; invoiceNos: string | null; dateCode: string | null };
   items: CnPutAwayItemRaw[];
   lots: PutAwayTaskDetail["lots"];
+  scannedLabels?: CnScannedLabel[];
 }
 
 /**
@@ -666,6 +668,7 @@ export function createBackendWarehouseService(
         scans: [],
         stagingBoxId: null,
         boxes: [],
+        cnScannedLabels: raw.scannedLabels ?? [],
       };
     },
     // One-batch completion: per-item put_away_qty updates + on-hand lot

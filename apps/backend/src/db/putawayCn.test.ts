@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { setupTestDb, reseed, TEST_DATABASE_URL, type TestDb } from "./test-helper.js";
 import { queryAll, queryGet } from "./query.js";
-import { completeCnPutAwayTx, getCnPutAwayTaskDetail, listCnPutAwayTasks } from "./putawayCn.js";
+import { completeCnPutAway, completeCnPutAwayTx, getCnPutAwayTaskDetail, listCnPutAwayTasks } from "./putawayCn.js";
 import { _setCnReceivingForTests, _setAllowedOrgIdsForTests, _resetFlowConfigForTests } from "../config.js";
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
@@ -352,4 +352,134 @@ test("route: POST complete commits and reports taskCompleted", async () => {
   } finally {
     _setCnReceivingForTests(false);
   }
+});
+
+// --- cross-session label dedup (spec 2026-12-17-cn-putaway-scan-dedup) -----
+
+test("dedup: committed raw label rejects a repeat commit (409 label_already_scanned)", async () => {
+  await reseed(client);
+  const { itemId, taskId } = await seedCnPutAwayWorld();
+  const actorId = await actorIdOf("operator");
+  await completeCnPutAway(client.db, {
+    taskId,
+    items: [{ itemId, qty: 40, shelfCode: "A0103", raw: "QR-LABEL-001" }],
+    actorId,
+  });
+  // Line still has remaining (60) — the qty guard alone would pass this.
+  const dup = await completeCnPutAway(client.db, {
+    taskId,
+    items: [{ itemId, qty: 40, shelfCode: "A0103", raw: "QR-LABEL-001" }],
+    actorId,
+  }).catch((e) => e);
+  assert.equal(dup.status, 409);
+  assert.equal(dup.message, "label_already_scanned");
+  // The rejected batch must not have put anything away.
+  const item = await queryGet<{ putAway: number }>(
+    client.db,
+    sql`SELECT put_away_qty AS "putAway" FROM receiving_invoice_items_cn WHERE id = ${itemId}`
+  );
+  assert.equal(item!.putAway, 40);
+});
+
+test("dedup: split portions of one label are one event; a different raw on the same part commits", async () => {
+  await reseed(client);
+  const { orderId, taskId } = await seedCnPutAwayWorld();
+  const actorId = await actorIdOf("operator");
+  // Two lines of the same part: one label split FIFO across both, identity on
+  // every portion (identical values) — must collapse into ONE event row.
+  await client.db.execute(
+    sql`INSERT INTO receiving_invoices_cn (id, receiving_order_id, invoice_no, total_qty, org_id)
+        VALUES ('cn-inv-pa-2', ${orderId}, 'INV-CN-9B', 50, 2)`
+  );
+  await client.db.execute(
+    sql`INSERT INTO receiving_invoice_items_cn (id, receiving_invoice_id, part_no, wcl_item_no, received_qty, org_id, sub_inventory_code)
+        VALUES ('cn-item-pa-2', 'cn-inv-pa-2', 'RK73B1JTTD181G', 'WCL/181G', 50, 2, 'STORE1')`
+  );
+  await completeCnPutAway(client.db, {
+    taskId,
+    items: [
+      { itemId: "cn-item-pa-1", qty: 100, shelfCode: "A0103", raw: "QR-SPLIT-1" },
+      { itemId: "cn-item-pa-2", qty: 50, shelfCode: "A0103", raw: "QR-SPLIT-1" },
+    ],
+    actorId,
+  });
+  const events = await queryAll<{ qty: number; raw: string | null; takes: { itemId: string; qty: number }[] }>(
+    client.db,
+    sql`SELECT qty, raw, takes FROM put_away_cn_scan_events WHERE receiving_order_cn_id = ${orderId}`
+  );
+  assert.equal(events.length, 1);
+  assert.equal(events[0].raw, "QR-SPLIT-1");
+  assert.equal(events[0].qty, 150);
+  assert.deepEqual(events[0].takes, [
+    { itemId: "cn-item-pa-1", qty: 100 },
+    { itemId: "cn-item-pa-2", qty: 50 },
+  ]);
+});
+
+test("dedup: raw-less serial repeats on the same part reject; same serial on another part commits", async () => {
+  await reseed(client);
+  const { orderId, taskId } = await seedCnPutAwayWorld();
+  const actorId = await actorIdOf("operator");
+  await client.db.execute(
+    sql`INSERT INTO receiving_invoices_cn (id, receiving_order_id, invoice_no, total_qty, org_id)
+        VALUES ('cn-inv-pa-3', ${orderId}, 'INV-CN-9C', 20, 2)`
+  );
+  await client.db.execute(
+    sql`INSERT INTO receiving_invoice_items_cn (id, receiving_invoice_id, part_no, wcl_item_no, received_qty, org_id, sub_inventory_code)
+        VALUES ('cn-item-pa-3', 'cn-inv-pa-3', 'RK73H1JTTD4702F', 'WCL/4702F', 20, 2, 'STORE1')`
+  );
+  // KOA-style serial reuse across parts of one delivery: scoped per part.
+  await completeCnPutAway(client.db, {
+    taskId,
+    items: [{ itemId: "cn-item-pa-1", qty: 10, shelfCode: "A0103", serialNo: "SN-9" }],
+    actorId,
+  });
+  const otherPart = await completeCnPutAway(client.db, {
+    taskId,
+    items: [{ itemId: "cn-item-pa-3", qty: 10, shelfCode: "A0103", serialNo: "SN-9" }],
+    actorId,
+  });
+  assert.equal(otherPart.taskCompleted, false);
+  const samePart = await completeCnPutAway(client.db, {
+    taskId,
+    items: [{ itemId: "cn-item-pa-1", qty: 10, shelfCode: "A0103", serialNo: "SN-9" }],
+    actorId,
+  }).catch((e) => e);
+  assert.equal(samePart.status, 409);
+  assert.equal(samePart.message, "label_already_scanned");
+});
+
+test("dedup: identity-less (manual) entries are not deduplicated", async () => {
+  await reseed(client);
+  const { itemId, taskId } = await seedCnPutAwayWorld();
+  const actorId = await actorIdOf("operator");
+  await completeCnPutAway(client.db, { taskId, items: [{ itemId, qty: 10, shelfCode: "A0103" }], actorId });
+  const again = await completeCnPutAway(client.db, { taskId, items: [{ itemId, qty: 10, shelfCode: "A0103" }], actorId });
+  assert.equal(again.taskCompleted, false);
+  const events = await queryAll<{ n: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS n FROM put_away_cn_scan_events`
+  );
+  assert.equal(events[0].n, 0);
+});
+
+test("dedup: detail hands back the committed label identities (scannedLabels)", async () => {
+  await reseed(client);
+  const { itemId, taskId } = await seedCnPutAwayWorld();
+  const actorId = await actorIdOf("operator");
+  await completeCnPutAway(client.db, {
+    taskId,
+    items: [{ itemId, qty: 10, shelfCode: "A0103", raw: "QR-X", serialNo: "SN-X" }],
+    actorId,
+  });
+  await completeCnPutAway(client.db, {
+    taskId,
+    items: [{ itemId, qty: 10, shelfCode: "A0103", serialNo: "SN-Y" }],
+    actorId,
+  });
+  const detail = await getCnPutAwayTaskDetail(client.db, taskId);
+  assert.deepEqual(detail.scannedLabels, [
+    { raw: "QR-X", serialNo: "SN-X", partNo: "RK73B1JTTD181G" },
+    { raw: null, serialNo: "SN-Y", partNo: "RK73B1JTTD181G" },
+  ]);
 });

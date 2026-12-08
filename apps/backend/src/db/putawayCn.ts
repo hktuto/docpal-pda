@@ -4,7 +4,7 @@ import type { AppDb } from "../db.js";
 import { newId } from "./id.js";
 import { now } from "./now.js";
 import { queryAll, queryGet, queryRun, type DbOrTx } from "./query.js";
-import { inventoryTransactions, transactionLogs } from "./schema/index.js";
+import { inventoryTransactions, putAwayCnScanEvents, transactionLogs } from "./schema/index.js";
 import { emitEvent } from "./events.js";
 import { computeItemShelfSuggestions, type PutAwaySuggestionReason } from "./putaway.js";
 import { putAwayConfig, dateCodeFormat } from "../config.js";
@@ -152,6 +152,10 @@ export interface CnPutAwayTaskDetail {
   };
   items: CnPutAwayItemRow[];
   lots: CnPutAwayLotRow[];
+  /** Committed physical-label identities (spec 2026-12-17-cn-putaway-scan-
+   *  dedup-design.md) — the PDA seeds its session duplicate sets from these
+   *  so an already-committed label is rejected at scan time. */
+  scannedLabels: { raw: string | null; serialNo: string | null; partNo: string | null }[];
 }
 
 /**
@@ -236,7 +240,14 @@ export async function getCnPutAwayTaskDetail(db: AppDb, taskId: string, username
       ORDER BY il.shelf_code, il.id
     `
   );
-  return { task, order: order!, items, lots };
+  const scannedLabels = await queryAll<{ raw: string | null; serialNo: string | null; partNo: string | null }>(
+    db,
+    sql`SELECT raw, serial_no AS "serialNo", part_no AS "partNo"
+        FROM put_away_cn_scan_events
+        WHERE receiving_order_cn_id = ${task.receivingOrderCnId}
+          AND (raw IS NOT NULL OR serial_no IS NOT NULL)`
+  );
+  return { task, order: order!, items, lots, scannedLabels };
 }
 
 // --- completion ---------------------------------------------------------------
@@ -256,6 +267,15 @@ export interface CompleteCnPutAwayItemInput {
   coo?: string | null;
   cow?: string | null;
   drawingNo?: string | null;
+  /** Scanned-label identity (spec 2026-12-17-cn-putaway-scan-dedup-design.md):
+   *  verbatim label string / decoded supplier serial. Carried on EVERY split
+   *  portion of one label with identical values — the commit groups by
+   *  equality and writes one put_away_cn_scan_events row per label, which is
+   *  the cross-session duplicate guard (the PDA's session-local sets reset
+   *  when the operator leaves the page). Identity-less (manual) entries are
+   *  not deduplicated. */
+  raw?: string | null;
+  serialNo?: string | null;
 }
 
 interface CnItemRow {
@@ -317,6 +337,62 @@ export async function completeCnPutAwayTx(
   }
   const actor = await queryGet<{ id: string }>(tx, sql`SELECT id FROM users WHERE id = ${input.actorId}`);
   if (!actor) throw new HTTPException(400, { message: "actor_not_found" });
+
+  // --- cross-session label dedup (spec 2026-12-17-cn-putaway-scan-dedup) ----
+  // Group the batch into physical labels: entries carrying identical
+  // (raw, serialNo) values are split portions of ONE scanned label (the PDA
+  // puts the identity on every portion). Identity-less entries (manual) are
+  // not deduplicated. Pre-check each label against the committed events
+  // BEFORE any mutation so a duplicate aborts the whole tx up front (the
+  // unique indexes are the hard backstop for a racing second device).
+  interface LabelGroup {
+    raw: string | null;
+    serialNo: string | null;
+    partNo: string | null;
+    takes: { itemId: string; qty: number }[];
+  }
+  const labelGroups = new Map<string, LabelGroup>();
+  for (const entry of input.items) {
+    const raw = entry.raw?.trim() || null;
+    const serialNo = entry.serialNo?.trim() || null;
+    if (!raw && !serialNo) continue;
+    const key = JSON.stringify([raw, serialNo]);
+    let group = labelGroups.get(key);
+    if (!group) {
+      group = { raw, serialNo, partNo: null, takes: [] };
+      labelGroups.set(key, group);
+    }
+    group.takes.push({ itemId: entry.itemId, qty: entry.qty });
+  }
+  for (const group of labelGroups.values()) {
+    // Resolve the group's part scope from its takes (all same part for an
+    // item label; a whole-carton group spanning several parts stays NULL).
+    // Stored on the event for the raw-less serial-fallback index (KOA
+    // serials repeat across parts of one delivery) and for display.
+    const partNos = new Set<string>();
+    for (const take of group.takes) {
+      const item = await loadCnItem(tx, take.itemId);
+      partNos.add(item.partNo);
+    }
+    if (partNos.size === 1) group.partNo = [...partNos][0];
+    if (group.raw) {
+      const dup = await queryGet<{ id: string }>(
+        tx,
+        sql`SELECT id FROM put_away_cn_scan_events
+            WHERE receiving_order_cn_id = ${task.receivingOrderCnId} AND raw = ${group.raw} LIMIT 1`
+      );
+      if (dup) throw new HTTPException(409, { message: "label_already_scanned" });
+    } else if (group.partNo) {
+      // Raw-less serial fallback — scoped to the label's part.
+      const dup = await queryGet<{ id: string }>(
+        tx,
+        sql`SELECT id FROM put_away_cn_scan_events
+            WHERE receiving_order_cn_id = ${task.receivingOrderCnId}
+              AND raw IS NULL AND part_no = ${group.partNo} AND serial_no = ${group.serialNo} LIMIT 1`
+      );
+      if (dup) throw new HTTPException(409, { message: "label_already_scanned" });
+    }
+  }
 
   const at = now();
   for (const entry of input.items) {
@@ -447,6 +523,25 @@ export async function completeCnPutAwayTx(
     });
   }
 
+  // One scan-event row per identified physical label (the cross-session
+  // duplicate guard — a later commit repeating this label 409s, and the task
+  // detail hands the identities back so the PDA rejects at scan time).
+  for (const group of labelGroups.values()) {
+    await tx.insert(putAwayCnScanEvents).values({
+      id: newId(),
+      receivingOrderCnId: task.receivingOrderCnId,
+      qty: group.takes.reduce((sum, t) => sum + t.qty, 0),
+      raw: group.raw,
+      partNo: group.partNo,
+      takes: group.takes,
+      serialNo: group.serialNo,
+      scannedBy: actor.id,
+      scannedAt: at,
+      createdDate: at,
+      lastUpdateDate: at,
+    });
+  }
+
   // Task completion check: every item fully put away (mirrors the standard
   // remaining ≤ 0 rule; no allocation/staging deductions in the CN world).
   const remainingRows = await queryAll<{ n: number }>(
@@ -498,4 +593,29 @@ export async function completeCnPutAwayTx(
     data: { taskId: task.id, receivingOrderCnId: task.receivingOrderCnId },
   });
   return { taskCompleted: true };
+}
+
+function cnPutAwayUniqueViolation(error: unknown): string | null {
+  const outer = error as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
+  const code = outer?.code ?? outer?.cause?.code;
+  if (code !== "23505") return null;
+  return outer?.constraint ?? outer?.cause?.constraint ?? "";
+}
+
+/** Complete wrapper: runs the batch in one tx and maps a racing duplicate
+ *  (unique-index violation on the scan-event identity) onto the clean 409 —
+ *  the pre-check inside the tx covers the sequential case. */
+export async function completeCnPutAway(
+  db: AppDb,
+  input: { taskId: string; items: CompleteCnPutAwayItemInput[]; actorId: string }
+): Promise<{ taskCompleted: boolean }> {
+  try {
+    return await db.transaction(async (tx) => completeCnPutAwayTx(tx, input));
+  } catch (error) {
+    const constraint = cnPutAwayUniqueViolation(error);
+    if (constraint && (constraint.includes("order_raw") || constraint.includes("part_serial"))) {
+      throw new HTTPException(409, { message: "label_already_scanned" });
+    }
+    throw error;
+  }
 }

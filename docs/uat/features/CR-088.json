@@ -1,0 +1,14 @@
+{
+  "id": "CR-088",
+  "dateRaised": "2026-12-17",
+  "raisedBy": "Sean",
+  "app": "PDA",
+  "functionId": "PDA-010",
+  "feature": "CN put-away scan dedup — server-side (cross-session). Previously the already-scanned check was frontend-only (session-local cnSeenSerials/cartonScannedRaws): leaving to home and returning reset the sets, so a physical label already committed in an earlier session could be re-scanned and double-counted whenever its line still had remaining qty. Now: new put_away_cn_scan_events table — one row per committed physical label (split portions / whole-carton scan = one row with per-line takes); unique (order, raw) and (order, part_no, serial_no) for raw-less labels; the batch commit pre-checks and rejects a repeat with 409 label_already_scanned (whole tx aborts). Complete payload gains raw/serialNo on every split portion. GET /put-away-cn/tasks/:id returns scannedLabels so the PDA seeds its session sets on load and rejects already-committed labels at scan time (toast 此標籤已經掃過上架).",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner report 2026-12-17: 離開頁面再返嚟可以重複掃已上架嘅 label，會 double count 庫存。",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Backfill — commit TBD (feat(pda/backend): CN put-away scan dedup). Spec docs/superpowers/specs/2026-12-17-cn-putaway-scan-dedup-design.md. Design: raw = verbatim label string (primary identity, regardless of serial); raw-less serial fallback scoped per part (KOA serials repeat across parts of one delivery, same rule as standard put-away); identity-less manual entries not deduped. KOA-style cross-part serial reuse verified allowed. Backend: putawayCn.test.ts 5 new dedup tests (raw repeat 409 + no partial write / split portions one event / serial per-part scope / manual not deduped / detail scannedLabels) — green; tsc clean (pre-existing WIP labelMapping.ts/route mismatch in tree is unrelated and currently breaks the app-boot test hook). Frontend: types + adapter passthrough (adapter test updated), page threads raw through hardware/box-dialog/carton/camera-QR paths, seeds cnSeenSerials+cnSeenRaws from scannedLabels (union — uncommitted staged pieces keep their guard across reloads), commit no longer clears the sets, removeCnPendingScan releases an identity only when no sibling portion carries it. PDA vitest 561/561 + nuxt prepare green. Requires backend restart + migration 0099 on deploy; standard (HK) put-away already dedups server-side, unchanged."
+}

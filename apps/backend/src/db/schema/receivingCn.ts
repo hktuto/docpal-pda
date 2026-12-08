@@ -151,6 +151,48 @@ export const receivingCnScanEvents = pgTable(
   })
 );
 
+// CN put-away scan-label identity (spec 2026-12-17-cn-putaway-scan-dedup-design.md):
+// one row per COMMITTED physical label on a CN put-away order — a label split
+// FIFO across lines of the same part, and a whole-carton scan, are each ONE
+// row with per-line takes. The CN batch commit's cross-session duplicate
+// guard: the PDA's session-local serial/raw sets only cover one page visit,
+// so committed labels must stay rejected after the operator leaves and
+// returns. Unlike receiving_cn_scan_events there is no removed_at — a
+// committed CN put-away piece is physical stock and is never un-scanned.
+export const putAwayCnScanEvents = pgTable(
+  "put_away_cn_scan_events",
+  {
+    id: text("id").primaryKey(),
+    receivingOrderCnId: text("receiving_order_cn_id").notNull()
+      .references(() => receivingOrdersCn.id, { onDelete: "cascade" }),
+    qty: integer("qty").notNull(), // total committed (= sum of takes)
+    raw: text("raw"), // verbatim scanned label string (item QR / carton barcode)
+    // Serial-fallback scope; NULL for carton events spanning several parts.
+    partNo: text("part_no"),
+    takes: jsonb("takes").$type<{ itemId: string; qty: number }[]>().notNull(), // per-line credit
+    serialNo: text("serial_no"), // decoded supplier serial (raw-less labels)
+    scannedBy: text("scanned_by").references(() => users.id),
+    scannedAt: timestamp("scanned_at", { mode: "date" }),
+    createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+    lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+  },
+  (t) => ({
+    orderIdx: index("idx_put_away_cn_scan_events_order").on(t.receivingOrderCnId),
+    // The verbatim scanned string is the physical-label identity — a
+    // committed repeat is a double-scan of the same label regardless of
+    // whether the label decoded a serial.
+    orderRawUq: uniqueIndex("idx_put_away_cn_scan_events_order_raw")
+      .on(t.receivingOrderCnId, t.raw)
+      .where(sql`${t.raw} IS NOT NULL`),
+    // KOA caveat (serial segment values repeat across parts/lots of one
+    // delivery): the serial fallback is scoped to the same part and only
+    // applies to raw-less labels — same rule as the standard put-away.
+    orderPartSerialUq: uniqueIndex("idx_put_away_cn_scan_events_order_part_serial")
+      .on(t.receivingOrderCnId, t.partNo, t.serialNo)
+      .where(sql`${t.raw} IS NULL AND ${t.serialNo} IS NOT NULL`),
+  })
+);
+
 // Dedicated CN put-away task — does NOT touch put_away_tasks.
 export const putAwayTasksCn = pgTable(
   "put_away_tasks_cn",
