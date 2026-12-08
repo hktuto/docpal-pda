@@ -118,6 +118,11 @@ export default {
     greeting: "Hello, {name}",
     operatorFallback: "Operator",
     prompt: "What would you like to do?",
+    sections: {
+      receivingPutaway: "Receiving & Putaway",
+      pickingPacking: "Picking & Packing",
+      inventoryManagement: "Inventory Management"
+    },
     menu: {
       receiving: { title: "Receiving" },
       picking: { title: "Picking" },
