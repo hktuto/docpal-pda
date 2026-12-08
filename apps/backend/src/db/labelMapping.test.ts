@@ -9,6 +9,8 @@ import { sql } from "drizzle-orm";
 import {
   validateLabelMappingName,
   validateLabelMappingContent,
+  validateLabelMappingFields,
+  validateLabelMappingKeyField,
   validateLabelLookups,
   parseLabelLookups,
   resolveLabelLookup,
@@ -207,4 +209,32 @@ test("label_mapping engine: unknown table name renders blanks (never blocks the 
   assert.equal(rows.length, 1);
   assert.equal(rows[0].params.a, "");
   assert.equal(rows[0].params.b, "100");
+});
+
+test("validateLabelMappingFields + keyField: shape and catalog membership", () => {
+  assert.equal(validateLabelMappingFields(["partName", "custAlias"]), null);
+  assert.equal(validateLabelMappingFields([]), null);
+  assert.equal(validateLabelMappingFields(undefined), null);
+  assert.ok(validateLabelMappingFields("partName"));
+  assert.ok(validateLabelMappingFields(["ok", "not ok!"]));
+  assert.ok(validateLabelMappingFields(["dup", "dup"]));
+  assert.equal(validateLabelMappingKeyField("wcl_item_no"), null);
+  assert.equal(validateLabelMappingKeyField(""), null);
+  assert.equal(validateLabelMappingKeyField(null), null);
+  assert.ok(validateLabelMappingKeyField("nope"));
+});
+
+test("validateLabelMappingContent with declared fields: values must be objects keyed by them", () => {
+  const fields = ["partName", "custAlias"];
+  // Object values within the declared set pass (extra keys rejected).
+  assert.deepEqual(validateLabelMappingContent({ TE1: { partName: "電阻", custAlias: "R1" } }, fields), []);
+  assert.ok(
+    validateLabelMappingContent({ TE1: { partName: "電阻", mystery: "x" } }, fields).some((e) =>
+      e.includes("not a declared field")
+    )
+  );
+  // Plain scalar values are rejected once fields are declared.
+  assert.ok(
+    validateLabelMappingContent({ TE1: "電阻" }, fields).some((e) => e.includes("declared fields"))
+  );
 });

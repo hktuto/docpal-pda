@@ -13,6 +13,8 @@ import {
   listLabelMappings,
   updateLabelMapping,
   validateLabelMappingContent,
+  validateLabelMappingFields,
+  validateLabelMappingKeyField,
   validateLabelMappingName,
 } from "../../db/labelMapping.js";
 
@@ -26,30 +28,62 @@ adminLabelMappingRoute.get("/:name", async (c) => {
   return c.json(row);
 });
 
+/** Shared write validation: name (create only), keyField, fields, content.
+ *  Content is validated against the mapping's OWN fields declaration (the
+ *  PUT body may change fields and content together — validate the merged
+ *  shape). Throws 400 with the joined error list. */
+async function validateMappingWrite(
+  body: Record<string, unknown>,
+  opts: { existingFields?: string[] | null; requireName: boolean }
+): Promise<{
+  name?: string;
+  description: string | null | undefined;
+  keyField: string | null | undefined;
+  fields: string[] | null | undefined;
+  content: unknown;
+}> {
+  const errors: string[] = [];
+  const { name, description, keyField, fields, content } = body;
+  if (opts.requireName) {
+    const nameError = validateLabelMappingName(name);
+    if (nameError) errors.push(nameError);
+  }
+  const keyError = validateLabelMappingKeyField(keyField);
+  if (keyError) errors.push(keyError);
+  const fieldsError = validateLabelMappingFields(fields);
+  if (fieldsError) errors.push(fieldsError);
+  const mergedFields = (fields !== undefined ? fields : opts.existingFields) as string[] | null | undefined;
+  if (content !== undefined) {
+    errors.push(...validateLabelMappingContent(content, mergedFields ?? null));
+  }
+  if (errors.length > 0) {
+    throw new HTTPException(400, { message: `label_mapping_invalid: ${errors.join("; ")}` });
+  }
+  return {
+    ...(opts.requireName ? { name: (name as string).trim() } : {}),
+    // Omitted description stays untouched; explicit null clears it.
+    description: typeof description === "string" ? description : description === null ? null : undefined,
+    // Omitted keyField/fields stay untouched (only content saves flow
+    // through PUT in the detail page).
+    keyField:
+      keyField === undefined ? undefined : typeof keyField === "string" && keyField !== "" ? keyField : null,
+    fields: fields === undefined ? undefined : Array.isArray(fields) ? (fields as string[]) : null,
+    content,
+  };
+}
+
 adminLabelMappingRoute.post("/", async (c) => {
   const body = await c.req.json().catch(() => null);
   if (typeof body !== "object" || body === null) {
     throw new HTTPException(400, { message: "invalid body" });
   }
-  const { name, description, content } = body as Record<string, unknown>;
-  const errors: string[] = [];
-  const nameError = validateLabelMappingName(name);
-  if (nameError) errors.push(nameError);
-  if (content === undefined) {
-    errors.push("content is required");
-  } else {
-    errors.push(...validateLabelMappingContent(content));
+  if ((body as Record<string, unknown>).content === undefined) {
+    throw new HTTPException(400, { message: "label_mapping_invalid: content is required" });
   }
-  if (errors.length > 0) {
-    throw new HTTPException(400, { message: `label_mapping_invalid: ${errors.join("; ")}` });
-  }
-  const existing = await getLabelMappingByName(db, name as string);
+  const parsed = await validateMappingWrite(body as Record<string, unknown>, { requireName: true });
+  const existing = await getLabelMappingByName(db, parsed.name!);
   if (existing) throw new HTTPException(409, { message: "label_mapping_name_exists" });
-  const row = await createLabelMapping(db, {
-    name: name as string,
-    description: typeof description === "string" ? description : null,
-    content,
-  });
+  const row = await createLabelMapping(db, { ...parsed, name: parsed.name! });
   return c.json(row, 201);
 });
 
@@ -60,18 +94,11 @@ adminLabelMappingRoute.put("/:name", async (c) => {
   if (typeof body !== "object" || body === null) {
     throw new HTTPException(400, { message: "invalid body" });
   }
-  const { description, content } = body as Record<string, unknown>;
-  const errors: string[] = [];
-  if (content !== undefined) errors.push(...validateLabelMappingContent(content));
-  if (errors.length > 0) {
-    throw new HTTPException(400, { message: `label_mapping_invalid: ${errors.join("; ")}` });
-  }
-  await updateLabelMapping(db, row.id, {
-    ...(description !== undefined ? { description: typeof description === "string" ? description : null } : {}),
-    ...(content !== undefined ? { content } : {}),
+  const parsed = await validateMappingWrite(body as Record<string, unknown>, {
+    existingFields: row.fields,
+    requireName: false,
   });
-  // Bump the row's denormalized timestamps through the same query shape the
-  // list endpoint returns (the update above already touched last_update_date).
+  await updateLabelMapping(db, row.id, parsed);
   const updated = await getLabelMappingByName(db, row.name);
   return c.json(updated);
 });

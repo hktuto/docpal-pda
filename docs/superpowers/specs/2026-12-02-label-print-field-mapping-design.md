@@ -117,3 +117,10 @@ New `src/db/labelPrintMapping.ts`:
 - Save-time：`validatePrintParams` 驗 lookups 形狀；admin CRUD `/admin/label-mapping`（list/get/create/update/delete）驗 content 形狀（400/409）。
 - Verify derive：虛擬欄位 derive 出嚟係 custom role（parse+顯示，唔比對）。
 - Admin：menu「政策」→「標籤對照表」管理頁（JSON 編輯 + 驗證）；rule editor 加 lookups 列編輯（table 揀選器 + from field 揀選器）。
+
+## 2026-12-08 補充 2：對照表 type 定義 + 內容行式 CRUD（owner 第二轮）
+
+- `label_mapping` 加 `key_field`（catalog field，內容 key 對應邊個欄位）+ `fields`（jsonb array，每個 key 換返邊幾個欄位）——即 owner 原提案嘅「schema」，由 type 層承擔。
+- content 驗證連動 fields 聲明：有聲明 → 每個 value 必須係 object、keys ⊆ 聲明欄位；冇聲明 → 維持 scalar / object 通用。
+- Admin：列表頁管 definition（name/keyField/fields，fields 逗號分隔輸入）；**detail 頁 (`/label-mapping/[name]`) 行式 CRUD 內容**——columns = key + 每個聲明欄位，成張 content PUT 儲存（server 再驗證）。
+- Rule editor：揀 table 自動帶 keyField 做 from；valueField 輸入有 datalist（全部 mapping fields 聯集）。

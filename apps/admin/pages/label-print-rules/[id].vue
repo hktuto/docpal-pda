@@ -532,16 +532,29 @@ function removeLookupRow(i: number) {
   form.lookups.splice(i, 1);
 }
 
-// label_mapping table names for the lookups editor's table picker.
-const mappingTables = ref<string[]>([]);
+// label_mapping table definitions for the lookups editor's table picker —
+// keyField/fields prefill the from/value-field picks.
+const mappingTables = ref<{ name: string; keyField: string | null; fields: string[] | null }>([]);
+
+const allMappingFields = computed(() => [
+  ...new Set(mappingTables.value.flatMap((m) => m.fields ?? [])),
+]);
 
 async function loadMappingTables() {
   try {
-    const res = await api.get<{ mappings: { name: string }[] }>("/admin/label-mapping");
-    mappingTables.value = res.mappings.map((m) => m.name);
+    const res = await api.get<{ mappings: { name: string; keyField: string | null; fields: string[] | null }[] }>(
+      "/admin/label-mapping"
+    );
+    mappingTables.value = res.mappings;
   } catch {
     mappingTables.value = [];
   }
+}
+
+/** Table picked → default the join key to the mapping's declared keyField. */
+function onLookupTableChange(row: { table: string; from: string }) {
+  const m = mappingTables.value.find((x) => x.name === row.table);
+  if (m?.keyField && row.from === "") row.from = m.keyField;
 }
 
 /** Field picker: append `[name]` to the row's expression. */
@@ -725,7 +738,7 @@ async function previewMapping() {
                 class="mapping-row__param"
                 :placeholder="$t('admin.pages.labelPrintRules.lookupFieldPlaceholder')"
               />
-              <select v-model="row.table" class="mapping-row__picker" :aria-label="$t('admin.pages.labelPrintRules.lookupTable')">
+              <select v-model="row.table" class="mapping-row__picker" :aria-label="$t('admin.pages.labelPrintRules.lookupTable')" @change="onLookupTableChange(row)">
                 <option value="">{{ $t("admin.pages.labelPrintRules.lookupTable") }}</option>
                 <option v-for="name in mappingTables" :key="name" :value="name">{{ name }}</option>
               </select>
@@ -737,8 +750,12 @@ async function previewMapping() {
                 v-model="row.valueField"
                 type="text"
                 class="mapping-row__param"
+                list="lookup-value-fields"
                 :placeholder="$t('admin.pages.labelPrintRules.lookupValueFieldPlaceholder')"
               />
+              <datalist id="lookup-value-fields">
+                <option v-for="f in allMappingFields" :key="f" :value="f" />
+              </datalist>
               <button type="button" class="btn btn-sm" @click="removeLookupRow(i)">×</button>
             </div>
             <div>

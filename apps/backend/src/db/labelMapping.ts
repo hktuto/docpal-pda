@@ -35,13 +35,45 @@ export function validateLabelMappingName(name: unknown): string | null {
   return null;
 }
 
+/** fields definition: an array of identifier-shaped entry names (the value
+ *  columns each content object carries). */
+export function validateLabelMappingFields(fields: unknown): string | null {
+  if (fields === undefined || fields === null) return null;
+  if (!Array.isArray(fields)) return "fields must be an array of entry names";
+  if (fields.length === 0) return null;
+  const seen = new Set<string>();
+  for (const f of fields) {
+    if (typeof f !== "string" || !/^[a-zA-Z0-9_]{1,64}$/.test(f)) {
+      return `fields: "${String(f)}" is not a valid entry name (letters, digits, underscore)`;
+    }
+    if (seen.has(f)) return `fields: duplicate entry name "${f}"`;
+    seen.add(f);
+  }
+  return null;
+}
+
+/** key_field: optional catalog field the content keys join on. */
+export function validateLabelMappingKeyField(keyField: unknown): string | null {
+  if (keyField === undefined || keyField === null || keyField === "") return null;
+  if (typeof keyField !== "string" || !CATALOG_FIELD_NAMES.has(keyField)) {
+    return "key_field must be a catalog field name (e.g. wcl_item_no, part_no)";
+  }
+  return null;
+}
+
 /** content: a plain object; every value a scalar (→ string) or a flat
- *  object whose own values are all scalars. */
-export function validateLabelMappingContent(content: unknown): string[] {
+ *  object whose own values are all scalars. When the mapping declares
+ *  `fields`, values must be objects keyed by those entry names (scalars
+ *  are rejected with a shape hint). */
+export function validateLabelMappingContent(
+  content: unknown,
+  fields?: string[] | null
+): string[] {
   const errors: string[] = [];
   if (typeof content !== "object" || content === null || Array.isArray(content)) {
     return ["content must be an object of key → value"];
   }
+  const declared = fields && fields.length > 0 ? new Set(fields) : null;
   for (const [key, value] of Object.entries(content as Record<string, unknown>)) {
     if (key.trim() === "") {
       errors.push("content: empty key");
@@ -60,8 +92,19 @@ export function validateLabelMappingContent(content: unknown): string[] {
         if (typeof subValue !== "string" && typeof subValue !== "number") {
           errors.push(`content.${key}.${sub}: must be a string or number`);
         }
+        if (declared && !declared.has(sub)) {
+          errors.push(`content.${key}.${sub}: not a declared field (declared: ${[...declared].join(", ")})`);
+        }
       }
-    } else if (typeof value !== "string" && typeof value !== "number") {
+      continue;
+    }
+    if (declared) {
+      errors.push(
+        `content.${key}: must be an object with the declared fields (${[...declared].join(", ")}) — got a plain value`
+      );
+      continue;
+    }
+    if (typeof value !== "string" && typeof value !== "number") {
       errors.push(`content.${key}: must be a string, number, or flat object of strings`);
     }
   }
@@ -154,37 +197,37 @@ export interface LabelMappingRow {
   id: string;
   name: string;
   description: string | null;
+  keyField: string | null;
+  fields: string[] | null;
   content: MappingContent;
   createdDate: Date;
   lastUpdateDate: Date;
 }
 
+const ROW_SELECT = sql`SELECT id, name, description, key_field AS "keyField", fields,
+        content, created_date AS "createdDate", last_update_date AS "lastUpdateDate"
+        FROM label_mapping`;
+
 export async function listLabelMappings(db: DbOrTx): Promise<LabelMappingRow[]> {
-  return queryAll<LabelMappingRow>(
-    db,
-    sql`SELECT id, name, description, content, created_date AS "createdDate", last_update_date AS "lastUpdateDate"
-        FROM label_mapping ORDER BY name ASC`
-  );
+  return queryAll<LabelMappingRow>(db, sql`${ROW_SELECT} ORDER BY name ASC`);
 }
 
 export async function getLabelMappingByName(db: DbOrTx, name: string): Promise<LabelMappingRow | null> {
   return (
-    (await queryGet<LabelMappingRow>(
-      db,
-      sql`SELECT id, name, description, content, created_date AS "createdDate", last_update_date AS "lastUpdateDate"
-        FROM label_mapping WHERE name = ${name}`
-    )) ?? null
+    (await queryGet<LabelMappingRow>(db, sql`${ROW_SELECT} WHERE name = ${name}`)) ?? null
   );
 }
 
 export async function createLabelMapping(
   db: DbOrTx,
-  input: { name: string; description?: string | null; content: unknown }
+  input: { name: string; description?: string | null; keyField?: string | null; fields?: string[] | null; content: unknown }
 ): Promise<LabelMappingRow> {
   const row = {
     id: newId(),
     name: input.name,
     description: input.description ?? null,
+    keyField: input.keyField ?? null,
+    fields: input.fields ?? null,
     content: input.content as MappingContent,
     createdDate: now(),
     lastUpdateDate: now(),
@@ -196,12 +239,14 @@ export async function createLabelMapping(
 export async function updateLabelMapping(
   db: DbOrTx,
   id: string,
-  input: { description?: string | null; content?: unknown }
+  input: { description?: string | null; keyField?: string | null; fields?: string[] | null; content?: unknown }
 ): Promise<void> {
   await db
     .update(labelMapping)
     .set({
       ...(input.description !== undefined ? { description: input.description } : {}),
+      ...(input.keyField !== undefined ? { keyField: input.keyField } : {}),
+      ...(input.fields !== undefined ? { fields: input.fields } : {}),
       ...(input.content !== undefined ? { content: input.content as MappingContent } : {}),
       lastUpdateDate: now(),
     })

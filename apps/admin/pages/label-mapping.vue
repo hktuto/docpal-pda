@@ -1,13 +1,14 @@
 <script setup lang="ts">
 // Label Mapping — user-maintained lookup tables for label print rules
-// (owner 2026-12-08). Each row is a named flat map (content jsonb) that a
-// rule's print_params `lookups` block joins on a catalog field
-// (wcl_item_no / part_no). Values are strings/numbers, or flat objects of
-// strings when one key feeds several virtual fields.
+// (owner 2026-12-08). This page manages the table DEFINITIONS (name, the
+// catalog key field, the value entry names); the content rows are CRUDed on
+// the detail page (label-mapping/[name]) row-by-row instead of raw JSON.
 interface MappingRow {
   id: string;
   name: string;
   description: string | null;
+  keyField: string | null;
+  fields: string[] | null;
   content: Record<string, unknown>;
   createdDate: string;
   lastUpdateDate: string;
@@ -19,12 +20,14 @@ const api = useApi();
 const loading = ref(true);
 const loadError = ref("");
 const mappings = ref<MappingRow[]>([]);
+const catalog = ref<{ name: string }[]>([]);
 
 const showEdit = ref(false);
 const editing = ref<MappingRow | null>(null); // null = create
 const editName = ref("");
 const editDescription = ref("");
-const editContent = ref("");
+const editKeyField = ref("");
+const editFields = ref("");
 const saving = ref(false);
 const saveError = ref("");
 const dlg = useOverlayDismiss(closeEdit);
@@ -42,11 +45,21 @@ async function load() {
   }
 }
 
+async function loadCatalog() {
+  try {
+    const res = await api.get<{ fields: { name: string }[] }>("/admin/label-print-rules/field-catalog");
+    catalog.value = res.fields;
+  } catch {
+    catalog.value = [];
+  }
+}
+
 function openCreate() {
   editing.value = null;
   editName.value = "";
   editDescription.value = "";
-  editContent.value = "{}";
+  editKeyField.value = "";
+  editFields.value = "";
   saveError.value = "";
   showEdit.value = true;
 }
@@ -55,7 +68,8 @@ function openEdit(row: MappingRow) {
   editing.value = row;
   editName.value = row.name;
   editDescription.value = row.description ?? "";
-  editContent.value = JSON.stringify(row.content, null, 2);
+  editKeyField.value = row.keyField ?? "";
+  editFields.value = (row.fields ?? []).join(", ");
   saveError.value = "";
   showEdit.value = true;
 }
@@ -65,27 +79,18 @@ function closeEdit() {
   showEdit.value = false;
 }
 
-/** Client-side shape check mirroring the server validator (the server
- *  re-validates and its 400 message is shown verbatim either way). */
-function contentShapeError(content: unknown): string {
-  if (typeof content !== "object" || content === null || Array.isArray(content)) {
-    return t("admin.pages.labelMapping.contentNotObject");
-  }
-  for (const [key, value] of Object.entries(content as Record<string, unknown>)) {
-    if (key.trim() === "") return t("admin.pages.labelMapping.contentEmptyKey");
-    if (value === null || value === undefined) return t("admin.pages.labelMapping.contentBadValue", { key });
-    if (typeof value === "object") {
-      if (Array.isArray(value)) return t("admin.pages.labelMapping.contentBadValue", { key });
-      for (const sub of Object.values(value as Record<string, unknown>)) {
-        if (typeof sub !== "string" && typeof sub !== "number") {
-          return t("admin.pages.labelMapping.contentBadValue", { key });
-        }
-      }
-    } else if (typeof value !== "string" && typeof value !== "number") {
-      return t("admin.pages.labelMapping.contentBadValue", { key });
+/** Parse the comma-separated entry names; returns an error string or the
+ *  array (possibly empty for a scalar-value table). */
+function parseFieldsInput(): string[] | string {
+  const raw = editFields.value.trim();
+  if (raw === "") return [];
+  const names = raw.split(",").map((s) => s.trim()).filter((s) => s !== "");
+  for (const n of names) {
+    if (!/^[a-zA-Z0-9_]{1,64}$/.test(n)) {
+      return t("admin.pages.labelMapping.fieldsInvalid", { name: n });
     }
   }
-  return "";
+  return names;
 }
 
 async function save() {
@@ -96,16 +101,9 @@ async function save() {
     saveError.value = t("admin.pages.labelMapping.nameInvalid");
     return;
   }
-  let content: unknown;
-  try {
-    content = JSON.parse(editContent.value);
-  } catch {
-    saveError.value = t("admin.pages.labelMapping.contentJsonInvalid");
-    return;
-  }
-  const shapeError = contentShapeError(content);
-  if (shapeError) {
-    saveError.value = shapeError;
+  const fields = parseFieldsInput();
+  if (typeof fields === "string") {
+    saveError.value = fields;
     return;
   }
   saving.value = true;
@@ -113,13 +111,16 @@ async function save() {
     if (editing.value) {
       await api.put(`/admin/label-mapping/${encodeURIComponent(editing.value.name)}`, {
         description: editDescription.value.trim() || null,
-        content,
+        keyField: editKeyField.value || null,
+        fields,
       });
     } else {
       await api.post("/admin/label-mapping", {
         name,
         description: editDescription.value.trim() || null,
-        content,
+        keyField: editKeyField.value || null,
+        fields,
+        content: {},
       });
     }
     showEdit.value = false;
@@ -143,7 +144,10 @@ async function remove(row: MappingRow) {
 
 const entryCount = (row: MappingRow): number => Object.keys(row.content ?? {}).length;
 
-onMounted(load);
+onMounted(() => {
+  load();
+  loadCatalog();
+});
 </script>
 
 <template>
@@ -164,8 +168,9 @@ onMounted(load);
         <tr>
           <th>{{ t("admin.fields.name") }}</th>
           <th>{{ t("admin.fields.description") }}</th>
+          <th>{{ t("admin.pages.labelMapping.keyField") }}</th>
+          <th>{{ t("admin.pages.labelMapping.fields") }}</th>
           <th>{{ t("admin.pages.labelMapping.entries") }}</th>
-          <th>{{ t("admin.fields.lastUpdateDate") }}</th>
           <th></th>
         </tr>
       </thead>
@@ -173,9 +178,13 @@ onMounted(load);
         <tr v-for="row in mappings" :key="row.id">
           <td><code>{{ row.name }}</code></td>
           <td>{{ row.description }}</td>
+          <td><code v-if="row.keyField">{{ row.keyField }}</code><span v-else>—</span></td>
+          <td><code v-if="row.fields?.length">{{ row.fields.join(", ") }}</code><span v-else>—</span></td>
           <td>{{ entryCount(row) }}</td>
-          <td>{{ row.lastUpdateDate?.slice?.(0, 10) ?? row.lastUpdateDate }}</td>
           <td>
+            <NuxtLink :to="`/label-mapping/${encodeURIComponent(row.name)}`" class="btn btn-sm">
+              {{ t("admin.pages.labelMapping.manageContent") }}
+            </NuxtLink>
             <button type="button" class="btn btn-sm" @click="openEdit(row)">
               {{ t("admin.common.edit") }}
             </button>
@@ -202,9 +211,17 @@ onMounted(load);
           <input id="lm-desc" v-model="editDescription" type="text" />
         </div>
         <div class="form-row">
-          <label for="lm-content">{{ t("admin.pages.labelMapping.content") }}<span class="req"> *</span></label>
-          <textarea id="lm-content" v-model="editContent" rows="12" class="mono" spellcheck="false" />
-          <p class="hint">{{ t("admin.pages.labelMapping.contentHint") }}</p>
+          <label for="lm-key">{{ t("admin.pages.labelMapping.keyField") }}</label>
+          <select id="lm-key" v-model="editKeyField">
+            <option value="">{{ t("admin.pages.labelMapping.keyFieldEmpty") }}</option>
+            <option v-for="f in catalog" :key="f.name" :value="f.name">{{ f.name }}</option>
+          </select>
+          <p class="hint">{{ t("admin.pages.labelMapping.keyFieldHint") }}</p>
+        </div>
+        <div class="form-row">
+          <label for="lm-fields">{{ t("admin.pages.labelMapping.fields") }}</label>
+          <input id="lm-fields" v-model="editFields" type="text" placeholder="partName, custAlias" />
+          <p class="hint">{{ t("admin.pages.labelMapping.fieldsHint") }}</p>
         </div>
 
         <div v-if="saveError" class="error-banner">{{ saveError }}</div>
@@ -222,10 +239,6 @@ onMounted(load);
 </template>
 
 <style scoped>
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  width: 100%;
-}
 .page-head {
   display: flex;
   justify-content: space-between;

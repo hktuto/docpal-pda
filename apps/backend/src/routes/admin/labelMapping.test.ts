@@ -84,3 +84,37 @@ test("label-mapping validation: bad name / bad content / duplicate name → 400/
   const badPut = await authed("PUT", "/admin/label-mapping/rt_dup", { content: { A: { nested: { x: 1 } } } });
   assert.equal(badPut.status, 400);
 });
+
+test("label-mapping: keyField/fields declarations round-trip and gate the content shape", async () => {
+  await reseed(client);
+  const created = await authed("POST", "/admin/label-mapping", {
+    name: "rt_typed",
+    keyField: "wcl_item_no",
+    fields: ["partName"],
+    content: { "TE-9": { partName: "電感" } },
+  });
+  assert.equal(created.status, 201);
+  const body = await created.json();
+  assert.equal(body.keyField, "wcl_item_no");
+  assert.deepEqual(body.fields, ["partName"]);
+
+  // Content violating the declared fields → 400.
+  const badContent = await authed("PUT", "/admin/label-mapping/rt_typed", {
+    content: { "TE-9": "電感" },
+  });
+  assert.equal(badContent.status, 400);
+
+  // Content-only PUT keeps the declaration untouched.
+  const okContent = await authed("PUT", "/admin/label-mapping/rt_typed", {
+    content: { "TE-9": { partName: "電感 V2" } },
+  });
+  assert.equal(okContent.status, 200);
+  const after = await okContent.json();
+  assert.equal(after.keyField, "wcl_item_no");
+  assert.deepEqual(after.fields, ["partName"]);
+  assert.equal(after.content["TE-9"].partName, "電感 V2");
+
+  // Bad keyField / fields → 400.
+  assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad2", keyField: "nope", content: {} })).status, 400);
+  assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad3", fields: ["ok", "bad!"], content: {} })).status, 400);
+});
