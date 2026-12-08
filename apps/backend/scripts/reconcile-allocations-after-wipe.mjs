@@ -1,6 +1,7 @@
 // Reconcile picking + internal-transfer allocations after the nightly HK
 // upstream stock re-import (wipe). The external sync service wipes the
-// reservation layer around 18:30 HKT daily: `allocations` and
+// reservation layer daily (GPD schedule under review: wipe starts 21:00 HKT;
+// observed on prod 2026-12-07 at ~18:30 HKT): `allocations` and
 // `internal_transfer_allocations` are bulk-deleted (lot FKs cascade),
 // `inventory_lots` is fully rebuilt with NEW ids, `inventory_transactions` is
 // cleared — but the `allocated_qty` caches (inventory_lots, picking_items,
@@ -14,28 +15,43 @@
 // allocation_status columns set-based. Missing sources (lot no longer exists,
 // receiving row gone) are SKIPPED and reported — never guessed.
 //
+// The wipe also CLEARS inventory_transactions (the stock ledger that the
+// nightly goods-verify tasks are generated from), so the snapshot additionally
+// captures the full transaction table and restore reinserts every wiped row
+// with its ORIGINAL id (idempotent) and rematched lot / receiving-item FKs.
+// The synthetic 'wipe restore: reserve' rows the allocation restore writes
+// are removed again whenever the original RESERVE row they stand in for was
+// reinserted — the ledger ends up identical to the pre-wipe state.
+//
 // Modes:
 //   node scripts/reconcile-allocations-after-wipe.mjs backup
-//       Snapshot all allocations + internal_transfer_allocations with full
-//       business-key identity into <dir>/backup-<HKT-date>.json (same-day
-//       re-runs replace the file). Run ~15 min before the 18:30 HKT wipe.
+//       Snapshot all allocations + internal_transfer_allocations + all
+//       inventory_transactions with full business-key identity into
+//       <dir>/backup-<HKT-date>.json (same-day re-runs replace the file).
+//       Run ~30 min before the wipe (GPD schedule: 20:30 HKT for a 21:00
+//       HKT wipe start).
 //   node scripts/reconcile-allocations-after-wipe.mjs restore [--apply]
 //       Restore the latest (or --file) snapshot: rematch picking/transfer
 //       items by id → order+line_id → line_number+part → part, rematch
 //       sources by id → natural lot key / batch+invoice+part+po+ctn, reinsert
 //       with the ORIGINAL allocation ids (re-runs are no-ops), write RESERVE
-//       ledger rows, recompute allocated_qty caches + allocation statuses.
+//       ledger rows, recompute allocated_qty caches + allocation statuses,
+//       then reinsert the wiped inventory_transactions rows (original ids,
+//       rematched FKs) and drop the synthetic reserve rows they replace.
 //       Without --apply this is a DRY-RUN (prints the plan, writes nothing).
 //       A fresh capture of the current (post-wipe) state is written as a
 //       rollback point before any mutation.
 //   node scripts/reconcile-allocations-after-wipe.mjs status
 //       Report the current backing gap (allocated>0 without allocation rows,
-//       cache mismatches) and the latest snapshot file.
+//       cache mismatches), the transaction count and the latest snapshot.
 //
 // Safety:
 //   - restore validates open qty and source availability and never silently
 //     reduces quantity; conflicting/missing rows are skipped with a reason.
 //   - work-locked orders (a PDA holds the order open) are skipped.
+//   - transactions whose lot / receiving item cannot be rematched (or whose
+//     shelf no longer exists) are skipped, never guessed; a missing actor
+//     user is nulled rather than dropping the ledger row.
 //   - everything runs in one transaction — an unexpected error rolls back.
 //
 // Usage (DATABASE_URL points at the target DB):
@@ -43,8 +59,10 @@
 //     node apps/backend/scripts/reconcile-allocations-after-wipe.mjs backup
 //   ... node apps/backend/scripts/reconcile-allocations-after-wipe.mjs restore --apply
 //
-// GPD scheduler suggestion (HKT): backup 18:15 daily; restore 19:00 daily
-// (wipe lands ~18:30, observed lot rebuild completes 18:35).
+// GPD schedule (HKT): backup 20:30 daily; restore 21:30 daily (wipe starts
+// 21:00; observed prod lot rebuild takes ~5 min, upstream re-import +
+// reconcile completes within ~30 min). Earlier observation: wipe ~18:30 HKT,
+// rebuild complete ~18:35.
 
 import postgres from "postgres";
 import "dotenv/config";
@@ -52,7 +70,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const SNAPSHOT_VERSION = 1;
+const SNAPSHOT_VERSION = 2;
 const BACKUP_KIND = "allocation-wipe-backup";
 const ROLLBACK_KIND = "allocation-wipe-rollback";
 const WORK_LOCK_MINUTES = 10;
@@ -171,9 +189,32 @@ const TRANSFER_CAPTURE_SQL = `
   LEFT JOIN receiving_orders ro_s ON ro_s.id = ri.receiving_order_id
   ORDER BY a.created_date, a.id`;
 
+const TRANSACTION_CAPTURE_SQL = `
+  SELECT t.id, t.inventory_lot_id AS "lotId", t.part_no AS "partNo", t.shelf_code AS "shelfCode",
+         t.box_id AS "boxId", t.txn_type AS "txnType", t.qty_type AS "qtyType", t.qty_delta AS "qtyDelta",
+         t.date_code AS "dateCode", t.lot_code AS "lotCode", t.coo, t.cow,
+         t.reference_type AS "referenceType", t.reference_id AS "referenceId",
+         t.receiving_invoice_item_id AS "receivingInvoiceItemId",
+         t.actor_id AS "actorId", t.txn_reason AS "txnReason", t.metadata::text AS "metadata",
+         t.txn_at::text AS "txnAt", t.created_date::text AS "createdDate",
+         il.part_no AS "lotPartNo", il.wcl_item_no AS "lotWclItemNo",
+         il.date_code AS "lotDateCode", il.lot_code AS "lotLotCode", il.coo AS "lotCoo", il.cow AS "lotCow",
+         il.shelf_code AS "lotShelfCode", il.box_id AS "lotBoxId", il.org_id AS "lotOrgId",
+         il.sub_inventory_code AS "lotSubInventoryCode",
+         rii.part_no AS "recvPartNo", rii.po_no AS "poNo", rii.po_line AS "poLine", rii.ctn_no AS "ctnNo",
+         ri.invoice_no AS "invoiceNo", ro.id AS "receivingOrderId", ro.batch_no AS "receivingBatchNo"
+  FROM inventory_transactions t
+  LEFT JOIN inventory_lots il ON il.id = t.inventory_lot_id
+  LEFT JOIN receiving_invoice_items rii ON rii.id = t.receiving_invoice_item_id
+  LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+  LEFT JOIN receiving_orders ro ON ro.id = ri.receiving_order_id
+  WHERE t.txn_reason IS NULL OR t.txn_reason NOT LIKE 'wipe restore%'
+  ORDER BY t.txn_at, t.id`;
+
 async function captureState(db) {
   const pickingAllocations = await db.unsafe(PICKING_CAPTURE_SQL);
   const transferAllocations = await db.unsafe(TRANSFER_CAPTURE_SQL);
+  const transactions = await db.unsafe(TRANSACTION_CAPTURE_SQL);
   const meta = {
     pickingOrders: (await db.unsafe(
       `SELECT count(*)::int AS n FROM picking_orders WHERE status IN ('pending','picking','allocated')`
@@ -182,15 +223,16 @@ async function captureState(db) {
       `SELECT count(*)::int AS n FROM internal_transfer_orders WHERE status IN ('pending','allocated','picking')`
     ))[0].n,
     lots: (await db.unsafe(`SELECT count(*)::int AS n FROM inventory_lots`))[0].n,
+    transactions: (await db.unsafe(`SELECT count(*)::int AS n FROM inventory_transactions`))[0].n,
     // Earliest surviving lot — after a full wipe rebuild this is the rebuild
     // start (the previous wipe's lots are all gone).
     lotRebuildAt: (await db.unsafe(`SELECT min(created_date)::text AS t FROM inventory_lots`))[0]?.t ?? null,
   };
-  return { pickingAllocations, transferAllocations, meta };
+  return { pickingAllocations, transferAllocations, transactions, meta };
 }
 
 function backupDocument(state) {
-  const { pickingAllocations, transferAllocations, meta } = state;
+  const { pickingAllocations, transferAllocations, transactions, meta } = state;
   const stamp = hktStamp();
   return {
     kind: BACKUP_KIND,
@@ -200,6 +242,7 @@ function backupDocument(state) {
     meta,
     pickingAllocations,
     transferAllocations,
+    transactions,
   };
 }
 
@@ -226,6 +269,7 @@ async function runBackup(db, args) {
   console.log(`  open picking orders: ${doc.meta.pickingOrders}`);
   console.log(`  open transfer orders:${doc.meta.transferOrders}`);
   console.log(`  inventory lots:      ${doc.meta.lots}`);
+  console.log(`  transactions:        ${doc.transactions.length} (excl. synthetic wipe-restore rows)`);
   if (doc.pickingAllocations.length === 0 && doc.transferAllocations.length === 0) {
     console.log("  WARNING: nothing to snapshot — is this the right time / database?");
   }
@@ -632,6 +676,122 @@ async function reconcileTransferRow(tx, row) {
 }
 
 // ---------------------------------------------------------------------------
+// restore — inventory_transactions (the wipe clears the whole ledger)
+// ---------------------------------------------------------------------------
+
+async function reconcileTransactionRow(tx, row) {
+  const outcome = { txnId: row.id, txnType: row.txnType, qtyType: row.qtyType,
+                    partNo: row.partNo, outcome: "skipped" };
+  const existing = await tx.unsafe(`SELECT id FROM inventory_transactions WHERE id = $1`, [row.id]);
+  if (existing.length > 0) { outcome.outcome = "existing"; return outcome; }
+
+  // Rematch the lot FK by id first, then the same natural key the allocation
+  // restore uses (the wipe rebuilds lots with NEW ids).
+  let lotId = null;
+  if (row.lotId != null) {
+    const byId = await tx.unsafe(`SELECT id FROM inventory_lots WHERE id = $1`, [row.lotId]);
+    if (byId.length > 0) lotId = byId[0].id;
+    else {
+      const lots = await tx.unsafe(
+        `SELECT id FROM inventory_lots
+         WHERE part_no = $1
+           AND date_code IS NOT DISTINCT FROM $2 AND lot_code IS NOT DISTINCT FROM $3
+           AND coo IS NOT DISTINCT FROM $4 AND cow IS NOT DISTINCT FROM $5
+           AND shelf_code IS NOT DISTINCT FROM $6 AND box_id IS NOT DISTINCT FROM $7
+           AND org_id IS NOT DISTINCT FROM $8 AND sub_inventory_code IS NOT DISTINCT FROM $9
+         ORDER BY id`,
+        [row.lotPartNo ?? row.partNo, row.lotDateCode, row.lotLotCode, row.lotCoo, row.lotCow,
+         row.lotShelfCode, row.lotBoxId, row.lotOrgId, row.lotSubInventoryCode]
+      );
+      if (lots.length === 1) lotId = lots[0].id;
+      else { outcome.reason = lots.length === 0 ? "inventory_lot_not_found" : "ambiguous_inventory_lot"; return outcome; }
+    }
+  }
+
+  // Rematch the receiving-invoice-item FK the same way.
+  let receivingInvoiceItemId = null;
+  if (row.receivingInvoiceItemId != null) {
+    const byId = await tx.unsafe(`SELECT id FROM receiving_invoice_items WHERE id = $1`, [row.receivingInvoiceItemId]);
+    if (byId.length > 0) receivingInvoiceItemId = byId[0].id;
+    else {
+      const items = await tx.unsafe(
+        `SELECT rii.id
+         FROM receiving_invoice_items rii
+         JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+         JOIN receiving_orders ro ON ro.id = ri.receiving_order_id
+         WHERE ro.batch_no = $1 AND ri.invoice_no = $2 AND rii.part_no = $3
+           AND rii.po_no IS NOT DISTINCT FROM $4 AND rii.po_line IS NOT DISTINCT FROM $5
+           AND rii.ctn_no IS NOT DISTINCT FROM $6
+         ORDER BY rii.id`,
+        [row.receivingBatchNo ?? "", row.invoiceNo ?? "", row.recvPartNo ?? row.partNo,
+         row.poNo, row.poLine, row.ctnNo]
+      );
+      if (items.length === 1) receivingInvoiceItemId = items[0].id;
+      else { outcome.reason = items.length === 0 ? "receiving_item_not_found" : "ambiguous_receiving_item"; return outcome; }
+    }
+  }
+
+  // Shelves are reference data and survive the wipe, but a stale code must
+  // not abort the insert — skip, never guess (same policy as allocations).
+  if (row.shelfCode != null) {
+    const shelf = await tx.unsafe(`SELECT 1 AS ok FROM shelves WHERE code = $1`, [row.shelfCode]);
+    if (shelf.length === 0) { outcome.reason = "unknown_shelf"; return outcome; }
+  }
+
+  // The actor user may be gone after upstream re-provisioning — NULL the
+  // audit column rather than dropping the ledger row.
+  let actorId = row.actorId;
+  if (actorId != null) {
+    const actor = await tx.unsafe(`SELECT id FROM users WHERE id = $1`, [actorId]);
+    if (actor.length === 0) { actorId = null; outcome.note = "actor_missing_nulled"; }
+  }
+
+  await tx.unsafe(
+    `INSERT INTO inventory_transactions
+       (id, inventory_lot_id, part_no, shelf_code, box_id, txn_type, qty_type, qty_delta,
+        date_code, lot_code, coo, cow, reference_type, reference_id, receiving_invoice_item_id,
+        actor_id, txn_reason, metadata, txn_at, created_date, last_update_date)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb,
+             $19::timestamp, COALESCE($20::timestamp, $19::timestamp), now())`,
+    [row.id, lotId, row.partNo, row.shelfCode, row.boxId, row.txnType, row.qtyType, row.qtyDelta,
+     row.dateCode, row.lotCode, row.coo, row.cow, row.referenceType, row.referenceId,
+     receivingInvoiceItemId, actorId, row.txnReason, row.metadata ?? "{}", row.txnAt, row.createdDate]
+  );
+  outcome.outcome = "restored";
+  outcome.lotId = lotId;
+  return outcome;
+}
+
+// The allocation restore writes synthetic 'wipe restore: reserve' ledger rows
+// so the restored reservations are documented even before the original
+// transaction rows are reinserted. Once an original RESERVE row for the same
+// allocation exists again, the synthetic duplicate is deleted (count in
+// plan mode, actual DELETE in apply mode).
+const SYNTHETIC_RESERVE_DUPE_SQL = `
+  SELECT count(*)::int AS n FROM inventory_transactions t
+  WHERE t.txn_reason LIKE 'wipe restore%' AND t.reference_type = 'allocation'
+    AND EXISTS (SELECT 1 FROM inventory_transactions o
+                WHERE o.reference_type = 'allocation' AND o.reference_id = t.reference_id
+                  AND o.txn_type = 'RESERVE'
+                  AND (o.txn_reason IS NULL OR o.txn_reason NOT LIKE 'wipe restore%'))`;
+
+async function countSyntheticReserveDupes(tx) {
+  return (await tx.unsafe(SYNTHETIC_RESERVE_DUPE_SQL))[0].n;
+}
+
+async function deleteSyntheticReserveDupes(tx) {
+  const r = await tx.unsafe(
+    `DELETE FROM inventory_transactions t
+     WHERE t.txn_reason LIKE 'wipe restore%' AND t.reference_type = 'allocation'
+       AND EXISTS (SELECT 1 FROM inventory_transactions o
+                   WHERE o.reference_type = 'allocation' AND o.reference_id = t.reference_id
+                     AND o.txn_type = 'RESERVE'
+                     AND (o.txn_reason IS NULL OR o.txn_reason NOT LIKE 'wipe restore%'))`
+  );
+  return r.count;
+}
+
+// ---------------------------------------------------------------------------
 // restore — set-based cache recompute (ALL rows, matching the engines)
 // ---------------------------------------------------------------------------
 
@@ -759,7 +919,11 @@ function loadSnapshot(args) {
   }
   const doc = JSON.parse(fs.readFileSync(file, "utf8"));
   if (doc.kind !== BACKUP_KIND) throw new Error(`${file} is not a ${BACKUP_KIND} document`);
-  if (doc.version !== SNAPSHOT_VERSION) throw new Error(`${file} has unsupported version ${doc.version}`);
+  // v1 snapshots predate the inventory_transactions capture — restore the
+  // allocation layer only (transactions default to none).
+  if (doc.version !== 1 && doc.version !== SNAPSHOT_VERSION) {
+    throw new Error(`${file} has unsupported version ${doc.version}`);
+  }
   return { doc, file };
 }
 
@@ -787,23 +951,48 @@ function printOutcomes(side, outcomes) {
   }
 }
 
+function printTransactionOutcomes(outcomes) {
+  if (!outcomes || outcomes.length === 0) return;
+  const restored = outcomes.filter((o) => o.outcome === "restored").length;
+  const existing = outcomes.filter((o) => o.outcome === "existing").length;
+  const skipped = outcomes.filter((o) => o.outcome === "skipped");
+  const byReason = {};
+  for (const o of skipped) byReason[o.reason ?? "unknown"] = (byReason[o.reason ?? "unknown"] ?? 0) + 1;
+  console.log(`\ntransactions: ${restored} restored, ${existing} already present, ${skipped.length} skipped`);
+  if (Object.keys(byReason).length > 0) {
+    console.table(Object.entries(byReason).map(([reason, count]) => ({ reason, count })));
+  }
+  const detail = skipped.slice(0, 20);
+  if (detail.length > 0) {
+    console.table(detail.map((o) => ({
+      txnId: o.txnId, txnType: o.txnType, partNo: o.partNo, reason: o.reason,
+    })));
+    if (skipped.length > detail.length) console.log(`  ... ${skipped.length - detail.length} more skipped rows`);
+  }
+}
+
 async function runRestore(db, args) {
   const { doc, file } = loadSnapshot(args);
   const pickingRows = doc.pickingAllocations ?? [];
   const transferRows = doc.transferAllocations ?? [];
+  const txnRows = doc.transactions ?? [];
   console.log(`restore from ${file}`);
   console.log(`  snapshot captured at ${doc.capturedAtHkt} (${doc.capturedAt})`);
-  console.log(`  rows: ${pickingRows.length} picking + ${transferRows.length} transfer`);
+  console.log(`  rows: ${pickingRows.length} picking + ${transferRows.length} transfer + ${txnRows.length} transactions`);
 
   // ---- dry-run plan -------------------------------------------------------
   const plan = await db.begin(async (tx) => {
     const outcomes = [];
     for (const row of pickingRows) outcomes.push(await reconcilePickingRow(tx, row));
     for (const row of transferRows) outcomes.push(await reconcileTransferRow(tx, row));
+    await recomputeCaches(tx);
+    const txnOutcomes = [];
+    for (const row of txnRows) txnOutcomes.push(await reconcileTransactionRow(tx, row));
+    const syntheticDupes = await countSyntheticReserveDupes(tx);
     const cachePlan = await cacheMismatchCounts(tx);
     // The whole plan phase only reads/validates — roll it back so a dry-run
     // leaves nothing behind and apply re-executes inside a single real tx.
-    throw { __plan: true, outcomes, cachePlan };
+    throw { __plan: true, outcomes, txnOutcomes, syntheticDupes, cachePlan };
   }).catch((err) => {
     if (err && err.__plan) return err;
     throw err;
@@ -812,7 +1001,9 @@ async function runRestore(db, args) {
   console.log(`\nPLAN (dry-run):`);
   printOutcomes("picking allocations", plan.outcomes.filter((o) => o.side === "picking"));
   printOutcomes("transfer allocations", plan.outcomes.filter((o) => o.side === "transfer"));
-  console.log(`\ncache recompute would touch: ${plan.cachePlan.lots} lots, ${plan.cachePlan.pickingItems} picking items, ${plan.cachePlan.transferItems} transfer items, ${plan.cachePlan.pickingOrders} picking statuses, ${plan.cachePlan.transferOrders} transfer statuses`);
+  printTransactionOutcomes(plan.txnOutcomes);
+  console.log(`\nsynthetic reserve rows the transaction restore would remove: ${plan.syntheticDupes}`);
+  console.log(`cache recompute would touch: ${plan.cachePlan.lots} lots, ${plan.cachePlan.pickingItems} picking items, ${plan.cachePlan.transferItems} transfer items, ${plan.cachePlan.pickingOrders} picking statuses, ${plan.cachePlan.transferOrders} transfer statuses`);
 
   if (!args.apply) {
     console.log(`\nDRY-RUN only — add --apply to execute.`);
@@ -825,7 +1016,9 @@ async function runRestore(db, args) {
   const rollbackFile = writeJson(args.dir, `rollback-pre-restore-${stamp.date}-${stamp.time}.json`,
     { kind: ROLLBACK_KIND, version: SNAPSHOT_VERSION, capturedAt: new Date().toISOString(),
       capturedAtHkt: stamp.label, restoredFrom: path.basename(file),
-      pickingAllocations: rollbackState.pickingAllocations, transferAllocations: rollbackState.transferAllocations });
+      pickingAllocations: rollbackState.pickingAllocations,
+      transferAllocations: rollbackState.transferAllocations,
+      transactions: rollbackState.transactions });
   console.log(`\nrollback point written: ${rollbackFile}`);
 
   const applied = await db.begin(async (tx) => {
@@ -833,14 +1026,19 @@ async function runRestore(db, args) {
     for (const row of pickingRows) outcomes.push(await reconcilePickingRow(tx, row));
     for (const row of transferRows) outcomes.push(await reconcileTransferRow(tx, row));
     await recomputeCaches(tx);
+    const txnOutcomes = [];
+    for (const row of txnRows) txnOutcomes.push(await reconcileTransactionRow(tx, row));
+    const syntheticRemoved = await deleteSyntheticReserveDupes(tx);
     const cache = await cacheMismatchCounts(tx);
-    return { outcomes, cache };
+    return { outcomes, txnOutcomes, syntheticRemoved, cache };
   });
 
   console.log(`\nAPPLIED:`);
   printOutcomes("picking allocations", applied.outcomes.filter((o) => o.side === "picking"));
   printOutcomes("transfer allocations", applied.outcomes.filter((o) => o.side === "transfer"));
-  console.log(`\ncache recompute residual mismatches: ${applied.cache.lots} lots, ${applied.cache.pickingItems} picking items, ${applied.cache.transferItems} transfer items, ${applied.cache.pickingOrders} picking statuses, ${applied.cache.transferOrders} transfer statuses`);
+  printTransactionOutcomes(applied.txnOutcomes);
+  console.log(`\nsynthetic reserve rows removed: ${applied.syntheticRemoved}`);
+  console.log(`cache recompute residual mismatches: ${applied.cache.lots} lots, ${applied.cache.pickingItems} picking items, ${applied.cache.transferItems} transfer items, ${applied.cache.pickingOrders} picking statuses, ${applied.cache.transferOrders} transfer statuses`);
 
   const report = {
     kind: "allocation-wipe-restore-report",
@@ -849,6 +1047,8 @@ async function runRestore(db, args) {
     appliedAtHkt: stamp.label,
     snapshotFile: path.basename(file),
     outcomes: applied.outcomes,
+    txnOutcomes: applied.txnOutcomes,
+    syntheticRemoved: applied.syntheticRemoved,
     cacheResidual: applied.cache,
   };
   const reportFile = writeJson(args.dir, `restore-report-${stamp.date}-${stamp.time}.json`, report);
@@ -870,7 +1070,8 @@ async function runStatus(db, args) {
       (SELECT count(*) FROM internal_transfer_items ti WHERE ti.allocated_qty > 0
          AND NOT EXISTS (SELECT 1 FROM internal_transfer_allocations a WHERE a.transfer_item_id = ti.id)) AS transfer_items_unbacked,
       (SELECT count(*) FROM allocations) AS picking_allocations,
-      (SELECT count(*) FROM internal_transfer_allocations) AS transfer_allocations`);
+      (SELECT count(*) FROM internal_transfer_allocations) AS transfer_allocations,
+      (SELECT count(*) FROM inventory_transactions) AS transactions`);
   console.log(`database: ${connectionLabel(process.env.DATABASE_URL ?? "")}`);
   console.table(gaps);
   const mismatch = await db.begin(async (tx) => cacheMismatchCounts(tx));
@@ -880,7 +1081,7 @@ async function runStatus(db, args) {
     const latest = fs.readdirSync(args.dir).filter((f) => f.startsWith("backup-")).sort().pop();
     if (latest) {
       const doc = JSON.parse(fs.readFileSync(path.join(args.dir, latest), "utf8"));
-      console.log(`latest snapshot: ${latest} — captured ${doc.capturedAtHkt}, ${doc.pickingAllocations.length} picking + ${doc.transferAllocations.length} transfer rows`);
+      console.log(`latest snapshot: ${latest} — captured ${doc.capturedAtHkt}, ${doc.pickingAllocations.length} picking + ${doc.transferAllocations.length} transfer rows, ${doc.transactions?.length ?? 0} transactions`);
     } else {
       console.log(`no snapshot files in ${args.dir}`);
     }
