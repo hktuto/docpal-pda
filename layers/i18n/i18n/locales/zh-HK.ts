@@ -117,6 +117,11 @@ export default {
     greeting: "你好，{name}",
     operatorFallback: "操作員",
     prompt: "請選擇要執行的操作？",
+    sections: {
+      receivingPutaway: "收發貨",
+      pickingPacking: "揀貨打包",
+      inventoryManagement: "庫存管理"
+    },
     menu: {
       receiving: { title: "收貨" },
       picking: { title: "揀貨" },
