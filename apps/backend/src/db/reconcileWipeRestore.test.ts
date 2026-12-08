@@ -1,14 +1,16 @@
 // Regression tests for scripts/reconcile-allocations-after-wipe.mjs — the
-// nightly HK wipe (18:30 HKT upstream stock re-import) deletes allocations +
+// nightly HK wipe (upstream stock re-import) deletes allocations +
 // internal_transfer_allocations, rebuilds inventory_lots with NEW ids and
 // clears inventory_transactions without recomputing allocated_qty caches.
 //
 // These tests run the script as a real CLI process against TEST_DATABASE_URL:
-// build a world with all four picking source types + transfer allocations,
-// snapshot it, simulate the wipe (new lot ids, receiving sources deleted),
-// then verify dry-run writes nothing, restore rematches by business key,
-// recomputes caches/statuses, writes RESERVE ledger rows and is idempotent
-// on re-run. Sources that no longer exist must be skipped, never guessed.
+// build a world with all four picking source types + transfer allocations +
+// ledger transactions, snapshot it, simulate the wipe (new lot ids, receiving
+// sources deleted, transactions cleared), then verify dry-run writes nothing,
+// restore rematches by business key, recomputes caches/statuses, restores the
+// wiped transactions with rematched FKs (removing the synthetic reserve rows
+// they replace) and is idempotent on re-run. Sources that no longer exist must
+// be skipped, never guessed.
 
 import { before, test } from "node:test";
 import assert from "node:assert/strict";
@@ -144,6 +146,26 @@ async function makeWorld(): Promise<void> {
     UPDATE internal_transfer_items SET allocated_qty = CASE id
       WHEN ${ids.titemPromise} THEN 10 WHEN ${ids.titemLot} THEN 20 WHEN ${ids.titemRecv} THEN 10
       ELSE allocated_qty END`);
+
+  // Ledger rows the wipe will clear: a lot-linked movement, the ORIGINAL
+  // RESERVE row behind allocLot (reference_type='allocation'), and a
+  // receiving-invoice-item-linked dock receipt.
+  await client.db.execute(sql`
+    INSERT INTO inventory_transactions
+      (id, inventory_lot_id, part_no, txn_type, qty_type, qty_delta, date_code, lot_code, coo, cow,
+       reference_type, reference_id, actor_id, txn_reason, metadata, txn_at, created_date, last_update_date)
+    VALUES
+      ('wr-txn-putaway', ${ids.lot1}, 'WR-PART-1', 'PUT_AWAY', 'on_hand', 10, '2601', 'WR-LOT-A', 'CN', 'TW',
+       'put_away_task', 'wr-putaway-1', NULL, NULL, '{}'::jsonb, now(), now(), now()),
+      ('wr-txn-reserve', ${ids.lot1}, 'WR-PART-1', 'RESERVE', 'reserved', 10, '2601', 'WR-LOT-A', 'CN', 'TW',
+       'allocation', ${ids.allocLot}, NULL, NULL, '{}'::jsonb, now(), now(), now())`);
+  await client.db.execute(sql`
+    INSERT INTO inventory_transactions
+      (id, inventory_lot_id, part_no, txn_type, qty_type, qty_delta, shelf_code, box_id,
+       reference_type, reference_id, receiving_invoice_item_id, actor_id, txn_reason, metadata, txn_at, created_date, last_update_date)
+    VALUES
+      ('wr-txn-recv', NULL, 'WR-PART-2', 'RECEIVE_TO_DOCK', 'dock', 100, NULL, NULL,
+       'receiving_invoice_item', 'wr-recv-ref', ${ids.recLine}, NULL, NULL, '{}'::jsonb, now(), now(), now())`);
 }
 
 /** The nightly wipe: reservation layer deleted, lots rebuilt with NEW ids
@@ -180,6 +202,9 @@ test("backup captures both allocation tables with business keys and replaces the
   assert.equal(doc.kind, "allocation-wipe-backup");
   assert.equal(doc.pickingAllocations.length, 4);
   assert.equal(doc.transferAllocations.length, 2);
+  assert.equal(doc.version, 2);
+  assert.equal(doc.transactions.length, 3);
+  assert.equal(doc.meta.transactions, 3);
 
   const lot = doc.pickingAllocations.find((r: any) => r.allocationId === ids.allocLot);
   assert.equal(lot.lotPartNo, "WR-PART-1");
@@ -197,6 +222,20 @@ test("backup captures both allocation tables with business keys and replaces the
   assert.equal(tRecv.sourceType, "receiving_invoice_item");
   assert.equal(tRecv.invoiceNo, "WR-INVOICE");
   assert.equal(tRecv.ctnNo, "WR-CTN");
+
+  // transactions captured with the business keys needed for FK rematching
+  const txnPutaway = doc.transactions.find((r: any) => r.id === "wr-txn-putaway");
+  assert.equal(txnPutaway.lotId, ids.lot1);
+  assert.equal(txnPutaway.lotPartNo, "WR-PART-1");
+  assert.equal(txnPutaway.lotDateCode, "2601");
+  assert.equal(txnPutaway.txnType, "PUT_AWAY");
+  const txnReserve = doc.transactions.find((r: any) => r.id === "wr-txn-reserve");
+  assert.equal(txnReserve.referenceType, "allocation");
+  assert.equal(txnReserve.referenceId, ids.allocLot);
+  const txnRecv = doc.transactions.find((r: any) => r.id === "wr-txn-recv");
+  assert.equal(txnRecv.receivingInvoiceItemId, ids.recLine);
+  assert.equal(txnRecv.receivingBatchNo, "WR-BATCH");
+  assert.equal(txnRecv.invoiceNo, "WR-INVOICE");
 });
 
 test("dry-run reports the plan and writes nothing", async () => {
@@ -205,11 +244,13 @@ test("dry-run reports the plan and writes nothing", async () => {
   assert.match(out, /DRY-RUN only/);
   assert.equal(await scalar(sql`SELECT count(*) AS value FROM allocations`), 0);
   assert.equal(await scalar(sql`SELECT count(*) AS value FROM internal_transfer_allocations`), 0);
+  assert.equal(await scalar(sql`SELECT count(*) AS value FROM inventory_transactions`), 0);
   // caches untouched
   assert.equal(await scalar(sql`SELECT allocated_qty AS value FROM picking_items WHERE id = ${ids.itemLot}`), 10);
   // plan content: restores + skips
   assert.match(out, /picking allocations: 2 restored/);
   assert.match(out, /transfer allocations: 1 restored/);
+  assert.match(out, /transactions: 2 restored, 0 already present, 1 skipped/);
   assert.match(out, /receiving_item_not_found|receiving_order_not_found/);
 });
 
@@ -259,6 +300,32 @@ test("restore rematches by business key, skips gone sources, recomputes caches, 
   );
   assert.equal(
     await scalar(sql`SELECT count(*) AS value FROM inventory_transactions WHERE reference_id = ${ids.allocLot} AND inventory_lot_id = 'wr-lot-1-new'`),
+    1
+  );
+
+  // wiped transactions restored with rematched FKs and their ORIGINAL ids
+  const txnPutaway = (await rows(sql`SELECT id, inventory_lot_id AS lot, txn_type AS t FROM inventory_transactions WHERE id = 'wr-txn-putaway'`))[0];
+  assert.equal(txnPutaway.lot, "wr-lot-1-new");
+  assert.equal(txnPutaway.t, "PUT_AWAY");
+  const txnReserve = (await rows(sql`SELECT id, inventory_lot_id AS lot, reference_id AS ref, txn_reason AS reason FROM inventory_transactions WHERE id = 'wr-txn-reserve'`))[0];
+  assert.equal(txnReserve.lot, "wr-lot-1-new");
+  assert.equal(txnReserve.ref, ids.allocLot);
+  assert.equal(txnReserve.reason, null);
+  // the receiving-linked row's source was deleted by the wipe → skipped
+  assert.equal(await scalar(sql`SELECT count(*) AS value FROM inventory_transactions WHERE id = 'wr-txn-recv'`), 0);
+
+  // the synthetic 'wipe restore' reserve for allocLot is replaced by the
+  // restored original; synthetics without an original row stay
+  assert.equal(
+    await scalar(sql`SELECT count(*) AS value FROM inventory_transactions WHERE reference_id = ${ids.allocLot}`),
+    1
+  );
+  assert.equal(
+    await scalar(sql`SELECT count(*) AS value FROM inventory_transactions WHERE reference_id = ${ids.allocLot} AND txn_reason LIKE 'wipe restore%'`),
+    0
+  );
+  assert.equal(
+    await scalar(sql`SELECT count(*) AS value FROM inventory_transactions WHERE reference_id = ${ids.allocTransfer} AND txn_reason LIKE 'wipe restore%'`),
     1
   );
 });

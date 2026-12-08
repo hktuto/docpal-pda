@@ -41,3 +41,36 @@ stay — the cron just makes the nightly run automatic.
 - `src/db/goodsverify.test.ts`: seed a lot movement with `txn_at` yesterday →
   `runGoodsVerifyDayEnd` creates a task dated yesterday; re-run creates none
   (idempotent).
+
+## 2026-12-08 update — nightly HK wipe interaction (no fire-time change)
+
+The nightly HK upstream stock re-import **wipes `inventory_transactions`
+entirely** (observed on prod: the table only ever holds the current day's
+rows). Container images run with no `TZ` env, so the DB session and the
+backend both run on UTC: the cron fires at 00:00 local = 00:00 UTC
+(08:00 HKT) and movements are bucketed by UTC date (`txn_at::date`).
+
+Race analysis (wipe starts 21:00 HKT = 13:00 UTC; GPD schedule backup 20:30
+/ restore 21:30, earlier observation was an 18:30 HKT wipe):
+
+- **Without a transaction restore**, the 13:00 UTC wipe deletes every movement
+  of the current UTC day before the 00:00 UTC cron can read them — goods-verify
+  tasks silently lose the whole 08:00–21:00 HKT business window every day.
+- **Moving the fire to 20:45 HKT (12:45 UTC) does NOT fix it**: the
+  `(task_date, shelf_code)` unique index makes the second daily generation a
+  no-op, so tasks created at 12:45 UTC with a partial movement set would
+  permanently miss the 12:45–24:00 UTC (20:45–08:00 HKT) slice. It trades an
+  08:00–21:00 HKT gap for a daily 20:45–08:00 HKT gap.
+- **Decision**: keep the cron at local (UTC) midnight and restore the wiped
+  transactions instead — `scripts/reconcile-allocations-after-wipe.mjs`
+  snapshots the full transaction table in the 20:30 HKT backup and reinserts
+  it (original ids, rematched lot/receiving FKs) in the 21:30 HKT restore,
+  finishing hours before the 00:00 UTC cron reads the ledger. The fire-time
+  stays `setTimeout` to next local midnight; the boot catch-up remains
+  idempotent (ON CONFLICT DO NOTHING), and no double-run concern arises since
+  the schedule itself is unchanged.
+
+Effective nightly order (all HKT): 20:30 allocation+transaction backup →
+21:00 wipe starts (lot rebuild observed ~5 min) → 21:30 restore (completes
+within ~30 min) → 08:00 next day (00:00 UTC) goods-verify cron reads the
+restored, complete UTC-day ledger.
