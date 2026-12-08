@@ -93,17 +93,6 @@
           <p class="menu-card__title">{{ $t('home.menu.labelPrinting.title') }}</p>
         </NuxtLink>
 
-        <NuxtLink to="/print-product-label" class="menu-card">
-          <div class="menu-card__icon menu-card__icon--product-label">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M6 9V3h12v6"/>
-              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>
-              <rect x="6" y="14" width="12" height="8" rx="1"/>
-            </svg>
-          </div>
-          <p class="menu-card__title">{{ $t('home.menu.printProductLabel.title') }}</p>
-        </NuxtLink>
-
         <NuxtLink v-if="flowSteps.labeling" to="/labeling" class="menu-card">
           <div class="menu-card__icon menu-card__icon--labeling">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -185,6 +174,17 @@
           <p class="menu-card__title">{{ $t('home.menu.putBack.title') }}</p>
         </NuxtLink>
 
+        <NuxtLink to="/print-product-label" class="menu-card">
+          <div class="menu-card__icon menu-card__icon--product-label">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M6 9V3h12v6"/>
+              <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>
+              <rect x="6" y="14" width="12" height="8" rx="1"/>
+            </svg>
+          </div>
+          <p class="menu-card__title">{{ $t('home.menu.printProductLabel.title') }}</p>
+        </NuxtLink>
+
         <NuxtLink v-if="flowSteps['stock-search']" to="/stock-search" class="menu-card">
           <div class="menu-card__icon menu-card__icon--stock-search">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -234,20 +234,23 @@ const { currentUser } = useAuth();
 const { flowSteps, cnReceiving } = useFlowSteps();
 
 // Hide a section heading entirely when every flow-step gate in it is off.
+// flowSteps is a readonly ref — unwrap with .value here (the template
+// auto-unwraps, which is why the per-card gates work but these computeds
+// silently saw undefined and hid sections 1 & 3).
 const showReceivingSection = computed(
   () =>
-    flowSteps.receiving ||
+    flowSteps.value.receiving ||
     cnReceiving.value ||
-    flowSteps["put-away"] ||
-    flowSteps["ad-hoc-put-away"]
+    flowSteps.value["put-away"] ||
+    flowSteps.value["ad-hoc-put-away"]
 );
 const showInventorySection = computed(
   () =>
-    flowSteps["shelf-exchange"] ||
-    flowSteps["goods-verify"] ||
-    flowSteps["put-back"] ||
-    flowSteps["stock-search"] ||
-    flowSteps["internal-transfer"]
+    flowSteps.value["shelf-exchange"] ||
+    flowSteps.value["goods-verify"] ||
+    flowSteps.value["put-back"] ||
+    flowSteps.value["stock-search"] ||
+    flowSteps.value["internal-transfer"]
 );
 </script>
 
