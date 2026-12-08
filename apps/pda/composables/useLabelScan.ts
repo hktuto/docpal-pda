@@ -54,15 +54,22 @@ function parseBarcodes(barcodesJson: string): RawOcrCapture['barcodes'] {
   return [];
 }
 
-// ML Kit Barcode.FORMAT_QR_CODE is serialized as the integer string "4".
-const QR_CODE_FORMAT = '4';
-
-function isQrOnlyCapture(
+// A capture whose single barcode carries the DECODED payload goes to the
+// server-side template decode (koa_zeros qty encoding etc.) — regardless of
+// symbology. The old gate only accepted ML Kit format '4' (QR), so camera
+// scans of KOA PDF417 labels (format '2048') fell into the local OCR text
+// parser, which reads the qty segment as a plain number ("23" instead of
+// 2000 — SZ GZ2612-0207, 2026-12-08). OCR-image captures (recognized text
+// that is NOT a decoded barcode) still take the local parser.
+export function isDecodedBarcodeCapture(
   capture: LabelScanCapture,
   barcodes: ReturnType<typeof parseBarcodes>
 ): boolean {
-  if (capture.imagePath) return false;
-  return barcodes.length === 1 && barcodes[0].format === QR_CODE_FORMAT;
+  if (barcodes.length !== 1) return false;
+  const value = barcodes[0]?.value?.trim() ?? '';
+  if (value === '') return false;
+  const text = capture.text?.trim() ?? '';
+  return text === '' || text === value;
 }
 
 export type LabelScanResult =
@@ -129,7 +136,7 @@ export function useLabelScan() {
     const barcodes = parseBarcodes(capture.barcodes);
     let parsedResult: OcrParseResult;
 
-    if (isQrOnlyCapture(capture, barcodes)) {
+    if (isDecodedBarcodeCapture(capture, barcodes)) {
       const qrValue = barcodes[0]?.value ?? capture.text;
       parsedResult = await decodeLabel(warehouse, qrValue, {
         targets: contextInput.targets ?? [],
@@ -179,7 +186,7 @@ export function useLabelScan() {
     const capture = buildRawCapture(rawValue);
     const barcodes = parseBarcodes(capture.barcodes);
 
-    if (isQrOnlyCapture(capture, barcodes)) {
+    if (isDecodedBarcodeCapture(capture, barcodes)) {
       return decodeLabel(warehouse, rawValue, { supplierCode, brands: contextBrands, targets });
     }
 

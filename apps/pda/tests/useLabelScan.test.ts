@@ -38,7 +38,7 @@ vi.mock('../composables/useFlowSteps', () => ({
   useFlowSteps: vi.fn(() => ({ dateCodeFormat: { value: 'wwyy' } })),
 }));
 
-const { ocrResultToInput, parseBrowserScanPromptJson, buildRawCapture, parseBrowserScanPrompt, captureLabel } = await import('../composables/useLabelScan');
+const { ocrResultToInput, parseBrowserScanPromptJson, buildRawCapture, parseBrowserScanPrompt, captureLabel, isDecodedBarcodeCapture } = await import('../composables/useLabelScan');
 
 describe('captureLabel', () => {
   it('requests the streaming auto-capture mode', async () => {
@@ -236,5 +236,47 @@ describe('parseBrowserScanPrompt', () => {
   it('returns null for empty or whitespace-only input', () => {
     expect(parseBrowserScanPrompt('')).toBeNull();
     expect(parseBrowserScanPrompt('   ')).toBeNull();
+  });
+});
+
+describe('isDecodedBarcodeCapture — camera scans route to the server decode', () => {
+  const cap = (text: string, barcodes: { value: string; format: string }[], imagePath = '') => ({
+    imagePath,
+    text,
+    barcodes: JSON.stringify(barcodes),
+  });
+  const parse = (c: { barcodes: string }) => JSON.parse(c.barcodes);
+
+  it('hardware shim (format 4, text == value) → server decode', () => {
+    const c = cap(':KOA:LABEL:RAW', [{ value: ':KOA:LABEL:RAW', format: '4' }]);
+    expect(isDecodedBarcodeCapture(c, parse(c))).toBe(true);
+  });
+
+  it('camera PDF417 (format 2048 — the KOA case) → server decode, not OCR qty parsing', () => {
+    const raw = ':BPR58CYP10L3720LJ::23:S::C2606:BPR58CYP10L37 20LJ';
+    const c = cap(raw, [{ value: raw, format: '2048' }]);
+    expect(isDecodedBarcodeCapture(c, parse(c))).toBe(true);
+  });
+
+  it('camera Data Matrix / Code 128 / documented QR 256 → server decode', () => {
+    for (const format of ['16', '1', '256']) {
+      const c = cap('ABC123', [{ value: 'ABC123', format }]);
+      expect(isDecodedBarcodeCapture(c, parse(c))).toBe(true);
+    }
+  });
+
+  it('OCR-image capture (recognized text is not a barcode value) → local parser', () => {
+    const c = cap('KOA RK73H1JTTD 1000F QTY 23 LOT 2207', [], '/tmp/label.jpg');
+    expect(isDecodedBarcodeCapture(c, parse(c))).toBe(false);
+    // Barcode decoded from the photo but the OCR text blob differs → still local.
+    const c2 = cap('multi line ocr text', [{ value: 'ABC', format: '2048' }], '/tmp/label.jpg');
+    expect(isDecodedBarcodeCapture(c2, parse(c2))).toBe(false);
+  });
+
+  it('empty value / multiple barcodes → local parser', () => {
+    const c = cap('', [{ value: '', format: '4' }]);
+    expect(isDecodedBarcodeCapture(c, parse(c))).toBe(false);
+    const c2 = cap('X', [{ value: 'X', format: '4' }, { value: 'Y', format: '4' }]);
+    expect(isDecodedBarcodeCapture(c2, parse(c2))).toBe(false);
   });
 });
