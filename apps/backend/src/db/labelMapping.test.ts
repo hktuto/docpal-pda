@@ -9,8 +9,7 @@ import { sql } from "drizzle-orm";
 import {
   validateLabelMappingName,
   validateLabelMappingContent,
-  validateLabelMappingFields,
-  validateLabelMappingKeyField,
+  validateLabelMappingKeyFields,
   validateLabelLookups,
   parseLabelLookups,
   resolveLabelLookup,
@@ -137,8 +136,8 @@ test("label_mapping engine: virtual fields from string + object values; missing 
     VALUES ('pkg-lk-1', NULL, ${orderId}, ${wcl}, 'inventory_lot', ${randomUUID()}, 100, ${wcl}, 'LOT-LK')
   `);
   await client.db.execute(sql`
-    INSERT INTO label_mapping (id, name, description, content)
-    VALUES (${randomUUID()}, 'lk_test_names', 'test table', ${JSON.stringify({
+    INSERT INTO label_mapping (id, name, description, key_fields, content)
+    VALUES (${randomUUID()}, 'lk_test_names', 'test table', ${JSON.stringify(["wcl_item_no"])}::jsonb, ${JSON.stringify({
       [wcl]: { partName: "電阻 0603", alias: "R0603" },
       "TE-OTHER": "fallback-only",
     })}::jsonb)
@@ -150,10 +149,12 @@ test("label_mapping engine: virtual fields from string + object values; missing 
     labelType: "item",
     printTemplateId: "mapped-lookup-tpl",
     labelSource: "internal",
+    // No `from` on the entries — the engine joins on the table's declared
+    // key_fields; explicit `from` stays supported as a single-field override.
     printParams: {
       [RESERVED_LOOKUPS_KEY]: {
-        partName: { table: "lk_test_names", from: "wcl_item_no", field: "partName" },
-        alias: { table: "lk_test_names", from: "wcl_item_no", field: "alias" },
+        partName: { table: "lk_test_names", field: "partName" },
+        alias: { table: "lk_test_names", field: "alias" },
         whole: { table: "lk_test_names", from: "part_no" },
       },
       a: "[partName]",
@@ -211,30 +212,65 @@ test("label_mapping engine: unknown table name renders blanks (never blocks the 
   assert.equal(rows[0].params.b, "100");
 });
 
-test("validateLabelMappingFields + keyField: shape and catalog membership", () => {
-  assert.equal(validateLabelMappingFields(["partName", "custAlias"]), null);
-  assert.equal(validateLabelMappingFields([]), null);
-  assert.equal(validateLabelMappingFields(undefined), null);
-  assert.ok(validateLabelMappingFields("partName"));
-  assert.ok(validateLabelMappingFields(["ok", "not ok!"]));
-  assert.ok(validateLabelMappingFields(["dup", "dup"]));
-  assert.equal(validateLabelMappingKeyField("wcl_item_no"), null);
-  assert.equal(validateLabelMappingKeyField(""), null);
-  assert.equal(validateLabelMappingKeyField(null), null);
-  assert.ok(validateLabelMappingKeyField("nope"));
+test("validateLabelMappingKeyFields: 1-4 catalog fields, no dups", () => {
+  assert.equal(validateLabelMappingKeyFields(["wcl_item_no"]), null);
+  assert.equal(validateLabelMappingKeyFields(["wcl_item_no", "po_no"]), null);
+  assert.equal(validateLabelMappingKeyFields([]), null);
+  assert.equal(validateLabelMappingKeyFields(undefined), null);
+  assert.ok(validateLabelMappingKeyFields("wcl_item_no"));
+  assert.ok(validateLabelMappingKeyFields(["nope"]));
+  assert.ok(validateLabelMappingKeyFields(["wcl_item_no", "wcl_item_no"]));
+  assert.ok(validateLabelMappingKeyFields(["a", "b", "c", "d", "e"].map((_, i) => ["wcl_item_no", "part_no", "po_no", "order_no", "qty"][i])));
 });
 
-test("validateLabelMappingContent with declared fields: values must be objects keyed by them", () => {
-  const fields = ["partName", "custAlias"];
-  // Object values within the declared set pass (extra keys rejected).
-  assert.deepEqual(validateLabelMappingContent({ TE1: { partName: "電阻", custAlias: "R1" } }, fields), []);
-  assert.ok(
-    validateLabelMappingContent({ TE1: { partName: "電阻", mystery: "x" } }, fields).some((e) =>
-      e.includes("not a declared field")
-    )
-  );
-  // Plain scalar values are rejected once fields are declared.
-  assert.ok(
-    validateLabelMappingContent({ TE1: "電阻" }, fields).some((e) => e.includes("declared fields"))
-  );
+test("validateLabelLookups: from is optional (table key_fields are the default)", () => {
+  assert.deepEqual(validateLabelLookups({ partName: { table: "t" } }), []);
+  assert.deepEqual(validateLabelLookups({ partName: { table: "t", from: "wcl_item_no" } }), []);
+  assert.ok(validateLabelLookups({ partName: { table: "t", from: "nope" } }).length > 0);
+});
+
+test("label_mapping engine: composite key_fields join with |", async () => {
+  const client2 = await setupTestDb();
+  const wcl = `TE-CK-${randomUUID().slice(0, 8)}`;
+  const orderId = randomUUID();
+  await client2.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand, moq, description)
+    VALUES (${randomUUID()}, 'AMP-TEST-CK', ${wcl}, 'TE', 100, 'MOQ=100')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, status, allocation_status, po_no)
+    VALUES (${orderId}, 'SO-CK-1', 'picking_finished', 'allocated', 'PO-CK-1')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, allocated_qty, status)
+    VALUES (${randomUUID()}, ${orderId}, 'AMP-TEST-CK', 100, 100, 100, 'picked')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_packages
+      (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty,
+       scanned_wcl_item_no, scanned_lot_code)
+    VALUES ('pkg-ck-1', NULL, ${orderId}, ${wcl}, 'inventory_lot', ${randomUUID()}, 100, ${wcl}, 'LOT-CK')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO label_mapping (id, name, key_fields, content)
+    VALUES (${randomUUID()}, 'lk_composite', ${JSON.stringify(["wcl_item_no", "po_no"])}::jsonb, ${JSON.stringify({
+      [`${wcl}|PO-CK-1`]: "命中 composite",
+      [`${wcl}|OTHER`]: "wrong po",
+    })}::jsonb)
+  `);
+  const match: LabelPrintRuleMatch = {
+    ruleId: randomUUID(),
+    name: "mapped-lookup-composite",
+    labelType: "item",
+    printTemplateId: "mapped-lookup-tpl",
+    labelSource: "internal",
+    printParams: {
+      [RESERVED_LOOKUPS_KEY]: { hit: { table: "lk_composite" } },
+      a: "[hit]",
+    },
+  };
+  const order = await getPickingOrderDetail(client2.db, orderId);
+  const rows = await buildMappedLabelPrintParams({ db: client2.db, order, match }, {});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].params.a, "命中 composite");
 });

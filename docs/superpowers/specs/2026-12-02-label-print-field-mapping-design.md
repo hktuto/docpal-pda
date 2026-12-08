@@ -124,3 +124,10 @@ New `src/db/labelPrintMapping.ts`:
 - content 驗證連動 fields 聲明：有聲明 → 每個 value 必須係 object、keys ⊆ 聲明欄位；冇聲明 → 維持 scalar / object 通用。
 - Admin：列表頁管 definition（name/keyField/fields，fields 逗號分隔輸入）；**detail 頁 (`/label-mapping/[name]`) 行式 CRUD 內容**——columns = key + 每個聲明欄位，成張 content PUT 儲存（server 再驗證）。
 - Rule editor：揀 table 自動帶 keyField 做 from；valueField 輸入有 datalist（全部 mapping fields 聯集）。
+
+## 2026-12-08 最終定案（owner 第三輪 feedback）
+
+- **定義反轉**：`label_mapping` 得 `key_fields`（jsonb array，1–4 個 catalog field）——key 係「用咩嚟攞 value」，可以係多個欄位嘅 **composite key**（值用 "|" 連接，例如 `"TE-A|PO-1"`）；**value 就係 value，冇 value 欄位聲明**。content 驗證回到通用 scalar / flat-object。
+- **Rule 側極簡**：`"lookups": { "partName": { "table": "rifeng_names" } }`——淨係虛擬欄位名 + 表名，engine 用表定義嘅 key_fields 自動砌 key 換 value。`from` 降級做 optional 單欄位 override；`field` 照舊揀 object value 入面嘅 entry。
+- Migration 合併：0097/0098 從未 push，squash 成一條乾淨 `0097_label_mapping.sql`（本機兩個 DB 已 drop 重 apply）。
+- **修咗一個舊 bug**：label-print-rules 嘅 generic CRUD router `GET /:id` 食咗 extras 嘅 `GET /field-catalog`（永遠 404 → rule editor field picker 同新 key 欄位下拉空）——extras route 而家掛喺 CRUD 前面。

@@ -85,36 +85,27 @@ test("label-mapping validation: bad name / bad content / duplicate name → 400/
   assert.equal(badPut.status, 400);
 });
 
-test("label-mapping: keyField/fields declarations round-trip and gate the content shape", async () => {
+test("label-mapping: keyFields declaration round-trips; content-only PUT keeps it", async () => {
   await reseed(client);
   const created = await authed("POST", "/admin/label-mapping", {
     name: "rt_typed",
-    keyField: "wcl_item_no",
-    fields: ["partName"],
-    content: { "TE-9": { partName: "電感" } },
+    keyFields: ["wcl_item_no", "po_no"],
+    content: { "TE-9|PO-1": "電感" },
   });
   assert.equal(created.status, 201);
   const body = await created.json();
-  assert.equal(body.keyField, "wcl_item_no");
-  assert.deepEqual(body.fields, ["partName"]);
-
-  // Content violating the declared fields → 400.
-  const badContent = await authed("PUT", "/admin/label-mapping/rt_typed", {
-    content: { "TE-9": "電感" },
-  });
-  assert.equal(badContent.status, 400);
+  assert.deepEqual(body.keyFields, ["wcl_item_no", "po_no"]);
 
   // Content-only PUT keeps the declaration untouched.
   const okContent = await authed("PUT", "/admin/label-mapping/rt_typed", {
-    content: { "TE-9": { partName: "電感 V2" } },
+    content: { "TE-9|PO-1": "電感 V2" },
   });
   assert.equal(okContent.status, 200);
   const after = await okContent.json();
-  assert.equal(after.keyField, "wcl_item_no");
-  assert.deepEqual(after.fields, ["partName"]);
-  assert.equal(after.content["TE-9"].partName, "電感 V2");
+  assert.deepEqual(after.keyFields, ["wcl_item_no", "po_no"]);
+  assert.equal(after.content["TE-9|PO-1"], "電感 V2");
 
-  // Bad keyField / fields → 400.
-  assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad2", keyField: "nope", content: {} })).status, 400);
-  assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad3", fields: ["ok", "bad!"], content: {} })).status, 400);
+  // Bad keyFields → 400.
+  assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad2", keyFields: ["nope"], content: {} })).status, 400);
+  assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad3", keyFields: "wcl_item_no", content: {} })).status, 400);
 });

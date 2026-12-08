@@ -1,26 +1,23 @@
 <script setup lang="ts">
 // Label Mapping detail — row-by-row CRUD of one lookup table's content
-// (owner 2026-12-08). Columns = the key (a wcl_item_no / part_no value)
-// plus one input per declared field; tables without a fields declaration
-// edit a single scalar value. Saves go through PUT /admin/label-mapping/:name
-// with the whole rebuilt content object (server re-validates the shape
-// against the declared fields).
+// (owner 2026-12-08). Columns = one key input per declared keyField (the
+// stored content key is the values joined with "|") plus a single value
+// column. Tables without a keyFields declaration edit a plain key/value
+// grid. Saves go through PUT /admin/label-mapping/:name with the whole
+// rebuilt content object (the server re-validates the shape).
 interface MappingDetail {
   id: string;
   name: string;
   description: string | null;
-  keyField: string | null;
-  fields: string[] | null;
+  keyFields: string[] | null;
   content: Record<string, string | Record<string, string>>;
   lastUpdateDate: string;
 }
 
 interface EditRow {
-  key: string;
-  /** Field name → value (empty object when the table has no declaration —
-   *  the row uses `scalar` instead). */
-  values: Record<string, string>;
-  scalar: string;
+  /** One raw value per declared keyField (empty array = undeclared table). */
+  keys: string[];
+  value: string;
 }
 
 const { t } = useI18n();
@@ -37,15 +34,16 @@ const saving = ref(false);
 const saveError = ref("");
 const saveDone = ref(false);
 
-const fields = computed<string[]>(() => mapping.value?.fields ?? []);
+const keyFields = computed<string[]>(() => mapping.value?.keyFields ?? []);
 
-function toEditRow(key: string, value: MappingDetail["content"][string]): EditRow {
-  if (typeof value === "object" && value !== null) {
-    const values: Record<string, string> = {};
-    for (const f of fields.value) values[f] = String(value[f] ?? "");
-    return { key, values, scalar: "" };
-  }
-  return { key, values: {}, scalar: String(value ?? "") };
+function toEditRow(storedKey: string, value: MappingDetail["content"][string]): EditRow {
+  const scalar = typeof value === "object" && value !== null ? JSON.stringify(value) : String(value ?? "");
+  if (keyFields.value.length === 0) return { keys: [storedKey], value: scalar };
+  // Stored composite key "A|B" splits back into the per-field inputs. A "|"
+  // inside an actual value is unsupported by design (documented in the hint).
+  const parts = storedKey.split("|");
+  const keys = keyFields.value.map((_, i) => parts[i] ?? "");
+  return { keys, value: scalar };
 }
 
 async function load() {
@@ -64,9 +62,7 @@ async function load() {
 }
 
 function addRow() {
-  const values: Record<string, string> = {};
-  for (const f of fields.value) values[f] = "";
-  rows.value.push({ key: "", values, scalar: "" });
+  rows.value.push({ keys: keyFields.value.map(() => ""), value: "" });
   dirty.value = true;
 }
 
@@ -80,18 +76,21 @@ function markDirty() {
   saveDone.value = false;
 }
 
+/** Stored content key for a row. */
+function storedKeyOf(row: EditRow): string {
+  const parts = keyFields.value.length > 0 ? row.keys.map((k) => k.trim()) : [row.keys[0]?.trim() ?? ""];
+  return parts.join("|");
+}
+
 /** Client-side check mirroring the server validator. */
 function rowsError(): string {
   const seen = new Set<string>();
   for (const row of rows.value) {
-    const key = row.key.trim();
-    if (key === "") return t("admin.pages.labelMapping.contentEmptyKey");
+    const key = storedKeyOf(row);
+    if (key === "" || key === "|") return t("admin.pages.labelMapping.contentEmptyKey");
     if (seen.has(key)) return t("admin.pages.labelMapping.contentDupKey", { key });
     seen.add(key);
-    if (fields.value.length > 0) {
-      const anyValue = Object.values(row.values).some((v) => v.trim() !== "");
-      if (!anyValue) return t("admin.pages.labelMapping.contentRowEmpty", { key });
-    } else if (row.scalar.trim() === "") {
+    if (row.value.trim() === "") {
       return t("admin.pages.labelMapping.contentRowEmpty", { key });
     }
   }
@@ -108,17 +107,7 @@ async function save() {
   }
   const content: Record<string, unknown> = {};
   for (const row of rows.value) {
-    const key = row.key.trim();
-    if (fields.value.length > 0) {
-      const value: Record<string, string> = {};
-      for (const f of fields.value) {
-        const v = row.values[f]?.trim() ?? "";
-        if (v !== "") value[f] = v;
-      }
-      content[key] = value;
-    } else {
-      content[key] = row.scalar.trim();
-    }
+    content[storedKeyOf(row)] = row.value.trim();
   }
   saving.value = true;
   try {
@@ -154,8 +143,8 @@ onMounted(load);
     </div>
 
     <p class="hint">
-      <template v-if="mapping?.keyField">
-        {{ t("admin.pages.labelMapping.detailHintKeyed", { keyField: mapping.keyField }) }}
+      <template v-if="keyFields.length > 0">
+        {{ t("admin.pages.labelMapping.detailHintKeyed", { keyFields: keyFields.join(" + ") }) }}
       </template>
       <template v-else>{{ t("admin.pages.labelMapping.detailHint") }}</template>
       {{ t("admin.pages.labelMapping.detailDirtyHint") }}
@@ -168,22 +157,22 @@ onMounted(load);
       <table class="data">
         <thead>
           <tr>
-            <th>{{ mapping?.keyField ?? t("admin.pages.labelMapping.keyColumn") }}</th>
-            <th v-for="f in fields" :key="f"><code>{{ f }}</code></th>
-            <th v-if="fields.length === 0">{{ t("admin.pages.labelMapping.valueColumn") }}</th>
+            <th v-for="f in keyFields" :key="f"><code>{{ f }}</code></th>
+            <th v-if="keyFields.length === 0">{{ t("admin.pages.labelMapping.keyColumn") }}</th>
+            <th>{{ t("admin.pages.labelMapping.valueColumn") }}</th>
             <th></th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="(row, i) in rows" :key="i">
+            <td v-for="(kf, ki) in keyFields" :key="kf">
+              <input v-model="row.keys[ki]" type="text" class="cell" :placeholder="kf" @input="markDirty" />
+            </td>
+            <td v-if="keyFields.length === 0">
+              <input v-model="row.keys[0]" type="text" class="cell" @input="markDirty" />
+            </td>
             <td>
-              <input v-model="row.key" type="text" class="cell" :placeholder="mapping?.keyField ?? ''" @input="markDirty" />
-            </td>
-            <td v-for="f in fields" :key="f">
-              <input v-model="row.values[f]" type="text" class="cell" @input="markDirty" />
-            </td>
-            <td v-if="fields.length === 0">
-              <input v-model="row.scalar" type="text" class="cell" @input="markDirty" />
+              <input v-model="row.value" type="text" class="cell cell--value" @input="markDirty" />
             </td>
             <td>
               <button type="button" class="btn btn-sm" @click="removeRow(i)">
@@ -220,6 +209,9 @@ onMounted(load);
 .cell {
   width: 100%;
   min-width: 8rem;
+}
+.cell--value {
+  min-width: 14rem;
 }
 .form-bottom {
   display: flex;

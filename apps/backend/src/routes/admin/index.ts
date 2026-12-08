@@ -410,6 +410,12 @@ adminRoute.route("/shelf-boxes", shelfBoxesRoute);
 // Label print rules (spec 2026-09-16-label-print-rules-design) — which print
 // template a label type uses under which conditions; first matching active
 // rule wins (priority asc).
+//
+// The extras router (test-match / field-catalog / preview-params /
+// validate-verify) mounts FIRST: its GET /field-catalog would otherwise be
+// swallowed by the generic CRUD router's GET /:id ("field-catalog" parsed
+// as an id → 404, empty field picker).
+adminRoute.route("/label-print-rules", adminLabelPrintRulesRoute);
 adminRoute.route(
   "/label-print-rules",
   createCrudRouter({
@@ -445,8 +451,8 @@ adminRoute.route(
   })
 );
 
-// Match preview for draft rule conditions (POST /test-match).
-adminRoute.route("/label-print-rules", adminLabelPrintRulesRoute);
+// Match preview for draft rule conditions (POST /test-match) plus the
+// mapping/verify extras — mounted above, before the generic CRUD router.
 
 // User-maintained lookup tables for label rules (label_mapping).
 adminRoute.route("/label-mapping", adminLabelMappingRoute);

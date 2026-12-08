@@ -1,5 +1,5 @@
 {
-  "id": "f9587302-7ca7-469c-a301-6be70055540b",
+  "id": "d4529ab4-518e-4e52-9f78-608cae46cfc1",
   "prevId": "b567de6d-6b99-4c41-a94d-838f32eb1521",
   "version": "7",
   "dialect": "postgresql",
@@ -2061,6 +2061,180 @@
         "receiving_scan_labels_scanned_by_users_id_fk": {
           "name": "receiving_scan_labels_scanned_by_users_id_fk",
           "tableFrom": "receiving_scan_labels",
+          "tableTo": "users",
+          "columnsFrom": [
+            "scanned_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.put_away_cn_scan_events": {
+      "name": "put_away_cn_scan_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "receiving_order_cn_id": {
+          "name": "receiving_order_cn_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "qty": {
+          "name": "qty",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "raw": {
+          "name": "raw",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "part_no": {
+          "name": "part_no",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "takes": {
+          "name": "takes",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "serial_no": {
+          "name": "serial_no",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "scanned_by": {
+          "name": "scanned_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "scanned_at": {
+          "name": "scanned_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_date": {
+          "name": "created_date",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "last_update_date": {
+          "name": "last_update_date",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_put_away_cn_scan_events_order": {
+          "name": "idx_put_away_cn_scan_events_order",
+          "columns": [
+            {
+              "expression": "receiving_order_cn_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_put_away_cn_scan_events_order_raw": {
+          "name": "idx_put_away_cn_scan_events_order_raw",
+          "columns": [
+            {
+              "expression": "receiving_order_cn_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "raw",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"put_away_cn_scan_events\".\"raw\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_put_away_cn_scan_events_order_part_serial": {
+          "name": "idx_put_away_cn_scan_events_order_part_serial",
+          "columns": [
+            {
+              "expression": "receiving_order_cn_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "part_no",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "serial_no",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"put_away_cn_scan_events\".\"raw\" IS NULL AND \"put_away_cn_scan_events\".\"serial_no\" IS NOT NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "put_away_cn_scan_events_receiving_order_cn_id_receiving_orders_cn_id_fk": {
+          "name": "put_away_cn_scan_events_receiving_order_cn_id_receiving_orders_cn_id_fk",
+          "tableFrom": "put_away_cn_scan_events",
+          "tableTo": "receiving_orders_cn",
+          "columnsFrom": [
+            "receiving_order_cn_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "put_away_cn_scan_events_scanned_by_users_id_fk": {
+          "name": "put_away_cn_scan_events_scanned_by_users_id_fk",
+          "tableFrom": "put_away_cn_scan_events",
           "tableTo": "users",
           "columnsFrom": [
             "scanned_by"
@@ -7665,6 +7839,12 @@
         "description": {
           "name": "description",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "key_fields": {
+          "name": "key_fields",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },

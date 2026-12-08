@@ -75,23 +75,28 @@ function draftPrintParams(): Record<string, string> | null {
   return Object.keys(params).length > 0 ? (params as Record<string, string>) : null;
 }
 
-/** Build the reserved `lookups` object from the editor rows. Returns an
- *  error string when a partially-filled row is malformed (the caller
- *  surfaces it; the server re-validates at save anyway, D7). */
-function buildDraftLookups(): Record<string, { table: string; from: string; field?: string }> | string {
+/** Build the reserved `lookups` object from the editor rows. The table's
+ *  declared key_fields are the default join key — `from` is an optional
+ *  single-field override and `valueField` picks an entry from object values
+ *  (advanced, rarely needed). Returns an error string when a partially-
+ *  filled row is malformed (the server re-validates at save anyway, D7). */
+function buildDraftLookups(): Record<string, { table: string; from?: string; field?: string }> | string {
   const rows = form.lookups
     .map((r) => ({ field: r.field.trim(), table: r.table.trim(), from: r.from.trim(), valueField: r.valueField.trim() }))
-    .filter((r) => r.field !== "" || r.table !== "" || r.from !== "");
+    .filter((r) => r.field !== "" || r.table !== "" || r.from !== "" || r.valueField !== "");
   if (rows.length === 0) return "";
-  const out: Record<string, { table: string; from: string; field?: string }> = {};
+  const out: Record<string, { table: string; from?: string; field?: string }> = {};
   for (const r of rows) {
     if (!/^[a-zA-Z0-9_]{1,64}$/.test(r.field)) {
       return t("admin.pages.labelPrintRules.lookupFieldInvalid", { field: r.field });
     }
-    if (r.table === "" || r.from === "") {
+    if (r.table === "") {
       return t("admin.pages.labelPrintRules.lookupIncomplete", { field: r.field });
     }
-    out[r.field] = r.valueField ? { table: r.table, from: r.from, field: r.valueField } : { table: r.table, from: r.from };
+    const def: { table: string; from?: string; field?: string } = { table: r.table };
+    if (r.from) def.from = r.from;
+    if (r.valueField) def.field = r.valueField;
+    out[r.field] = def;
   }
   return out;
 }
@@ -738,24 +743,22 @@ async function previewMapping() {
                 class="mapping-row__param"
                 :placeholder="$t('admin.pages.labelPrintRules.lookupFieldPlaceholder')"
               />
-              <select v-model="row.table" class="mapping-row__picker" :aria-label="$t('admin.pages.labelPrintRules.lookupTable')" @change="onLookupTableChange(row)">
+              <select v-model="row.table" class="mapping-row__picker" :aria-label="$t('admin.pages.labelPrintRules.lookupTable')">
                 <option value="">{{ $t("admin.pages.labelPrintRules.lookupTable") }}</option>
-                <option v-for="name in mappingTables" :key="name" :value="name">{{ name }}</option>
+                <option v-for="m in mappingTables" :key="m.name" :value="m.name">{{ m.name }}</option>
               </select>
-              <select v-model="row.from" class="mapping-row__picker" :aria-label="$t('admin.pages.labelPrintRules.lookupFrom')">
-                <option value="">{{ $t("admin.pages.labelPrintRules.lookupFrom") }}</option>
-                <option v-for="f in catalog" :key="f.name" :value="f.name">{{ f.name }}</option>
-              </select>
-              <input
-                v-model="row.valueField"
-                type="text"
-                class="mapping-row__param"
-                list="lookup-value-fields"
-                :placeholder="$t('admin.pages.labelPrintRules.lookupValueFieldPlaceholder')"
-              />
-              <datalist id="lookup-value-fields">
-                <option v-for="f in allMappingFields" :key="f" :value="f" />
-              </datalist>
+              <template v-if="showLookupAdvanced">
+                <select v-model="row.from" class="mapping-row__picker" :aria-label="$t('admin.pages.labelPrintRules.lookupFrom')">
+                  <option value="">{{ $t("admin.pages.labelPrintRules.lookupFrom") }}</option>
+                  <option v-for="f in catalog" :key="f.name" :value="f.name">{{ f.name }}</option>
+                </select>
+                <input
+                  v-model="row.valueField"
+                  type="text"
+                  class="mapping-row__param"
+                  :placeholder="$t('admin.pages.labelPrintRules.lookupValueFieldPlaceholder')"
+                />
+              </template>
               <button type="button" class="btn btn-sm" @click="removeLookupRow(i)">×</button>
             </div>
             <div>
@@ -763,6 +766,8 @@ async function previewMapping() {
                 {{ $t("admin.pages.labelPrintRules.lookupAddRow") }}</button>
               <NuxtLink to="/label-mapping" class="btn">
                 {{ $t("admin.pages.labelPrintRules.lookupManageTables") }}</NuxtLink>
+              <button type="button" class="btn" @click="showLookupAdvanced = !showLookupAdvanced">
+                {{ showLookupAdvanced ? $t("admin.pages.labelPrintRules.lookupHideAdvanced") : $t("admin.pages.labelPrintRules.lookupShowAdvanced") }}</button>
             </div>
           </div>
           <!-- 標籤驗證 (verify, spec 2026-12-04-label-verify-template-decode;

@@ -13,8 +13,7 @@ import {
   listLabelMappings,
   updateLabelMapping,
   validateLabelMappingContent,
-  validateLabelMappingFields,
-  validateLabelMappingKeyField,
+  validateLabelMappingKeyFields,
   validateLabelMappingName,
 } from "../../db/labelMapping.js";
 
@@ -28,46 +27,37 @@ adminLabelMappingRoute.get("/:name", async (c) => {
   return c.json(row);
 });
 
-/** Shared write validation: name (create only), keyField, fields, content.
- *  Content is validated against the mapping's OWN fields declaration (the
- *  PUT body may change fields and content together — validate the merged
- *  shape). Throws 400 with the joined error list. */
+/** Shared write validation: name (create only), keyFields, content.
+ *  Throws 400 with the joined error list. */
 async function validateMappingWrite(
   body: Record<string, unknown>,
-  opts: { existingFields?: string[] | null; requireName: boolean }
+  opts: { requireName: boolean }
 ): Promise<{
   name?: string;
   description: string | null | undefined;
-  keyField: string | null | undefined;
-  fields: string[] | null | undefined;
+  keyFields: string[] | null | undefined;
   content: unknown;
 }> {
   const errors: string[] = [];
-  const { name, description, keyField, fields, content } = body;
+  const { name, description, keyFields, content } = body;
   if (opts.requireName) {
     const nameError = validateLabelMappingName(name);
     if (nameError) errors.push(nameError);
   }
-  const keyError = validateLabelMappingKeyField(keyField);
+  const keyError = validateLabelMappingKeyFields(keyFields);
   if (keyError) errors.push(keyError);
-  const fieldsError = validateLabelMappingFields(fields);
-  if (fieldsError) errors.push(fieldsError);
-  const mergedFields = (fields !== undefined ? fields : opts.existingFields) as string[] | null | undefined;
   if (content !== undefined) {
-    errors.push(...validateLabelMappingContent(content, mergedFields ?? null));
+    errors.push(...validateLabelMappingContent(content));
   }
   if (errors.length > 0) {
     throw new HTTPException(400, { message: `label_mapping_invalid: ${errors.join("; ")}` });
   }
   return {
     ...(opts.requireName ? { name: (name as string).trim() } : {}),
-    // Omitted description stays untouched; explicit null clears it.
+    // Omitted values stay untouched; explicit null clears.
     description: typeof description === "string" ? description : description === null ? null : undefined,
-    // Omitted keyField/fields stay untouched (only content saves flow
-    // through PUT in the detail page).
-    keyField:
-      keyField === undefined ? undefined : typeof keyField === "string" && keyField !== "" ? keyField : null,
-    fields: fields === undefined ? undefined : Array.isArray(fields) ? (fields as string[]) : null,
+    keyFields:
+      keyFields === undefined ? undefined : Array.isArray(keyFields) ? (keyFields as string[]) : null,
     content,
   };
 }
@@ -94,10 +84,7 @@ adminLabelMappingRoute.put("/:name", async (c) => {
   if (typeof body !== "object" || body === null) {
     throw new HTTPException(400, { message: "invalid body" });
   }
-  const parsed = await validateMappingWrite(body as Record<string, unknown>, {
-    existingFields: row.fields,
-    requireName: false,
-  });
+  const parsed = await validateMappingWrite(body as Record<string, unknown>, { requireName: false });
   await updateLabelMapping(db, row.id, parsed);
   const updated = await getLabelMappingByName(db, row.name);
   return c.json(updated);

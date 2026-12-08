@@ -7,8 +7,7 @@ interface MappingRow {
   id: string;
   name: string;
   description: string | null;
-  keyField: string | null;
-  fields: string[] | null;
+  keyFields: string[] | null;
   content: Record<string, unknown>;
   createdDate: string;
   lastUpdateDate: string;
@@ -26,8 +25,7 @@ const showEdit = ref(false);
 const editing = ref<MappingRow | null>(null); // null = create
 const editName = ref("");
 const editDescription = ref("");
-const editKeyField = ref("");
-const editFields = ref("");
+const editKeyFields = ref<string[]>([]);
 const saving = ref(false);
 const saveError = ref("");
 const dlg = useOverlayDismiss(closeEdit);
@@ -58,8 +56,7 @@ function openCreate() {
   editing.value = null;
   editName.value = "";
   editDescription.value = "";
-  editKeyField.value = "";
-  editFields.value = "";
+  editKeyFields.value = [];
   saveError.value = "";
   showEdit.value = true;
 }
@@ -68,29 +65,20 @@ function openEdit(row: MappingRow) {
   editing.value = row;
   editName.value = row.name;
   editDescription.value = row.description ?? "";
-  editKeyField.value = row.keyField ?? "";
-  editFields.value = (row.fields ?? []).join(", ");
+  editKeyFields.value = [...(row.keyFields ?? [])];
   saveError.value = "";
   showEdit.value = true;
+}
+
+function toggleKeyField(name: string) {
+  const i = editKeyFields.value.indexOf(name);
+  if (i >= 0) editKeyFields.value.splice(i, 1);
+  else editKeyFields.value.push(name);
 }
 
 function closeEdit() {
   if (saving.value) return;
   showEdit.value = false;
-}
-
-/** Parse the comma-separated entry names; returns an error string or the
- *  array (possibly empty for a scalar-value table). */
-function parseFieldsInput(): string[] | string {
-  const raw = editFields.value.trim();
-  if (raw === "") return [];
-  const names = raw.split(",").map((s) => s.trim()).filter((s) => s !== "");
-  for (const n of names) {
-    if (!/^[a-zA-Z0-9_]{1,64}$/.test(n)) {
-      return t("admin.pages.labelMapping.fieldsInvalid", { name: n });
-    }
-  }
-  return names;
 }
 
 async function save() {
@@ -101,25 +89,18 @@ async function save() {
     saveError.value = t("admin.pages.labelMapping.nameInvalid");
     return;
   }
-  const fields = parseFieldsInput();
-  if (typeof fields === "string") {
-    saveError.value = fields;
-    return;
-  }
   saving.value = true;
   try {
     if (editing.value) {
       await api.put(`/admin/label-mapping/${encodeURIComponent(editing.value.name)}`, {
         description: editDescription.value.trim() || null,
-        keyField: editKeyField.value || null,
-        fields,
+        keyFields: editKeyFields.value,
       });
     } else {
       await api.post("/admin/label-mapping", {
         name,
         description: editDescription.value.trim() || null,
-        keyField: editKeyField.value || null,
-        fields,
+        keyFields: editKeyFields.value,
         content: {},
       });
     }
@@ -168,8 +149,7 @@ onMounted(() => {
         <tr>
           <th>{{ t("admin.fields.name") }}</th>
           <th>{{ t("admin.fields.description") }}</th>
-          <th>{{ t("admin.pages.labelMapping.keyField") }}</th>
-          <th>{{ t("admin.pages.labelMapping.fields") }}</th>
+          <th>{{ t("admin.pages.labelMapping.keyFields") }}</th>
           <th>{{ t("admin.pages.labelMapping.entries") }}</th>
           <th></th>
         </tr>
@@ -178,8 +158,7 @@ onMounted(() => {
         <tr v-for="row in mappings" :key="row.id">
           <td><code>{{ row.name }}</code></td>
           <td>{{ row.description }}</td>
-          <td><code v-if="row.keyField">{{ row.keyField }}</code><span v-else>—</span></td>
-          <td><code v-if="row.fields?.length">{{ row.fields.join(", ") }}</code><span v-else>—</span></td>
+          <td><code v-if="row.keyFields?.length">{{ row.keyFields.join(" + ") }}</code><span v-else>—</span></td>
           <td>{{ entryCount(row) }}</td>
           <td>
             <NuxtLink :to="`/label-mapping/${encodeURIComponent(row.name)}`" class="btn btn-sm">
@@ -211,17 +190,18 @@ onMounted(() => {
           <input id="lm-desc" v-model="editDescription" type="text" />
         </div>
         <div class="form-row">
-          <label for="lm-key">{{ t("admin.pages.labelMapping.keyField") }}</label>
-          <select id="lm-key" v-model="editKeyField">
-            <option value="">{{ t("admin.pages.labelMapping.keyFieldEmpty") }}</option>
-            <option v-for="f in catalog" :key="f.name" :value="f.name">{{ f.name }}</option>
-          </select>
-          <p class="hint">{{ t("admin.pages.labelMapping.keyFieldHint") }}</p>
-        </div>
-        <div class="form-row">
-          <label for="lm-fields">{{ t("admin.pages.labelMapping.fields") }}</label>
-          <input id="lm-fields" v-model="editFields" type="text" placeholder="partName, custAlias" />
-          <p class="hint">{{ t("admin.pages.labelMapping.fieldsHint") }}</p>
+          <label>{{ t("admin.pages.labelMapping.keyFields") }}<span class="req"> *</span></label>
+          <div class="keyfield-list">
+            <label v-for="f in catalog" :key="f.name" class="keyfield-item">
+              <input
+                type="checkbox"
+                :checked="editKeyFields.includes(f.name)"
+                @change="toggleKeyField(f.name)"
+              />
+              <code>{{ f.name }}</code>
+            </label>
+          </div>
+          <p class="hint">{{ t("admin.pages.labelMapping.keyFieldsHint") }}</p>
         </div>
 
         <div v-if="saveError" class="error-banner">{{ saveError }}</div>
@@ -247,5 +227,16 @@ onMounted(() => {
 }
 .btn-danger {
   margin-left: 0.4rem;
+}
+.keyfield-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+}
+.keyfield-item {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-weight: 400;
 }
 </style>

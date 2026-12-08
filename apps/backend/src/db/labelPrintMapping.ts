@@ -684,19 +684,27 @@ export async function buildMappedLabelPrintParams(
   }
 
   // Virtual lookup fields (print_params `lookups` block): one batched load
-  // per referenced table, then a per-row join on the configured `from`
-  // field. Missing table / key / sub-field renders blank (cus_item_no
-  // convention — never block a run over one gap).
+  // per referenced table, then a per-row join. The key comes from the
+  // table's declared key_fields (composite = values joined with "|") unless
+  // the entry overrides with an explicit single `from`. Missing table /
+  // key / sub-field renders blank (cus_item_no convention — never block a
+  // run over one gap).
   if (lookups) {
     const tables = await loadLabelMappingContents(
       db,
       Object.values(lookups).map((l) => l.table)
     );
+    const keyOf = (def: (typeof lookups)[string], values: Record<string, string>): string => {
+      if (def.from) return values[def.from] ?? "";
+      const keyFields = tables.get(def.table)?.keyFields;
+      if (!keyFields || keyFields.length === 0) return "";
+      return keyFields.map((f) => values[f] ?? "").join("|");
+    };
     for (const rc of rowContexts) {
       for (const [virtual, def] of Object.entries(lookups)) {
         rc.values[virtual] = resolveLabelLookup(
-          tables.get(def.table),
-          rc.values[def.from] ?? "",
+          tables.get(def.table)?.content,
+          keyOf(def, rc.values),
           def.field
         );
       }

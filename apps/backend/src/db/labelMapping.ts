@@ -2,13 +2,16 @@
 // A rule's print_params may carry a reserved `lookups` block defining
 // virtual fields resolved from a named label_mapping row at print time:
 //
-//   "lookups": { "partName": { "table": "rifeng_names", "from": "wcl_item_no" } }
+//   "lookups": { "partName": { "table": "rifeng_names" } }
 //   "pratName": "[partName]"
 //
-// content value shapes: string/number (used as-is) or a flat object of
-// strings (the lookup picks one entry via its optional `field`). A missing
-// key renders BLANK — the same convention as the cus_item_no chain (owner
-// decision 2026-12-08: never block the whole print run over one gap).
+// The table's key_fields declare which catalog fields build the lookup key
+// (composite keys are the field values joined with "|"); a lookups entry may
+// still override with an explicit single `from`. content value shapes:
+// string/number (used as-is) or a flat object of strings (the lookup picks
+// one entry via its optional `field`). A missing key renders BLANK — the
+// same convention as the cus_item_no chain (owner decision 2026-12-08:
+// never block the whole print run over one gap).
 
 import { sql } from "drizzle-orm";
 import { queryAll, queryGet, type DbOrTx } from "./query.js";
@@ -21,8 +24,10 @@ export const RESERVED_LOOKUPS_KEY = "lookups";
 
 export interface LabelLookupDef {
   table: string;
-  from: string;
-  /** Required when the content value is an object — which entry to use. */
+  /** Optional single-field key override; absent → the table's declared
+   *  key_fields (composite values joined with "|"). */
+  from?: string;
+  /** Entry picker for object values. */
   field?: string;
 }
 
@@ -35,45 +40,33 @@ export function validateLabelMappingName(name: unknown): string | null {
   return null;
 }
 
-/** fields definition: an array of identifier-shaped entry names (the value
- *  columns each content object carries). */
-export function validateLabelMappingFields(fields: unknown): string | null {
-  if (fields === undefined || fields === null) return null;
-  if (!Array.isArray(fields)) return "fields must be an array of entry names";
-  if (fields.length === 0) return null;
+/** key_fields: 1–4 catalog fields that build the lookup key. A rule's
+ *  lookups entry only names the table — the engine joins on THESE fields
+ *  (composite keys are the field values joined with "|"). An explicit
+ *  `from` on the entry overrides for a single-field key. */
+export function validateLabelMappingKeyFields(keyFields: unknown): string | null {
+  if (keyFields === undefined || keyFields === null) return null;
+  if (!Array.isArray(keyFields)) return "key_fields must be an array of catalog field names";
+  if (keyFields.length === 0) return null;
+  if (keyFields.length > 4) return "key_fields: at most 4 fields";
   const seen = new Set<string>();
-  for (const f of fields) {
-    if (typeof f !== "string" || !/^[a-zA-Z0-9_]{1,64}$/.test(f)) {
-      return `fields: "${String(f)}" is not a valid entry name (letters, digits, underscore)`;
+  for (const f of keyFields) {
+    if (typeof f !== "string" || !CATALOG_FIELD_NAMES.has(f)) {
+      return `key_fields: "${String(f)}" is not a catalog field name`;
     }
-    if (seen.has(f)) return `fields: duplicate entry name "${f}"`;
+    if (seen.has(f)) return `key_fields: duplicate field "${f}"`;
     seen.add(f);
   }
   return null;
 }
 
-/** key_field: optional catalog field the content keys join on. */
-export function validateLabelMappingKeyField(keyField: unknown): string | null {
-  if (keyField === undefined || keyField === null || keyField === "") return null;
-  if (typeof keyField !== "string" || !CATALOG_FIELD_NAMES.has(keyField)) {
-    return "key_field must be a catalog field name (e.g. wcl_item_no, part_no)";
-  }
-  return null;
-}
-
 /** content: a plain object; every value a scalar (→ string) or a flat
- *  object whose own values are all scalars. When the mapping declares
- *  `fields`, values must be objects keyed by those entry names (scalars
- *  are rejected with a shape hint). */
-export function validateLabelMappingContent(
-  content: unknown,
-  fields?: string[] | null
-): string[] {
+ *  object whose own values are all scalars (legacy multi-entry rows). */
+export function validateLabelMappingContent(content: unknown): string[] {
   const errors: string[] = [];
   if (typeof content !== "object" || content === null || Array.isArray(content)) {
     return ["content must be an object of key → value"];
   }
-  const declared = fields && fields.length > 0 ? new Set(fields) : null;
   for (const [key, value] of Object.entries(content as Record<string, unknown>)) {
     if (key.trim() === "") {
       errors.push("content: empty key");
@@ -92,16 +85,7 @@ export function validateLabelMappingContent(
         if (typeof subValue !== "string" && typeof subValue !== "number") {
           errors.push(`content.${key}.${sub}: must be a string or number`);
         }
-        if (declared && !declared.has(sub)) {
-          errors.push(`content.${key}.${sub}: not a declared field (declared: ${[...declared].join(", ")})`);
-        }
       }
-      continue;
-    }
-    if (declared) {
-      errors.push(
-        `content.${key}: must be an object with the declared fields (${[...declared].join(", ")}) — got a plain value`
-      );
       continue;
     }
     if (typeof value !== "string" && typeof value !== "number") {
@@ -135,7 +119,10 @@ export function validateLabelLookups(lookups: unknown): string[] {
     if (typeof d.table !== "string" || !NAME_RE.test(d.table)) {
       errors.push(`lookups.${virtual}.table: must be a mapping name ([a-zA-Z0-9_-]{1,64})`);
     }
-    if (typeof d.from !== "string" || !CATALOG_FIELD_NAMES.has(d.from)) {
+    // `from` is OPTIONAL: absent → the engine joins on the table's declared
+    // key_fields (composite keys joined with "|"); present → single-field
+    // override.
+    if (d.from !== undefined && (typeof d.from !== "string" || !CATALOG_FIELD_NAMES.has(d.from))) {
       errors.push(`lookups.${virtual}.from: must be a catalog field name`);
     }
     if (d.field !== undefined && typeof d.field !== "string") {
@@ -155,20 +142,25 @@ export function parseLabelLookups(printParams: unknown): Record<string, LabelLoo
 
 type MappingContent = Record<string, string | number | Record<string, string | number>>;
 
+export interface LoadedLabelMapping {
+  keyFields: string[] | null;
+  content: MappingContent;
+}
+
 /** Batched load of the tables a print run references. Missing table →
  *  empty content (every virtual field renders blank, never a crash mid-run). */
 export async function loadLabelMappingContents(
   db: DbOrTx,
   names: string[]
-): Promise<Map<string, MappingContent>> {
-  const out = new Map<string, MappingContent>();
+): Promise<Map<string, LoadedLabelMapping>> {
+  const out = new Map<string, LoadedLabelMapping>();
   const unique = [...new Set(names.filter(Boolean))];
   if (unique.length === 0) return out;
-  const rows = await queryAll<{ name: string; content: MappingContent }>(
+  const rows = await queryAll<{ name: string; keyFields: string[] | null; content: MappingContent }>(
     db,
-    sql`SELECT name, content FROM label_mapping WHERE name IN (${sql.join(unique.map((n) => sql`${n}`), sql`, `)})`
+    sql`SELECT name, key_fields AS "keyFields", content FROM label_mapping WHERE name IN (${sql.join(unique.map((n) => sql`${n}`), sql`, `)})`
   );
-  for (const r of rows) out.set(r.name, r.content ?? {});
+  for (const r of rows) out.set(r.name, { keyFields: r.keyFields ?? null, content: r.content ?? {} });
   return out;
 }
 
@@ -197,14 +189,13 @@ export interface LabelMappingRow {
   id: string;
   name: string;
   description: string | null;
-  keyField: string | null;
-  fields: string[] | null;
+  keyFields: string[] | null;
   content: MappingContent;
   createdDate: Date;
   lastUpdateDate: Date;
 }
 
-const ROW_SELECT = sql`SELECT id, name, description, key_field AS "keyField", fields,
+const ROW_SELECT = sql`SELECT id, name, description, key_fields AS "keyFields",
         content, created_date AS "createdDate", last_update_date AS "lastUpdateDate"
         FROM label_mapping`;
 
@@ -220,14 +211,13 @@ export async function getLabelMappingByName(db: DbOrTx, name: string): Promise<L
 
 export async function createLabelMapping(
   db: DbOrTx,
-  input: { name: string; description?: string | null; keyField?: string | null; fields?: string[] | null; content: unknown }
+  input: { name: string; description?: string | null; keyFields?: string[] | null; content: unknown }
 ): Promise<LabelMappingRow> {
   const row = {
     id: newId(),
     name: input.name,
     description: input.description ?? null,
-    keyField: input.keyField ?? null,
-    fields: input.fields ?? null,
+    keyFields: input.keyFields ?? null,
     content: input.content as MappingContent,
     createdDate: now(),
     lastUpdateDate: now(),
@@ -239,14 +229,13 @@ export async function createLabelMapping(
 export async function updateLabelMapping(
   db: DbOrTx,
   id: string,
-  input: { description?: string | null; keyField?: string | null; fields?: string[] | null; content?: unknown }
+  input: { description?: string | null; keyFields?: string[] | null; content?: unknown }
 ): Promise<void> {
   await db
     .update(labelMapping)
     .set({
       ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.keyField !== undefined ? { keyField: input.keyField } : {}),
-      ...(input.fields !== undefined ? { fields: input.fields } : {}),
+      ...(input.keyFields !== undefined ? { keyFields: input.keyFields } : {}),
       ...(input.content !== undefined ? { content: input.content as MappingContent } : {}),
       lastUpdateDate: now(),
     })
