@@ -3222,7 +3222,10 @@ export default {
         job: "工作 {n}/{total}",
         printing: "列印中… {progress}",
         printBoxes: "列印箱標籤（{n}）",
-        printSuccess: "已送出 {count} 張標籤（{pages} 頁）到打印機。"
+        printSuccess: "已送出 {count} 張標籤（{pages} 頁）到打印機。",
+        rangeLabel: "小標籤範圍（由第幾張至第幾張）",
+        rangeTo: "至第幾張",
+        rangeHint: "共 {total} 張 — 將列印第 {from} 至 {to} 張（{pages} 頁 A4）。"
       },
       labelPrintRules: {
         activate: "啟用",

@@ -3236,7 +3236,10 @@ export default {
         job: "Job {n}/{total}",
         printing: "Printing… {progress}",
         printBoxes: "Print box labels ({n})",
-        printSuccess: "Sent {count} label(s) ({pages} page(s)) to the printer."
+        printSuccess: "Sent {count} label(s) ({pages} page(s)) to the printer.",
+        rangeLabel: "Small label range (from / to)",
+        rangeTo: "To label",
+        rangeHint: "{total} label(s) total — printing {from}–{to} ({pages} A4 page(s))."
       },
       labelPrintRules: {
         activate: "Activate",

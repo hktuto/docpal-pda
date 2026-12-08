@@ -3232,7 +3232,10 @@ export default {
         job: "任务 {n}/{total}",
         printing: "打印中… {progress}",
         printBoxes: "打印箱标签（{n}）",
-        printSuccess: "已发送 {count} 张标签（{pages} 页）到打印机。"
+        printSuccess: "已发送 {count} 张标签（{pages} 页）到打印机。",
+        rangeLabel: "小标签范围（由第几张至第几张）",
+        rangeTo: "至第几张",
+        rangeHint: "共 {total} 张 — 将打印第 {from} 至 {to} 张（{pages} 页 A4）。"
       },
       labelPrintRules: {
         activate: "启用",

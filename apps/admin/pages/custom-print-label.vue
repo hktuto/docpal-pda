@@ -98,10 +98,14 @@ const preparing = ref(false);
 const confirmError = ref("");
 const showConfirm = ref(false);
 const smallLabelCount = ref(0);
-const labelTotal = ref(0);
 const boxLabelCount = ref(0);
-const printParams = ref<Record<string, unknown>[]>([]);
+// Flat small-label list; pages are built at print time from the user's
+// range pick (print label #from through #to, 1-based).
+const smallLabels = ref<Record<string, unknown>[]>([]);
 const boxParams = ref<Record<string, unknown>[]>([]);
+// Range pick (1-based inclusive). Clamped to 1..total in smallRange.
+const rangeFrom = ref(1);
+const rangeTo = ref(1);
 
 const printers = ref<PrinterInfo[]>([]);
 const printerName = ref("");
@@ -116,6 +120,32 @@ const donePages = ref(0);
 
 const selectedPrinter = computed(() => parsePrinterKey(printerName.value.trim()));
 
+/** Effective range after clamping: always 1 ≤ from ≤ to ≤ total (an empty or
+ *  out-of-bounds input degrades to the full range rather than blocking). */
+const smallRange = computed(() => {
+  const total = smallLabelCount.value;
+  let from = Math.trunc(Number(rangeFrom.value));
+  let to = Math.trunc(Number(rangeTo.value));
+  if (!Number.isFinite(from) || from < 1) from = 1;
+  if (!Number.isFinite(to) || to < 1) to = total;
+  if (from > total) from = total;
+  if (to > total) to = total;
+  if (to < from) to = from;
+  return { from, to };
+});
+
+/** Small labels inside the picked range, paged 12 per A4 sheet
+ *  (a4-lwxy-3-4). Box labels are unaffected — one rohs-7 page per box. */
+const smallPages = computed(() => {
+  const { from, to } = smallRange.value;
+  const labels = smallLabels.value.slice(from - 1, to);
+  const pages: Record<string, unknown>[] = [];
+  for (let i = 0; i < labels.length; i += CUSTOM_LABEL_PAGE_SLOTS) {
+    pages.push({ items: labels.slice(i, i + CUSTOM_LABEL_PAGE_SLOTS) });
+  }
+  return pages;
+});
+
 async function confirm() {
   if (preparing.value || rows.value.length === 0) return;
   preparing.value = true;
@@ -123,16 +153,10 @@ async function confirm() {
   try {
     const { smalllabel, boxLabels } = await convertToPrintData(rows.value);
     smallLabelCount.value = smalllabel.length;
-    labelTotal.value = smalllabel.length;
     boxLabelCount.value = boxLabels.length;
-    // Small labels print on a4-lwxy-3-4 (12 per A4 page); box labels print on
-    // rohs-7 — one full page per box, sent as a separate print job.
-    const labels = [...smalllabel];
-    const pages: Record<string, unknown>[] = [];
-    for (let i = 0; i < labels.length; i += CUSTOM_LABEL_PAGE_SLOTS) {
-      pages.push({ items: labels.slice(i, i + CUSTOM_LABEL_PAGE_SLOTS) });
-    }
-    printParams.value = pages;
+    smallLabels.value = smalllabel;
+    rangeFrom.value = 1;
+    rangeTo.value = smalllabel.length;
     boxParams.value = boxLabels;
     showConfirm.value = true;
     printDone.value = false;
@@ -159,7 +183,7 @@ const dlg = useOverlayDismiss(closeConfirm);
 async function print() {
   const printer = selectedPrinter.value;
   const isBox = printTarget.value === "box";
-  const params = isBox ? boxParams.value : printParams.value;
+  const params = isBox ? boxParams.value : smallPages.value;
   if (!printer || printing.value || params.length === 0) return;
   printing.value = true;
   printError.value = "";
@@ -183,7 +207,7 @@ async function print() {
       await waitForPrintJob(job.jobId);
     }
     localStorage.setItem(CUSTOM_LABEL_PRINTER_KEY, printerName.value.trim());
-    doneCount.value = isBox ? boxLabelCount.value : labelTotal.value;
+    doneCount.value = isBox ? boxLabelCount.value : smallRange.value.to - smallRange.value.from + 1;
     donePages.value = params.length;
     printDone.value = true;
   } catch (e) {
@@ -261,7 +285,7 @@ const sizeLabel = computed(() =>
       <div class="dialog">
         <button type="button" class="dialog-close" :disabled="printing" @click="closeConfirm" aria-label="Close">&times;</button>
         <h2>{{ t("admin.pages.customPrintLabel.confirmTitle") }}</h2>
-        <p>{{ t("admin.pages.customPrintLabel.confirmSummary", { labels: smallLabelCount, boxes: boxLabelCount, pages: printParams.length }) }}</p>
+        <p>{{ t("admin.pages.customPrintLabel.confirmSummary", { labels: smallLabelCount, boxes: boxLabelCount, pages: smallPages.length }) }}</p>
 
         <div class="form-row">
           <label for="cl-printer">{{ t("admin.print.printer") }}</label>
@@ -274,6 +298,16 @@ const sizeLabel = computed(() =>
             :multiple="false"
             :show-all="false"
           />
+        </div>
+
+        <div class="form-row">
+          <label for="cl-range-from">{{ t("admin.pages.customPrintLabel.rangeLabel") }}</label>
+          <div class="range-row">
+            <input id="cl-range-from" v-model.number="rangeFrom" type="number" inputmode="numeric" min="1" :max="smallLabelCount" class="range-input" />
+            <span>–</span>
+            <input v-model.number="rangeTo" type="number" inputmode="numeric" min="1" :max="smallLabelCount" class="range-input" :aria-label="t('admin.pages.customPrintLabel.rangeTo')" />
+          </div>
+          <p class="hint">{{ t("admin.pages.customPrintLabel.rangeHint", { total: smallLabelCount, from: smallRange.from, to: smallRange.to, pages: smallPages.length }) }}</p>
         </div>
 
         <div v-if="printError" class="error-banner">{{ printError }}</div>
@@ -294,7 +328,7 @@ const sizeLabel = computed(() =>
           </button>
           <button
             class="btn btn-primary"
-            :disabled="!selectedPrinter || printing || printParams.length === 0"
+            :disabled="!selectedPrinter || printing || smallPages.length === 0"
             @click="printTarget = 'small'; print()"
           >
             {{ printing && printTarget === 'small' ? t("admin.pages.customPrintLabel.printing", { progress }) : t("admin.print.print") }}
@@ -319,5 +353,13 @@ const sizeLabel = computed(() =>
   align-items: center;
   gap: 0.5rem;
   margin-top:2rem;
+}
+.range-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.range-input {
+  width: 5.5rem;
 }
 </style>
