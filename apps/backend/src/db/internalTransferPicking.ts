@@ -188,14 +188,14 @@ export async function getInternalTransferPickingDetail(
                ita.inventory_lot_id AS "inventoryLotId",
                il.shelf_code AS "shelfCode", il.box_id AS "boxId",
                COALESCE(il.date_code, rii.date_code) AS "dateCode", il.lot_code AS "lotCode",
-               (SELECT pt.brand FROM parts pt
-                WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(il.wcl_item_no, il.part_no), ' ', ''))
-                LIMIT 1) AS "brand",
+               pb.brand AS "brand",
                ita.receiving_invoice_item_id AS "receivingInvoiceItemId",
                rii.ctn_no AS "ctnNo", ro.batch_no AS "receivingBatchNo"
         FROM internal_transfer_allocations ita
         JOIN internal_transfer_items iti ON iti.id = ita.transfer_item_id
         LEFT JOIN inventory_lots il ON il.id = ita.inventory_lot_id
+        LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
+          ON pb.wcl_item_no = COALESCE(il.wcl_item_no, il.part_no)
         LEFT JOIN receiving_invoice_items rii ON rii.id = ita.receiving_invoice_item_id
         LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
         LEFT JOIN receiving_orders ro ON ro.id = ri.receiving_order_id
@@ -217,11 +217,11 @@ export async function getInternalTransferPickingDetail(
                itp.coo, itp.cow, itp.shelf_code AS "shelfCode",
                itp.picking_package_id AS "pickingPackageId",
                itp.source_type AS "sourceType", itp.created_date AS "createdDate",
-               (SELECT pt.brand FROM parts pt
-                WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(iti.wcl_item_no, iti.part_no), ' ', ''))
-                LIMIT 1) AS "brand"
+               pb.brand AS "brand"
         FROM internal_transfer_packages itp
         JOIN internal_transfer_items iti ON iti.id = itp.transfer_item_id
+        LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
+          ON pb.wcl_item_no = COALESCE(iti.wcl_item_no, iti.part_no)
         WHERE itp.transfer_order_id = ${transferOrderId}
         ORDER BY itp.created_date, itp.id`
   );

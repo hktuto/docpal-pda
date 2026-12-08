@@ -91,9 +91,7 @@ export async function loadInternalTransferItemAvailability(
                ito.status AS "orderStatus", iti.part_no AS "partNo",
                iti.wcl_item_no AS "wclItemNo", iti.qty,
                iti.line_number AS "lineNumber", iti.status,
-               (SELECT pt.brand FROM parts pt
-                WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(iti.wcl_item_no, iti.part_no), ' ', ''))
-                LIMIT 1) AS brand,
+               pb.brand AS brand,
                COALESCE(oa.qty, 0) AS "allocationQty",
                COALESCE(p.unshelved, 0) AS "unshelvedQty",
                COALESCE(p.diverted, 0) AS "divertedQty",
@@ -101,6 +99,8 @@ export async function loadInternalTransferItemAvailability(
                COALESCE(pr.qty, 0) AS "promisedQty"
         FROM internal_transfer_items iti
         JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
+        LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
+          ON pb.wcl_item_no = COALESCE(iti.wcl_item_no, iti.part_no)
         LEFT JOIN own_alloc oa ON oa.transfer_item_id = iti.id
         LEFT JOIN pkg p ON p.transfer_item_id = iti.id
         LEFT JOIN promise pr ON pr.internal_transfer_item_id = iti.id
