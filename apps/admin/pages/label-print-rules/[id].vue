@@ -30,6 +30,9 @@ const form = reactive({
   remark: "",
   // 對照表 rows: [{ param, expr }] — null mapping on the rule = no rows.
   printParams: [] as { param: string; expr: string }[],
+  // 對照資料表 lookups (owner 2026-12-08): virtual fields resolved from
+  // label_mapping rows at print time — { field, table, from, valueField }.
+  lookups: [] as { field: string; table: string; from: string; valueField: string }[],
   // 標籤驗證 (verify, spec 2026-12-04-label-verify-template-decode;
   // derive mode spec 2026-12-06): 手動 = fields + reverse-parse template;
   // 從對照表派生 = designated qr param, the template derives at runtime
@@ -64,7 +67,33 @@ function draftPrintParams(): Record<string, string> | null {
   const rows = form.printParams
     .map((r) => ({ param: r.param.trim(), expr: r.expr }))
     .filter((r) => r.param !== "" && r.expr.trim() !== "");
-  return rows.length ? Object.fromEntries(rows.map((r) => [r.param, r.expr])) : null;
+  const lookups = buildDraftLookups();
+  const params: Record<string, unknown> = rows.length ? Object.fromEntries(rows.map((r) => [r.param, r.expr])) : {};
+  // Malformed lookup rows are surfaced by save()/previewMapping — a derive
+  // draft just sends what parses.
+  if (typeof lookups === "object") params.lookups = lookups;
+  return Object.keys(params).length > 0 ? (params as Record<string, string>) : null;
+}
+
+/** Build the reserved `lookups` object from the editor rows. Returns an
+ *  error string when a partially-filled row is malformed (the caller
+ *  surfaces it; the server re-validates at save anyway, D7). */
+function buildDraftLookups(): Record<string, { table: string; from: string; field?: string }> | string {
+  const rows = form.lookups
+    .map((r) => ({ field: r.field.trim(), table: r.table.trim(), from: r.from.trim(), valueField: r.valueField.trim() }))
+    .filter((r) => r.field !== "" || r.table !== "" || r.from !== "");
+  if (rows.length === 0) return "";
+  const out: Record<string, { table: string; from: string; field?: string }> = {};
+  for (const r of rows) {
+    if (!/^[a-zA-Z0-9_]{1,64}$/.test(r.field)) {
+      return t("admin.pages.labelPrintRules.lookupFieldInvalid", { field: r.field });
+    }
+    if (r.table === "" || r.from === "") {
+      return t("admin.pages.labelPrintRules.lookupIncomplete", { field: r.field });
+    }
+    out[r.field] = r.valueField ? { table: r.table, from: r.from, field: r.valueField } : { table: r.table, from: r.from };
+  }
+  return out;
 }
 
 async function refreshDerivePreview(): Promise<boolean> {
@@ -273,7 +302,20 @@ async function load() {
     form.active = !!rule.value.active;
     form.remark = rule.value.remark ?? "";
     const params = rule.value.printParams && typeof rule.value.printParams === "object" ? rule.value.printParams : {};
-    form.printParams = Object.entries(params).map(([param, expr]) => ({ param, expr: String(expr) }));
+    form.printParams = Object.entries(params)
+      .filter(([param]) => param !== "lookups")
+      .map(([param, expr]) => ({ param, expr: String(expr) }));
+    // Reserved lookups block → editor rows (label_mapping tables).
+    const rawLookups = (params as Record<string, any>).lookups;
+    form.lookups =
+      rawLookups && typeof rawLookups === "object" && !Array.isArray(rawLookups)
+        ? Object.entries(rawLookups).map(([field, def]: [string, any]) => ({
+            field,
+            table: typeof def?.table === "string" ? def.table : "",
+            from: typeof def?.from === "string" ? def.from : "",
+            valueField: typeof def?.field === "string" ? def.field : "",
+          }))
+        : [];
     suppressVerifyWatch = true;
     const verify = rule.value.verifyConfig && typeof rule.value.verifyConfig === "object" ? rule.value.verifyConfig : null;
     const storedTemplate = verify && typeof verify.template === "string" ? verify.template : "";
@@ -347,8 +389,18 @@ async function save() {
     error.value = t("admin.pages.labelPrintRules.mappingParamRequired");
     return;
   }
-  const printParams = paramRows.length
-    ? Object.fromEntries(paramRows.map((r) => [r.param, r.expr]))
+  // 對照資料表 lookups: partially-filled or malformed rows block the save
+  // with a field-level message (server re-validates the shape anyway).
+  const lookupsDraft = buildDraftLookups();
+  if (typeof lookupsDraft === "string") {
+    error.value = lookupsDraft;
+    return;
+  }
+  const printParams = paramRows.length || lookupsDraft
+    ? {
+        ...Object.fromEntries(paramRows.map((r) => [r.param, r.expr])),
+        ...(lookupsDraft ? { lookups: lookupsDraft } : {}),
+      }
     : null;
   // 標籤驗證: template on → a passed sample trial is required (server
   // re-validates the grammar + field names at save). Derive mode: a
@@ -452,6 +504,7 @@ onMounted(async () => {
   } catch {
     catalog.value = [];
   }
+  loadMappingTables();
 });
 
 const catalogGroups = computed(() => {
@@ -469,6 +522,26 @@ function addParamRow() {
 
 function removeParamRow(i: number) {
   form.printParams.splice(i, 1);
+}
+
+function addLookupRow() {
+  form.lookups.push({ field: "", table: "", from: "wcl_item_no", valueField: "" });
+}
+
+function removeLookupRow(i: number) {
+  form.lookups.splice(i, 1);
+}
+
+// label_mapping table names for the lookups editor's table picker.
+const mappingTables = ref<string[]>([]);
+
+async function loadMappingTables() {
+  try {
+    const res = await api.get<{ mappings: { name: string }[] }>("/admin/label-mapping");
+    mappingTables.value = res.mappings.map((m) => m.name);
+  } catch {
+    mappingTables.value = [];
+  }
 }
 
 /** Field picker: append `[name]` to the row's expression. */
@@ -511,6 +584,12 @@ async function previewMapping() {
   }
   mappingTesting.value = true;
   try {
+    const lookupsDraft = buildDraftLookups();
+    if (typeof lookupsDraft === "string") {
+      mappingError.value = lookupsDraft;
+      mappingTesting.value = false;
+      return;
+    }
     const res = await api.post<{ rows: { shippingBoxId: string | null; packageId: string | null; params: Record<string, unknown> }[] }>(
       "/admin/label-print-rules/preview-params",
       {
@@ -520,7 +599,10 @@ async function previewMapping() {
         chunkBy: mappingChunk.value
           ? (draftChunkBy.value === "mpq" ? "mpq" : "moq")
           : undefined,
-        printParams: Object.fromEntries(params.map((r) => [r.param, r.expr])),
+        printParams: {
+          ...Object.fromEntries(params.map((r) => [r.param, r.expr])),
+          ...(lookupsDraft ? { lookups: lookupsDraft } : {}),
+        },
       }
     );
     mappingRows.value = res.rows.map((r) => r.params);
@@ -631,6 +713,39 @@ async function previewMapping() {
               <button type="button" class="btn" @click="addParamRow">
                 {{ $t("admin.pages.labelPrintRules.mappingAddRow") }}
               </button>
+            </div>
+          </div>
+          <div class="form-row">
+            <label>{{ $t("admin.pages.labelPrintRules.lookupsTitle") }}</label>
+            <p class="hint">{{ $t("admin.pages.labelPrintRules.lookupsHint") }}</p>
+            <div v-for="(row, i) in form.lookups" :key="i" class="mapping-row">
+              <input
+                v-model="row.field"
+                type="text"
+                class="mapping-row__param"
+                :placeholder="$t('admin.pages.labelPrintRules.lookupFieldPlaceholder')"
+              />
+              <select v-model="row.table" class="mapping-row__picker" :aria-label="$t('admin.pages.labelPrintRules.lookupTable')">
+                <option value="">{{ $t("admin.pages.labelPrintRules.lookupTable") }}</option>
+                <option v-for="name in mappingTables" :key="name" :value="name">{{ name }}</option>
+              </select>
+              <select v-model="row.from" class="mapping-row__picker" :aria-label="$t('admin.pages.labelPrintRules.lookupFrom')">
+                <option value="">{{ $t("admin.pages.labelPrintRules.lookupFrom") }}</option>
+                <option v-for="f in catalog" :key="f.name" :value="f.name">{{ f.name }}</option>
+              </select>
+              <input
+                v-model="row.valueField"
+                type="text"
+                class="mapping-row__param"
+                :placeholder="$t('admin.pages.labelPrintRules.lookupValueFieldPlaceholder')"
+              />
+              <button type="button" class="btn btn-sm" @click="removeLookupRow(i)">×</button>
+            </div>
+            <div>
+              <button type="button" class="btn" @click="addLookupRow">
+                {{ $t("admin.pages.labelPrintRules.lookupAddRow") }}</button>
+              <NuxtLink to="/label-mapping" class="btn">
+                {{ $t("admin.pages.labelPrintRules.lookupManageTables") }}</NuxtLink>
             </div>
           </div>
           <!-- 標籤驗證 (verify, spec 2026-12-04-label-verify-template-decode;

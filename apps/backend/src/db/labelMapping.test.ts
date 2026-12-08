@@ -1,0 +1,210 @@
+// label_mapping — user-maintained lookup tables for label rules (owner
+// 2026-12-08). Pure validation tests + DB integration via the mapped
+// render engine.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import {
+  validateLabelMappingName,
+  validateLabelMappingContent,
+  validateLabelLookups,
+  parseLabelLookups,
+  resolveLabelLookup,
+  RESERVED_LOOKUPS_KEY,
+} from "./labelMapping.js";
+import {
+  validatePrintParams,
+  buildMappedLabelPrintParams,
+  type LabelPrintRuleMatch,
+} from "./labelPrintMapping.js";
+import { getPickingOrderDetail } from "./picking.js";
+import { setupTestDb, type TestDb } from "./test-helper.js";
+
+// ---------------------------------------------------------------------------
+// Pure validators
+// ---------------------------------------------------------------------------
+
+test("validateLabelMappingName: slug-like names only", () => {
+  assert.equal(validateLabelMappingName("rifeng_part_names"), null);
+  assert.equal(validateLabelMappingName("MY-Table_2"), null);
+  assert.ok(validateLabelMappingName("中文名"));
+  assert.ok(validateLabelMappingName("with space"));
+  assert.ok(validateLabelMappingName(""));
+  assert.ok(validateLabelMappingName("x".repeat(65)));
+  assert.ok(validateLabelMappingName(42));
+});
+
+test("validateLabelMappingContent: scalars and flat string objects pass; junk fails", () => {
+  assert.deepEqual(
+    validateLabelMappingContent({ "TE-A": "電阻", "TE-B": 123, "TE-C": { partName: "電容", code: 7 } }),
+    []
+  );
+  assert.ok(validateLabelMappingContent([]).length > 0);
+  assert.ok(validateLabelMappingContent("nope").length > 0);
+  assert.ok(validateLabelMappingContent(null).length > 0);
+  assert.ok(validateLabelMappingContent({ "": "x" }).length > 0);
+  assert.ok(validateLabelMappingContent({ A: null }).length > 0);
+  assert.ok(validateLabelMappingContent({ A: [1, 2] }).length > 0);
+  assert.ok(validateLabelMappingContent({ A: { nested: { deep: "x" } } }).length > 0);
+});
+
+test("validateLabelLookups: shape, catalog names and collisions", () => {
+  assert.deepEqual(
+    validateLabelLookups({
+      partName: { table: "rifeng_names", from: "wcl_item_no", field: "partName" },
+      alias: { table: "rifeng_names", from: "part_no" },
+    }),
+    []
+  );
+  // Unknown from field / bad table name / non-object def.
+  assert.ok(
+    validateLabelLookups({ a: { table: "t", from: "nope" } }).some((e) => e.includes("catalog field"))
+  );
+  assert.ok(
+    validateLabelLookups({ a: { table: "bad name!", from: "part_no" } }).some((e) => e.includes("table"))
+  );
+  assert.ok(validateLabelLookups({ a: "nope" }).some((e) => e.includes("must be { table")));
+  // Virtual name must not shadow a catalog field.
+  assert.ok(
+    validateLabelLookups({ qty: { table: "t", from: "part_no" } }).some((e) => e.includes("collides"))
+  );
+  assert.ok(validateLabelLookups([]).length > 0);
+});
+
+test("validatePrintParams: the reserved lookups key validates by shape, not as an expression", () => {
+  const ok = validatePrintParams({
+    [RESERVED_LOOKUPS_KEY]: { partName: { table: "t", from: "wcl_item_no", field: "partName" } },
+    label: "[partName] [qty]",
+  });
+  assert.deepEqual(ok, { ok: true, errors: [] });
+  const bad = validatePrintParams({
+    [RESERVED_LOOKUPS_KEY]: { partName: { table: "t", from: "nope" } },
+    label: "[partName]",
+  });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some((e) => e.includes("lookups")));
+});
+
+test("resolveLabelLookup: string value, object value, missing key / field → blank", () => {
+  const content = { "TE-A": "電阻", "TE-B": { partName: "電容", code: "C-1" } };
+  assert.equal(resolveLabelLookup(content, "TE-A", undefined), "電阻");
+  assert.equal(resolveLabelLookup(content, "TE-B", "partName"), "電容");
+  assert.equal(resolveLabelLookup(content, "TE-B", undefined), "");
+  assert.equal(resolveLabelLookup(content, "TE-B", "missingField"), "");
+  assert.equal(resolveLabelLookup(content, "TE-MISSING", undefined), "");
+  assert.equal(resolveLabelLookup(undefined, "TE-A", undefined), "");
+  assert.equal(resolveLabelLookup(content, "TE-B", "code"), "C-1");
+});
+
+test("parseLabelLookups: absent → null, invalid shape → null", () => {
+  assert.equal(parseLabelLookups(null), null);
+  assert.equal(parseLabelLookups({ qty: "[qty]" }), null);
+  assert.equal(parseLabelLookups({}), null);
+  const ok = parseLabelLookups({ lookups: { a: { table: "t", from: "part_no" } }, qty: "[qty]" });
+  assert.deepEqual(ok, { a: { table: "t", from: "part_no" } });
+});
+
+// ---------------------------------------------------------------------------
+// Engine integration: virtual fields resolve per row at print time.
+// ---------------------------------------------------------------------------
+
+let client: TestDb;
+
+test("label_mapping engine: virtual fields from string + object values; missing key prints blank", async () => {
+  client = await setupTestDb();
+  const wcl = `TE-LK-${randomUUID().slice(0, 8)}`;
+  const orderId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand, moq, description)
+    VALUES (${randomUUID()}, 'AMP-TEST-LK', ${wcl}, 'TE', 100, 'MOQ=100')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, status, allocation_status)
+    VALUES (${orderId}, 'SO-LK-1', 'picking_finished', 'allocated')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, allocated_qty, status)
+    VALUES (${randomUUID()}, ${orderId}, 'AMP-TEST-LK', 100, 100, 100, 'picked')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_packages
+      (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty,
+       scanned_wcl_item_no, scanned_lot_code)
+    VALUES ('pkg-lk-1', NULL, ${orderId}, ${wcl}, 'inventory_lot', ${randomUUID()}, 100, ${wcl}, 'LOT-LK')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO label_mapping (id, name, description, content)
+    VALUES (${randomUUID()}, 'lk_test_names', 'test table', ${JSON.stringify({
+      [wcl]: { partName: "電阻 0603", alias: "R0603" },
+      "TE-OTHER": "fallback-only",
+    })}::jsonb)
+  `);
+
+  const match: LabelPrintRuleMatch = {
+    ruleId: randomUUID(),
+    name: "mapped-lookup-test",
+    labelType: "item",
+    printTemplateId: "mapped-lookup-tpl",
+    labelSource: "internal",
+    printParams: {
+      [RESERVED_LOOKUPS_KEY]: {
+        partName: { table: "lk_test_names", from: "wcl_item_no", field: "partName" },
+        alias: { table: "lk_test_names", from: "wcl_item_no", field: "alias" },
+        whole: { table: "lk_test_names", from: "part_no" },
+      },
+      a: "[partName]",
+      b: "[alias]",
+      c: "[whole]",
+    },
+  };
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const rows = await buildMappedLabelPrintParams({ db: client.db, order, match }, {});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].params.a, "電阻 0603");
+  assert.equal(rows[0].params.b, "R0603");
+  // part_no is not a key in the table → blank, never a crash.
+  assert.equal(rows[0].params.c, "");
+});
+
+test("label_mapping engine: unknown table name renders blanks (never blocks the run)", async () => {
+  client = await setupTestDb();
+  const wcl = `TE-LK-${randomUUID().slice(0, 8)}`;
+  const orderId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand, moq, description)
+    VALUES (${randomUUID()}, 'AMP-TEST-LK2', ${wcl}, 'TE', 100, 'MOQ=100')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, status, allocation_status)
+    VALUES (${orderId}, 'SO-LK-2', 'picking_finished', 'allocated')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, allocated_qty, status)
+    VALUES (${randomUUID()}, ${orderId}, 'AMP-TEST-LK2', 100, 100, 100, 'picked')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_packages
+      (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty,
+       scanned_wcl_item_no, scanned_lot_code)
+    VALUES ('pkg-lk-2', NULL, ${orderId}, ${wcl}, 'inventory_lot', ${randomUUID()}, 100, ${wcl}, 'LOT-LK')
+  `);
+  const match: LabelPrintRuleMatch = {
+    ruleId: randomUUID(),
+    name: "mapped-lookup-missing-table",
+    labelType: "item",
+    printTemplateId: "mapped-lookup-tpl",
+    labelSource: "internal",
+    printParams: {
+      [RESERVED_LOOKUPS_KEY]: { partName: { table: "no_such_table", from: "wcl_item_no" } },
+      a: "[partName]",
+      b: "[qty]",
+    },
+  };
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const rows = await buildMappedLabelPrintParams({ db: client.db, order, match }, {});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].params.a, "");
+  assert.equal(rows[0].params.b, "100");
+});

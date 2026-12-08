@@ -105,3 +105,15 @@ New `src/db/labelPrintMapping.ts`:
 - **Chunk mode is per print run:** a re-print without `reuseLastPayload` re-derives rows under the newly sent chunk mode — a previous run's recorded payload is not modified; the full-reprint-after-mapping-change note applies equally to flipping the chunk toggle.
 - **Performance:** all lookups batched per call; the render step is trivial string work.
 - **UAT:** update `docs/uat/functions.json` (ADM label-print-rules function gains mapping editing; PDA picking-finish print gains MOQ/MPQ override) with the usual per-record JSON + regenerate xlsx when delivering.
+
+## 2026-12-08 補充：label_mapping 對照表 + print_params `lookups`（owner 決定）
+
+- 新表 `label_mapping`（name unique、description、content jsonb）：用戶自己維護嘅對照表，唔使每個客戶開 table。content 係 flat map：key = `from` 欄位值（wcl_item_no / part_no 等 catalog field），value = 字串/數字，或**全為字串/數字嘅 flat object**（一個 key 可以餵多個虛擬欄位）。
+- print_params 加 reserved key `lookups`（同 `chunkBy` 一類，唔係 printable param）：
+  `{ "lookups": { "partName": { "table": "rifeng_names", "from": "wcl_item_no", "field": "partName" } }, "pratName": "[partName]" }`
+  - `field` 只在 value 係 object 時需要；留空用成個值。
+  - 虛擬欄位名唔可以撞 catalog field；expression / pipejoin 入面當普通 field 用。
+- Render：每次 print batch load 一次過（`loadLabelMappingContents`），逐 row join。**搵唔到 table / key / sub-field → 印空白**（cus_item_no 慣例，owner 拍板 2026-12-08）——唔會擋成個 print run。
+- Save-time：`validatePrintParams` 驗 lookups 形狀；admin CRUD `/admin/label-mapping`（list/get/create/update/delete）驗 content 形狀（400/409）。
+- Verify derive：虛擬欄位 derive 出嚟係 custom role（parse+顯示，唔比對）。
+- Admin：menu「政策」→「標籤對照表」管理頁（JSON 編輯 + 驗證）；rule editor 加 lookups 列編輯（table 揀選器 + from field 揀選器）。

@@ -46,6 +46,7 @@ import {
   normalizePrintParams,
   normalizeVerifyConfig,
 } from "./labelPrintRules.js";
+import { adminLabelMappingRoute } from "./labelMapping.js";
 import { adminCustomerProfilesRoute } from "./customerProfiles.js";
 import { adminOutdatedWarningsRoute } from "./outdatedWarnings.js";
 import { adHocPutAwayRoute } from "./adHocPutAway.js";
@@ -446,6 +447,9 @@ adminRoute.route(
 
 // Match preview for draft rule conditions (POST /test-match).
 adminRoute.route("/label-print-rules", adminLabelPrintRulesRoute);
+
+// User-maintained lookup tables for label rules (label_mapping).
+adminRoute.route("/label-mapping", adminLabelMappingRoute);
 
 // Inventory labels: per-warehouse sub-inventory display labels (spec
 // 2026-10-10-inventory-labels-design). Admin maps a label to each

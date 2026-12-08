@@ -41,17 +41,28 @@ export function normalizePrintParams(body: Record<string, unknown>): Record<stri
   }
   const entries = Object.entries(raw as Record<string, unknown>);
   const cleaned: Record<string, string> = {};
+  let lookups: unknown;
+  let hasLookups = false;
   for (const [param, expr] of entries) {
+    // Reserved config key: virtual-field lookup definitions (object, not an
+    // expression string) — validated by validatePrintParams below.
+    if (param === "lookups") {
+      lookups = expr;
+      hasLookups = expr !== undefined && expr !== null;
+      continue;
+    }
     if (typeof expr !== "string") {
       throw new HTTPException(400, { message: `print_params.${param}: expression must be a string` });
     }
     if (expr.trim() !== "") cleaned[param] = expr;
   }
-  const validation = validatePrintParams(cleaned);
+  const validation = validatePrintParams(hasLookups ? { ...cleaned, lookups } : cleaned);
   if (!validation.ok) {
     throw new HTTPException(400, { message: `print_params_invalid: ${validation.errors.join("; ")}` });
   }
-  return Object.keys(cleaned).length > 0 ? cleaned : null;
+  const result: Record<string, unknown> = { ...cleaned };
+  if (hasLookups) result.lookups = lookups;
+  return Object.keys(result).length > 0 ? (result as Record<string, string>) : null;
 }
 
 /** CRUD create/update hook for verify_config (spec 2026-12-04-label-verify-

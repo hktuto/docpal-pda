@@ -99,6 +99,9 @@ export const ALL_TABLES = [
   // up — list it explicitly or active rules leak across re-seeds (they are
   // matched by order_no glob regardless of which test created them).
   "label_print_rules",
+  // label_mapping likewise: referenced by NAME from print_params jsonb, no
+  // FK — list it or lookup rows leak across re-seeds.
+  "label_mapping",
   "allocation_snapshot_rows",
   "allocation_snapshot_batches",
   "inventory_lot_sources",

@@ -13,6 +13,13 @@ import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { queryAll, type DbOrTx } from "./query.js";
 import { isDatePatternTransform, formatDatePattern } from "./labelDatePattern.js";
+import {
+  RESERVED_LOOKUPS_KEY,
+  loadLabelMappingContents,
+  parseLabelLookups,
+  resolveLabelLookup,
+  validateLabelLookups,
+} from "./labelMapping.js";
 import { extractMoq, lookupCustItems } from "./custItemLookup.js";
 import { dateCodeRank, toWeekConventionDateCode } from "./dateCode.js";
 import { dateCodeWeekConvention } from "../config.js";
@@ -68,6 +75,9 @@ export const FIELD_CATALOG: CatalogField[] = [
 ];
 
 const CATALOG_NAMES = new Set(FIELD_CATALOG.map((f) => f.name));
+/** Exported for the label_mapping validators (virtual field names must not
+ *  shadow catalog fields). */
+export const CATALOG_FIELD_NAMES = CATALOG_NAMES;
 
 /** seq(scope): engine counters — scope ∈ run | package_id | box_id. */
 const SEQ_SCOPES = new Set(["run", "package_id", "box_id"]);
@@ -146,7 +156,22 @@ export function validatePrintParams(printParams: unknown): PrintParamsValidation
   }
   const entries = Object.entries(printParams as Record<string, unknown>);
   if (entries.length === 0) return { ok: true, errors };
+  // Virtual fields declared by the reserved `lookups` block are valid
+  // expression fields even though they are not catalog names.
+  const rawLookups = (printParams as Record<string, unknown>)[RESERVED_LOOKUPS_KEY];
+  const virtualNames = new Set(
+    typeof rawLookups === "object" && rawLookups !== null && !Array.isArray(rawLookups)
+      ? Object.keys(rawLookups as Record<string, unknown>)
+      : []
+  );
+  const isKnownField = (field: string): boolean => CATALOG_NAMES.has(field) || virtualNames.has(field);
   for (const [param, expr] of entries) {
+    // Reserved config key: virtual-field lookup definitions (label_mapping
+    // tables) — an object, not an expression; validated by shape below.
+    if (param === RESERVED_LOOKUPS_KEY) {
+      errors.push(...validateLabelLookups(expr).map((e) => `${param}: ${e}`));
+      continue;
+    }
     if (typeof expr !== "string") {
       errors.push(`${param}: expression must be a string`);
       continue;
@@ -167,7 +192,7 @@ export function validatePrintParams(printParams: unknown): PrintParamsValidation
         }
         continue;
       }
-      if (field !== "pipejoin" && !CATALOG_NAMES.has(field)) errors.push(`${param}: unknown field "${field}"`);
+      if (field !== "pipejoin" && !isKnownField(field)) errors.push(`${param}: unknown field "${field}"`);
       if (field === "pipejoin") {
         // [pipejoin('#',field,'lit',…)] — quoted first arg = the separator;
         // remaining args are field names or quoted literals, joined skipping
@@ -176,7 +201,7 @@ export function validatePrintParams(printParams: unknown): PrintParamsValidation
           errors.push(`${param}: [pipejoin(...)] needs a quoted separator + items`);
         }
         for (const a of args.slice(1)) {
-          if (!a.literal && !CATALOG_NAMES.has(a.value)) {
+          if (!a.literal && !isKnownField(a.value)) {
             errors.push(`${param}: pipejoin: unknown field "${a.value}"`);
           }
         }
@@ -498,6 +523,10 @@ export async function buildMappedLabelPrintParams(
       : null;
   const printParams: Record<string, string> = { ...rawParams };
   delete printParams[RESERVED_CHUNK_KEY];
+  // Reserved config key: virtual-field lookups against label_mapping rows
+  // (owner 2026-12-08). Resolved into row values after the contexts build.
+  const lookups = parseLabelLookups(rawParams);
+  delete printParams[RESERVED_LOOKUPS_KEY];
   const effectiveChunkBy = opts.chunkBy || chunkDefault;
   const entries = await printablePackages(db, order);
   const keys = entries.map((e) => partKeyOf(e.item));
@@ -650,6 +679,26 @@ export async function buildMappedLabelPrintParams(
             }),
           });
         }
+      }
+    }
+  }
+
+  // Virtual lookup fields (print_params `lookups` block): one batched load
+  // per referenced table, then a per-row join on the configured `from`
+  // field. Missing table / key / sub-field renders blank (cus_item_no
+  // convention — never block a run over one gap).
+  if (lookups) {
+    const tables = await loadLabelMappingContents(
+      db,
+      Object.values(lookups).map((l) => l.table)
+    );
+    for (const rc of rowContexts) {
+      for (const [virtual, def] of Object.entries(lookups)) {
+        rc.values[virtual] = resolveLabelLookup(
+          tables.get(def.table),
+          rc.values[def.from] ?? "",
+          def.field
+        );
       }
     }
   }

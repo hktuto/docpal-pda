@@ -430,6 +430,7 @@ export const navSections: { title: string; links: { route: string; title: string
     links: [
       { route: "/countries", title: "admin.navLinks.countries" },
       { route: "/label-print-rules", title: "admin.navLinks.labelPrintRules" },
+      { route: "/label-mapping", title: "admin.navLinks.labelMapping" },
       { route: "/custom-print-label", title: "admin.navLinks.customPrintLabel" },
     ],
   },
