@@ -641,8 +641,13 @@ async function verifyLabelApplyTemplate(
     if (!target) throw new HTTPException(409, { message: "label_already_applied" });
   }
 
-  // Product pairing (unchanged semantics): the product raw must decode to the
-  // package's part keys. Best-effort brand decode fills batch expected gaps.
+  // Product pairing: the product raw must decode to the package's part keys.
+  // Fast path = the delimiter-segment heuristic (KOA colon raws); GS1 raws
+  // (TE: elements concatenated WITHOUT delimiters, "…PN2232553-1RVB…") never
+  // split into a bare part segment, so a heuristic miss falls through to the
+  // REAL template decode before rejecting (2026-12-08 SZ GZ2612-0165 — every
+  // TE product+label pairing 409'd product_mismatch). Best-effort brand
+  // decode fills batch expected gaps.
   let productFields: { qty?: number | null; coo?: string | null; dateCode?: string | null; lotCode?: string | null } | null = null;
   if (input.productRaw?.trim()) {
     const prod = input.productRaw.trim();
@@ -650,12 +655,17 @@ async function verifyLabelApplyTemplate(
     const segments = prod.split(/[:#|,/]+/).filter(Boolean);
     const brandStripped = (v: string) => v.replace(/^[A-Za-z0-9]+[+/|-]/, "");
     const prodKeys = new Set<string>([prod, ...segments].flatMap((v) => [normalizePartNo(v), normalizePartNo(brandStripped(v))]));
-    if (![...prodKeys].some((k) => keys.includes(k))) {
-      throw new HTTPException(409, { message: "product_mismatch" });
-    }
+    let heuristicHit = [...prodKeys].some((k) => keys.includes(k));
     try {
       const decoded = await decodeScan(db, { raw: prod, targets: keys });
       if (decoded.matched) {
+        // The template decode is authoritative: its identity (resolver-
+        // translated) vouches for the pairing even when the segment
+        // heuristic missed (GS1 raws).
+        const decodedKeys = [decoded.parsed.itemId, decoded.parsed.wclItemNo]
+          .filter((v): v is string => !!v)
+          .map(normalizePartNo);
+        if (decodedKeys.some((k) => keys.includes(k))) heuristicHit = true;
         productFields = {
           qty: decoded.parsed.qty ?? null,
           coo: decoded.parsed.coo ?? null,
@@ -664,7 +674,10 @@ async function verifyLabelApplyTemplate(
         };
       }
     } catch {
-      // Best effort — the package snapshot covers the expected values.
+      // Best effort — the heuristic verdict stands.
+    }
+    if (!heuristicHit) {
+      throw new HTTPException(409, { message: "product_mismatch" });
     }
   }
 
@@ -822,11 +835,28 @@ export async function verifyLabelApply(
       // The product raw may carry extra wording — try the full raw, the
       // brand-stripped raw, and every delimiter-separated segment (KOA raws
       // are colon-delimited: ":PART::53:X:9507:P0001:KOA+PART"; brand-prefixed
-      // segments strip a leading brand like KOA+/MMC-).
+      // segments strip a leading brand like KOA+/MMC-). GS1 raws (TE —
+      // elements concatenated without delimiters) never split into a bare
+      // part segment: a heuristic miss falls through to the REAL template
+      // decode before rejecting (2026-12-08, same fix as the template branch).
       const segments = prod.split(/[:#|,/]+/).filter(Boolean); // NOT \s — part nos carry meaningful spaces
       const brandStripped = (v: string) => v.replace(/^[A-Za-z0-9]+[+/|-]/, "");
       const prodKeys = new Set<string>([prod, ...segments].flatMap((v) => [normalizePartNo(v), normalizePartNo(brandStripped(v))]));
-      if (![...prodKeys].some((k) => keys.includes(k))) {
+      let heuristicHit = [...prodKeys].some((k) => keys.includes(k));
+      if (!heuristicHit) {
+        try {
+          const decoded = await decodeScan(db, { raw: prod, targets: keys });
+          if (decoded.matched) {
+            const decodedKeys = [decoded.parsed.itemId, decoded.parsed.wclItemNo]
+              .filter((v): v is string => !!v)
+              .map(normalizePartNo);
+            if (decodedKeys.some((k) => keys.includes(k))) heuristicHit = true;
+          }
+        } catch {
+          // Best effort — the heuristic verdict stands.
+        }
+      }
+      if (!heuristicHit) {
         throw new HTTPException(409, { message: "product_mismatch" });
       }
     }

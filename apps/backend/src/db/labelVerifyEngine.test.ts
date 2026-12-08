@@ -517,3 +517,52 @@ test("fallback: a rule without verify settings keeps the raw exact-match branch"
   assert.equal(err.status, 409);
   assert.equal(err.message, "label_not_printed");
 });
+
+// 2026-12-08 SZ GZ2612-0165 (owner: label-check 掃產品+label 都唔得): the
+// product-pairing gate split the product raw on delimiters — TE GS1 raws
+// concatenate elements WITHOUT delimiters ("…PN2232553-1RVB…"), so every TE
+// product+label pairing 409'd product_mismatch. A heuristic miss now falls
+// through to the real template decode before rejecting.
+// The real fleet raw carries GS (\u001d) element separators and RS (\u001e)
+// framing (fetched verbatim from SZ GZ2612-0165's picking_packages).
+const TE_GS1_RAW =
+  "[)>\u001e06\u001dLT3S0852E7816537\u001dPN2232553-1\u001dRVB\u001dQT13500\u001dPO200234252464\u001dBT26227DA\u001dBX1\u001dDC26227\u001e";
+
+test("product pairing: TE GS1 product raw (no delimiters) passes via the template decode", async () => {
+  const ruleId = await insertRule("SO-DEMO-*", { template: "P:[part_no];Q:[qty]" });
+  const fx = await finishedOrder();
+  // Re-brand the first package as the TE part (the demo world is KOA-only).
+  await client.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand)
+    VALUES (${randomUUID()}, 'AMP(2232553-1)', 'TE-AMP(2232553-1)', 'TE')
+    ON CONFLICT DO NOTHING
+  `);
+  await client.db.execute(sql`
+    UPDATE picking_packages
+    SET scanned_part_no = 'AMP(2232553-1)', scanned_wcl_item_no = 'TE-AMP(2232553-1)'
+    WHERE id = ${fx.packageIds[0]!}
+  `);
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[0]!, "RAW-INNER-1");
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  // The label's part field must agree with the package identity too.
+  const result = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: "P:AMP(2232553-1);Q:1000",
+    productRaw: TE_GS1_RAW,
+    actorId: fx.actorId,
+  });
+  assert.equal(result.packageVerified, true);
+
+  // A product raw for a DIFFERENT part still rejects product_mismatch.
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[1]!, "RAW-INNER-2");
+  const wrong = await catchHttp(
+    verifyLabelApply(client.db, {
+      orderId: fx.orderId,
+      raw: "P:AMP(2232553-1);Q:1000",
+      productRaw: TE_GS1_RAW, // TE part vs the KOA package[1]
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(wrong.status, 409);
+});
