@@ -284,7 +284,7 @@ export const entities: Record<string, EntityConfig> = {
     fields: [
       { key: "brand", label: "admin.fields.brand", type: "text", required: true },
       { key: "barcodeTypes", label: "admin.fields.barcodeTypes", type: "json", hint: "admin.fields.barcodeTypesHint" },
-      { key: "outdatedLimitMonths", label: "admin.fields.outdatedLimitMonths", type: "number" },
+      { key: "outdatedLimitMonths", label: "admin.pages.supplierProfile.outdatedLimitInvalid", type: "number" },
       {
         key: "dateCodeFormat",
         label: "admin.fields.dateCodeFormat",
