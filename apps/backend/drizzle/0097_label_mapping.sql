@@ -17,6 +17,6 @@ CREATE TABLE IF NOT EXISTS "label_mapping" (
 --> statement-breakpoint
 ALTER TABLE "label_mapping" ADD COLUMN IF NOT EXISTS "key_fields" jsonb;
 --> statement-breakpoint
-ALTER TABLE "label_mapping" DROP COLUMN IF NOT EXISTS "key_field";
+ALTER TABLE "label_mapping" DROP COLUMN IF EXISTS "key_field";
 --> statement-breakpoint
-ALTER TABLE "label_mapping" DROP COLUMN IF NOT EXISTS "fields";
+ALTER TABLE "label_mapping" DROP COLUMN IF EXISTS "fields";
