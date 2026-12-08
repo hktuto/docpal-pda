@@ -36,6 +36,7 @@ export default {
     latencyTest: "Latency Test"
   },
   actions: {
+    back: "Back",
     scan: "Scan",
     cancel: "Cancel",
     close: "Close",
@@ -412,6 +413,10 @@ export default {
     finish: "Done"
   },
   manualReceiving: {
+    sharedHint: "This receiving task is shared — other operators can scan the same orders at the same time.",
+    sessionUpdated: "The list was updated by someone else — refreshed for you.",
+    orderHasItems: "This order already has items — remove them first.",
+    confirmDiscardShared: "Cancelling ends the shared task for everyone and discards all scanned items. Continue?",
     title: "Manual Receiving",
     boxUnit: "Box",
     addOrderNo: "Add order no.",

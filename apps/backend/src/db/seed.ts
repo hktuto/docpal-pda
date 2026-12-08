@@ -102,6 +102,10 @@ export const ALL_TABLES = [
   // label_mapping likewise: referenced by NAME from print_params jsonb, no
   // FK — list it or lookup rows leak across re-seeds.
   "label_mapping",
+  // Manual-receiving shared sessions: sessions have no inbound FK.
+  "manual_receiving_session_items",
+  "manual_receiving_session_orders",
+  "manual_receiving_sessions",
   "allocation_snapshot_rows",
   "allocation_snapshot_batches",
   "inventory_lot_sources",

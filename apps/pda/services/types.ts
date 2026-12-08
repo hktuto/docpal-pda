@@ -1433,6 +1433,59 @@ export interface CnManualReceiptItem {
 }
 
 /** One order number (訂單號) with its scanned items → po_no on the items. */
+// ---- 手動收貨 shared session (owner 2026-12-08) ----
+
+export interface ManualReceivingSessionItem {
+  id: string;
+  orderId: string;
+  partNo: string;
+  wclItemNo: string | null;
+  brand: string | null;
+  supplierCode: string | null;
+  qty: number;
+  dateCode: string | null;
+  lotCode: string | null;
+  coo: string | null;
+  cow: string | null;
+  raw: string | null;
+  scannedBy: string;
+  scannedByName: string | null;
+  createdDate: string;
+}
+
+export interface ManualReceivingSessionOrder {
+  id: string;
+  orderNo: string;
+  createdByName: string | null;
+  createdDate: string;
+  items: ManualReceivingSessionItem[];
+}
+
+export interface ManualReceivingSessionState {
+  id: string;
+  status: string;
+  brand: string | null;
+  supplierCode: string | null;
+  scanRevision: number;
+  createdByName: string | null;
+  createdDate: string;
+  orders: ManualReceivingSessionOrder[];
+}
+
+export interface ManualReceivingSessionItemInput {
+  orderId: string;
+  partNo: string;
+  wclItemNo?: string | null;
+  brand?: string | null;
+  supplierCode?: string | null;
+  qty: number;
+  dateCode?: string | null;
+  lotCode?: string | null;
+  coo?: string | null;
+  cow?: string | null;
+  raw?: string | null;
+}
+
 export interface CnManualReceiptOrder {
   orderNo: string;
   items: CnManualReceiptItem[];

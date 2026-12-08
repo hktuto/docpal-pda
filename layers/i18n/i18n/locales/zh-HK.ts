@@ -36,6 +36,7 @@ export default {
     latencyTest: "延遲測試"
   },
   actions: {
+    back: "返回",
     scan: "掃描",
     cancel: "取消",
     close: "關閉",
@@ -402,6 +403,10 @@ export default {
     finish: "完成"
   },
   manualReceiving: {
+    sharedHint: "呢個收貨任務係共享嘅——其他同事可以同時掃同一張單。",
+    sessionUpdated: "清單已被其他人更新，已為你重新整理。",
+    orderHasItems: "訂單已有貨品，請先移除貨品。",
+    confirmDiscardShared: "取消會結束呢個共享任務，所有人掃咗嘅貨都會被丟棄。確定？",
     title: "手動收貨",
     boxUnit: "件",
     addOrderNo: "新增訂單號",

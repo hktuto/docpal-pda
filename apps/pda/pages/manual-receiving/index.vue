@@ -1,21 +1,21 @@
 <script setup lang="ts">
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
 import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
-import {
-  isDuplicateOrderNo,
-  isDuplicateRaw,
-  normalizeOrderNo,
-  orderTotalQty,
-  type ManualReceivingDraftItem,
-  type ManualReceivingDraftOrder,
-} from "~/utils/manualReceiving";
-import type { CnManualReceiptOrder } from "~/services/types";
+import type {
+  ManualReceivingSessionItem,
+  ManualReceivingSessionItemInput,
+  ManualReceivingSessionOrder,
+  ManualReceivingSessionState,
+} from "~/services/types";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
 
-// 手動收貨 (spec 2026-10-27-manual-receiving-pda-design): one page, two views.
-// Task view stages order numbers + their scanned items locally; the scan view
-// decodes supplier labels into items (hardware scanner / camera OCR). 完成
-// commits the whole task via POST /receiving-cn/manual-receipts.
+// 手動收貨 — SHARED session (owner 2026-12-08): the task lives on the server
+// (manual_receiving_sessions) so several operators scan into the SAME task at
+// once — CN receiving scan's shared-PDA pattern: every mutation carries the
+// session scan_revision (stale → 409 scan_state_changed → reload), the server
+// locks the session row, and an SSE event refreshes the other devices.
+// One OPEN session at a time: opening the page joins it; 完成/取消 closes it
+// for everyone. Completion delegates to the unchanged CN manual receipt.
 
 definePageMeta({ title: "meta.manualReceiving" });
 
@@ -23,77 +23,127 @@ const { t } = useI18n();
 const { showToast } = useToast();
 const warehouse = useWarehouse();
 const { parseRawValue } = useLabelScan();
+const errorMessage = useErrorMessage();
 
-const orders = ref<ManualReceivingDraftOrder[]>([]);
-let nextUid = 1;
+const session = ref<ManualReceivingSessionState | null>(null);
+const loading = ref(true);
 
-// One task = one brand: locked by the first label that resolves to a supplier
-// template (single-brand profile → the brand, otherwise the supplier code).
-const taskBrand = ref<string | null>(null);
-// The locking label's supplier profile — once locked, restrict the hardware
-// decoder to its barcode types (same scope standard receiving applies; no
-// profile or empty barcodeTypes = keep scanning every type).
-const taskSupplierCode = ref<string | null>(null);
-useSupplierSymbologyScope(computed(() => taskSupplierCode.value ?? undefined));
+async function load(): Promise<void> {
+  try {
+    const res = await warehouse.getCurrentManualSession();
+    session.value = res.session;
+  } catch (e) {
+    showToast(e instanceof Error ? errorMessage(e) : String(e));
+  } finally {
+    loading.value = false;
+  }
+}
+
+// Another device mutated the session → refresh (SSE topic /manual-receiving).
+useVisibleReload(async () => { await load(); }, ["/manual-receiving"]);
+
+onMounted(load);
+
+/** The single mutation wrapper: sends the current revision, applies the
+ *  returned state, and maps the shared-session errors. Returns null on
+ *  failure (state already refreshed where needed). */
+async function mutate(
+  fn: (sessionId: string, revision: number) => Promise<{ session: ManualReceivingSessionState }>
+): Promise<ManualReceivingSessionState | null> {
+  const s = session.value;
+  if (!s) return null;
+  try {
+    const res = await fn(s.id, s.scanRevision);
+    session.value = res.session;
+    return res.session;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.includes("scan_state_changed") || msg.includes("manual_session_closed")) {
+      await load();
+      showToast(t("manualReceiving.sessionUpdated"));
+    } else if (msg.includes("label_already_scanned")) {
+      showToast(t("manualReceiving.duplicateLabel"));
+    } else if (msg.includes("manual_mixed_brand")) {
+      showToast(t("manualReceiving.mixedBrand", { brand: session.value?.brand ?? "" }));
+    } else if (msg.includes("manual_order_no_exists")) {
+      showToast(t("manualReceiving.duplicateOrderNo"));
+    } else if (msg.includes("manual_order_has_items")) {
+      showToast(t("manualReceiving.orderHasItems"));
+    } else {
+      showToast(e instanceof Error ? errorMessage(e) : String(e));
+    }
+    return null;
+  }
+}
+
+const orders = computed<ManualReceivingSessionOrder[]>(() => session.value?.orders ?? []);
+const taskBrand = computed(() => session.value?.brand ?? null);
+// The session's supplier profile restricts the hardware decoder to its
+// barcode types (same scope as the old local lock).
+useSupplierSymbologyScope(computed(() => session.value?.supplierCode ?? undefined));
 
 const view = ref<"task" | "scan">("task");
-const scanOrderIndex = ref(-1);
-let scanSnapshot: ManualReceivingDraftItem[] = [];
+const scanOrderId = ref<string | null>(null);
+const scanOrder = computed(() => orders.value.find((o) => o.id === scanOrderId.value) ?? null);
 
 // ---- task view: order numbers ----
 
 const newOrderNo = ref("");
 
-function addOrder() {
+async function addOrder() {
   const orderNo = newOrderNo.value.trim();
   if (!orderNo) return;
-  if (isDuplicateOrderNo(orders.value, orderNo)) {
+  if (!session.value) {
+    // First order of a fresh task — join-or-create the shared session.
+    try {
+      const res = await warehouse.ensureManualSession();
+      session.value = res.session;
+    } catch (e) {
+      showToast(e instanceof Error ? errorMessage(e) : String(e));
+      return;
+    }
+  }
+  if (orders.value.some((o) => o.orderNo.trim().toUpperCase() === orderNo.toUpperCase())) {
     showToast(t("manualReceiving.duplicateOrderNo"));
     return;
   }
-  orders.value.push({ orderNo, items: [] });
-  newOrderNo.value = "";
+  const updated = await mutate((id, rev) => warehouse.addManualSessionOrder(id, orderNo, rev));
+  if (updated) newOrderNo.value = "";
 }
 
 // 修改 order no dialog
 const editOrderOpen = ref(false);
-const editOrderIndex = ref(-1);
+const editOrderId = ref<string | null>(null);
 const editOrderValue = ref("");
 
-function openEditOrder(index: number) {
-  editOrderIndex.value = index;
-  editOrderValue.value = orders.value[index].orderNo;
+function openEditOrder(order: ManualReceivingSessionOrder) {
+  editOrderId.value = order.id;
+  editOrderValue.value = order.orderNo;
   editOrderOpen.value = true;
 }
 
-function saveEditOrder() {
+async function saveEditOrder() {
   const orderNo = editOrderValue.value.trim();
-  if (!orderNo) return;
-  if (isDuplicateOrderNo(orders.value, orderNo, editOrderIndex.value)) {
-    showToast(t("manualReceiving.duplicateOrderNo"));
-    return;
-  }
-  orders.value[editOrderIndex.value].orderNo = orderNo;
-  editOrderOpen.value = false;
+  const orderId = editOrderId.value;
+  if (!orderNo || !orderId) return;
+  const updated = await mutate((id, rev) => warehouse.renameManualSessionOrder(id, orderId, orderNo, rev));
+  if (updated) editOrderOpen.value = false;
 }
 
-function removeOrder(index: number) {
-  orders.value.splice(index, 1);
+async function removeOrder(order: ManualReceivingSessionOrder) {
+  await mutate((id, rev) => warehouse.removeManualSessionOrder(id, order.id, rev));
 }
 
 // ---- scan view ----
 
 const scanning = ref(false);
-const scanOrder = computed(() => orders.value[scanOrderIndex.value] ?? null);
 
-function openScan(index: number) {
-  scanOrderIndex.value = index;
-  scanSnapshot = [...orders.value[index].items];
+function openScan(order: ManualReceivingSessionOrder) {
+  scanOrderId.value = order.id;
   view.value = "scan";
 }
 
-function cancelScan() {
-  if (scanOrder.value) scanOrder.value.items = scanSnapshot;
+function backToTask() {
   view.value = "task";
 }
 
@@ -105,17 +155,48 @@ function finishScan() {
   view.value = "task";
 }
 
+// ---- item edit / review dialog ----
+
 const editItemOpen = ref(false);
 const editItemIsNew = ref(false);
-const editItemDraft = ref<ManualReceivingDraftItem | null>(null);
+interface ItemDraft {
+  id: string | null;
+  partNo: string;
+  wclItemNo: string;
+  brand?: string;
+  supplierCode?: string;
+  qty: number;
+  dateCode: string;
+  lotCode: string;
+  coo: string;
+  cow: string;
+  raw: string;
+}
+const editItemDraft = ref<ItemDraft | null>(null);
 
-function openEditItem(item: ManualReceivingDraftItem, isNew: boolean) {
-  editItemDraft.value = { ...item };
-  editItemIsNew.value = isNew;
+function openEditItem(item: ManualReceivingSessionItem) {
+  editItemDraft.value = {
+    id: item.id,
+    partNo: item.partNo,
+    wclItemNo: item.wclItemNo ?? "",
+    qty: item.qty,
+    dateCode: item.dateCode ?? "",
+    lotCode: item.lotCode ?? "",
+    coo: item.coo ?? "",
+    cow: item.cow ?? "",
+    raw: item.raw ?? "",
+  };
+  editItemIsNew.value = false;
   editItemOpen.value = true;
 }
 
-function saveEditItem() {
+function openNewItemDraft(draft: Omit<ItemDraft, "id">) {
+  editItemDraft.value = { ...draft, id: null };
+  editItemIsNew.value = true;
+  editItemOpen.value = true;
+}
+
+async function saveEditItem() {
   const draft = editItemDraft.value;
   const order = scanOrder.value;
   if (!draft || !order) return;
@@ -125,32 +206,50 @@ function saveEditItem() {
     showToast(t("manualReceiving.invalidItem"));
     return;
   }
-  draft.partNo = partNo;
-  draft.qty = qty;
   if (editItemIsNew.value) {
-    order.items.push(draft);
-  } else {
-    const index = order.items.findIndex((i) => i.uid === draft.uid);
-    if (index >= 0) order.items[index] = draft;
+    const updated = await mutate((id, rev) =>
+      warehouse.addManualSessionItem(id, {
+        orderId: order.id,
+        partNo,
+        wclItemNo: draft.wclItemNo.trim() || null,
+        brand: draft.brand ?? null,
+        supplierCode: draft.supplierCode ?? null,
+        qty,
+        dateCode: draft.dateCode.trim() || null,
+        lotCode: draft.lotCode.trim() || null,
+        coo: draft.coo.trim() || null,
+        cow: draft.cow.trim() || null,
+        raw: draft.raw.trim() || null,
+      }, rev)
+    );
+    if (updated) editItemOpen.value = false;
+  } else if (draft.id) {
+    const updated = await mutate((id, rev) =>
+      warehouse.updateManualSessionItem(id, draft.id!, {
+        partNo,
+        wclItemNo: draft.wclItemNo.trim() || null,
+        qty,
+        dateCode: draft.dateCode.trim() || null,
+        lotCode: draft.lotCode.trim() || null,
+        coo: draft.coo.trim() || null,
+        cow: draft.cow.trim() || null,
+      }, rev)
+    );
+    if (updated) editItemOpen.value = false;
   }
-  editItemOpen.value = false;
 }
 
-function deleteItem(item: ManualReceivingDraftItem) {
-  const order = scanOrder.value;
-  if (!order) return;
-  order.items = order.items.filter((i) => i.uid !== item.uid);
+async function deleteItem(item: ManualReceivingSessionItem) {
+  await mutate((id, rev) => warehouse.removeManualSessionItem(id, item.id, rev));
 }
+
+// ---- scanning ----
 
 async function handleRawScan(raw: string): Promise<boolean | void> {
   const order = scanOrder.value;
   if (!order) return false;
   const value = raw.trim();
   if (!value) return false;
-  if (isDuplicateRaw(order, value)) {
-    showToast(t("manualReceiving.duplicateLabel"));
-    return false;
-  }
   scanning.value = true;
   try {
     const result = await parseRawValue(value);
@@ -162,14 +261,9 @@ async function handleRawScan(raw: string): Promise<boolean | void> {
     const scanBrand = result.supplier
       ? (result.supplier.brands?.length === 1 ? result.supplier.brands[0] : result.supplier.code)
       : undefined;
-    if (scanBrand) {
-      if (!taskBrand.value) {
-        taskBrand.value = scanBrand;
-        taskSupplierCode.value = result.supplier?.code ?? null;
-      } else if (taskBrand.value !== scanBrand) {
-        showToast(t("manualReceiving.mixedBrand", { brand: taskBrand.value }));
-        return false;
-      }
+    if (scanBrand && taskBrand.value && taskBrand.value !== scanBrand) {
+      showToast(t("manualReceiving.mixedBrand", { brand: taskBrand.value }));
+      return false;
     }
     // Display the canonical master keys resolved from the parts table — the
     // client-side single-brand derivation (<brand>/<mpn>) is only a guess and
@@ -181,10 +275,9 @@ async function handleRawScan(raw: string): Promise<boolean | void> {
     } catch {
       master = null;
     }
-    const item: ManualReceivingDraftItem = {
-      uid: nextUid++,
+    const draft = {
       partNo: master?.partNo ?? parsed.itemId,
-      wclItemNo: master?.wclItemNo ?? parsed.wclItemNo,
+      wclItemNo: master?.wclItemNo ?? parsed.wclItemNo ?? "",
       brand: scanBrand ?? taskBrand.value ?? undefined,
       supplierCode: result.supplier?.code,
       qty: parsed.qty ?? 0,
@@ -195,8 +288,25 @@ async function handleRawScan(raw: string): Promise<boolean | void> {
       raw: value,
     };
     // The label gave no qty → the operator must confirm the row by hand.
-    if (item.qty > 0) order.items.push(item);
-    else openEditItem(item, true);
+    if (draft.qty > 0) {
+      await mutate((id, rev) =>
+        warehouse.addManualSessionItem(id, {
+          orderId: order.id,
+          partNo: draft.partNo,
+          wclItemNo: draft.wclItemNo || null,
+          brand: draft.brand ?? null,
+          supplierCode: draft.supplierCode ?? null,
+          qty: draft.qty,
+          dateCode: draft.dateCode || null,
+          lotCode: draft.lotCode || null,
+          coo: draft.coo || null,
+          cow: draft.cow || null,
+          raw: draft.raw || null,
+        }, rev)
+      );
+    } else {
+      openNewItemDraft(draft);
+    }
     return true;
   } catch (e) {
     showToast(e instanceof Error ? e.message : String(e));
@@ -211,10 +321,8 @@ useHardwareScanner({
   onScan: handleRawScan,
 });
 
-// ---- manual entry (spec 2026-11-25-manual-entry-receiving-design): products
-// without a QR code — key the label fields in and stage the item locally;
-// the commit still happens with the whole task on 完成. No candidate list
-// (parts are free-entry here), and the task brand applies if already locked.
+// ---- manual entry (products without a QR code) ----
+
 const manualEntryOpen = ref(false);
 
 async function commitManualEntry(payload: {
@@ -227,9 +335,6 @@ async function commitManualEntry(payload: {
 }) {
   const order = scanOrder.value;
   if (!order) return;
-  // Resolve the parts master: the item's wcl key + the task's brand lock.
-  // A brand-less task gets locked here just like the first template scan —
-  // without it the submit's brandRequired gate would block manual-only tasks.
   let wclItemNo = payload.partNo;
   let brand = taskBrand.value ?? undefined;
   try {
@@ -237,21 +342,22 @@ async function commitManualEntry(payload: {
     if (master) {
       wclItemNo = master.wclItemNo || wclItemNo;
       brand = brand ?? master.brand;
-      if (!taskBrand.value && brand) taskBrand.value = brand;
     }
   } catch { /* unknown part — the commit re-resolves server-side */ }
-  order.items.push({
-    uid: nextUid++,
-    partNo: payload.partNo,
-    wclItemNo,
-    brand,
-    qty: payload.qty,
-    dateCode: payload.dateCode,
-    lotCode: payload.lotCode,
-    coo: payload.coo,
-    cow: payload.cow,
-    raw: "",
-  });
+  await mutate((id, rev) =>
+    warehouse.addManualSessionItem(id, {
+      orderId: order.id,
+      partNo: payload.partNo,
+      wclItemNo,
+      brand: brand ?? null,
+      qty: payload.qty,
+      dateCode: payload.dateCode || null,
+      lotCode: payload.lotCode || null,
+      coo: payload.coo || null,
+      cow: payload.cow || null,
+      raw: null,
+    }, rev)
+  );
 }
 
 async function onCameraScan() {
@@ -266,48 +372,53 @@ const submitting = ref(false);
 const confirmDiscardOpen = ref(false);
 const confirmFinishOpen = ref(false);
 
-const canFinish = computed(() => orders.value.length > 0 && orders.value.every((o) => o.items.length > 0));
+const canFinish = computed(
+  () => orders.value.length > 0 && orders.value.every((o) => o.items.length > 0) && !!taskBrand.value
+);
 
 function cancelTask() {
-  if (orders.value.length === 0) {
+  if (!session.value || orders.value.length === 0) {
     navigateTo("/");
     return;
   }
   confirmDiscardOpen.value = true;
 }
 
-async function submit() {
-  if (!canFinish.value || submitting.value) return;
-  if (!taskBrand.value) {
-    showToast(t("manualReceiving.brandRequired"));
-    return;
+async function discardTask() {
+  confirmDiscardOpen.value = false;
+  if (session.value) {
+    await mutate((id, rev) => warehouse.cancelManualSession(id, rev));
   }
+  await navigateTo("/");
+}
+
+async function submit() {
+  const s = session.value;
+  if (!canFinish.value || submitting.value || !s) return;
   submitting.value = true;
   try {
-    const payload: CnManualReceiptOrder[] = orders.value.map((order) => ({
-      orderNo: order.orderNo,
-      items: order.items.map((item) => ({
-        partNo: item.partNo,
-        qty: item.qty,
-        ...(item.wclItemNo ? { wclItemNo: item.wclItemNo } : {}),
-        brand: item.brand ?? taskBrand.value!,
-        ...(item.supplierCode ? { supplierCode: item.supplierCode } : {}),
-        ...(item.dateCode ? { dateCode: item.dateCode } : {}),
-        ...(item.lotCode ? { lotCode: item.lotCode } : {}),
-        ...(item.coo ? { coo: item.coo } : {}),
-        ...(item.cow ? { cow: item.cow } : {}),
-        ...(item.raw ? { raw: item.raw } : {}),
-      })),
-    }));
-    await warehouse.createCnManualReceipt(payload);
+    await warehouse.completeManualSession(s.id, s.scanRevision);
+    session.value = null;
     showToast(t("manualReceiving.submitted"));
     await navigateTo("/put-away");
   } catch (e) {
-    showToast(e instanceof Error ? e.message : String(e));
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.includes("scan_state_changed") || msg.includes("manual_session_closed")) {
+      await load();
+      showToast(t("manualReceiving.sessionUpdated"));
+    } else if (msg.includes("manual_brand_required")) {
+      showToast(t("manualReceiving.brandRequired"));
+    } else {
+      showToast(e instanceof Error ? errorMessage(e) : String(e));
+    }
   } finally {
     submitting.value = false;
     confirmFinishOpen.value = false;
   }
+}
+
+function orderTotal(order: ManualReceivingSessionOrder): number {
+  return order.items.reduce((sum, i) => sum + i.qty, 0);
 }
 </script>
 
@@ -315,6 +426,8 @@ async function submit() {
   <div class="manual-receiving">
     <!-- Task view -->
     <template v-if="view === 'task'">
+      <p class="shared-hint">{{ $t("manualReceiving.sharedHint") }}</p>
+
       <div class="add-order">
         <label class="add-order__label" for="mr-order-no">{{ $t("manualReceiving.addOrderNo") }}</label>
         <div class="add-order__row">
@@ -332,30 +445,34 @@ async function submit() {
         </div>
       </div>
 
-      <EmptyState v-if="orders.length === 0" :message="$t('manualReceiving.noOrders')" />
+      <EmptyState v-if="!loading && orders.length === 0" :message="$t('manualReceiving.noOrders')" />
 
-      <div v-for="(order, index) in orders" :key="normalizeOrderNo(order.orderNo)" class="order-card">
+      <div v-for="order in orders" :key="order.id" class="order-card">
         <div class="order-card__head">
           <span class="order-card__no">
             {{ order.orderNo }}
             <span v-if="order.items.length" class="order-card__progress">
-              ({{ order.items.length }}{{ $t("manualReceiving.boxUnit") }}/{{ formatCompactQtyUpper(orderTotalQty(order)) }})
+              ({{ order.items.length }}{{ $t("manualReceiving.boxUnit") }}/{{ formatCompactQtyUpper(orderTotal(order)) }})
             </span>
           </span>
           <span class="order-card__actions">
-            <button class="btn btn--ghost btn--small" @click="openEditOrder(index)">
+            <button class="btn btn--ghost btn--small" @click="openEditOrder(order)">
               {{ $t("manualReceiving.edit") }}
             </button>
-            <button class="btn btn--small" @click="openScan(index)">
+            <button class="btn btn--ghost btn--small" @click="removeOrder(order)">
+              {{ $t("manualReceiving.delete") }}
+            </button>
+            <button class="btn btn--small" @click="openScan(order)">
               {{ $t("actions.scan") }}
             </button>
           </span>
         </div>
         <ul v-if="order.items.length" class="order-card__items">
-          <li v-for="item in order.items" :key="item.uid" class="order-card__item">
+          <li v-for="item in order.items" :key="item.id" class="order-card__item">
             <span class="item-part">{{ item.wclItemNo || item.partNo }}</span>
             <span class="item-meta">
               {{ item.dateCode || "—" }} · {{ formatCompactQtyUpper(item.qty) }}
+              <template v-if="item.scannedByName"> · {{ item.scannedByName }}</template>
             </span>
           </li>
         </ul>
@@ -380,15 +497,16 @@ async function submit() {
       <EmptyState v-if="!scanOrder || scanOrder.items.length === 0" :message="$t('manualReceiving.noScannedItems')" />
 
       <ul v-else class="scan-items">
-        <li v-for="item in scanOrder.items" :key="item.uid" class="scan-item">
+        <li v-for="item in scanOrder.items" :key="item.id" class="scan-item">
           <div class="scan-item__main">
             <span class="item-part">{{ item.wclItemNo || item.partNo }}</span>
             <span class="item-meta">
               {{ item.dateCode || "—" }} · {{ formatCompactQtyUpper(item.qty) }}
+              <template v-if="item.scannedByName"> · {{ item.scannedByName }}</template>
             </span>
           </div>
           <span class="scan-item__actions">
-            <button class="btn btn--ghost btn--small" @click="openEditItem(item, false)">
+            <button class="btn btn--ghost btn--small" @click="openEditItem(item)">
               {{ $t("manualReceiving.edit") }}
             </button>
             <button class="btn btn--danger btn--small" @click="deleteItem(item)">
@@ -402,15 +520,15 @@ async function submit() {
 
       <div class="footer">
         <button class="btn btn--ghost" @click="manualEntryOpen = true">{{ $t("manualEntry.title") }}</button>
-        <button class="btn btn--ghost" @click="cancelScan">{{ $t("actions.cancel") }}</button>
+        <button class="btn btn--ghost" @click="backToTask">{{ $t("actions.back") }}</button>
         <button class="btn" :disabled="!scanOrder || scanOrder.items.length === 0" @click="finishScan">
           {{ $t("manualReceiving.finishScan") }}
         </button>
       </div>
     </template>
 
-    <!-- Manual entry (spec 2026-11-25-manual-entry-receiving-design): stage
-         one item by hand — no candidate list, committed with the task. -->
+    <!-- Manual entry: key one item by hand — posted straight to the shared
+         session. -->
     <ManualEntryModal
       v-model="manualEntryOpen"
       :items="[]"
@@ -470,13 +588,13 @@ async function submit() {
       </div>
     </div>
 
-    <!-- Discard confirm -->
+    <!-- Discard confirm (shared: closes the task for EVERYONE) -->
     <div v-if="confirmDiscardOpen" class="modal-backdrop" @click.self="confirmDiscardOpen = false">
       <div class="modal">
-        <p>{{ $t("manualReceiving.confirmDiscard") }}</p>
+        <p>{{ $t("manualReceiving.confirmDiscardShared") }}</p>
         <div class="modal__actions">
           <button class="btn btn--ghost" @click="confirmDiscardOpen = false">{{ $t("actions.cancel") }}</button>
-          <button class="btn btn--danger" @click="navigateTo('/')">{{ $t("manualReceiving.confirm") }}</button>
+          <button class="btn btn--danger" @click="discardTask">{{ $t("manualReceiving.confirm") }}</button>
         </div>
       </div>
     </div>
@@ -499,6 +617,11 @@ async function submit() {
 <style scoped>
 .manual-receiving {
   padding-bottom: 4.5rem;
+}
+.shared-hint {
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
 }
 .add-order__label {
   display: block;

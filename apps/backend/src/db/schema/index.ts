@@ -22,3 +22,4 @@ export * from "./bug-reports.js";
 export * from "./cancel.js";
 export * from "./scanEvents.js";
 export * from "./internalTransferBatch.js";
+export * from "./manualReceiving.js";

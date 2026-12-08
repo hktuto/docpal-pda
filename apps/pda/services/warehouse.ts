@@ -48,6 +48,8 @@ import type {
   PutAwayScanResult,
   CnPutAwayCompleteItem,
   CnManualReceiptOrder,
+  ManualReceivingSessionItemInput,
+  ManualReceivingSessionState,
   CnManualReceiptResult,
   CnScanGroupFlagInput,
   CnScanGroupResetInput,
@@ -287,6 +289,18 @@ export interface WarehouseService {
   // 2026-10-27-manual-receiving-pda-design): commits the whole PDA-staged
   // task in one call; 404 while the cnReceiving flag is off.
   createCnManualReceipt(orders: CnManualReceiptOrder[]): Promise<CnManualReceiptResult>;
+  // 手動收貨 shared session (owner 2026-12-08): several operators scan into
+  // the same task — every mutation returns the fresh session state.
+  getCurrentManualSession(): Promise<{ session: ManualReceivingSessionState | null }>;
+  ensureManualSession(): Promise<{ session: ManualReceivingSessionState }>;
+  addManualSessionOrder(sessionId: string, orderNo: string, expectedRevision?: number): Promise<{ session: ManualReceivingSessionState }>;
+  renameManualSessionOrder(sessionId: string, orderId: string, orderNo: string, expectedRevision?: number): Promise<{ session: ManualReceivingSessionState }>;
+  removeManualSessionOrder(sessionId: string, orderId: string, expectedRevision?: number): Promise<{ session: ManualReceivingSessionState }>;
+  addManualSessionItem(sessionId: string, item: ManualReceivingSessionItemInput, expectedRevision?: number): Promise<{ session: ManualReceivingSessionState }>;
+  updateManualSessionItem(sessionId: string, itemId: string, patch: Partial<ManualReceivingSessionItemInput>, expectedRevision?: number): Promise<{ session: ManualReceivingSessionState }>;
+  removeManualSessionItem(sessionId: string, itemId: string, expectedRevision?: number): Promise<{ session: ManualReceivingSessionState }>;
+  completeManualSession(sessionId: string, expectedRevision?: number): Promise<{ session: ManualReceivingSessionState; receipt: CnManualReceiptResult }>;
+  cancelManualSession(sessionId: string, expectedRevision?: number): Promise<{ session: ManualReceivingSessionState }>;
 
   // CN receiving scan (收貨掃描, spec 2026-11-01-cn-receiving-scan) —
   // /receiving-cn/scan-tasks/*: PDF-upload CN orders confirmed via OCR sit

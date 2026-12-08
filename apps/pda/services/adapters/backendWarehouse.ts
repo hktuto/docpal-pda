@@ -77,6 +77,8 @@ import type {
   CnPutAwayCompleteItem,
   CnScannedLabel,
   CnManualReceiptOrder,
+  ManualReceivingSessionItemInput,
+  ManualReceivingSessionState,
   CnManualReceiptResult,
   CnScanGroupFlagInput,
   CnScanGroupResetInput,
@@ -683,6 +685,38 @@ export function createBackendWarehouseService(
 
     // CN manual receiving (手動收貨) — one commit call for the whole
     // PDA-staged task (spec 2026-10-27-manual-receiving-pda-design).
+    async getCurrentManualSession(): Promise<{ session: ManualReceivingSessionState | null }> {
+      return client.get("/manual-receiving/current");
+    },
+    async ensureManualSession(): Promise<{ session: ManualReceivingSessionState }> {
+      return client.post("/manual-receiving/sessions", {});
+    },
+    async addManualSessionOrder(sessionId: string, orderNo: string, expectedRevision?: number) {
+      return client.post(`/manual-receiving/sessions/${sessionId}/orders`, { orderNo, expectedRevision });
+    },
+    async renameManualSessionOrder(sessionId: string, orderId: string, orderNo: string, expectedRevision?: number) {
+      return client.patch(`/manual-receiving/sessions/${sessionId}/orders/${orderId}`, { orderNo, expectedRevision });
+    },
+    async removeManualSessionOrder(sessionId: string, orderId: string, expectedRevision?: number) {
+      const q = expectedRevision === undefined ? "" : `?expectedRevision=${expectedRevision}`;
+      return client.del(`/manual-receiving/sessions/${sessionId}/orders/${orderId}${q}`);
+    },
+    async addManualSessionItem(sessionId: string, item: ManualReceivingSessionItemInput, expectedRevision?: number) {
+      return client.post(`/manual-receiving/sessions/${sessionId}/items`, { ...item, expectedRevision });
+    },
+    async updateManualSessionItem(sessionId: string, itemId: string, patch: Partial<ManualReceivingSessionItemInput>, expectedRevision?: number) {
+      return client.patch(`/manual-receiving/sessions/${sessionId}/items/${itemId}`, { ...patch, expectedRevision });
+    },
+    async removeManualSessionItem(sessionId: string, itemId: string, expectedRevision?: number) {
+      const q = expectedRevision === undefined ? "" : `?expectedRevision=${expectedRevision}`;
+      return client.del(`/manual-receiving/sessions/${sessionId}/items/${itemId}${q}`);
+    },
+    async completeManualSession(sessionId: string, expectedRevision?: number) {
+      return client.post(`/manual-receiving/sessions/${sessionId}/complete`, { expectedRevision });
+    },
+    async cancelManualSession(sessionId: string, expectedRevision?: number) {
+      return client.post(`/manual-receiving/sessions/${sessionId}/cancel`, { expectedRevision });
+    },
     async createCnManualReceipt(orders: CnManualReceiptOrder[]): Promise<CnManualReceiptResult> {
       return client.post("/receiving-cn/manual-receipts", { orders });
     },
