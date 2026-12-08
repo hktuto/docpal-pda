@@ -11,6 +11,7 @@ import { queryGet } from "../db/query.js";
 import { builtinSupplierProfiles } from "../db/seed-supplier-profiles.js";
 import { buildKoaLabelRaw } from "./codecs.js";
 import { decodeScan } from "./index.js";
+import { invalidateDecodeCache } from "./cache.js";
 import { buildReelIdentity } from "../db/reelIdentity.js";
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
@@ -504,4 +505,39 @@ test("decodeScan hard-fails an unknown NCC drawing code past the targets gate", 
   assert.equal(result.matched, false);
   assert.equal(result.reason, "drawno_not_found");
   assert.equal(result.parsed.drawingNo, "999999");
+});
+
+// 2026-12-08 SZ GZ2612-0207: a KOA reel whose label carries NO "KOA/" or
+// "KOA+" marking — the wclItemNo segment is the bare MPN. The order target
+// is the WCL key ("KOA+<mpn>"), so the targets gate rejected the scan and
+// (with no KOA resolver) the ungated rerun was dropped too → matched:false →
+// the PDA fell back to the local OCR parser and posted the CODED qty
+// segment as a plain number (23 instead of 2000). The KOA resolver
+// translates the bare identity through the parts master and vouches for it.
+test("decodeScan: unmarked KOA label resolves through the parts master to the WCL-keyed target", async () => {
+  const partNo = "BPR58CYP10L37 20LJ";
+  const wclKey = `KOA+${partNo}`;
+  await client.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand)
+    VALUES (${randomUUID()}, ${partNo}, ${wclKey}, 'KOA')
+    ON CONFLICT DO NOTHING
+  `);
+  invalidateDecodeCache();
+  try {
+    // Label raw without any KOA marking: wcl segment = bare MPN, qty coded
+    // "23" = 2×10³ = 2000.
+    const raw = `:${partNo.replace(/\s+/g, "")}::23:S::C2606:${partNo}`;
+    const result = await decodeScan(client.db, { raw, targets: [wclKey] });
+    assert.equal(result.matched, true);
+    assert.equal(result.parsed.qty, 2000);
+    assert.equal(result.parsed.itemId, partNo);
+    assert.equal(result.parsed.wclItemNo, wclKey);
+
+    // A different order's target must NOT adopt the rerun.
+    const other = await decodeScan(client.db, { raw, targets: ["KOA+SOMETHING-ELSE 1A"] });
+    assert.equal(other.matched, false);
+  } finally {
+    await client.db.execute(sql`DELETE FROM parts WHERE part_no = ${partNo}`);
+    invalidateDecodeCache();
+  }
 });

@@ -122,11 +122,18 @@ test("duplicate wcl keys resolve when the order target names one", async () => {
   assert.equal(result.parsed.wclItemNo, "TE+AMP(1-4444555-6)");
 });
 
-test("non-TE suppliers never run the parts lookup", async () => {
+test("marked KOA labels keep their own identity (resolver only rescues gate rejections)", async () => {
+  // The KOA resolver (2026-12-08) runs in the targets-gate rescue pass only;
+  // a label whose values already pass keeps the LABEL's identity — master
+  // rows may carry a less canonical wcl key than the label.
   const raw = buildKoaLabelRaw({ partNo: "RK73H1JTTD3302F", qty: 500, dateCode: "2609", serialNo: "900001" });
   assert.ok(raw);
   const result = await decodeScan(client.db, { raw });
   assert.equal(result.matched, true);
   assert.equal(result.parsed.itemId, "RK73H1JTTD3302F");
   assert.equal(result.parsed.wclItemNo, "KOA+RK73H1JTTD3302F");
+  // Same with targets that match the label's own values.
+  const gated = await decodeScan(client.db, { raw, targets: ["KOA+RK73H1JTTD3302F"] });
+  assert.equal(gated.matched, true);
+  assert.equal(gated.parsed.wclItemNo, "KOA+RK73H1JTTD3302F");
 });

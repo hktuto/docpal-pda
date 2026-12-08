@@ -32,6 +32,7 @@ import type { AppDb } from "../../db.js";
 import type { DecodedScan } from "../template.js";
 import { resolve as resolveNcc } from "./ncc.js";
 import { resolve as resolveTe } from "./te.js";
+import { resolve as resolveKoa } from "./koa.js";
 
 /** DecodedScan["parsed"] — the label fields resolvers translate. */
 export type ParsedFields = DecodedScan["parsed"];
@@ -56,6 +57,7 @@ export interface BrandResolver {
 const registry: BrandResolver[] = [
   { name: "ncc-drawno", brands: ["NCC"], resolve: resolveNcc },
   { name: "te-parts", brands: ["TE"], resolve: resolveTe },
+  { name: "koa-parts", brands: ["KOA"], resolve: resolveKoa },
 ];
 
 /** The first resolver registered for any of the decoded profile's brands. */
