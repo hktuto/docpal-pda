@@ -1125,9 +1125,7 @@ export async function getPickingOrderDetail(
             il.coo AS "lotCoo", il.cow AS "lotCow",
             il.total_qty AS "lotTotalQty", il.allocated_qty AS "lotAllocatedQty",
             il.available_qty AS "lotAvailableQty",
-            (SELECT pt.brand FROM parts pt
-             WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(il.wcl_item_no, il.part_no), ' ', ''))
-             LIMIT 1) AS "lotBrand",
+            pb.brand AS "lotBrand",
             ro.batch_no AS "recvBatchNo", ri.invoice_no AS "recvInvoiceNo",
             ri.receiving_order_id AS "recvOrderId",
             rii.part_no AS "recvPartNo", rii.po_no AS "recvPoNo",
@@ -1138,6 +1136,8 @@ export async function getPickingOrderDetail(
             ito.status AS "transferStatus"
           FROM allocations a
           LEFT JOIN inventory_lots il ON il.id = a.inventory_lot_id
+          LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
+            ON pb.wcl_item_no = COALESCE(il.wcl_item_no, il.part_no)
           LEFT JOIN shelves sh ON sh.code = il.shelf_code
           LEFT JOIN receiving_invoice_items rii ON rii.id = a.receiving_invoice_item_id
           LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
@@ -1252,11 +1252,11 @@ export async function getPickingOrderDetail(
             il.shelf_code AS "sourceShelfCode",
             ro.batch_no AS "sourceBatchNo",
             COALESCE(il.date_code, rii.date_code) AS "sourceDateCode",
-            (SELECT pt.brand FROM parts pt
-             WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(pp.picking_part_no, pi2.part_no), ' ', ''))
-             LIMIT 1) AS "partBrand"
+            pb.brand AS "partBrand"
           FROM picking_packages pp
           LEFT JOIN picking_items pi2 ON pi2.id = pp.picking_item_id
+          LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
+            ON pb.wcl_item_no = COALESCE(pp.picking_part_no, pi2.part_no)
           LEFT JOIN inventory_lots il ON pp.source_type = 'inventory_lot' AND il.id = pp.source_id
           LEFT JOIN receiving_invoice_items rii ON pp.source_type = 'receiving-item' AND rii.id = pp.source_id
           LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
@@ -1296,10 +1296,10 @@ export async function getPickingOrderDetail(
         il.shelf_code AS "sourceShelfCode",
         ro.batch_no AS "sourceBatchNo",
         COALESCE(il.date_code, rii.date_code) AS "sourceDateCode",
-        (SELECT pt.brand FROM parts pt
-         WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(pp.picking_part_no, ' ', ''))
-         LIMIT 1) AS "partBrand"
+        pb.brand AS "partBrand"
       FROM picking_packages pp
+      LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
+        ON pb.wcl_item_no = pp.picking_part_no
       LEFT JOIN inventory_lots il ON pp.source_type = 'inventory_lot' AND il.id = pp.source_id
       LEFT JOIN receiving_invoice_items rii ON pp.source_type = 'receiving-item' AND rii.id = pp.source_id
       LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id

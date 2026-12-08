@@ -166,9 +166,7 @@ export async function getInternalTransferOrder(
                il.coo AS "lotCoo", il.cow AS "lotCow",
                il.total_qty AS "lotTotalQty", il.allocated_qty AS "lotAllocatedQty",
                il.available_qty AS "lotAvailableQty",
-               (SELECT pt.brand FROM parts pt
-                WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(il.wcl_item_no, il.part_no), ' ', ''))
-                LIMIT 1) AS "lotBrand",
+               pb.brand AS "lotBrand",
                ro.id AS "recvOrderId", ro.batch_no AS "recvBatchNo", ri.invoice_no AS "recvInvoiceNo",
                rii.part_no AS "recvPartNo", rii.po_no AS "recvPoNo",
                rii.received_qty AS "recvReceivedQty", rii.date_code AS "recvDateCode",
@@ -177,6 +175,8 @@ export async function getInternalTransferOrder(
         FROM internal_transfer_allocations ita
         JOIN internal_transfer_items iti ON iti.id = ita.transfer_item_id
         LEFT JOIN inventory_lots il ON il.id = ita.inventory_lot_id
+        LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
+          ON pb.wcl_item_no = COALESCE(il.wcl_item_no, il.part_no)
         LEFT JOIN shelves s ON s.code = il.shelf_code
         LEFT JOIN receiving_invoice_items rii ON rii.id = ita.receiving_invoice_item_id
         LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
@@ -269,11 +269,11 @@ export async function getInternalTransferOrder(
                itp.qty, itp.date_code AS "dateCode", itp.lot_code AS "lotCode",
                itp.coo, itp.cow, itp.shelf_code AS "shelfCode",
                itp.source_type AS "sourceType", itp.created_date AS "createdDate",
-               (SELECT pt.brand FROM parts pt
-                WHERE upper(replace(pt.wcl_item_no, ' ', '')) = upper(replace(COALESCE(iti.wcl_item_no, iti.part_no), ' ', ''))
-                LIMIT 1) AS "brand"
+               pb.brand AS "brand"
         FROM internal_transfer_packages itp
         JOIN internal_transfer_items iti ON iti.id = itp.transfer_item_id
+        LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
+          ON pb.wcl_item_no = COALESCE(iti.wcl_item_no, iti.part_no)
         WHERE itp.transfer_order_id = ${id}
         ORDER BY itp.created_date, itp.id`
   );
