@@ -112,6 +112,7 @@
       <CnPendingScanDialog
         v-if="cnMode && pendingScanDialogOpen"
         :scans="cnPendingScans"
+        :required-by-part="cnRequiredByPart"
         @remove="removeCnPendingScan"
         @close="pendingScanDialogOpen = false"
       />
@@ -868,14 +869,22 @@ const boxDialogItems = computed(() =>
   items.value.filter((it) => boxDialogLineIds.value.includes(it.id))
 );
 
+// Whole-order required qty per part_no — shared by the box dialog lines and
+// the pending-scan dialog groups (owner 2026-12-08: show the target, not
+// just the staged qty).
+const cnRequiredByPart = computed<Record<string, number>>(() => {
+  const out: Record<string, number> = {};
+  for (const it of items.value) {
+    const qty = it.lineQty ?? it.remainingQty + it.putAwayQty;
+    out[it.partNo] = (out[it.partNo] ?? 0) + qty;
+  }
+  return out;
+});
+
 const boxDialogLines = computed(() => {
   // Whole-order required qty per part_no: the operator sees how much of the
   // scanned product the entire order needs, not just this box's line.
-  const orderQtyByPart = new Map<string, number>();
-  for (const it of items.value) {
-    const qty = it.lineQty ?? it.remainingQty + it.putAwayQty;
-    orderQtyByPart.set(it.partNo, (orderQtyByPart.get(it.partNo) ?? 0) + qty);
-  }
+  const orderQtyByPart = new Map<string, number>(Object.entries(cnRequiredByPart.value));
   return boxDialogItems.value.map((item) => {
     const staged = scans.value
       .filter((s) => s.receivingInvoiceItemId === item.id)
@@ -885,6 +894,9 @@ const boxDialogLines = computed(() => {
       staged,
       remaining: Math.max(0, item.remainingQty - staged),
       orderQty: orderQtyByPart.get(item.partNo) ?? null,
+      // Committed qty (server) — the staged counter resets on batch commit,
+      // this keeps "how much was put away" visible (owner 2026-12-08).
+      putAway: item.putAwayQty ?? 0,
     };
   });
 });
@@ -1184,7 +1196,11 @@ async function handleCnItemScan(
  *  shelf-less — the next shelf scan claims them (selectShelf); when
  *  shelf-less the pending-scan dialog opens so the accumulation is visible. */
 function handleCnCartonScan(raw: string, cartonItems: PutAwayExpectedItem[]): boolean {
-  if (cartonScannedRaws.has(raw)) {
+  // cnSeenRaws carries the SERVER-committed carton raws (seeded from
+  // put_away_cn_scan_events on load) — cartonScannedRaws alone resets on
+  // page exit, so a carton committed in an earlier session re-staged
+  // silently (owner 2026-12-08: 出返 home 再入再掃冇 warning).
+  if (cartonScannedRaws.has(raw) || cnSeenRaws.value.has(raw)) {
     showToast(t("putAway.carton.duplicate", { carton: raw }));
     return false;
   }

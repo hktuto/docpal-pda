@@ -53,6 +53,11 @@
                 <span v-if="line.staged > 0" class="box-line__staged">
                   {{ $t('putAway.cn.box.scanned', { n: line.staged }) }}
                 </span>
+                <!-- Committed qty (server put_away_qty) — stays visible after
+                     the batch commit resets the staged counter. -->
+                <span v-if="(line.putAway ?? 0) > 0" class="box-line__putaway">
+                  {{ $t('putAway.cn.box.putAway', { n: line.putAway }) }}
+                </span>
                 <span v-if="line.item.id === selectedItemId && line.orderQty != null" class="box-line__order">
                   {{ $t('putAway.cn.box.orderTotal', { n: line.orderQty }) }}
                 </span>
@@ -89,6 +94,9 @@ export interface CnBoxDialogLine {
    *  part_no) — shown when the line is selected so the operator sees how
    *  much of this part the entire order needs. */
   orderQty?: number | null;
+  /** Committed put-away qty (server) — survives the batch commit that
+   *  resets `staged`. */
+  putAway?: number;
 }
 
 /** Batch identity decoded from the selected line's physical item QR. */
@@ -273,6 +281,11 @@ function close() {
   font-variant-numeric: tabular-nums;
 }
 
+.box-line__putaway {
+  color: var(--success, #047857);
+  font-weight: 600;
+  white-space: nowrap;
+}
 .box-line__staged {
   font-size: 0.75rem;
   font-weight: 600;

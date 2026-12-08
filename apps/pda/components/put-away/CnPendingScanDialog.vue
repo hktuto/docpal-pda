@@ -24,6 +24,11 @@
                 <span class="pending-scan__summary">
                   {{ $t('putAway.cn.pendingScan.groupQty', { count: group.scans.length, qty: fmtQty(group.total) }) }}
                 </span>
+                <!-- Order-level requirement for this part (owner 2026-12-08:
+                     要見到張單要掃幾多，唔止已掃幾多). -->
+                <span v-if="requiredOf(group.partNo) != null" class="pending-scan__required">
+                  {{ $t('putAway.cn.pendingScan.required', { qty: fmtQty(requiredOf(group.partNo)!) }) }}
+                </span>
                 <span class="pending-scan__chevron" :class="{ 'pending-scan__chevron--open': expanded.has(group.partNo) }">▾</span>
               </button>
               <ul v-if="expanded.has(group.partNo)" class="pending-scan__details">
@@ -66,7 +71,17 @@ import type { PutAwayScan } from "~/services/types";
  *  in one go (the existing selectShelf claim); an empty list auto-closes
  *  the dialog (watch in the page). */
 
-const props = defineProps<{ scans: PutAwayScan[] }>();
+const props = defineProps<{
+  scans: PutAwayScan[];
+  /** Whole-order required qty per part_no — shown per group so the operator
+   *  sees how much the order needs, not just what is staged. */
+  requiredByPart?: Record<string, number>;
+}>();
+
+function requiredOf(partNo: string): number | null {
+  const v = props.requiredByPart?.[partNo];
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
 
 const emit = defineEmits<{
   (e: "remove", scanId: string): void;
@@ -209,6 +224,12 @@ function fmtQty(qty: number): string {
   font-weight: 400;
   font-size: 0.8125rem;
   color: var(--text-secondary, #475467);
+  white-space: nowrap;
+}
+.pending-scan__required {
+  font-weight: 600;
+  font-size: 0.8125rem;
+  color: var(--primary, #0f766e);
   white-space: nowrap;
 }
 .pending-scan__chevron {
