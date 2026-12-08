@@ -13,6 +13,7 @@
 // labelApply.ts.
 
 import { dateCodeRank } from "./dateCode.js";
+import { isDatePatternTransform, datePatternToRegexSource } from "./labelDatePattern.js";
 
 // ---------------------------------------------------------------------------
 // Built-in field roles
@@ -129,7 +130,9 @@ export function tokenizeVerifyTemplate(template: string): TemplateToken[] {
     const close = template.indexOf("]", open);
     if (close < 0) throw new Error(`unclosed "[" (position ${open})`);
     const inner = template.slice(open + 1, close);
-    const m = inner.match(/^([A-Za-z0-9_]+)(?:\(([A-Za-z0-9_]+)\))?$/);
+    // Format charset: named formats ([A-Za-z0-9_]) plus generic date patterns
+    // ([date_code(yyyy/mm/dd)] — see labelDatePattern.ts).
+    const m = inner.match(/^([A-Za-z0-9_]+)(?:\(([A-Za-z0-9_\/.-]+)\))?$/);
     if (!m) {
       throw new Error(`invalid field "${inner}" (expected [key] or [key(format)] at position ${open})`);
     }
@@ -155,8 +158,9 @@ export function tokenizeVerifyTemplate(template: string): TemplateToken[] {
 // Format specifiers (parse-time value validation)
 // ---------------------------------------------------------------------------
 
-/** Value must match the format; label date codes compare through
- *  dateCodeCompareKey afterwards (week codes vs exact dates reconcile). */
+/** Named value formats. Generic date patterns ([key(yyyy/mm/dd)] …) are
+ *  valid too — they are recognised by shape, not listed here (see
+ *  labelDatePattern.ts). */
 const FORMAT_PATTERNS: Record<string, RegExp> = {
   yyyymmdd: /^\d{8}$/,
   yymmdd: /^\d{6}$/,
@@ -170,7 +174,14 @@ const FORMAT_PATTERNS: Record<string, RegExp> = {
 
 export const VERIFY_FORMATS = Object.keys(FORMAT_PATTERNS);
 
+/** Value must match the format; label date codes compare through
+ *  dateCodeCompareKey afterwards (week codes vs exact dates reconcile).
+ *  A generic date pattern (yyyy/mm/dd …) compiles to its digit-class regex.
+ */
 function formatMatches(format: string, value: string): boolean {
+  if (isDatePatternTransform(format)) {
+    return new RegExp(`^${datePatternToRegexSource(format)}$`).test(value);
+  }
   const pattern = FORMAT_PATTERNS[format];
   if (!pattern) return false;
   if (!pattern.test(value)) return false;
@@ -213,7 +224,7 @@ export function validateVerifyConfig(config: unknown): Validation {
   for (const token of tokens) {
     if (typeof token === "string") continue;
     if (!keys.has(token.key)) errors.push(`template: field "[${token.key}]" is not in the field list`);
-    if (token.format && !FORMAT_PATTERNS[token.format]) {
+    if (token.format && !FORMAT_PATTERNS[token.format] && !isDatePatternTransform(token.format)) {
       errors.push(`template: unknown format "${token.format}" on [${token.key}]`);
     }
   }
@@ -353,7 +364,7 @@ export function dateCodeCompareKey(value: string | null | undefined): string | n
   if (value == null) return null;
   const v = String(value).trim();
   if (v === "") return null;
-  let m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v);
+  let m = /^(\d{4})[-/.](\d{2})[-/.](\d{2})/.exec(v);
   if (m) return `${m[1]}${m[2]}${m[3]}`;
   if (/^\d{8}$/.test(v)) return v;
   if (/^\d{4}$/.test(v)) {

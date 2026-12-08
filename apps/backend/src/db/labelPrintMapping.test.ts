@@ -587,3 +587,39 @@ test("parity: yhft-ch-01 converter ≡ its mapping (item rows)", async () => {
   assert.equal(mapped[0].params.dateCode, "2026/03/02");
   assert.equal(mapped[0].params.qrcode1, "DRAW-9|LOT-Y1|SO-PARITY-2");
 });
+
+test("validatePrintParams: generic date patterns pass, non-pattern garbage still fails", () => {
+  assert.deepEqual(
+    validatePrintParams({
+      iqc: "[delivery_date(yyyy-mm-dd)]",
+      slash: "[delivery_date(yyyy/mm/dd)]",
+      eu: "[delivery_date(dd.mm.yyyy)]",
+      short: "[delivery_date(mm/dd)]",
+      dc: "[date_code(yyyy/mm/dd)]",
+    }),
+    { ok: true, errors: [] }
+  );
+  // Separators-only / spaces are not patterns → unknown transform.
+  assert.ok(
+    validatePrintParams({ a: "[delivery_date(///)]" }).errors[0].includes('unknown transform "///"')
+  );
+  assert.ok(
+    validatePrintParams({ a: "[delivery_date(yyyy mm dd)]" }).errors[0].includes("unknown transform")
+  );
+});
+
+test("renderExpression: date patterns reformat YYYY-MM-DD and week codes", () => {
+  const row = {
+    values: { delivery_date: "2026-12-08", date_code: "2649" },
+  };
+  // Explicit identity pattern.
+  assert.equal(renderExpression("[delivery_date(yyyy-mm-dd)]", row, () => "1"), "2026-12-08");
+  assert.equal(renderExpression("[delivery_date(yyyy/mm/dd)]", row, () => "1"), "2026/12/08");
+  assert.equal(renderExpression("[delivery_date(dd.mm.yyyy)]", row, () => "1"), "08.12.2026");
+  assert.equal(renderExpression("IQC [delivery_date(yyyymmdd)]", row, () => "1"), "IQC 20261208");
+  // Week code (YYWW canonical) resolves to the week's Monday (wk49 2026 → 2026-11-30).
+  assert.equal(renderExpression("[date_code(yyyy/mm/dd)]", row, () => "1"), "2026/11/30");
+  // Non-date values pass through unchanged (named-transform convention).
+  const odd = { values: { delivery_date: "TBD", date_code: "" } };
+  assert.equal(renderExpression("[delivery_date(yyyy/mm/dd)]", odd, () => "1"), "TBD");
+});

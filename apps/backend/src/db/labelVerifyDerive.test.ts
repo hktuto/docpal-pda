@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { deriveVerifyTemplateFromExpression, effectiveDeriveConfig, validateVerifyConfigDraft } from "./labelVerifyDerive.js";
-import { MAX_CODE_TYPE_LENGTH } from "./labelVerify.js";
+import { MAX_CODE_TYPE_LENGTH, validateVerifyConfig } from "./labelVerify.js";
 
 test("derive: flat prefix-marker expression mirrors into a template", () => {
   const r = deriveVerifyTemplateFromExpression("P:[part_no];Q:[qty];DC:[date_code(yyyymmdd)];C:[batch_ref]");
@@ -123,4 +123,13 @@ test("codeType: length cap is a save error, never a silent truncation", () => {
   );
   assert.equal(over.ok, false);
   assert.match(over.errors[0]!, /32 characters/);
+});
+
+test("derive: generic date-pattern transforms mirror to themselves", () => {
+  const result = deriveVerifyTemplateFromExpression("[part_no];[delivery_date(yyyy/mm/dd)]");
+  assert.ok(result.ok);
+  assert.equal(result.derived.template, "[part_no];[delivery_date(yyyy/mm/dd)]");
+  assert.deepEqual(result.derived.fields, [{ key: "part_no" }, { key: "delivery_date", role: "custom" }]);
+  // The mirrored template passes the same validation as a hand-typed one.
+  assert.deepEqual(validateVerifyConfig({ ...result.derived }), { ok: true, errors: [] });
 });

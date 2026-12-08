@@ -165,3 +165,40 @@ test("looseEqual: trim + case-insensitive, never equal when one side is empty", 
   assert.equal(looseEqual("", "TW"), false);
   assert.equal(looseEqual(null, null), false);
 });
+
+test("parse: generic date-pattern formats validate the captured shape", () => {
+  const ok = parseLabelWithTemplate(
+    tokenizeVerifyTemplate("D:[delivery_date(yyyy/mm/dd)]"),
+    "D:2026/12/08"
+  );
+  assert.ok(ok.ok);
+  assert.deepEqual(ok.parsed.values, { delivery_date: "2026/12/08" });
+  // Wrong separator for the pattern → parse failure.
+  const bad = parseLabelWithTemplate(
+    tokenizeVerifyTemplate("D:[delivery_date(yyyy/mm/dd)]"),
+    "D:2026-12-08"
+  );
+  assert.ok(!bad.ok);
+  assert.equal(bad.error.field, "delivery_date");
+});
+
+test("validate: generic date-pattern formats are accepted on template fields", () => {
+  const c = {
+    fields: [{ key: "delivery_date", role: "custom" }, { key: "part_no" }],
+    template: "P:[part_no];D:[delivery_date(yyyy/mm/dd)]",
+  };
+  assert.deepEqual(validateVerifyConfig(c), { ok: true, errors: [] });
+  const badSep = validateVerifyConfig({
+    ...c,
+    template: "P:[part_no];D:[delivery_date(yyyy mm dd)]",
+  });
+  // Spaces are not valid pattern characters — the template itself fails to
+  // tokenize (invalid field syntax), before format validation runs.
+  assert.equal(badSep.ok, false);
+});
+
+test("dateCodeCompareKey compacts separator-ful exact dates", () => {
+  assert.equal(dateCodeCompareKey("2026/12/08"), "20261208");
+  assert.equal(dateCodeCompareKey("2026.12.08"), "20261208");
+  assert.equal(dateCodeCompareKey("2026/12/08"), dateCodeCompareKey("2026-12-08"));
+});

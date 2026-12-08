@@ -25,9 +25,13 @@ import {
   type Validation,
 } from "./labelVerify.js";
 
+import { isDatePatternTransform } from "./labelDatePattern.js";
+
 /** Expression transform → verify inline format specifier. Both grammars
  *  validate the same value shapes, so the names carry over directly
- *  (labelVerify FORMAT_PATTERNS vs labelPrintMapping TRANSFORMS). */
+ *  (labelVerify FORMAT_PATTERNS vs labelPrintMapping TRANSFORMS). Generic
+ *  date patterns ([field(yyyy/mm/dd)] …) mirror to themselves — the verify
+ *  grammar recognises them by shape (labelDatePattern.ts). */
 export const TRANSFORM_TO_FORMAT: Record<string, string> = {
   yymmdd: "yymmdd",
   yyyymmdd: "yyyymmdd",
@@ -86,7 +90,10 @@ export function deriveVerifyTemplateFromExpression(expr: string): DeriveResult {
     seen.add(field);
     let format: string | null = null;
     if (transform) {
-      format = TRANSFORM_TO_FORMAT[transform] ?? null;
+      // Named transforms map through TRANSFORM_TO_FORMAT; a generic date
+      // pattern (yyyy/mm/dd …) is its own verify format — the verify grammar
+      // compiles the same digit-class regex (labelDatePattern.ts).
+      format = TRANSFORM_TO_FORMAT[transform] ?? (isDatePatternTransform(transform) ? transform : null);
       if (!format) {
         return {
           ok: false,

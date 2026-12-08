@@ -12,6 +12,7 @@
 import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { queryAll, type DbOrTx } from "./query.js";
+import { isDatePatternTransform, formatDatePattern } from "./labelDatePattern.js";
 import { extractMoq, lookupCustItems } from "./custItemLookup.js";
 import { dateCodeRank, toWeekConventionDateCode } from "./dateCode.js";
 import { dateCodeWeekConvention } from "../config.js";
@@ -181,7 +182,11 @@ export function validatePrintParams(printParams: unknown): PrintParamsValidation
         }
         continue;
       }
-      if (transform !== null && !TRANSFORMS[transform]) errors.push(`${param}: unknown transform "${transform}"`);
+      // A transform is either a registered named transform or a generic
+      // date pattern ([delivery_date(yyyy/mm/dd)] — see labelDatePattern.ts).
+      if (transform !== null && !TRANSFORMS[transform] && !isDatePatternTransform(transform)) {
+        errors.push(`${param}: unknown transform "${transform}"`);
+      }
       if (args.length > 0) errors.push(`${param}: transform "${transform}" takes no argument`);
     }
   }
@@ -270,8 +275,11 @@ export function renderExpression(
             convention: dateCodeWeekConvention(),
             exactDate: row.exactDate,
           }) ?? "";
+      } else if (token.transform) {
+        const named = TRANSFORMS[token.transform];
+        out += named ? named(raw) : formatDatePattern(raw, token.transform);
       } else {
-        out += token.transform ? TRANSFORMS[token.transform](raw) : raw;
+        out += raw;
       }
     }
   }
