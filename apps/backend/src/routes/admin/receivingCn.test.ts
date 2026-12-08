@@ -1991,3 +1991,41 @@ test("delete workflow: 404 unknown id, 409 non-terminal, failed/cancelled remova
   );
   assert.ok(running);
 });
+
+// 2026-12-08 owner report: a freshly uploaded workflow (DocPal hasn't
+// returned data — batch_no AND invoice_no both NULL) was invisible in the
+// admin list until the sync stamped a key. It must list as a pending
+// placeholder identified by its filename.
+test("orders list: fresh upload with NULL batch/invoice shows as a pending placeholder", async () => {
+  await reseed(client);
+  const token = await login("admin", "DocPalAdmin2026!");
+  await client.db.execute(
+    sql`INSERT INTO receiving_cn_workflows (id, phase, filename, docpal_process_id, status, payload, created_by)
+        VALUES ('wf-fresh-1', 'pdf', 'shipper-20261208.pdf', 'proc-fresh-1', 'workflow_running', '{}'::jsonb, 'admin')`
+  );
+
+  const res = await app.request("/admin/receiving-cn/orders", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    pending: { id: string; batchNo: string | null; filename: string | null; status: string }[];
+  };
+  const row = body.pending.find((p) => p.id === "wf-fresh-1");
+  assert.ok(row, "fresh upload must appear in pending");
+  assert.equal(row.batchNo, null);
+  assert.equal(row.filename, "shipper-20261208.pdf");
+  assert.equal(row.status, "processing"); // workflow_running → UI "processing"
+
+  // Filename participates in the search filter.
+  const hit = await app.request("/admin/receiving-cn/orders?search=shipper-2026", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const hitBody = (await hit.json()) as { pending: { id: string }[] };
+  assert.ok(hitBody.pending.some((p) => p.id === "wf-fresh-1"));
+  const miss = await app.request("/admin/receiving-cn/orders?search=nomatchxyz", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const missBody = (await miss.json()) as { pending: { id: string }[] };
+  assert.equal(missBody.pending.some((p) => p.id === "wf-fresh-1"), false);
+});

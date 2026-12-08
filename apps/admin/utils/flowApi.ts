@@ -1381,9 +1381,11 @@ export interface CnPendingRow {
   kind: "pending";
   /** receiving_cn_workflows id — the remove-failed-upload action targets it. */
   id: string;
-  batchNo: string;
-  invoiceNo: string;
-  supplier: string;
+  /** NULL until DocPal returns data — the row shows `filename` instead. */
+  batchNo: string | null;
+  invoiceNo: string | null;
+  supplier: string | null;
+  filename: string | null;
   /** "processing" while the workflow runs; "failed"/"cancelled" pass through. */
   status: string;
   error: string | null;

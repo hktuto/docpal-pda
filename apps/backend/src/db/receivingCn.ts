@@ -1371,9 +1371,12 @@ export interface CnPendingOrderRow {
   kind: "pending";
   /** receiving_cn_workflows id — the remove-failed-upload action targets it. */
   id: string;
-  batchNo: string;
+  /** NULL until DocPal returns data (invoice_no/batch_no unstamped) — the
+   *  list shows `filename` as the placeholder identity (2026-12-08). */
+  batchNo: string | null;
   invoiceNo: string | null;
   supplier: string | null;
+  filename: string | null;
   status: string;
   error: string | null;
   docpalBusinessKey: string | null;
@@ -1441,16 +1444,19 @@ export async function listCnOrders(
         db,
         sql`SELECT wf.id,
                COALESCE(batch_no, invoice_no) AS "batchNo",
-               invoice_no AS "invoiceNo", supplier, status, error,
+               invoice_no AS "invoiceNo", supplier, filename, status, error,
                docpal_business_key AS "docpalBusinessKey", created_date AS "createdDate"
         FROM receiving_cn_workflows wf
-        WHERE COALESCE(batch_no, invoice_no) IS NOT NULL
-          AND NOT EXISTS (
+        -- Fresh uploads have neither batch_no nor invoice_no yet (DocPal
+        -- hasn't returned data) — they must STILL list as pending
+        -- placeholders (2026-12-08), identified by filename.
+        WHERE NOT EXISTS (
             SELECT 1 FROM receiving_orders_cn ro
             WHERE ro.batch_no = COALESCE(wf.batch_no, wf.invoice_no)
           )
           ${like ? sql`AND (wf.batch_no ILIKE ${like}
                       OR wf.invoice_no ILIKE ${like}
+                      OR wf.filename ILIKE ${like}
                       OR wf.supplier ILIKE ${like})` : sql``}
         ORDER BY created_date DESC, id`
       );

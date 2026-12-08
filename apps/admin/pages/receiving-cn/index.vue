@@ -69,7 +69,7 @@ const { table, pagination, resetColumnState } = useAdminTable({
   tableId: "receiving-cn-orders",
   columns: columnDefs,
   rows,
-  getRowId: (r) => (r.kind === "order" ? `o:${r.batchNo}` : `p:${r.batchNo}`),
+  getRowId: (r) => (r.kind === "order" ? `o:${r.batchNo}` : `p:${r.id}`),
   server: { total },
   defaultPageSize: 50,
 });
@@ -247,7 +247,7 @@ const removingId = ref("");
 
 async function removePending(row: CnMergedRow) {
   if (row.kind !== "pending") return;
-  if (!confirm(t("admin.pages.receivingCn.removeConfirm", { batchNo: row.batchNo }))) return;
+  if (!confirm(t("admin.pages.receivingCn.removeConfirm", { batchNo: row.batchNo ?? row.filename ?? row.id }))) return;
   removingId.value = row.id;
   try {
     await flow.deleteCnWorkflow(row.id);
@@ -319,7 +319,7 @@ function putAwayStatusClass(s: string): string {
           class="clickable"
           @click="navigateTo(`/receiving-cn/${encodeURIComponent(row.batchNo)}`)"
         >{{ row.batchNo }}</span>
-        <span v-else class="pending-batch">{{ row.batchNo }}</span>
+        <span v-else class="pending-batch">{{ row.batchNo ?? row.filename ?? "—" }}</span>
       </template>
       <template #cell-invoiceNo="{ row }">
         <span :class="{ 'pending-text': row.kind === 'pending' }">{{ row.invoiceNo }}</span>
