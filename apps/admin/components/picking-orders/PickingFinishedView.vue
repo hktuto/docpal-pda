@@ -6,7 +6,14 @@
 // shipping box each package went into.
 // Allocation columns are intentionally absent here — see AllocationView.
 import type { AdminColumnDef } from "~/composables/useAdminTable";
-import type { OrderLogsParams, OrderLogsPage, PickingOrderDetail } from "~/utils/flowApi";
+import type {
+  CountryRow,
+  OrderLogsParams,
+  OrderLogsPage,
+  PickingOrderDetail,
+  SubInventoryRow,
+} from "~/utils/flowApi";
+import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 // Edit modal is auto-imported as ReceivingItemEditModal (receiving's shared
 // ItemEditModal.vue — also used by the stock-search lot edit).
@@ -49,6 +56,116 @@ const flow = useFlowApi();
 // The audit-log table fetches itself; the page bumps logsKey after
 // mutations that write logs (both view-internal and page-head actions).
 const fetchLogs = (p: OrderLogsParams): Promise<OrderLogsPage> => flow.listPickingOrderLogs(orderId, p);
+
+// ---------------------------------------------------------------------------
+// Order-info section — mirrors OrderDetailView's info grid (customer, type,
+// remark, ship-to, org/sub-inventory, delivery date) so those fields stay
+// visible at picking_finished too (owner request: show them in every status;
+// whether to lock editing here is decided later). Keep both copies in sync —
+// a shared component can be extracted when needed.
+// ---------------------------------------------------------------------------
+
+// Delivery date AUTO-SAVE (owner request 2026-12-19): a date change PATCHes
+// immediately (composable: optimistic, rolls back + banner on failure);
+// ship-to / location pair keep the manual Save.
+const deliveryAuto = useDeliveryDateAutoSave({
+  save: (d) => flow.updatePickingOrder(orderId, { deliveryDate: d }),
+  refresh: () => props.refresh(),
+  failureMessage: (e: unknown) => `${t("admin.pages.pickingOrders.deliveryDateAutoSaveFailed")}: ${e?.message ?? String(e)}`,
+});
+
+const deliveryDate = deliveryAuto.value;
+const deliverySaving = deliveryAuto.saving;
+const deliveryError = deliveryAuto.error;
+
+const shipToInput = ref(""); // country code; "" = none
+const savingInfo = ref(false);
+const infoSaved = ref(false);
+const infoError = ref("");
+
+const countries = ref<CountryRow[]>([]);
+const countryOptions = computed<SearchableSelectOption[]>(() =>
+  [...countries.value].sort((a, b) => a.name.localeCompare(b.name, undefined,  { sensitivity: 'base' })).map((c) => ({ value: c.code, label: c.name }))
+);
+
+const subInventories = ref<SubInventoryRow[]>([]);
+const editOrgId = ref(""); // "" = none
+const editSubInventory = ref(""); // "" = none
+const locationError = ref("");
+
+const orgOptions = computed<SearchableSelectOption[]>(() => {
+  const seen = new Set<number>();
+  for (const r of subInventories.value) seen.add(r.orgId);
+  return [...seen].sort((a, b) => a - b).map((o) => ({ value: String(o), label: String(o) }));
+});
+
+const subInventoryOptions = computed<SearchableSelectOption[]>(() =>
+  subInventories.value
+    .filter((r) => String(r.orgId) === editOrgId.value)
+    .map((r) => ({
+      value: r.secondaryInventoryName,
+      label: r.subinvDescription ? `${r.secondaryInventoryName} — ${r.subinvDescription}` : r.secondaryInventoryName,
+    }))
+);
+
+// A sub-inventory code only exists under its own org — drop the selection
+// when the org changes to one that doesn't have it.
+watch(editOrgId, () => {
+  if (editSubInventory.value && !subInventoryOptions.value.some((o) => o.value === editSubInventory.value)) {
+    editSubInventory.value = "";
+  }
+});
+
+async function saveInfo() {
+  infoSaved.value = false;
+  infoError.value = "";
+  locationError.value = "";
+  const orgSet = editOrgId.value !== "";
+  const subSet = editSubInventory.value !== "";
+  if (orgSet !== subSet) {
+    locationError.value = t("admin.pages.pickingOrders.locationPairRequired");
+    return;
+  }
+  savingInfo.value = true;
+  try {
+    await flow.updatePickingOrder(orderId, {
+      deliveryDate: deliveryAuto.value.value || null,
+      shipTo: shipToInput.value || null,
+      orgId: orgSet ? Number(editOrgId.value) : null,
+      subInventoryCode: subSet ? editSubInventory.value : null,
+    });
+    await props.refresh();
+    infoSaved.value = true;
+  } catch (e: any) {
+    infoError.value = e.message;
+  } finally {
+    savingInfo.value = false;
+  }
+}
+
+// Fetch the dropdown sources once (pickers stay empty on failure; the order
+// still renders) and sync edit inputs from the order prop on each reload.
+onMounted(() => {
+  flow
+    .listSubInventories()
+    .then((rows) => (subInventories.value = rows))
+    .catch(() => {}); // picker options stay empty; the order still loads
+  flow
+    .listCountries()
+    .then((rows) => (countries.value = rows))
+    .catch(() => {});
+});
+
+watch(
+  () => props.order,
+  (o) => {
+    deliveryAuto.syncFrom(o);
+    shipToInput.value = o.shipTo ?? "";
+    editOrgId.value = o.orgId != null ? String(o.orgId) : "";
+    editSubInventory.value = o.subInventoryCode ?? "";
+  },
+  { immediate: true }
+);
 
 
 // ---------------------------------------------------------------------------
@@ -367,6 +484,64 @@ defineExpose({
 
 <template>
   <div>
+    <!-- Order info: same fields as the detail view's info grid, shown here
+         too so they are visible in every status (keep both copies in sync). -->
+    <div v-if="deliveryError" class="error-banner">{{ deliveryError }}</div>
+    <div v-if="infoError" class="error-banner">{{ infoError }}</div>
+    <div class="detail-grid">
+      <div><div class="dt">{{ $t("admin.pages.pickingOrders.customer") }}</div><div class="dd">{{ order.customerCode ?? "—" }}</div></div>
+      <div><div class="dt">{{ $t("admin.pages.pickingOrders.type") }}</div><div class="dd">{{ order.pickingOrderType ?? "—" }}</div></div>
+      <div><div class="dt">{{ $t("admin.pages.pickingOrders.remark") }}</div><div class="dd">{{ order.remark ?? "—" }}</div></div>
+      <div>
+        <div class="dt">{{ $t("admin.pages.pickingOrders.shipTo") }}</div>
+        <div class="dd date-edit">
+          <SearchableSelect
+            v-model="shipToInput"
+            :options="countryOptions"
+            :all-label="$t('admin.pages.pickingOrders.locationNone')"
+            :aria-label="$t('admin.pages.pickingOrders.shipTo')"
+            :multiple="false"
+            class="ship-to-select"
+          />
+        </div>
+      </div>
+      <div>
+        <div class="dt">{{ $t("admin.pages.pickingOrders.orgSubInventory") }}</div>
+        <div class="dd location-edit">
+          <SearchableSelect
+            v-model="editOrgId"
+            :options="orgOptions"
+            :all-label="$t('admin.pages.pickingOrders.locationNone')"
+            :aria-label="$t('admin.pages.pickingOrders.locationOrg')"
+            :multiple="false"
+          />
+          <SearchableSelect
+            v-model="editSubInventory"
+            :options="subInventoryOptions"
+            :all-label="$t('admin.pages.pickingOrders.locationNone')"
+            :aria-label="$t('admin.pages.pickingOrders.locationSubInventory')"
+            :multiple="false"
+          />
+        </div>
+        <div v-if="locationError" class="field-error">{{ locationError }}</div>
+      </div>
+      <div>
+        <div class="dt">
+          {{ $t("admin.pages.pickingOrders.deliveryDate") }}
+          <span v-if="deliverySaving" class="muted">{{ $t("admin.common.saving") }}</span>
+        </div>
+        <div class="dd date-edit">
+          <input v-model="deliveryDate" type="date" :disabled="deliverySaving" @change="deliveryAuto.onChange" />
+        </div>
+      </div>
+    </div>
+    <div class="info-actions">
+      <span v-if="infoSaved" class="muted">{{ $t("admin.pages.pickingOrders.saved") }}</span>
+      <button class="btn btn-primary" :disabled="savingInfo" @click="saveInfo">
+        {{ savingInfo ? $t("admin.common.saving") : $t("admin.common.save") }}
+      </button>
+    </div>
+
     <!-- Summary: packaged orders show the PACKING record table (the 打包
          figures); otherwise the scan-stat cards. -->
     <template v-if="packaged">
@@ -550,5 +725,40 @@ defineExpose({
 }
 .edit-btn {
   padding: 0 0.375rem;
+}
+/* Order-info grid (copied from OrderDetailView — same block, keep in sync) */
+.date-edit {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.date-edit input {
+  padding: 0.3125rem 0.4375rem;
+  border: 1px solid #b6c2cd;
+  border-radius: 0.25rem;
+}
+.info-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.ship-to-select {
+  min-width: 13.75rem;
+}
+.location-edit {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.location-edit > * {
+  min-width: 8.75rem;
+}
+.field-error {
+  margin-top: 0.25rem;
+  font-size: 0.8125rem;
+  color: #b3261e;
 }
 </style>
