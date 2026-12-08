@@ -16,9 +16,17 @@
       <div class="modal__body">
         <p class="subtitle">{{ $t('putAway.cn.boxPicker.scanHint') }}</p>
 
+        <input
+          v-model="boxFilter"
+          type="search"
+          class="box-picker__search"
+          :placeholder="$t('putAway.cn.boxPicker.searchPlaceholder')"
+          :aria-label="$t('putAway.cn.boxPicker.searchPlaceholder')"
+        />
+
         <ul class="box-picker__list">
           <li
-            v-for="entry in entries"
+            v-for="entry in filteredEntries"
             :key="entry.invoiceNo + '-' + entry.ctnNo"
             :class="{ 'box-picker__row--done': entry.remaining <= 0 }"
           >
@@ -78,6 +86,17 @@ defineProps<{
   /** Show each row's invoice no (tasks spanning several invoices). */
   multiInvoice: boolean;
 }>();
+
+const boxFilter = ref("");
+
+/** Rows matching the search text (box no / invoice no, case-insensitive). */
+const filteredEntries = computed(() => {
+  const q = boxFilter.value.trim().toLowerCase();
+  if (!q) return entries;
+  return entries.filter(
+    (e) => e.ctnNo.toLowerCase().includes(q) || e.invoiceNo.toLowerCase().includes(q)
+  );
+});
 
 const emit = defineEmits<{
   (e: "select", entry: CnBoxPickerEntry): void;
@@ -139,6 +158,17 @@ const emit = defineEmits<{
   display: flex;
   flex-direction: column;
   gap: 0.375rem;
+}
+.box-picker__search {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
 }
 .box-picker__row {
   display: flex;

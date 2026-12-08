@@ -855,14 +855,26 @@ const boxDialogItems = computed(() =>
   items.value.filter((it) => boxDialogLineIds.value.includes(it.id))
 );
 
-const boxDialogLines = computed(() =>
-  boxDialogItems.value.map((item) => {
+const boxDialogLines = computed(() => {
+  // Whole-order required qty per part_no: the operator sees how much of the
+  // scanned product the entire order needs, not just this box's line.
+  const orderQtyByPart = new Map<string, number>();
+  for (const it of items.value) {
+    const qty = it.lineQty ?? it.remainingQty + it.putAwayQty;
+    orderQtyByPart.set(it.partNo, (orderQtyByPart.get(it.partNo) ?? 0) + qty);
+  }
+  return boxDialogItems.value.map((item) => {
     const staged = scans.value
       .filter((s) => s.receivingInvoiceItemId === item.id)
       .reduce((sum, s) => sum + s.qty, 0);
-    return { item, staged, remaining: Math.max(0, item.remainingQty - staged) };
-  })
-);
+    return {
+      item,
+      staged,
+      remaining: Math.max(0, item.remainingQty - staged),
+      orderQty: orderQtyByPart.get(item.partNo) ?? null,
+    };
+  });
+});
 
 const boxSelectedItemId = computed(
   () => boxSelection.value?.portions[0]?.item.id ?? null

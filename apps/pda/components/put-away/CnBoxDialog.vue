@@ -27,9 +27,9 @@
               :class="{ 'box-line--selected': line.item.id === selectedItemId, 'box-line--done': line.remaining <= 0 }"
             >
               <span class="box-line__main">
-                <span class="box-line__part">{{ line.item.partNo }}</span>
+                <span class="box-line__part">{{ line.item.wclItemNo || line.item.partNo }}</span>
                 <span v-if="line.item.wclItemNo && line.item.wclItemNo !== line.item.partNo" class="box-line__wcl">
-                  {{ line.item.wclItemNo }}
+                  {{ line.item.partNo }}
                 </span>
                 <!-- Selected via a physical item QR scan: show the scanned
                      batch identity so the operator can verify before the
@@ -49,6 +49,12 @@
                 <span class="box-line__qty">
                   <template v-if="line.remaining <= 0">{{ $t('putAway.cn.box.done') }}</template>
                   <template v-else>{{ $t('putAway.cn.box.qty', { remaining: line.remaining, line: line.item.lineQty ?? '?' }) }}</template>
+                </span>
+                <span v-if="line.staged > 0" class="box-line__staged">
+                  {{ $t('putAway.cn.box.scanned', { n: line.staged }) }}
+                </span>
+                <span v-if="line.item.id === selectedItemId && line.orderQty != null" class="box-line__order">
+                  {{ $t('putAway.cn.box.orderTotal', { n: line.orderQty }) }}
                 </span>
               </span>
             </div>
@@ -79,6 +85,10 @@ export interface CnBoxDialogLine {
   staged: number;
   /** remainingQty net of staged — what is still physically in the box. */
   remaining: number;
+  /** Whole-order required qty for this product (all lines with the same
+   *  part_no) — shown when the line is selected so the operator sees how
+   *  much of this part the entire order needs. */
+  orderQty?: number | null;
 }
 
 /** Batch identity decoded from the selected line's physical item QR. */
@@ -211,7 +221,7 @@ function close() {
 
 .box-line__part {
   font-weight: 600;
-  font-size: 0.9375rem;
+  font-size: 0.8125rem;
   word-break: break-word;
 }
 
@@ -260,6 +270,19 @@ function close() {
 
 .box-line__qty {
   font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.box-line__staged {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.box-line__order {
+  font-size: 0.75rem;
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
 
