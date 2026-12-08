@@ -81,7 +81,7 @@ export interface CnBoxPickerEntry {
  *  barcode. Selecting a box opens the same box dialog a carton-QR scan
  *  would (same box numbering — listCnBoxes reuses resolveCnBox's rule). */
 
-defineProps<{
+const props = defineProps<{
   entries: CnBoxPickerEntry[];
   /** Show each row's invoice no (tasks spanning several invoices). */
   multiInvoice: boolean;
@@ -92,8 +92,8 @@ const boxFilter = ref("");
 /** Rows matching the search text (box no / invoice no, case-insensitive). */
 const filteredEntries = computed(() => {
   const q = boxFilter.value.trim().toLowerCase();
-  if (!q) return entries;
-  return entries.filter(
+  if (!q) return props.entries;
+  return props.entries.filter(
     (e) => e.ctnNo.toLowerCase().includes(q) || e.invoiceNo.toLowerCase().includes(q)
   );
 });
