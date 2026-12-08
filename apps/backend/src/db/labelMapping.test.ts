@@ -274,3 +274,49 @@ test("label_mapping engine: composite key_fields join with |", async () => {
   assert.equal(rows.length, 1);
   assert.equal(rows[0].params.a, "命中 composite");
 });
+
+test("direct @table form: validatePrintParams accepts it, engine resolves the whole param", async () => {
+  const client2 = await setupTestDb();
+  assert.deepEqual(validatePrintParams({ partName: "@lk_direct_tbl" }), { ok: true, errors: [] });
+
+  const wcl = `TE-DT-${randomUUID().slice(0, 8)}`;
+  const orderId = randomUUID();
+  await client2.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand, moq, description)
+    VALUES (${randomUUID()}, 'AMP-TEST-DT', ${wcl}, 'TE', 100, 'MOQ=100')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, status, allocation_status)
+    VALUES (${orderId}, 'SO-DT-1', 'picking_finished', 'allocated')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, allocated_qty, status)
+    VALUES (${randomUUID()}, ${orderId}, 'AMP-TEST-DT', 100, 100, 100, 'picked')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_packages
+      (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty,
+       scanned_wcl_item_no, scanned_lot_code)
+    VALUES ('pkg-dt-1', NULL, ${orderId}, ${wcl}, 'inventory_lot', ${randomUUID()}, 100, ${wcl}, 'LOT-DT')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO label_mapping (id, name, key_fields, content)
+    VALUES (${randomUUID()}, 'lk_direct_tbl', ${JSON.stringify(["wcl_item_no"])}::jsonb, ${JSON.stringify({
+      [wcl]: "電阻 0603",
+      "TE-OBJ": { partName: "object-value-renders-blank" },
+    })}::jsonb)
+  `);
+  const match: LabelPrintRuleMatch = {
+    ruleId: randomUUID(),
+    name: "mapped-direct-lookup",
+    labelType: "item",
+    printTemplateId: "mapped-direct-tpl",
+    labelSource: "internal",
+    printParams: { partName: "@lk_direct_tbl", qtyText: "[qty] PCS" },
+  };
+  const order = await getPickingOrderDetail(client2.db, orderId);
+  const rows = await buildMappedLabelPrintParams({ db: client2.db, order, match }, {});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].params.partName, "電阻 0603");
+  assert.equal(rows[0].params.qtyText, "100 PCS");
+});

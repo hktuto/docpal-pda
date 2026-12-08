@@ -15,10 +15,12 @@ import { queryAll, type DbOrTx } from "./query.js";
 import { isDatePatternTransform, formatDatePattern } from "./labelDatePattern.js";
 import {
   RESERVED_LOOKUPS_KEY,
+  DIRECT_LOOKUP_RE,
   loadLabelMappingContents,
   parseLabelLookups,
   resolveLabelLookup,
   validateLabelLookups,
+  type LabelLookupDef,
 } from "./labelMapping.js";
 import { extractMoq, lookupCustItems } from "./custItemLookup.js";
 import { dateCodeRank, toWeekConventionDateCode } from "./dateCode.js";
@@ -176,6 +178,9 @@ export function validatePrintParams(printParams: unknown): PrintParamsValidation
       errors.push(`${param}: expression must be a string`);
       continue;
     }
+    // Direct lookup form: "@table" stands alone — the engine resolves the
+    // whole param from that label_mapping table (no [field] tokens here).
+    if (DIRECT_LOOKUP_RE.test(expr.trim())) continue;
     let tokens: (ExprToken | string)[];
     try {
       tokens = tokenizeExpression(expr);
@@ -689,24 +694,44 @@ export async function buildMappedLabelPrintParams(
   // the entry overrides with an explicit single `from`. Missing table /
   // key / sub-field renders blank (cus_item_no convention — never block a
   // run over one gap).
-  if (lookups) {
+  //
+  // Direct form: a param whose whole expression is "@table" resolves from
+  // that table the same way (key from its key_fields) — stored under a
+  // private key and emitted verbatim in the render loop.
+  const directParams = new Map<string, string>(); // param → table
+  for (const [param, expr] of Object.entries(printParams)) {
+    const m = DIRECT_LOOKUP_RE.exec(expr.trim());
+    if (m) directParams.set(param, m[1]);
+  }
+  if (lookups || directParams.size > 0) {
     const tables = await loadLabelMappingContents(
       db,
-      Object.values(lookups).map((l) => l.table)
+      [
+        ...Object.values(lookups ?? {}).map((l) => l.table),
+        ...directParams.values(),
+      ]
     );
-    const keyOf = (def: (typeof lookups)[string], values: Record<string, string>): string => {
+    const keyOf = (def: LabelLookupDef, values: Record<string, string>): string => {
       if (def.from) return values[def.from] ?? "";
       const keyFields = tables.get(def.table)?.keyFields;
       if (!keyFields || keyFields.length === 0) return "";
       return keyFields.map((f) => values[f] ?? "").join("|");
     };
     for (const rc of rowContexts) {
-      for (const [virtual, def] of Object.entries(lookups)) {
+      for (const [virtual, def] of Object.entries(lookups ?? {})) {
         rc.values[virtual] = resolveLabelLookup(
           tables.get(def.table)?.content,
           keyOf(def, rc.values),
           def.field
         );
+      }
+      for (const [param, table] of directParams) {
+        const t = tables.get(table);
+        const key = t?.keyFields?.length ? t.keyFields.map((f) => rc.values[f] ?? "").join("|") : "";
+        // Scalar values only for the direct form (an object value has no
+        // single string shape — pick an entry via the lookups block instead).
+        const raw = t?.content?.[key];
+        rc.values[`@direct:${param}`] = raw === undefined || raw === null || typeof raw === "object" ? "" : String(raw);
       }
     }
   }
@@ -728,6 +753,10 @@ export async function buildMappedLabelPrintParams(
     };
     const params: Record<string, unknown> = {};
     for (const [param, expr] of Object.entries(printParams)) {
+      if (directParams.has(param)) {
+        params[param] = rc.values[`@direct:${param}`] ?? "";
+        continue;
+      }
       params[param] = renderExpression(expr, { values: rc.values, exactDate: rc.exactDate }, seq);
     }
     rows.push({ shippingBoxId: rc.shippingBoxId, packageId: rc.packageId, params });

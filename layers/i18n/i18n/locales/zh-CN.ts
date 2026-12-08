@@ -3316,7 +3316,7 @@ export default {
         colType: "类型",
         colStatus: "状态",
         mappingTitle: "打印参数对照表",
-        mappingHint: "留空 = 用程序内置转换。语法：[field]、[field(transform)] 或纯文字；未知字段保存时会被拒绝。",
+        mappingHint: "留空 = 用程序内置转换。语法：[field]、[field(transform)] 或纯文字；未知字段保存时会被拒绝。直接由对照表换值：打半形 at 符号加对照表名（例：＠rifeng_names，用对照表定义的 key 字段自动换 value）。",
         mappingParamPlaceholder: "参数名（例如 qrcode1）",
         mappingExprPlaceholder: "例如 [wcl_item_no] 或 [qty] PCS/箱",
         mappingFieldPicker: "插入字段…",

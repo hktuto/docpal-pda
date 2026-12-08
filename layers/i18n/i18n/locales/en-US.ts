@@ -3320,7 +3320,7 @@ export default {
         colType: "Type",
         colStatus: "Status",
         mappingTitle: "Print params mapping",
-        mappingHint: "Leave empty = built-in conversion. Syntax: [field], [field(transform)] or literal text; unknown fields are rejected on save.",
+        mappingHint: "Leave empty = built-in conversion. Syntax: [field], [field(transform)] or literal text; unknown fields are rejected on save. Resolve straight from a mapping table: type an at-sign + the table name (e.g. ＠rifeng_names — the table's key fields join automatically).",
         mappingParamPlaceholder: "Param name (e.g. qrcode1)",
         mappingExprPlaceholder: "e.g. [wcl_item_no] or [qty] PCS/箱",
         mappingFieldPicker: "Insert field…",

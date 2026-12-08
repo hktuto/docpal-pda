@@ -22,6 +22,12 @@ import { CATALOG_FIELD_NAMES } from "./labelPrintMapping.js";
 
 export const RESERVED_LOOKUPS_KEY = "lookups";
 
+/** Direct lookup expression form: a whole param expression of "@table"
+ *  resolves the param straight from that label_mapping table (key from the
+ *  table's key_fields). The simple path for the common one-param-one-table
+ *  case — no `lookups` block / virtual field needed. */
+export const DIRECT_LOOKUP_RE = /^@([a-zA-Z0-9_-]{1,64})$/;
+
 export interface LabelLookupDef {
   table: string;
   /** Optional single-field key override; absent → the table's declared

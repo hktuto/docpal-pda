@@ -70,8 +70,8 @@ function draftPrintParams(): Record<string, string> | null {
   const lookups = buildDraftLookups();
   const params: Record<string, unknown> = rows.length ? Object.fromEntries(rows.map((r) => [r.param, r.expr])) : {};
   // Malformed lookup rows are surfaced by save()/previewMapping — a derive
-  // draft just sends what parses.
-  if (typeof lookups === "object") params.lookups = lookups;
+  // draft just sends what parses (null = no lookups).
+  if (lookups && typeof lookups === "object") params.lookups = lookups;
   return Object.keys(params).length > 0 ? (params as Record<string, string>) : null;
 }
 
@@ -80,11 +80,13 @@ function draftPrintParams(): Record<string, string> | null {
  *  single-field override and `valueField` picks an entry from object values
  *  (advanced, rarely needed). Returns an error string when a partially-
  *  filled row is malformed (the server re-validates at save anyway, D7). */
-function buildDraftLookups(): Record<string, { table: string; from?: string; field?: string }> | string {
+function buildDraftLookups(): Record<string, { table: string; from?: string; field?: string }> | string | null {
   const rows = form.lookups
     .map((r) => ({ field: r.field.trim(), table: r.table.trim(), from: r.from.trim(), valueField: r.valueField.trim() }))
     .filter((r) => r.field !== "" || r.table !== "" || r.from !== "" || r.valueField !== "");
-  if (rows.length === 0) return "";
+  // null = no lookups (NOT an error — an empty string would read as an
+  // error message and silently block every save).
+  if (rows.length === 0) return null;
   const out: Record<string, { table: string; from?: string; field?: string }> = {};
   for (const r of rows) {
     if (!/^[a-zA-Z0-9_]{1,64}$/.test(r.field)) {
@@ -373,6 +375,7 @@ function draftConditions(): RuleConditions | null {
 }
 
 async function save() {
+  console.log('save')
   saved.value = false;
   error.value = "";
   const conditions = draftConditions();
