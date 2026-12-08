@@ -22,7 +22,7 @@ import {
   scanPickingItem,
 } from "./picking.js";
 import { createPackBox, listPackOrders, scanPack } from "./pack.js";
-import { verifyLabelApply, listPrintedLabels } from "./labelApply.js";
+import { verifyLabelApply, listPrintedLabels, unappliedLabelCount } from "./labelApply.js";
 import {
   _setFlowStepsDisabledForTests,
   _setFlowStepsEnabledForTests,
@@ -190,9 +190,20 @@ test("label-check on: the last pairing clears the check task; pack unlocks", asy
 test("label-check on: duplicate printed raws check the un-applied twin, not the applied one", async () => {
   await reset({ labelCheck: true });
   const fx = await labeledOrder();
-  // Same part/lot/qty printed twice: a second label row with the SAME QR raw
-  // on another package (found SZ test-0012 2026-12-19).
-  await insertPrint(fx.orderId, fx.ruleId, fx.packageIds[1]!, "RAW-INNER-1");
+  // Same part/lot/qty printed twice: TWO ROWS IN ONE RUN with the SAME QR
+  // raw on different packages (found SZ test-0012 2026-12-19). One batch run
+  // = one expected set (a second run would SUPERSEDE the first, 2026-12-08),
+  // so the twins live in a single payload.
+  await client.db.execute(sql`DELETE FROM label_prints WHERE picking_order_id = ${fx.orderId}`);
+  await client.db.execute(sql`
+    INSERT INTO label_prints (id, picking_order_id, rule_id, label_type, print_template_id, print_mode, expected_label_count, payload, printed_by, created_date, last_update_date)
+    VALUES (${randomUUID()}, ${fx.orderId}, ${fx.ruleId}, 'item', 'tpl-x', 'batch', 2,
+            ${JSON.stringify([
+              { packageId: fx.packageIds[0], shippingBoxId: null, params: { barcodeValue: "RAW-INNER-1", serialNo: "S-1", qty: 1000 } },
+              { packageId: fx.packageIds[1], shippingBoxId: null, params: { barcodeValue: "RAW-INNER-1", serialNo: "S-2", qty: 500 } },
+            ])}::jsonb,
+            ${await actorIdOf()}, now(), now())
+  `);
   await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
 
   const first = await verifyLabelApply(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", productRaw: null, actorId: fx.actorId });
@@ -234,4 +245,56 @@ test("label-check off: 貼標 finish still gates on unapplied labels (unchanged)
   assert.equal(body.error, "labeling_apply_incomplete");
   assert.equal(body.unapplied, 1);
   assert.equal(await labelCheckPendingOf(fx.orderId), false);
+});
+
+// 2026-12-08 SZ GZ2612-0165: the order was printed TWICE (2 batch runs × 40
+// labels) and the apply list counted BOTH runs — 80 expected labels, each
+// package grouped as "2 張 / 雙倍 qty". A re-print REPLACES the expected set:
+// only the latest batch run per rule counts; inline rows always stand.
+test("apply list: a second batch run supersedes the first (latest run per rule)", async () => {
+  await reset({ labelCheck: true });
+  const fx = await labeledOrder(); // run 1: one label RAW-INNER-1 on package[0]
+  // Run 2 (re-print after e.g. a rule edit): same package, new raw.
+  await insertPrint(fx.orderId, fx.ruleId, fx.packageIds[0]!, "RAW-INNER-2");
+
+  const labels = await listPrintedLabels(client.db, fx.orderId);
+  assert.equal(labels.length, 1);
+  assert.equal(labels[0]!.raw, "RAW-INNER-2");
+  assert.equal(labels[0]!.applied, false);
+
+  // The superseded run's raw no longer matches a check scan.
+  const stale = await catchHttp(
+    verifyLabelApply(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", productRaw: null, actorId: fx.actorId })
+  );
+  assert.equal(stale.status, 409);
+
+  // The latest run's label checks fine and clears the gate.
+  const ok = await verifyLabelApply(client.db, { orderId: fx.orderId, raw: "RAW-INNER-2", productRaw: null, actorId: fx.actorId });
+  assert.equal(ok.packageVerified, true);
+  assert.equal(await unappliedLabelCount(client.db, fx.orderId), 0);
+});
+
+test("apply list: inline rows (print = apply = verify) survive a later batch run", async () => {
+  await reset({ labelCheck: true });
+  const fx = await labeledOrder();
+  // An inline-mode row: single-label payload + its apply record, stamped
+  // print_mode='inline' (legacy NULL rows use the same signature heuristic).
+  const inlineId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO label_prints (id, picking_order_id, rule_id, label_type, print_template_id, print_mode, expected_label_count, payload, printed_by, created_date, last_update_date)
+    VALUES (${inlineId}, ${fx.orderId}, ${fx.ruleId}, 'item', 'tpl-x', 'inline', 1,
+            ${JSON.stringify([{ packageId: fx.packageIds[1], shippingBoxId: null, params: { barcodeValue: "RAW-INLINE-1", serialNo: "S-2", qty: 500 } }])}::jsonb,
+            ${await actorIdOf()}, now(), now())
+  `);
+  await client.db.execute(sql`
+    INSERT INTO label_apply_records (id, label_print_id, row_index, package_id, product_raw, qty, applied_by, created_date, last_update_date)
+    VALUES (${randomUUID()}, ${inlineId}, 0, ${fx.packageIds[1]}, 'RAW-PRODUCT', 500, ${await actorIdOf()}, now(), now())
+  `);
+  // A later batch run on package[0] must not hide the inline row.
+  await insertPrint(fx.orderId, fx.ruleId, fx.packageIds[0]!, "RAW-BATCH-1");
+
+  const labels = await listPrintedLabels(client.db, fx.orderId);
+  const raws = labels.map((l) => l.raw).sort();
+  assert.deepEqual(raws, ["RAW-BATCH-1", "RAW-INLINE-1"]);
+  assert.equal(labels.find((l) => l.raw === "RAW-INLINE-1")!.applied, true);
 });

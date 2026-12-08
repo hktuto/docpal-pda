@@ -87,9 +87,11 @@ export interface LabelApplyEntry {
  *  verify mode) reads the raw from the designated param; absent = the
  *  known-keys/longest heuristic (legacy + display-only callers). */
 export async function listPrintedLabels(db: AppDb, orderId: string, qrParam?: string | null): Promise<LabelApplyEntry[]> {
-  const prints = await queryAll<{ id: string; payload: PayloadRow[] }>(
+  const prints = await queryAll<{ id: string; ruleId: string; printMode: string | null; expectedLabelCount: number; payload: PayloadRow[] }>(
     db,
-    sql`SELECT id, payload FROM label_prints
+    sql`SELECT id, rule_id AS "ruleId", print_mode AS "printMode",
+               expected_label_count AS "expectedLabelCount", payload
+        FROM label_prints
         WHERE picking_order_id = ${orderId} AND label_type IN ('item', 'item_box')
         ORDER BY created_date, id`
   );
@@ -99,6 +101,24 @@ export async function listPrintedLabels(db: AppDb, orderId: string, qrParam?: st
     sql`SELECT label_print_id AS "labelPrintId", row_index AS "rowIndex" FROM label_apply_records
         WHERE label_print_id IN (SELECT id FROM label_prints WHERE picking_order_id = ${orderId})`
   );
+  // Supersede semantics (2026-12-08, SZ GZ2612-0165): a re-print REPLACES
+  // the expected label set — only the LATEST batch/reprint run per rule
+  // counts, or the apply list / gate / check progress double after a
+  // reprint (2 runs × 40 labels showed as 80). Inline rows (print = apply
+  // = verify, one label per row) always stand. Legacy NULL-mode rows count
+  // as batch — no warehouse runs inline mode (flow config check
+  // 2026-12-08), so no legacy inline rows exist; a single-label batch run
+  // must NOT be mistaken for inline (it would resurrect superseded runs).
+  const applied = new Map<string, Set<number>>();
+  for (const r of arRows) {
+    if (!applied.has(r.labelPrintId)) applied.set(r.labelPrintId, new Set());
+    applied.get(r.labelPrintId)!.add(r.rowIndex);
+  }
+  const latestBatchByRule = new Map<string, string>(); // ruleId → print id
+  for (const p of prints) {
+    if (p.printMode !== "inline") latestBatchByRule.set(p.ruleId, p.id); // ordered asc → last wins
+  }
+  const visible = prints.filter((p) => p.printMode === "inline" || latestBatchByRule.get(p.ruleId) === p.id);
   const packageIds = [...new Set(prints.flatMap((lp) => lp.payload.map((el) => el?.packageId).filter(Boolean) as string[]))];
   const packageParts = new Map<string, string>();
   if (packageIds.length > 0) {
@@ -113,13 +133,8 @@ export async function listPrintedLabels(db: AppDb, orderId: string, qrParam?: st
     );
     for (const r of parts) packageParts.set(r.id, `${r.partNo ?? ""}\u0000${r.wclItemNo ?? ""}`);
   }
-  const applied = new Map<string, Set<number>>();
-  for (const r of arRows) {
-    if (!applied.has(r.labelPrintId)) applied.set(r.labelPrintId, new Set());
-    applied.get(r.labelPrintId)!.add(r.rowIndex);
-  }
   const out: LabelApplyEntry[] = [];
-  for (const lp of prints) {
+  for (const lp of visible) {
     lp.payload.forEach((el, rowIndex) => {
       if (!el?.packageId) return;
       out.push({

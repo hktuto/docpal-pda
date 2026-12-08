@@ -687,6 +687,13 @@
       "when": 1796712413291,
       "tag": "0098_put_away_cn_scan_events",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1796740524977,
+      "tag": "0099_label_prints_mode",
+      "breakpoints": true
     }
   ]
 }

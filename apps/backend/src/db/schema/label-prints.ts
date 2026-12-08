@@ -9,6 +9,10 @@ import { labelPrintRules } from "./label-print.js";
 // rows carry shippingBoxId, item/item_box rows carry packageId.
 // rule_id/label_type/print_template_id are denormalized so history survives
 // rule edits; no cascade delete.
+// print_mode (2026-12-08): 'batch' | 'inline' | 'reprint' — the apply list
+// supersedes earlier batch/reprint runs per rule (a reprint REPLACES the
+// expected label set); inline rows (print = apply = verify) always stand.
+// NULL = legacy row, classified by heuristic in listPrintedLabels.
 export const labelPrints = pgTable(
   "label_prints",
   {
@@ -17,6 +21,7 @@ export const labelPrints = pgTable(
     ruleId: text("rule_id").notNull().references(() => labelPrintRules.id),
     labelType: text("label_type").notNull(), // carton | item_box | item
     printTemplateId: text("print_template_id").notNull(),
+    printMode: text("print_mode"), // batch | inline | reprint; NULL = legacy
     printerName: text("printer_name"),
     serviceId: text("service_id"),
     deviceKey: text("device_key"),
