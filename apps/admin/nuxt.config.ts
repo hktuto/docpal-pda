@@ -25,6 +25,7 @@ export default defineNuxtConfig({
     // "reload to update" detection far too long.
     checkOutdatedBuildInterval: 60_000,
   },
+  extends: ["../../layers/i18n", "../../layers/app-update"],
   // Shared i18n base (common keys, LanguageSwitcher, persistence) comes from
   // the extended layer; app-specific sections live in i18n/locales/ below.
   // Nuxt i18n merges same-code locales across layers (app layer wins on
@@ -36,7 +37,6 @@ export default defineNuxtConfig({
       { code: "zh-HK", file: "zh-HK.ts" },
     ],
   },
-  extends: ["../../layers/i18n", "../../layers/app-update"],
   runtimeConfig: {
     public: {
       apiBaseUrl: "http://localhost:3002", // override with NUXT_PUBLIC_API_BASE_URL
