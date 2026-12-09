@@ -73,6 +73,26 @@ export async function dynamicPrint(payload: DynamicPrintBody): Promise<unknown> 
   );
 }
 
+/** POST /api/v1/templates/pdf-download — render one template + params to a
+ *  PDF binary for browser download (no printer, no print job). Returns the
+ *  raw upstream Response — the caller streams the binary through and must
+ *  NOT parse it as the usual JSON envelope. */
+export async function downloadPdf(payload: {
+  templateId: string;
+  printingParams: Record<string, unknown>[];
+}): Promise<Response> {
+  try {
+    return await fetch(`${printApiBaseUrl()}/api/v1/templates/pdf-download`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(PRINT_TIMEOUT_MS),
+    });
+  } catch (e) {
+    throw new HTTPException(502, { message: `print service unreachable: ${(e as Error).message}` });
+  }
+}
+
 /** POST /api/v1/print/files — forward a direct file print (multipart upload or
  *  JSON with filePath/pdfPath/imagePath) verbatim. */
 export async function printFiles(req: Request): Promise<unknown> {

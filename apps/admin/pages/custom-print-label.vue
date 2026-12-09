@@ -6,6 +6,7 @@
 import { parseCustomLabelCsv, parseCustomLabelAoa, convertToPrintData, type CustomLabelCsvError } from "~/utils/customLabelCsv";
 import * as XLSX from "xlsx";
 import {
+  downloadPdf,
   listPrinters,
   parsePrinterKey,
   printDynamic,
@@ -175,7 +176,7 @@ async function confirm() {
 }
 
 function closeConfirm() {
-  if (printing.value) return;
+  if (printing.value || downloading.value) return;
   showConfirm.value = false;
 }
 const dlg = useOverlayDismiss(closeConfirm);
@@ -220,6 +221,43 @@ async function print() {
 const sizeLabel = computed(() =>
   fileSize.value < 1024 ? `${fileSize.value} B` : `${(fileSize.value / 1024).toFixed(1)} KB`
 );
+
+// PDF download (no printer, no print job): same printParams as the print
+// path, but the buttons work without a printer pick — the PDF is fetched
+// from the backend proxy and handed to the browser as an attachment.
+const downloading = ref(false);
+const downloadTarget = ref<"small" | "box">("small");
+const downloadError = ref("");
+
+function utcStamp(): string {
+  return new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+}
+
+async function download(target: "small" | "box") {
+  const isBox = target === "box";
+  const params = isBox ? boxParams.value : smallPages.value;
+  if (downloading.value || printing.value || params.length === 0) return;
+  downloading.value = true;
+  downloadTarget.value = target;
+  downloadError.value = "";
+  try {
+    const templateId = isBox ? BOX_LABEL_TEMPLATE_ID : CUSTOM_LABEL_TEMPLATE_ID;
+    const { blob, filename } = await downloadPdf({ templateId, printingParams: params });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename || `${templateId}-${utcStamp()}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e);
+    downloadError.value = t("admin.pages.customPrintLabel.downloadError", { detail });
+  } finally {
+    downloading.value = false;
+  }
+}
 
 </script>
 
@@ -310,25 +348,40 @@ const sizeLabel = computed(() =>
           <p class="hint">{{ t("admin.pages.customPrintLabel.rangeHint", { total: smallLabelCount, from: smallRange.from, to: smallRange.to, pages: smallPages.length }) }}</p>
         </div>
 
+        <div v-if="downloadError" class="error-banner">{{ downloadError }}</div>
         <div v-if="printError" class="error-banner">{{ printError }}</div>
         <div v-if="printDone" class="success-banner">
           {{ t("admin.pages.customPrintLabel.printSuccess", { count: doneCount, pages: donePages }) }}
         </div>
 
         <div class="dialog-actions">
-          <button class="btn" :disabled="printing" @click="closeConfirm">
+          <button class="btn" :disabled="printing || downloading" @click="closeConfirm">
             {{ t("admin.common.close") }}
           </button>
           <button
+            class="btn"
+            :disabled="downloading || printing || boxParams.length === 0"
+            @click="download('box')"
+          >
+            {{ downloading && downloadTarget === 'box' ? t("admin.pages.customPrintLabel.downloading") : t("admin.pages.customPrintLabel.downloadBoxes") }}
+          </button>
+          <button
+            class="btn"
+            :disabled="downloading || printing || smallPages.length === 0"
+            @click="download('small')"
+          >
+            {{ downloading && downloadTarget === 'small' ? t("admin.pages.customPrintLabel.downloading") : t("admin.pages.customPrintLabel.downloadSmall") }}
+          </button>
+          <button
             class="btn btn-primary"
-            :disabled="!selectedPrinter || printing || boxParams.length === 0"
+            :disabled="!selectedPrinter || printing || downloading || boxParams.length === 0"
             @click="printTarget = 'box'; print()"
           >
             {{ printing && printTarget === 'box' ? t("admin.pages.customPrintLabel.printing", { progress }) : t("admin.pages.customPrintLabel.printBoxes", { n: boxLabelCount }) }}
           </button>
           <button
             class="btn btn-primary"
-            :disabled="!selectedPrinter || printing || smallPages.length === 0"
+            :disabled="!selectedPrinter || printing || downloading || smallPages.length === 0"
             @click="printTarget = 'small'; print()"
           >
             {{ printing && printTarget === 'small' ? t("admin.pages.customPrintLabel.printing", { progress }) : t("admin.print.print") }}

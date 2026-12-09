@@ -3264,7 +3264,11 @@ export default {
         printSuccess: "已发送 {count} 张标签（{pages} 页）到打印机。",
         rangeLabel: "小标签范围（由第几张至第几张）",
         rangeTo: "至第几张",
-        rangeHint: "共 {total} 张 — 将打印第 {from} 至 {to} 张（{pages} 页 A4）。"
+        rangeHint: "共 {total} 张 — 将打印第 {from} 至 {to} 张（{pages} 页 A4）。",
+        downloadSmall: "下载 PDF（小标签）",
+        downloadBoxes: "下载箱标签 PDF",
+        downloading: "下载中…",
+        downloadError: "下载 PDF 失败：{detail}"
       },
       labelMapping: {
         title: "标签对照表",
