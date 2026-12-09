@@ -218,6 +218,50 @@ async function onOverrideStatus(payload: { status: string; reason: string }) {
   }
 }
 
+// "Cancel VMI order" (owner request 2026-12-09): HARD-deletes a freshly
+// uploaded VMI picking order so the same VMI Ref.No can be re-uploaded.
+// Shown only while the order looks untouched client-side — type 'vmi', still
+// pending, nothing allocated, nothing picked/scanned; the backend re-checks
+// all of it and 409s (plain snake-code text) otherwise.
+const cancellingVmi = ref(false);
+const canCancelVmi = computed(() => {
+  const o = order.value;
+  if (!o) return false;
+  if (o.pickingOrderType !== "vmi" || o.status !== "pending") return false;
+  if ((o.allocatedQty ?? 0) > 0 || o.allocationStatus !== "unallocated") return false;
+  const scanCount =
+    (o.items ?? []).flatMap((i) => i.packages ?? []).length + (o.orderScanRecord ?? []).length;
+  return scanCount === 0 && (o.items ?? []).every((i) => (i.pickedQty ?? 0) === 0);
+});
+
+async function cancelVmiOrder() {
+  if (!order.value || cancellingVmi.value) return;
+  if (!window.confirm(t("admin.pages.pickingOrders.cancelVmiOrderConfirm", { orderNo: order.value.orderNo }))) return;
+  cancellingVmi.value = true;
+  error.value = "";
+  try {
+    await flow.cancelVmiPickingOrder(orderId);
+    // The order no longer exists — back to the list (it reloads on mount and
+    // on the SSE picking_order.deleted event).
+    await navigateTo("/picking-orders");
+  } catch (e: any) {
+    const known: Record<string, string> = {
+      not_vmi_picking_order: t("admin.pages.pickingOrders.cancelVmiNotVmi"),
+      picking_order_not_pending: t("admin.pages.pickingOrders.cancelVmiNotPending"),
+      picking_order_locked: t("admin.pages.pickingOrders.cancelVmiLocked"),
+      picking_order_has_allocations: t("admin.pages.pickingOrders.cancelVmiHasAllocations"),
+      picking_order_has_scans: t("admin.pages.pickingOrders.cancelVmiHasScans"),
+      picking_order_has_boxes: t("admin.pages.pickingOrders.cancelVmiHasBoxes"),
+      picking_order_has_label_prints: t("admin.pages.pickingOrders.cancelVmiHasLabelPrints"),
+      picking_order_has_label_jobs: t("admin.pages.pickingOrders.cancelVmiHasLabelJobs"),
+      picking_order_has_put_backs: t("admin.pages.pickingOrders.cancelVmiHasPutBacks"),
+    };
+    error.value = known[e.message] ?? e.message;
+  } finally {
+    cancellingVmi.value = false;
+  }
+}
+
 // "Reset order": wipe picked/boxed progress (packages, boxes) back to the
 // initial state, KEEPING allocations (spec
 // 2026-11-07-admin-order-reset-design.md). Not offered once shipped.
@@ -341,6 +385,14 @@ const {
           @click="resetOrder"
         >
           {{ resetting ? $t("admin.common.saving") : $t("admin.pages.pickingOrders.resetOrder") }}
+        </button>
+        <button
+          v-if="canCancelVmi"
+          class="btn btn-danger"
+          :disabled="cancellingVmi"
+          @click="cancelVmiOrder"
+        >
+          {{ cancellingVmi ? $t("admin.common.saving") : $t("admin.pages.pickingOrders.cancelVmiOrder") }}
         </button>
         <NuxtLink to="/picking-orders" class="btn">{{ $t("admin.common.back") }}</NuxtLink>
       </div>

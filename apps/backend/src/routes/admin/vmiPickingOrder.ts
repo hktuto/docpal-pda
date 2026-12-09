@@ -7,6 +7,8 @@ import { pickingOrders, pickingItems } from "../../db/schema/picking.js";
 import { subInventories } from "../../db/schema/master.js";
 import { newId } from "../../db/id.js";
 import { allocateForPickingOrder, awaitAllocationTask } from "../../db/allocate.js";
+import { cancelVmiPickingOrder } from "../../db/vmiOrderCancel.js";
+import { actorFrom } from "../../auth/middleware.js";
 import { mapDbError, optInt, optStr, reqInt, reqStr } from "./crud.js";
 
 // VMI picking order creator — the admin "New VMI" upload (spec
@@ -162,4 +164,17 @@ adminVmiPickingOrderRoute.post("/picking-orders/vmi-create", async (c) => {
   }
 
   return c.json({ created }, 200);
+});
+
+// DELETE /admin/picking-orders/:id/vmi — cancel a freshly uploaded VMI order
+// (owner request 2026-12-09): hard delete (order + items + related rows) so
+// the same VMI Ref.No can be re-uploaded (the vmi-create duplicate guard
+// above 409s on an existing order_no). 409s when the order has been touched
+// — allocations, scans, boxes, label jobs/prints, a live PDA work lock or a
+// non-pending status (docs in db/vmiOrderCancel.ts).
+adminVmiPickingOrderRoute.delete("/picking-orders/:id/vmi", async (c) => {
+  return c.json(
+    await cancelVmiPickingOrder(db, { orderId: c.req.param("id"), actorId: actorFrom(c).id }),
+    200
+  );
 });
