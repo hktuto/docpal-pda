@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { AppDb } from "../db.js";
 import { queryAll, queryGet, queryRun, type DbOrTx } from "./query.js";
+import { partsMasterByWcl } from "./partsMaster.js";
 import { outdatedScanWarnings } from "./schema/index.js";
 import { emitEvent } from "./events.js";
 import { newId } from "./id.js";
@@ -9,16 +10,25 @@ import { now } from "./now.js";
 import { dateCodeRank, outdatedThresholdRankMonths } from "./dateCode.js";
 
 // ---------------------------------------------------------------------------
-// Supplier outdated date-code scan warnings (spec
+// Outdated date-code scan warnings (spec
 // docs/superpowers/specs/2026-10-07-supplier-outdated-datecode-warning-design.md).
 // When a picking / put-away scan's label date code (canonicalized to YYWW)
-// is older than the supplier profile's outdated_limit_months, the scan STILL
+// is older than the part brand's outdated_limit_months, the scan STILL
 // succeeds and an outdated_scan_warnings row is recorded inside the same
 // transaction; order completion is blocked until an admin resolves the whole
 // order's warnings — the explicit picking finish 409s while unresolved
 // (boxing itself never finishes an order since 2026-10-16) and the receiving
-// order's auto-clear is held (the resolve-order route re-runs it). No profile
-// / NULL limit / unparseable date code = no check (silently pass).
+// order's auto-clear is held (the resolve-order route re-runs it). No part
+// row / no brand_config row / NULL limit / unparseable date code = no check
+// (silently pass).
+//
+// 2026-12-16 brand migration: the limit moved up from
+// supplier_profiles.outdated_limit_months (per-supplier, retired — the column
+// stays but nothing reads it) to brand_config.outdated_limit_months keyed by
+// parts.brand (spec docs/superpowers/specs/2026-12-02-brand-config-qr-
+// profiles-design.md). The warning row's supplier_code column now carries the
+// BRAND key (semantic shift — the admin resolve page falls back to the raw
+// code when no supplier name joins, so display is unchanged).
 // ---------------------------------------------------------------------------
 
 export type OutdatedOrderKind = "picking" | "putaway";
@@ -30,33 +40,51 @@ function orderTopic(orderKind: OutdatedOrderKind): string {
 
 /**
  * Is `dateCode` (canonical YYWW, post decode + canonicalize) older than the
- * supplier's outdated limit? Returns { limitMonths } when outdated, null when
- * the scan passes — no supplier profile, NULL limit, or an
- * unparseable/missing date code all pass silently.
+ * brand's outdated limit? The limit key is the part's brand (parts.brand →
+ * brand_config.outdated_limit_months, resolved from the item's wcl_item_no
+ * with a part_no fallback through partsMasterByWcl). Returns { brand,
+ * limitMonths } when outdated, null when the scan passes — no part row, no
+ * brand_config row, NULL limit, or an unparseable/missing date code all pass
+ * silently.
  */
 export async function checkOutdatedDateCode(
   db: DbOrTx,
-  input: { supplierCode: string | null | undefined; dateCode: string | null | undefined; now?: Date }
-): Promise<{ limitMonths: number } | null> {
-  if (!input.supplierCode) return null;
+  input: { wclItemNo?: string | null; partNo?: string | null; dateCode: string | null | undefined; now?: Date }
+): Promise<{ brand: string; limitMonths: number } | null> {
+  if (!input.wclItemNo && !input.partNo) return null;
   const rank = dateCodeRank(input.dateCode, input.now);
   if (rank === null) return null;
-  const profile = await queryGet<{ limitMonths: number | null }>(
+  // The wcl_item_no match is authoritative (picking_items.part_no is a
+  // wcl_item_no on HK rows and the MPN on VMI rows — the part_no fallback
+  // keeps VMI scans checked); it is tried first when both are given.
+  const keyCond = input.wclItemNo
+    ? sql`(pm.wcl_item_no = ${input.wclItemNo}${input.partNo ? sql` OR pm.part_no = ${input.partNo}` : sql``})`
+    : sql`pm.part_no = ${input.partNo}`;
+  const keyOrder = input.wclItemNo
+    ? sql`ORDER BY (pm.wcl_item_no = ${input.wclItemNo}) DESC, pm.wcl_item_no`
+    : sql`ORDER BY pm.wcl_item_no`;
+  const row = await queryGet<{ brand: string; limitMonths: number }>(
     db,
-    sql`SELECT outdated_limit_months AS "limitMonths" FROM supplier_profiles WHERE supplier_code = ${input.supplierCode}`
+    sql`SELECT bc.brand, bc.outdated_limit_months AS "limitMonths"
+        FROM ${partsMasterByWcl} pm
+        JOIN brand_config bc ON bc.brand = pm.brand AND bc.outdated_limit_months IS NOT NULL
+        WHERE ${keyCond}
+        ${keyOrder}
+        LIMIT 1`
   );
-  if (!profile || profile.limitMonths === null) return null;
-  return rank < outdatedThresholdRankMonths(profile.limitMonths, input.now) ? { limitMonths: profile.limitMonths } : null;
+  if (!row) return null;
+  return rank < outdatedThresholdRankMonths(row.limitMonths, input.now) ? { brand: row.brand, limitMonths: row.limitMonths } : null;
 }
 
 /**
- * Picking-scan variant: resolve the supplier from the part's brand
- * (parts.brand ∈ supplier_profiles.brands — the same matching the PDA's
- * brandWhitelistUnion scan-template lookup uses) and run the canonical YYWW
- * age check.
+ * Picking-scan variant: resolve the limit from the part's brand
+ * (parts.wcl_item_no / part_no → parts.brand → brand_config, one master row
+ * via partsMasterByWcl) and run the canonical YYWW age check. `partNo` is
+ * the picking item's part key (HK rows carry wcl_item_no; VMI rows carry the
+ * MPN — both are matched, the wcl match wins).
  * Returns the warning payload when outdated, null when the scan passes (no
- * brand-matched profile, NULL limit, or unparseable/missing date code).
- * `partNo` is the picking item's part key (parts.wcl_item_no).
+ * part row, no brand_config row, NULL limit, or unparseable/missing date
+ * code).
  */
 export async function checkPartScanOutdated(
   db: DbOrTx,
@@ -64,28 +92,30 @@ export async function checkPartScanOutdated(
 ): Promise<(OutdatedWarningInfo & { partNo: string | null; wclItemNo: string | null }) | null> {
   const rank = dateCodeRank(input.dateCode, input.now);
   if (rank === null) return null;
-  const profile = await queryGet<{ supplierCode: string; limitMonths: number; partNo: string; wclItemNo: string }>(
+  const row = await queryGet<{ brand: string; limitMonths: number; partNo: string; wclItemNo: string }>(
     db,
-    sql`SELECT sp.supplier_code AS "supplierCode", sp.outdated_limit_months AS "limitMonths",
-               p.part_no AS "partNo", p.wcl_item_no AS "wclItemNo"
-        FROM supplier_profiles sp
-        JOIN parts p ON p.wcl_item_no = ${input.partNo} AND p.brand = ANY(sp.brands)
-        WHERE sp.outdated_limit_months IS NOT NULL
-        ORDER BY sp.supplier_code
+    sql`SELECT bc.brand, bc.outdated_limit_months AS "limitMonths",
+               pm.part_no AS "partNo", pm.wcl_item_no AS "wclItemNo"
+        FROM ${partsMasterByWcl} pm
+        JOIN brand_config bc ON bc.brand = pm.brand AND bc.outdated_limit_months IS NOT NULL
+        WHERE pm.wcl_item_no = ${input.partNo} OR pm.part_no = ${input.partNo}
+        ORDER BY (pm.wcl_item_no = ${input.partNo}) DESC, pm.wcl_item_no
         LIMIT 1`
   );
-  if (!profile) return null;
-  if (rank >= outdatedThresholdRankMonths(profile.limitMonths, input.now)) return null;
+  if (!row) return null;
+  if (rank >= outdatedThresholdRankMonths(row.limitMonths, input.now)) return null;
   return {
-    supplierCode: profile.supplierCode,
+    supplierCode: row.brand,
     dateCode: input.dateCode!,
-    limitMonths: profile.limitMonths,
-    partNo: profile.partNo,
-    wclItemNo: profile.wclItemNo,
+    limitMonths: row.limitMonths,
+    partNo: row.partNo,
+    wclItemNo: row.wclItemNo,
   };
 }
 
 export interface OutdatedWarningInfo {
+  /** The limit key — the part's BRAND since the 2026-12-16 brand_config
+   *  migration (column name kept for the schema/PDA payload shape). */
   supplierCode: string;
   dateCode: string;
   limitMonths: number;

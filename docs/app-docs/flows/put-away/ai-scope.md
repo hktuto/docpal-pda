@@ -228,12 +228,15 @@
   close/cancel, per-scan box dropdowns, staging-box QR) is removed.
 - Select a destination shelf by scanning its QR code (the shelf list comes
   from the `/admin/shelves` CRUD read).
-- Supplier outdated date-code scan warnings (spec
+- Outdated date-code scan warnings (spec
   `docs/superpowers/specs/2026-10-07-supplier-outdated-datecode-warning-design.md`):
-  when a put-away scan's label date code is older than the receiving order
-  supplier's `supplier_profiles.outdated_limit_months` (NULL = no check),
+  when a put-away scan's label date code is older than the item part
+  brand's `brand_config.outdated_limit_months` (NULL = no check; migrated
+  from the order supplier's `supplier_profiles` limit 2026-12-16 — spec
+  `docs/superpowers/specs/2026-12-02-brand-config-qr-profiles-design.md`),
   the scan still succeeds but records an `outdated_scan_warnings` row inside
-  the scan tx and the `POST /receiving-orders/:id/put-away-scans` response
+  the scan tx (its `supplier_code` column carries the BRAND key) and the
+  `POST /receiving-orders/:id/put-away-scans` response
   carries `outdatedWarning: {supplierCode, dateCode, limitMonths}` — the
   detail page shows the dismissible `components/OutdatedWarningDialog.vue`
   alert and scanning continues. The put-away commit is NOT blocked; instead

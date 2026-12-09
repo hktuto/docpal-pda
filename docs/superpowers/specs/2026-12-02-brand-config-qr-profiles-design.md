@@ -22,7 +22,8 @@
 id                  text PK (uuid v7)
 brand               text NOT NULL UNIQUE      -- 與 parts.brand / profiles.brands 同一字域
 barcode_types       text[]                    -- scanner symbology 白名單（由 supplier_profiles 上移）
-outdated_limit_months integer                 -- 舊貨上限（由 supplier_profiles 上移，可 null）
+outdated_limit_months integer                 -- 舊貨上限（由 supplier_profiles 上移，可 null；
+                                              -- 2026-12-16 起運行時檢查只讀此欄）
 date_code_format    text                      -- per-brand display date-code 格式
                                               -- ("wwyy"|"yyww"|"yymm"|"yymmdd"；
                                               --  由 flow config dateCodeBrandFormats 遷入，可 null)
@@ -86,6 +87,18 @@ QR 欄位（`qr_template`/`qr_template_config`/`qr_type`/`qty_encoding`/`date_co
    - 每個 brand group 化 QR 欄位 → 生成一條 `qr_code_profiles`（priority=1, active=true）；QR 欄位完全相同嘅 supplier 合併為一條；
    - **brands array 有重疊但 template 不同嘅 group 要人手覆核**（script 列出 conflicts 唔自動揀）；
    - `barcode_types` / `outdated_limit_months` 上移到 `brand_config`（同 brand 多 supplier 值不一致時列 conflicts）。
+
+### 補記（2026-12-16）：outdated 檢查運行時遷移完成
+
+`src/db/outdated.ts` 嘅 `checkPartScanOutdated`（picking scan）同
+`checkOutdatedDateCode`（put-away scan）已由 `supplier_profiles`
+（`p.brand = ANY(sp.brands)` join / order supplier_code）改為讀
+`brand_config.outdated_limit_months`，limit key = `parts.brand`
+（經 `partsMasterByWcl` 以 item 嘅 wcl_item_no 查 brand，part_no 後備）。無
+brand_config row 或 NULL = 唔檢查。warning row 嘅 `supplier_code` 欄位語義
+平移為 brand key（欄名/介面形狀不變，admin resolve 頁 fallback 顯示 raw
+code，PDA toast 無改動）。`supplier_profiles.outdated_limit_months` 保留作
+歷史數據但程式碼唔再讀。
    - `supplier_profiles` 舊 QR 欄位**暫不清空**，作為 override 存在；等 PDA/admin 驗證穩定後第二波清理。
 3. `builtinSupplierProfiles`（seed 來源）重組為 `builtinBrandConfigs` + `builtinQrProfiles`。
 

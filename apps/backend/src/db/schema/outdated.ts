@@ -4,7 +4,9 @@ import { now } from "../now.js";
 // Outdated date-code scan warnings (spec
 // docs/superpowers/specs/2026-10-07-supplier-outdated-datecode-warning-design.md):
 // one row per picking/put-away scan whose label date code was older than the
-// supplier's outdated_limit_months. The scan still succeeds; the row blocks
+// part brand's brand_config.outdated_limit_months (2026-12-16 brand
+// migration — the supplier_code column carries the BRAND key). The scan
+// still succeeds; the row blocks
 // order completion until an admin resolves the whole order (resolved_at NULL =
 // unresolved). order_id has no FK — the target differs per order_kind
 // (picking_orders / receiving_orders).

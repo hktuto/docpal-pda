@@ -14,8 +14,11 @@
 //     priority = order of first appearance (SII 70915 and ABLIC 84915 share
 //     the SII template but are separate brands; COPAL+NIDEC share one supplier
 //     row and become two brand rows with the same COPAL template)
-//   - outdated_limit_months: left NULL at brand level — the per-supplier
-//     default (12, supplier_profiles) keeps governing until admins move it up
+//   - outdated_limit_months: left NULL at brand level — admins set the
+//     per-brand limit (HK/SZ: the 8 scan brands at 24, ICHAUS/OKAYA NULL).
+//     The per-supplier supplier_profiles.outdated_limit_months is RETIRED:
+//     since 2026-12-16 the runtime check reads brand_config only
+//     (spec docs/superpowers/specs/2026-12-02-brand-config-qr-profiles-design.md).
 // ---------------------------------------------------------------------------
 
 import { sql } from "drizzle-orm";

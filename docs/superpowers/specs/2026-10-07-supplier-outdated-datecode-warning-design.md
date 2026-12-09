@@ -1,6 +1,9 @@
 # Supplier Outdated Date-Code Scan Warning — Design
 
-Status: implemented (2026-10-07)
+Status: implemented (2026-10-07); limit source migrated to
+`brand_config.outdated_limit_months` (keyed by `parts.brand`) 2026-12-16 —
+see the 補記 in `docs/superpowers/specs/2026-12-02-brand-config-qr-profiles-
+design.md`; `supplier_profiles.outdated_limit_months` is retired (kept, unread).
 
 ## Problem
 
