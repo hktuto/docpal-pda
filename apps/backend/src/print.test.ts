@@ -43,6 +43,16 @@ before(async () => {
         res.end(respond({ templateId: "katata-label", totalPages: 1, jobs: [{ jobId: "job-1", status: "success" }] }));
       } else if (req.url === "/api/v1/print/files") {
         res.end(respond({ jobId: "job-2", status: "success" }));
+      } else if (req.url === "/api/v1/templates/pdf-download") {
+        if (!lastRequest?.body.includes('"templateId":"bad-template"')) {
+          res.setHeader("Content-Type", "application/pdf");
+          res.setHeader("Content-Disposition", 'attachment; filename="a4-lwxy-3-4-20261209-153045.pdf"');
+          res.end("%PDF-1.7 fake pdf bytes");
+        } else {
+          res.setHeader("Content-Type", "application/json");
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: { code: "BOOM", message: "template not found" } }));
+        }
       } else if (req.url === "/api/v1/print/jobs/broken") {
         res.statusCode = 500;
         res.end(JSON.stringify({ ok: false, error: { code: "BOOM", message: "printer exploded" } }));
@@ -128,6 +138,55 @@ test("GET /print/jobs/:jobId returns the upstream job", async () => {
   const res = await app.request("/print/jobs/job-9");
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { jobId: "job-9", status: "success" });
+});
+
+test("POST /print/pdf-download requires templateId and non-empty printingParams", async () => {
+  let res = await app.request("/print/pdf-download", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ printingParams: [{}] }),
+  });
+  assert.equal(res.status, 400);
+  assert.equal(await res.text(), "template_id_required");
+
+  res = await app.request("/print/pdf-download", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ templateId: "a4-lwxy-3-4", printingParams: [] }),
+  });
+  assert.equal(res.status, 400);
+  assert.equal(await res.text(), "printing_params_required");
+});
+
+test("POST /print/pdf-download streams the PDF binary with an attachment filename", async () => {
+  const res = await app.request("/print/pdf-download", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      templateId: "a4-lwxy-3-4",
+      printingParams: [{ items: [] }],
+      printerName: "Printer A",
+      serviceId: "svc-1",
+      deviceKey: "dev-a",
+    }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("content-type"), "application/pdf");
+  assert.match(res.headers.get("content-disposition") ?? "", /attachment; filename="a4-lwxy-3-4-\d{8}-\d{6}\.pdf"/);
+  assert.equal(await res.text(), "%PDF-1.7 fake pdf bytes");
+  // Printer/service fields are dropped — a download has nothing to do with printers.
+  const forwarded = JSON.parse(lastRequest!.body) as Record<string, unknown>;
+  assert.deepEqual(forwarded, { templateId: "a4-lwxy-3-4", printingParams: [{ items: [] }] });
+});
+
+test("POST /print/pdf-download surfaces upstream failures as 502", async () => {
+  const res = await app.request("/print/pdf-download", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ templateId: "bad-template", printingParams: [{}] }),
+  });
+  assert.equal(res.status, 502);
+  assert.equal(await res.text(), "print service: {\"ok\":false,\"error\":{\"code\":\"BOOM\",\"message\":\"template not found\"}}");
 });
 
 test("upstream errors surface as 502 with the upstream message", async () => {

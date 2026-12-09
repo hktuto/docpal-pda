@@ -1,6 +1,14 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import { dynamicPrint, getPrintJob, listPrinters, printFiles, renderPreview, type DynamicPrintBody } from "../print.js";
+import {
+  downloadPdf,
+  dynamicPrint,
+  getPrintJob,
+  listPrinters,
+  printFiles,
+  renderPreview,
+  type DynamicPrintBody,
+} from "../print.js";
 
 export const printRoute = new Hono();
 
@@ -27,6 +35,44 @@ printRoute.post("/print/dynamic", async (c) => {
     throw new HTTPException(400, { message: "printing_params_required" });
   }
   return c.json(await dynamicPrint(body));
+});
+
+// PDF download (no printer involvement): same payload shape as /print/dynamic
+// but only templateId + printingParams matter — any printer/serviceId/deviceKey
+// fields on the body are ignored (and never forwarded). The upstream PDF
+// binary streams back as an attachment; the filename uses the template slug +
+// a UTC timestamp. Downloads do not write label_prints (not a print).
+printRoute.post("/print/pdf-download", async (c) => {
+  let body: DynamicPrintBody;
+  try {
+    body = await c.req.json();
+  } catch {
+    throw new HTTPException(400, { message: "invalid JSON body" });
+  }
+  if (!body?.templateId) throw new HTTPException(400, { message: "template_id_required" });
+  if (!Array.isArray(body.printingParams) || body.printingParams.length === 0) {
+    throw new HTTPException(400, { message: "printing_params_required" });
+  }
+  const upstream = await downloadPdf({ templateId: body.templateId, printingParams: body.printingParams });
+  const contentType = upstream.headers.get("content-type") ?? "";
+  if (!upstream.ok || !contentType.includes("application/pdf")) {
+    const detail = (await upstream.text().catch(() => "")).slice(0, 300);
+    throw new HTTPException(502, {
+      message: `print service: ${detail || upstream.statusText || "pdf download failed"}`,
+    });
+  }
+  const slug = body.templateId.replace(/[^A-Za-z0-9._-]+/g, "-");
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+  return new Response(upstream.body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `attachment; filename="${slug}-${stamp}.pdf"`,
+      ...(upstream.headers.get("content-length")
+        ? { "Content-Length": upstream.headers.get("content-length")! }
+        : {}),
+    },
+  });
 });
 
 printRoute.post("/print/files", async (c) => {

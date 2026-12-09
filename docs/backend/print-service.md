@@ -11,6 +11,7 @@ Backend endpoints (all require the usual bearer token):
 |---|---|---|
 | `GET /print/printers` | `GET /api/v1/usb/agent-printers` | Available printers, flattened across print services — each entry carries `serviceId` + `deviceKey` (for the printer picker). |
 | `POST /print/dynamic` | `POST /api/v1/templates/service-dynamic-print` | Print a template by `templateId` + `printingParams`; validates `templateId` / non-empty `printingParams`. |
+| `POST /print/pdf-download` | `POST /api/v1/templates/pdf-download` | Render a template to a PDF binary for browser download (attachment; no printer, no job, no `label_prints` record). Payload = `templateId` + `printingParams` only — printer fields on the body are ignored. Streams the binary back with `Content-Disposition: attachment; filename="<template-slug>-<UTC-timestamp>.pdf"`. |
 | `POST /print/files` | `POST /api/v1/print/files` | Direct file print — multipart upload or JSON forwarded verbatim. |
 | `GET /print/jobs/:jobId` | `GET /api/v1/print/jobs/{jobId}` | Status of one print job. |
 

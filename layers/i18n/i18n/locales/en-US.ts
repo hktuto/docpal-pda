@@ -3268,7 +3268,11 @@ export default {
         printSuccess: "Sent {count} label(s) ({pages} page(s)) to the printer.",
         rangeLabel: "Small label range (from / to)",
         rangeTo: "To label",
-        rangeHint: "{total} label(s) total — printing {from}–{to} ({pages} A4 page(s))."
+        rangeHint: "{total} label(s) total — printing {from}–{to} ({pages} A4 page(s)).",
+        downloadSmall: "Download PDF (small labels)",
+        downloadBoxes: "Download box-label PDF",
+        downloading: "Downloading…",
+        downloadError: "PDF download failed: {detail}"
       },
       labelMapping: {
         title: "Label Mapping",

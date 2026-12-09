@@ -551,6 +551,36 @@ export async function printDynamic(opts: DynamicPrintOptions): Promise<DynamicPr
   return { ...data, jobs: data.jobs ?? [] };
 }
 
+/** POST /print/pdf-download — fetch a rendered PDF of one template as a
+ *  browser download (no printer selected, no print job, no label_prints
+ *  record). Resolves to the PDF Blob plus the server-suggested filename
+ *  (backend Content-Disposition: template slug + UTC timestamp; "" when
+ *  absent). */
+export async function downloadPdf(opts: {
+  templateId: string;
+  printingParams: Record<string, unknown>[];
+}): Promise<{ blob: Blob; filename: string }> {
+  const res = await fetch(`${apiBaseUrl()}/print/pdf-download`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+    body: JSON.stringify({ templateId: opts.templateId, printingParams: opts.printingParams }),
+  });
+  await throwOnError(res);
+  const blob = await res.blob();
+  if (blob.size === 0 || !blob.type.includes("pdf")) {
+    throw new Error("Download failed: response is not a valid PDF");
+  }
+  return { blob, filename: filenameFromDisposition(res.headers.get("content-disposition")) };
+}
+
+/** Extract the filename= from a Content-Disposition header value.
+ *  Returns "" when absent. */
+export function filenameFromDisposition(disposition: string | null): string {
+  if (!disposition) return "";
+  const m = disposition.match(/filename\*?=(?:UTF-8''|"?)([^";]+)/i);
+  return m ? decodeURIComponent(m[1]) : "";
+}
+
 /** GET /print/jobs/{jobId} — current status of one print job. */
 export async function getPrintJob(jobId: string): Promise<PrintJob> {
   const res = await fetch(`${apiBaseUrl()}/print/jobs/${encodeURIComponent(jobId)}`, {
