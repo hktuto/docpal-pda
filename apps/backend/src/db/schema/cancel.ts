@@ -86,6 +86,38 @@ export const putBackTasks = pgTable(
   })
 );
 
+/** Audit of one cancel line transfer (spec
+ *  2026-12-09-cancel-line-transfer-design.md, enhancement 2026-12-09):
+ *  written by BOTH transfer paths — packages moved onto the replacement
+ *  order (packagesCount > 0) and un-picked released stock allocated onto the
+ *  target line (packagesCount = 0, qty = what the scoped allocate run landed).
+ *  The picking order detail reads it for the 已轉去 / 接收自 links. */
+export const cancelLineTransfers = pgTable(
+  "cancel_line_transfers",
+  {
+    id: text("id").primaryKey(),
+    cancelRecordId: text("cancel_record_id").notNull().references(() => cancelRecords.id, { onDelete: "cascade" }),
+    /** The cancelled line the stock/plan belongs to. */
+    sourcePickingItemId: text("source_picking_item_id").notNull().references(() => pickingItems.id, { onDelete: "cascade" }),
+    targetOrderId: text("target_order_id").notNull().references(() => pickingOrders.id, { onDelete: "cascade" }),
+    targetItemId: text("target_item_id").notNull().references(() => pickingItems.id, { onDelete: "cascade" }),
+    /** Packages path: Σ package qty; allocate path: what the scoped run
+     *  allocated (updated after the run — the transfer tx writes 0 first). */
+    qty: integer("qty").notNull().default(0),
+    /** Packages path: package rows moved; allocate path: 0 (nothing physical). */
+    packagesCount: integer("packages_count").notNull().default(0),
+    /** Admin username — plain text, no FK (assignee convention: survives
+     *  DocPal re-provisioning). */
+    actorId: text("actor_id"),
+    createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
+  },
+  (t) => ({
+    sourceIdx: index("idx_cancel_line_transfers_source").on(t.sourcePickingItemId),
+    targetIdx: index("idx_cancel_line_transfers_target").on(t.targetOrderId),
+    recordIdx: index("idx_cancel_line_transfers_record").on(t.cancelRecordId),
+  })
+);
+
 export const putBackTaskItems = pgTable(
   "put_back_task_items",
   {

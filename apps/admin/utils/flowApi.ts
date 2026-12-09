@@ -211,6 +211,24 @@ export interface PickingOrderDetail extends Omit<PickingOrderRow, "itemCount" | 
    *  reel-scan packages — one row per scan, independent of line items.
    *  Optional — backends predating the endpoint omit it. */
   orderScanRecord?: PickingItemRow["packages"];
+  /** Cancel line transfers involving this order in either direction
+   *  (spec 2026-12-09-cancel-line-transfer, enhancement). Optional —
+   *  backends predating the feature omit it. */
+  itemTransfers?: PickingItemTransferRow[];
+}
+
+/** One cancel line transfer touching the detail order (source or target). */
+export interface PickingItemTransferRow {
+  id: string;
+  sourceItemId: string;
+  sourceOrderId: string;
+  sourceOrderNo: string;
+  targetItemId: string;
+  targetOrderId: string;
+  targetOrderNo: string;
+  qty: number;
+  packagesCount: number;
+  createdDate: string;
 }
 
 /** Admin-editable picking order fields (PATCH /admin/picking-orders/:id). */
@@ -837,6 +855,8 @@ export interface CancelTransferableLine {
   putBackQty: number;
   transferredPackages: number;
   transferredQty: number;
+  /** How this line transfers (see backend TransferableLine). */
+  path: "packages" | "allocate";
   /** Matching open item on the target order (null = target has no such part). */
   targetItemId: string | null;
   targetItemQty: number | null;
@@ -865,6 +885,8 @@ export interface CancelTransferResult {
   targetOrderId: string;
   targetOrderNo: string;
   targetItemId: string;
+  /** Which path ran (see backend TransferCancelLineResult). */
+  path: "packages" | "allocate";
   packages: number;
   qty: number;
   tasksTransferred: number;

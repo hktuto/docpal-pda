@@ -712,7 +712,7 @@
     "testDate": "",
     "result": "",
     "bugIds": "",
-    "remarks": "Spec docs/superpowers/specs/2026-11-07-cancel-invoice-putback-design.md + docs/superpowers/specs/2026-12-09-cancel-line-transfer-design.md"
+    "remarks": "Spec docs/superpowers/specs/2026-11-07-cancel-invoice-putback-design.md + docs/superpowers/specs/2026-12-09-cancel-line-transfer-design.md (enhancements CR-090)"
   },
   {
     "id": "ADM-039",

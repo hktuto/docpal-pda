@@ -1,0 +1,14 @@
+{
+  "id": "CR-090",
+  "dateRaised": "2026-12-09",
+  "raisedBy": "Sean",
+  "app": "Admin",
+  "functionId": "ADM-038",
+  "feature": "Cancel transfer enhancements (owner UAT on warehouse_hk with CXL- fixtures): (1) transfer visibility on the picking order detail — new cancel_line_transfers audit table (migration 0102) written by BOTH transfer paths (packages moved / allocation landed); GET /picking-orders/:id returns itemTransfers (rows touching the order in either direction with both order numbers) and the admin detail items table gains a Transfer column: a cancelled line shows 「→ 已轉去 <order_no>」 link, a receiving line shows 「← 接收自 <order_no>」 link. (2) Un-picked cancelled lines transfer — the cancel ingest already released their allocations to the pool so they had no packages and never appeared in the dialog; the transferable listing now enumerates ALL cancelled items of the record's orders and marks the path: packages (pending put-back rows exist) or allocate (no packages — the transfer records the intent then a part-scoped allocateForPickingOrder run lands the released pool stock on the target line post-commit; recorded qty = what the run allocated, 0 = pool taken by other orders → admin re-allocates manually). New refusal: fully-picked target line → 409 target_item_fulfilled (dialog pre-blocks). Diverted-transfer task lines (item not cancelled) excluded from the listing.",
+  "owner": "dev",
+  "priority": "Should have",
+  "reason": "Owner 2026-12-09 after UAT: 轉完單喺 picking detail 睇唔到去向；已分配未揀貨嘅 cancelled line 冇嘢搬但 demand 應該可以即刻轉。",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Branch feat/cancel-transfer-enhance — commit TBD. Spec docs/superpowers/specs/2026-12-09-cancel-line-transfer-design.md (enhancements section). Backend: cancel_line_transfers schema + migration 0102 (idempotent CREATE TABLE + DO-block FKs), allocateForPickingOrder gains optional partNos narrowing, cancelTransfer.ts listing enumerates cancelled items (path field) + transfer writes the audit row + allocate path post-commit scoped run with qty backfill, getPickingOrderDetail itemTransfers. Admin: OrderDetailView transfer column with cell-slot links, CancelTransferDialog path hints + target_item_fulfilled pre-block, i18n en/zh-CN/zh-HK. Backend cancelTransfer.test.ts 11 tests green (allocate path success + fulfilled 409 + missing part 409 + audit rows both paths) + cancelInvoice/putback/allocate 60 green + tsc clean; admin vitest 104 + nuxt build green; PDA vitest 566 green. Migrations applied to warehouse_backend_test + warehouse_sz + warehouse_hk. Deploy: backend restart auto-migrates 0102."
+}

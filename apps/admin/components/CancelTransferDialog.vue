@@ -58,11 +58,20 @@ function lineBlocked(line: CancelTransferableLine): string | null {
   if (result.value?.targetError) return t(`cancelRecords.transferDialog.${result.value.targetError}`);
   if (result.value?.targetOrder && !result.value.targetOrder.open) return t("cancelRecords.transferDialog.target_order_not_open");
   if (!line.targetItemId) return t("cancelRecords.transferDialog.noPartOnTarget");
+  // Un-picked path: a fully-picked target line has nothing to allocate.
+  if (
+    line.path === "allocate" &&
+    line.targetItemQty !== null &&
+    line.targetItemPickedQty !== null &&
+    line.targetItemPickedQty >= line.targetItemQty
+  ) {
+    return t("cancelRecords.transferDialog.target_item_fulfilled");
+  }
   return null;
 }
 
 function canTransfer(line: CancelTransferableLine): boolean {
-  return line.pendingPackages > 0 && !busyLine.value[line.pickingItemId] && !lineBlocked(line);
+  return !busyLine.value[line.pickingItemId] && !lineBlocked(line);
 }
 
 async function transfer(line: CancelTransferableLine) {
@@ -75,11 +84,14 @@ async function transfer(line: CancelTransferableLine) {
       pickingItemId: line.pickingItemId,
       targetOrderNo: targetOrderNo.value.trim(),
     });
-    notice.value = t("cancelRecords.transferDialog.success", {
-      qty: res.qty,
-      packages: res.packages,
-      order: res.targetOrderNo,
-    });
+    notice.value =
+      res.path === "allocate"
+        ? t("cancelRecords.transferDialog.successAllocate", { qty: res.qty, order: res.targetOrderNo })
+        : t("cancelRecords.transferDialog.success", {
+            qty: res.qty,
+            packages: res.packages,
+            order: res.targetOrderNo,
+          });
     await load();
     emit("changed");
   } catch (e: any) {
@@ -135,6 +147,7 @@ function close() {
             <td>
               <div>{{ line.wclItemNo ?? line.partNo }}</div>
               <div class="muted">{{ [line.brand, `${$t("cancelRecords.transferDialog.colItemQty")} ${line.itemQty}`].filter(Boolean).join(" · ") }}</div>
+              <div v-if="line.path === 'allocate'" class="muted path-hint">{{ $t("cancelRecords.transferDialog.allocateHint") }}</div>
             </td>
             <td>{{ line.orderNo }}</td>
             <td>{{ line.pendingPackages > 0 ? $t("cancelRecords.transferDialog.qtyPackages", { qty: line.pendingQty, n: line.pendingPackages }) : "—" }}</td>
@@ -194,6 +207,10 @@ function close() {
 .block-reason {
   font-size: 0.8rem;
   margin-top: 0.25rem;
+}
+
+.path-hint {
+  font-size: 0.8rem;
 }
 
 .btn--sm {

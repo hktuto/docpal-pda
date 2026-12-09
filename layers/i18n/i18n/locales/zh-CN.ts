@@ -2338,6 +2338,9 @@ export default {
           picked: "已拣货",
           cancelled: "已取消"
         },
+        transferCol: "转单",
+        transferredTo: "→ 已转去",
+        receivedFrom: "← 接收自",
         overrideModalTitleSingle: "覆盖状态 — {orderNo}",
         overrideModalTitleBatch: "覆盖状态 — {n} 张订单",
         overrideTarget: "新状态",
@@ -3602,6 +3605,8 @@ export default {
       target_order_ambiguous: "有多过一张进行中的单用同一单号",
       target_order_not_open: "单子已完结（已拣完 / 已出货 / 已取消）",
       noPartOnTarget: "目标单没有这个 part 的行",
+      target_item_fulfilled: "目标行已拣齐 — 没有东西可以 allocate",
+      allocateHint: "未拣货 — 转单会即场为目标行 allocate",
       colPart: "Part",
       colOrder: "已取消单",
       colItemQty: "行数量",
@@ -3612,6 +3617,7 @@ export default {
       transfer: "转单",
       transferring: "转单中…",
       success: "已转 {qty} 件（{packages} 包）去 {order}",
+      successAllocate: "已转 — {order} 行已 allocate {qty} 件（0 = 池里面的货已给其他单拿了；请手动 Re-allocate）",
       none: "没有可转的已取消行。",
       close: "关闭"
     },

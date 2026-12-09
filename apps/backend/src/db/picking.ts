@@ -954,6 +954,23 @@ export interface PickingBoxDetail {
   packageCount: number;
 }
 
+/** One cancel line transfer touching this order (spec
+ *  2026-12-09-cancel-line-transfer-design.md): as the SOURCE (its cancelled
+ *  line's stock/plan moved away) or the TARGET (it received from another
+ *  order's cancelled line). The admin detail shows 已轉去 / 接收自 links. */
+export interface PickingTransferDetail {
+  id: string;
+  sourceItemId: string;
+  sourceOrderId: string;
+  sourceOrderNo: string;
+  targetItemId: string;
+  targetOrderId: string;
+  targetOrderNo: string;
+  qty: number;
+  packagesCount: number;
+  createdDate: Date;
+}
+
 export interface PickingOrderDetail extends PickingOrderRow {
   /** Labeling / label-printing step assignees from picking_tasks (CR-048,
    *  plan 2026-11-06-uat-open-items.md); null = unassigned. The picking
@@ -980,6 +997,8 @@ export interface PickingOrderDetail extends PickingOrderRow {
   packScans: { packageId: string; shippingBoxId: string | null; qty: number }[];
   packedInputBoxCount: number | null;
   packedCarts: { boxCount: number; weight: number }[] | null;
+  /** Cancel line transfers involving this order (either direction). */
+  itemTransfers: PickingTransferDetail[];
   items: PickingItemDetail[];
   boxes: PickingBoxDetail[];
 }
@@ -1342,6 +1361,28 @@ export async function getPickingOrderDetail(
     `
   );
 
+  // Cancel line transfers touching this order in either direction
+  // (spec 2026-12-09-cancel-line-transfer-design.md): 已轉去 links on the
+  // source order's cancelled lines, 接收自 links on the target's lines.
+  const itemTransfers = await queryAll<PickingTransferDetail>(
+    db,
+    sql`
+      SELECT t.id,
+             t.source_picking_item_id AS "sourceItemId",
+             si.picking_order_id AS "sourceOrderId", so.order_no AS "sourceOrderNo",
+             t.target_item_id AS "targetItemId",
+             t.target_order_id AS "targetOrderId", tgo.order_no AS "targetOrderNo",
+             t.qty, t.packages_count AS "packagesCount",
+             t.created_date AS "createdDate"
+      FROM cancel_line_transfers t
+      JOIN picking_items si ON si.id = t.source_picking_item_id
+      JOIN picking_orders so ON so.id = si.picking_order_id
+      JOIN picking_orders tgo ON tgo.id = t.target_order_id
+      WHERE t.target_order_id = ${orderId} OR si.picking_order_id = ${orderId}
+      ORDER BY t.created_date, t.id
+    `
+  );
+
   return {
     ...order,
     items: items.map((i) => ({
@@ -1403,6 +1444,7 @@ export async function getPickingOrderDetail(
     orderScanRecord,
     packScans: orderPackScans,
     boxes,
+    itemTransfers,
   };
 }
 

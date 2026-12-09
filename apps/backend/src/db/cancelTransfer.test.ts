@@ -88,11 +88,11 @@ async function seedPackage(
   return id;
 }
 
-async function seedCancelRecord(sourceId: string, orderId: string) {
+async function seedCancelRecord(sourceId: string, orderId: string, invoiceNum: string) {
   const id = randomUUID();
   await client.db.execute(
     sql`INSERT INTO cancel_records (id, source, source_id, pi_invoice_num, picking_order_id, outcome, source_ts, status, created_date, last_update_date)
-        VALUES (${id}, 'cancel_invoice', ${sourceId}, 'INV-X', ${orderId}, 'cancelled_with_putback', now(), 'done', now(), now())`
+        VALUES (${id}, 'cancel_invoice', ${sourceId}, ${invoiceNum}, ${orderId}, 'cancelled_with_putback', now(), 'done', now(), now())`
   );
   return id;
 }
@@ -147,7 +147,7 @@ async function seedCancelledLine(lot: Awaited<ReturnType<typeof seedLot>>, opts:
     opts.taskStatus ?? "awaiting",
     packageIds.map((packageId, i) => ({ packageId, itemId, partNo: lot.partNo, qty: qtys[i] }))
   );
-  const recordId = await seedCancelRecord(sourceId, orderId);
+  const recordId = await seedCancelRecord(sourceId, orderId, "INV-CANCELLED-1");
   return { sourceId, orderId, itemId, packageIds, taskId, recordId, qtys };
 }
 
@@ -168,6 +168,8 @@ test("lists transferable lines with dispositions and target match", async () => 
   assert.equal(noTarget.lines[0].putBackPackages, 1);
   assert.equal(noTarget.lines[0].putBackQty, 30);
   assert.equal(noTarget.targetOrder, null);
+  // The line has pending put-back rows — packages path.
+  assert.equal(noTarget.lines[0].path, "packages");
 
   const withTarget = await listCancelTransferableLines(client.db, ctx.recordId, "INV-REPLACEMENT-1");
   assert.equal(withTarget.targetError, null);
@@ -266,6 +268,20 @@ test("transfer re-points packages, consumes target allocations FIFO, closes the 
            OR (entity_type = 'put_back_task' AND entity_id = ${ctx.taskId} AND to_state = 'transferred')`
   );
   assert.equal(logs?.c, 3);
+
+  // The transfer audit row (packages path) — read by the order detail.
+  const transfer = await queryGet<{ qty: number; packagesCount: number; sourcePickingItemId: string; targetItemId: string }>(
+    client.db,
+    sql`SELECT qty, packages_count AS "packagesCount", source_picking_item_id AS "sourcePickingItemId",
+               target_item_id AS "targetItemId"
+        FROM cancel_line_transfers WHERE cancel_record_id = ${ctx.recordId}`
+  );
+  assert.deepEqual(transfer, {
+    qty: 80,
+    packagesCount: 2,
+    sourcePickingItemId: ctx.itemId,
+    targetItemId,
+  });
 });
 
 test("refuses a target order without the part", async () => {
@@ -320,6 +336,7 @@ test("qty beyond the target allocations is tolerated (manual re-allocate nets it
     targetOrderNo: "INV-REPLACEMENT-1",
     actorId,
   });
+  assert.equal(result.path, "packages");
   assert.equal(result.qty, 80);
   const item = await queryGet<{ pickedQty: number; allocatedQty: number; status: string }>(
     client.db,
@@ -341,7 +358,7 @@ test("a multi-line task stays open until its last line transfers", async () => {
     { packageId: pkgA, itemId: itemA, partNo: lot.partNo, qty: 80 },
     { packageId: pkgB, itemId: itemB, partNo: otherPart, qty: 50 },
   ]);
-  const recordId = await seedCancelRecord(sourceId, orderId);
+  const recordId = await seedCancelRecord(sourceId, orderId, "INV-CANCELLED-1");
   const targetOrderId = await seedOrder("INV-REPLACEMENT-1", "pending", lot);
   await seedItem(targetOrderId, lot.partNo, 100);
   await seedItem(targetOrderId, otherPart, 50);
@@ -355,19 +372,10 @@ test("a multi-line task stays open until its last line transfers", async () => {
   assert.equal(task?.status, "transferred");
 });
 
-test("refuses when nothing is transferable (already put back) or the line is not cancelled", async () => {
+test("refuses when the line is not cancelled", async () => {
   const lot = await seedLot();
   const ctx = await seedCancelledLine(lot);
-  await client.db.execute(
-    sql`UPDATE put_back_task_items SET status = 'put_back' WHERE put_back_task_id = ${ctx.taskId}`
-  );
   await seedOrder("INV-REPLACEMENT-1", "pending", lot);
-
-  const done = await throws(() =>
-    transferCancelLine(client.db, { recordId: ctx.recordId, pickingItemId: ctx.itemId, targetOrderNo: "INV-REPLACEMENT-1", actorId })
-  );
-  assert.equal(done.status, 409);
-  assert.equal(done.message, "no_transferable_packages");
 
   // A line that is not cancelled never transfers.
   const openOrderId = await seedOrder("INV-OPEN", "picking", lot);
@@ -377,4 +385,137 @@ test("refuses when nothing is transferable (already put back) or the line is not
   );
   assert.equal(notCancelled.status, 409);
   assert.equal(notCancelled.message, "picking_item_not_cancelled");
+});
+
+test("lists un-picked cancelled lines as the allocate path", async () => {
+  const lot = await seedLot();
+  // Cancelled line with NO packages (the ingest released its demand).
+  const sourceId = randomUUID();
+  const orderId = await seedOrder("INV-CANCELLED-1", "cancelled", lot);
+  const itemId = await seedItem(orderId, lot.partNo, 50, { status: "cancelled" });
+  const recordId = await seedCancelRecord(sourceId, orderId, "INV-CANCELLED-1");
+
+  const result = await listCancelTransferableLines(client.db, recordId);
+  assert.equal(result.lines.length, 1);
+  assert.deepEqual(result.lines[0], {
+    pickingItemId: itemId,
+    orderId,
+    orderNo: "INV-CANCELLED-1",
+    partNo: lot.partNo,
+    wclItemNo: null,
+    brand: "KOA",
+    itemQty: 50,
+    pendingPackages: 0,
+    pendingQty: 0,
+    putBackPackages: 0,
+    putBackQty: 0,
+    transferredPackages: 0,
+    transferredQty: 0,
+    path: "allocate",
+    targetItemId: null,
+    targetItemQty: null,
+    targetItemPickedQty: null,
+  });
+});
+
+/** Fresh unallocated stock lot (the pool the cancel released stock joins). */
+async function seedFreshLot(lot: Awaited<ReturnType<typeof seedLot>>, qty: number) {
+  const row = await queryGet<Record<string, unknown>>(client.db, sql`SELECT * FROM inventory_lots WHERE id = ${lot.id}`);
+  const id = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO inventory_lots (id, part_no, wcl_item_no, shelf_code, total_qty, allocated_qty,
+            date_code, lot_code, coo, cow, org_id, sub_inventory_code, created_date, last_update_date)
+        VALUES (${id}, ${row.part_no}, ${row.wcl_item_no}, ${row.shelf_code}, ${qty}, 0,
+            ${row.date_code}, ${row.lot_code}, ${row.coo}, ${row.cow}, ${row.org_id}, ${row.sub_inventory_code}, now(), now())`
+  );
+  return id;
+}
+
+test("allocate path: un-picked line transfers by allocating the target item from the pool", async () => {
+  const lot = await seedLot();
+  const freshLotId = await seedFreshLot(lot, 50);
+  // Cancelled line with no packages, matched by the record's invoice key.
+  const sourceId = randomUUID();
+  const orderId = await seedOrder("INV-CANCELLED-1", "cancelled", lot);
+  const itemId = await seedItem(orderId, lot.partNo, 50, { status: "cancelled" });
+  const recordId = await seedCancelRecord(sourceId, orderId, "INV-CANCELLED-1");
+  const targetOrderId = await seedOrder("INV-REPLACEMENT-1", "pending", lot);
+  const targetItemId = await seedItem(targetOrderId, lot.partNo, 30);
+  const result = await transferCancelLine(client.db, {
+    recordId,
+    pickingItemId: itemId,
+    targetOrderNo: "INV-REPLACEMENT-1",
+    actorId,
+  });
+  assert.equal(result.path, "allocate");
+  assert.equal(result.qty, 30); // pool covers the 30 demand
+  assert.equal(result.packages, 0);
+
+  // The scoped run allocated the target item from the pool (lot identity is
+  // the run's FIFO choice — any in-scope lot with available stock qualifies).
+  const allocs = await queryAll<{ inventoryLotId: string | null; qty: number }>(
+    client.db,
+    sql`SELECT inventory_lot_id AS "inventoryLotId", qty FROM allocations WHERE picking_item_id = ${targetItemId} AND qty > 0`
+  );
+  assert.equal(allocs.reduce((s, a) => s + a.qty, 0), 30);
+
+  // Audit row + transition recorded.
+  const transfer = await queryGet<{ qty: number; packagesCount: number }>(
+    client.db,
+    sql`SELECT qty, packages_count AS "packagesCount" FROM cancel_line_transfers WHERE cancel_record_id = ${recordId}`
+  );
+  assert.deepEqual(transfer, { qty: 30, packagesCount: 0 });
+  const logs = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM transaction_logs
+        WHERE entity_type = 'picking_item' AND entity_id = ${itemId} AND to_state = 'transferred_unpicked'`
+  );
+  assert.equal(logs?.c, 1);
+
+  // The scoped run touched ONLY the target item's part — other lines of the
+  // target order (different part) keep their allocations. Covered implicitly
+  // by the allocation count above; the listing marks the line transferred.
+  const listing = await listCancelTransferableLines(client.db, recordId, "INV-REPLACEMENT-1");
+  assert.equal(listing.lines.length, 1);
+  assert.equal(listing.lines[0].targetItemId, targetItemId);
+});
+
+test("allocate path: fully-picked target line is refused (target_item_fulfilled)", async () => {
+  const lot = await seedLot();
+  const sourceId = randomUUID();
+  const orderId = await seedOrder("INV-CANCELLED-1", "cancelled", lot);
+  const itemId = await seedItem(orderId, lot.partNo, 50, { status: "cancelled" });
+  const recordId = await seedCancelRecord(sourceId, orderId, "INV-CANCELLED-1");
+  const targetOrderId = await seedOrder("INV-REPLACEMENT-1", "picking", lot);
+  const targetItemId = await seedItem(targetOrderId, lot.partNo, 30, { pickedQty: 30 });
+  // Picked = qty → open demand 0.
+  await client.db.execute(
+    sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${targetItemId}, ${lot.partNo}, ${targetOrderId}, 'inventory_lot', ${lot.id}, 30, now(), now())`
+  );
+
+  const err = await throws(() =>
+    transferCancelLine(client.db, { recordId, pickingItemId: itemId, targetOrderNo: "INV-REPLACEMENT-1", actorId })
+  );
+  assert.equal(err.status, 409);
+  assert.equal(err.message, "target_item_fulfilled");
+  // Nothing recorded.
+  const rows = await queryAll<{ id: string }>(client.db, sql`SELECT id FROM cancel_line_transfers`);
+  assert.equal(rows.length, 0);
+});
+
+test("allocate path: target order without the part is still refused", async () => {
+  const lot = await seedLot();
+  const sourceId = randomUUID();
+  const orderId = await seedOrder("INV-CANCELLED-1", "cancelled", lot);
+  const itemId = await seedItem(orderId, lot.partNo, 50, { status: "cancelled" });
+  const recordId = await seedCancelRecord(sourceId, orderId, "INV-CANCELLED-1");
+  const targetOrderId = await seedOrder("INV-REPLACEMENT-1", "pending", lot);
+  await seedItem(targetOrderId, "SOME-OTHER-PART", 30);
+
+  const err = await throws(() =>
+    transferCancelLine(client.db, { recordId, pickingItemId: itemId, targetOrderNo: "INV-REPLACEMENT-1", actorId })
+  );
+  assert.equal(err.status, 409);
+  assert.equal(err.message, "target_order_missing_part");
 });

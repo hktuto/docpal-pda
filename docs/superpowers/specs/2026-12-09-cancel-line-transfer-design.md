@@ -77,7 +77,9 @@ audit trail is `transaction_logs` + the re-pointed packages.
 `put_back_task_items.picking_item_id` (nullable, migration 0101, idempotent +
 backfill): the cancelled line the row came from, recorded at ingest. It
 anchors the line grouping after the transfer re-points `picking_packages` at
-the target item. Status vocabularies grow by `transferred`
+the target item. `cancel_line_transfers` (migration 0102) records both
+transfer paths for the detail links. Status vocabularies grow by
+`transferred`
 (`put_back_task_items.status`, `put_back_tasks.status`) — plain text columns,
 no constraint change.
 

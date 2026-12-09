@@ -11,6 +11,7 @@ import type {
   OrderLogsParams,
   OrderLogsPage,
   PickingItemRow,
+  PickingItemTransferRow,
   PickingOrderDetail,
   SubInventoryRow,
   TaskAssignmentFlow,
@@ -320,7 +321,34 @@ const itemsColumnDefs = computed<AdminColumnDef<PickingOrderDetail["items"][numb
     accessor: (item) => item.packages.length,
     size: 240,
   },
+  {
+    key: "transfer",
+    label: t("admin.pages.pickingOrders.transferCol"),
+    accessor: (item) => transferLabel(item) ?? "",
+    size: 160,
+  },
 ]);
+
+// Cancel line transfers (spec 2026-12-09-cancel-line-transfer-design.md,
+// enhancement): the source order's cancelled line shows 已轉去 + the target
+// order; the target's line shows 接收自 + the source order.
+const transferByItemId = computed(() => {
+  const map = new Map<string, PickingItemTransferRow[]>();
+  for (const tr of props.order.itemTransfers ?? []) {
+    for (const itemId of [tr.sourceItemId, tr.targetItemId]) {
+      const list = map.get(itemId) ?? [];
+      list.push(tr);
+      map.set(itemId, list);
+    }
+  }
+  return map;
+});
+
+function transferLabel(item: ItemsViewRow): string | null {
+  const list = transferByItemId.value.get(item.id);
+  if (!list?.length) return null;
+  return list.map((tr) => (tr.sourceItemId === item.id ? tr.targetOrderNo : tr.sourceOrderNo)).join(", ");
+}
 
 const { table: itemsTable, resetColumnState: resetItemsColumns } = useAdminTable({
   tableId: "picking-detail-items",
@@ -922,6 +950,20 @@ defineExpose({
       </span>
     </h2>
     <DataTable :table="itemsTable" :on-reset-columns="resetItemsColumns" :row-class="itemsRowClass">
+      <template #cell-transfer="{ row }">
+        <template v-if="row.grouped"></template>
+        <template v-else>
+          <NuxtLink
+            v-for="tr in transferByItemId.get(row.id) ?? []"
+            :key="tr.id"
+            :to="`/picking-orders/${tr.sourceItemId === row.id ? tr.targetOrderId : tr.sourceOrderId}`"
+            class="transfer-link"
+          >
+            {{ tr.sourceItemId === row.id ? $t('admin.pages.pickingOrders.transferredTo') : $t('admin.pages.pickingOrders.receivedFrom') }}
+            {{ tr.sourceItemId === row.id ? tr.targetOrderNo : tr.sourceOrderNo }}
+          </NuxtLink>
+        </template>
+      </template>
       <template #cell-partNo="{ row }">
         <span class="partno-cell">
           {{ row.wclItemNo ?? row.partNo }}
@@ -1088,6 +1130,18 @@ defineExpose({
   text-decoration: line-through;
   color: var(--muted);
   opacity: 0.75;
+}
+
+/* Cancel line transfer links inside the struck-through cancelled rows —
+   keep them readable despite the row's line-through. */
+.transfer-link {
+  display: inline-block;
+  margin-right: 0.5rem;
+  text-decoration: none;
+  text-decoration-line: none;
+  color: var(--primary, #2563eb);
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .section-title {

@@ -2340,6 +2340,9 @@ export default {
           picked: "Picked",
           cancelled: "Cancelled"
         },
+        transferCol: "Transfer",
+        transferredTo: "→",
+        receivedFrom: "←",
         overrideModalTitleSingle: "Override status — {orderNo}",
         overrideModalTitleBatch: "Override status — {n} orders",
         overrideTarget: "New status",
@@ -3606,6 +3609,8 @@ export default {
       target_order_ambiguous: "Several open orders share this order no.",
       target_order_not_open: "Order is not open (finished / shipped / cancelled)",
       noPartOnTarget: "Target order has no line for this part",
+      target_item_fulfilled: "Target line is already fully picked — nothing to allocate",
+      allocateHint: "Un-picked — transfers as an allocation on the target line",
       colPart: "Part",
       colOrder: "Cancelled order",
       colItemQty: "Line qty",
@@ -3616,6 +3621,7 @@ export default {
       transfer: "Transfer",
       transferring: "Transferring…",
       success: "Transferred {qty} pcs ({packages} packages) to {order}",
+      successAllocate: "Transferred — {qty} pcs allocated on {order} (0 = pool stock taken by other orders; re-allocate manually)",
       none: "No cancelled lines with put-back stock.",
       close: "Close"
     },

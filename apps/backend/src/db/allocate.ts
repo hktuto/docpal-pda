@@ -1066,8 +1066,17 @@ export async function allocateForReceivingOrder(db: AppDb, receivingOrderId: str
  * Accepted trade-off: the run does NOT rebalance other orders' demand.
  * Priority/FIFO convergence across orders requires re-allocating each
  * affected order (fleet-wide: POST /dev/allocate).
+ *
+ * `partNos` narrows the scope to the given item part keys: only THAT part's
+ * items of the order are wiped/rebuilt (cancel line transfer's
+ * allocate-on-target path — other lines' allocations stay untouched, so a
+ * one-line transfer never disturbs the rest of the order's plan).
  */
-export async function allocateForPickingOrder(db: AppDb, pickingOrderId: string): Promise<ScopedAllocateResult> {
+export async function allocateForPickingOrder(
+  db: AppDb,
+  pickingOrderId: string,
+  partNos?: string[]
+): Promise<ScopedAllocateResult> {
   const timer = new StepTimer();
   // The status + work-lock check lives INSIDE the transaction, locking the
   // order row, so a PDA claim can't land between the check and the wipe
@@ -1108,10 +1117,11 @@ export async function allocateForPickingOrder(db: AppDb, pickingOrderId: string)
         sql`SELECT DISTINCT part_no AS "partKey" FROM picking_items WHERE picking_order_id = ${pickingOrderId}`
       )
     );
+    const partKeys = keyRows.map((r) => r.partKey);
     const result = await runScopedAllocation(
       tx,
       timer,
-      keyRows.map((r) => r.partKey),
+      partNos ? partKeys.filter((k) => partNos.some((p) => k === p)) : partKeys,
       { scope: "picking-order", pickingOrderId },
       { onlyOrderId: pickingOrderId }
     );

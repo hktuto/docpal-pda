@@ -2328,6 +2328,9 @@ export default {
           picked: "已揀貨",
           cancelled: "已取消"
         },
+        transferCol: "轉單",
+        transferredTo: "→ 已轉去",
+        receivedFrom: "← 接收自",
         overrideModalTitleSingle: "覆寫狀態 — {orderNo}",
         overrideModalTitleBatch: "覆寫狀態 — {n} 張訂單",
         overrideTarget: "新狀態",
@@ -3592,6 +3595,8 @@ export default {
       target_order_ambiguous: "有多過一張開緊嘅單用同一單號",
       target_order_not_open: "張單已完結（已揀完 / 已出貨 / 已取消）",
       noPartOnTarget: "目標單冇呢個 part 嘅行",
+      target_item_fulfilled: "目標行已揀齊 — 冇嘢可以 allocate",
+      allocateHint: "未揀貨 — 轉單會即場為目標行 allocate",
       colPart: "Part",
       colOrder: "已取消單",
       colItemQty: "行數量",
@@ -3602,6 +3607,7 @@ export default {
       transfer: "轉單",
       transferring: "轉緊…",
       success: "已轉 {qty} 件（{packages} 包）去 {order}",
+      successAllocate: "已轉 — {order} 行已 allocate {qty} 件（0 = 池入面嘅貨已俾其他單攞咗；請手動 Re-allocate）",
       none: "冇可轉嘅已取消行。",
       close: "關閉"
     },

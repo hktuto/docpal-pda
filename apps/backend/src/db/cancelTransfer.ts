@@ -1,10 +1,12 @@
-import { sql } from "drizzle-orm";
+import { sql, inArray } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import type { AppDb } from "../db.js";
 import { queryAll, queryGet, queryRun, type DbOrTx } from "./query.js";
+import { newId } from "./id.js";
 import { now } from "./now.js";
 import { emitEvent } from "./events.js";
 import { logTransition, recomputePickingItem, reduceAllocation } from "./picking.js";
+import { allocateForPickingOrder } from "./allocate.js";
 import { normalizePartNo } from "../decode/codecs.js";
 
 // ---------------------------------------------------------------------------
@@ -35,6 +37,13 @@ import { normalizePartNo } from "../decode/codecs.js";
 // closes as 'transferred' (it was never worked). Items already put back are
 // untouchable — only status 'pending' rows transfer.
 //
+// Un-picked path (enhancement, same day): a cancelled line whose demand the
+// cancel ingest already released (no packages) also transfers — the target
+// line's part gets an on-the-spot scoped allocation run over the pool the
+// cancel just freed (allocateForPickingOrder with partNos narrowed). Nothing
+// physical moves; cancel_line_transfers records the outcome of BOTH paths
+// (the picking order detail shows 已轉去 / 接收自 links from it).
+//
 // Label decision (owner, 2026-12-09): packages with printed inner labels
 // transfer as-is — labels are per-order, the replacement order prints its
 // own; the operator handles the stale physical labels.
@@ -58,6 +67,11 @@ export interface TransferableLine {
   putBackQty: number;
   transferredPackages: number;
   transferredQty: number;
+  /** How this line transfers: 'packages' = picked stock moves (pending
+   *  put-back rows > 0); 'allocate' = the demand was released to the pool
+   *  (no packages) — the target line gets an on-the-spot scoped allocation
+   *  run instead. */
+  path: "packages" | "allocate";
   /** Set only when a targetOrderNo was supplied: the matching open item on
    *  the target order (NULL = the target has no line for this part — the
    *  transfer is refused, owner decision 3). */
@@ -122,7 +136,9 @@ interface TaskItemRow {
 }
 
 /** Every put-back row of one cancel record, across its tasks/orders. Shipped
- *  boxes are excluded (that stock is gone — same rule as the ingest). */
+ *  boxes are excluded (that stock is gone — same rule as the ingest), and
+ *  only CANCELLED lines count — a diverted-transfer task's downstream line
+ *  (item still open) is not transferable material. */
 async function loadTaskItemRows(db: DbOrTx, rec: RecordRow): Promise<TaskItemRow[]> {
   return queryAll<TaskItemRow>(
     db,
@@ -134,6 +150,7 @@ async function loadTaskItemRows(db: DbOrTx, rec: RecordRow): Promise<TaskItemRow
         JOIN put_back_tasks t ON t.id = pbi.put_back_task_id
         JOIN picking_packages pp ON pp.id = pbi.picking_package_id
         JOIN picking_orders po ON po.id = t.picking_order_id
+        JOIN picking_items pi ON pi.id = COALESCE(pbi.picking_item_id, pp.picking_item_id) AND pi.status = 'cancelled'
         LEFT JOIN shipping_boxes sb ON sb.id = pp.shipping_box_id
         WHERE t.cancel_source = ${rec.source} AND t.cancel_source_id = ${rec.sourceId}
           AND (pp.shipping_box_id IS NULL OR sb.shipped_at IS NULL)
@@ -181,10 +198,50 @@ export async function listCancelTransferableLines(
   const rows = await loadTaskItemRows(db, rec);
 
   const byLine = new Map<string, TransferableLine>();
+  // A transfer only makes sense for a cancelled line — a diverted-transfer
+  // task's downstream line (item NOT cancelled) is out of scope here.
+  const cancelledItems = await queryAll<{ id: string; orderId: string; orderNo: string; partNo: string; qty: number; brand: string | null }>(
+    db,
+    sql`SELECT pi.id, pi.picking_order_id AS "orderId", po.order_no AS "orderNo",
+               pi.part_no AS "partNo", pi.qty, pb.brand
+        FROM picking_items pi
+        JOIN picking_orders po ON po.id = pi.picking_order_id
+        LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
+          ON pb.wcl_item_no = pi.part_no
+        WHERE pi.status = 'cancelled'
+          AND (po.order_no = ${rec.invoiceNum}
+               OR EXISTS (SELECT 1 FROM put_back_tasks t
+                          WHERE t.cancel_source = ${rec.source} AND t.cancel_source_id = ${rec.sourceId}
+                            AND t.picking_order_id = po.id))`
+  );
+  for (const it of cancelledItems) {
+    byLine.set(it.id, {
+      pickingItemId: it.id,
+      orderId: it.orderId,
+      orderNo: it.orderNo,
+      partNo: it.partNo,
+      wclItemNo: null,
+      brand: it.brand,
+      itemQty: it.qty,
+      pendingPackages: 0,
+      pendingQty: 0,
+      putBackPackages: 0,
+      putBackQty: 0,
+      transferredPackages: 0,
+      transferredQty: 0,
+      path: "allocate",
+      targetItemId: null,
+      targetItemQty: null,
+      targetItemPickedQty: null,
+    });
+  }
   for (const row of rows) {
     if (!row.lineItemId) continue;
     let line = byLine.get(row.lineItemId);
     if (!line) {
+      // pbi rows only — a line the cancel-item enumeration above missed
+      // (item already transferred/cancelled away or the order not matched
+      // by the key) still shows its dispositions.
       line = {
         pickingItemId: row.lineItemId,
         orderId: row.orderId,
@@ -199,6 +256,7 @@ export async function listCancelTransferableLines(
         putBackQty: 0,
         transferredPackages: 0,
         transferredQty: 0,
+        path: "packages",
         targetItemId: null,
         targetItemQty: null,
         targetItemPickedQty: null,
@@ -217,25 +275,13 @@ export async function listCancelTransferableLines(
     }
   }
 
-  // Line demand + brand (brand via the grouped-join pattern — no correlated
-  // subquery on parts).
-  const lineIds = [...byLine.keys()];
-  if (lineIds.length > 0) {
-    const items = await queryAll<{ id: string; partNo: string; qty: number; brand: string | null }>(
-      db,
-      sql`SELECT pi.id, pi.part_no AS "partNo", pi.qty, pb.brand
-          FROM picking_items pi
-          LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
-            ON pb.wcl_item_no = pi.part_no
-          WHERE pi.id IN (${sql.join(lineIds.map((id) => sql`${id}`), sql`, `)})`
-    );
-    for (const it of items) {
-      const line = byLine.get(it.id);
-      if (line) {
-        line.itemQty = it.qty;
-        line.brand = it.brand;
-      }
-    }
+  // Lines whose pbi rows exist but whose enumeration row was missing above
+  // (path not yet decided): a line with pending packages transfers as
+  // packages; one with only put_back/transferred rows keeps 'allocate' —
+  // its un-picked demand can still transfer even after the stock returned
+  // to the shelves.
+  for (const line of byLine.values()) {
+    if (line.pendingPackages > 0) line.path = "packages";
   }
 
   let targetOrder: TransferableLinesResult["targetOrder"] = null;
@@ -285,20 +331,28 @@ export interface TransferCancelLineResult {
   targetOrderId: string;
   targetOrderNo: string;
   targetItemId: string;
+  /** Which path ran. */
+  path: "packages" | "allocate";
+  /** Packages path: Σ package qty; allocate path: what the scoped run
+   *  allocated (0 when the pool stock was taken by other orders first). */
   packages: number;
   qty: number;
   /** Put-back tasks closed as 'transferred' (every item moved). */
   tasksTransferred: number;
 }
 
-/** Move one cancelled line's transferable packages onto the replacement
- *  order's matching line. Whole-line granularity (owner decision 2): every
- *  pending put-back package of the line goes to the same target in one shot. */
+/** Move one cancelled line onto the replacement order's matching line.
+ *  Whole-line granularity (owner decision 2). Two paths:
+ *  - packages (picked stock): every pending put-back package re-points to
+ *    the target, one tx;
+ *  - allocate (un-picked demand): the tx records the transfer, then a
+ *    part-scoped allocateForPickingOrder run lands the released stock on the
+ *    target line post-commit (the run opens its own tx). */
 export async function transferCancelLine(
   db: AppDb,
   input: { recordId: string; pickingItemId: string; targetOrderNo: string; actorId: string }
 ): Promise<TransferCancelLineResult> {
-  return db.transaction(async (tx) => {
+  const txResult = await db.transaction(async (tx) => {
     const actor = await queryGet<{ id: string }>(tx, sql`SELECT id FROM users WHERE id = ${input.actorId}`);
     if (!actor) throw new HTTPException(400, { message: "actor_not_found" });
     const rec = await loadRecord(tx, input.recordId);
@@ -329,7 +383,6 @@ export async function transferCancelLine(
             AND (pp.shipping_box_id IS NULL OR sb.shipped_at IS NULL)
           ORDER BY pbi.created_date, pbi.id`
     );
-    if (rows.length === 0) throw new HTTPException(409, { message: "no_transferable_packages" });
 
     const wanted = input.targetOrderNo?.trim();
     if (!wanted) throw new HTTPException(400, { message: "target_order_required" });
@@ -341,17 +394,86 @@ export async function transferCancelLine(
     }
     if (target.order.id === item.pickingOrderId) throw new HTTPException(409, { message: "target_is_cancelled_order" });
 
-    const targetItems = await queryAll<{ id: string; partNo: string }>(
+    const targetItems = await queryAll<{ id: string; partNo: string; qty: number }>(
       tx,
-      sql`SELECT id, part_no AS "partNo" FROM picking_items
+      sql`SELECT id, part_no AS "partNo", qty FROM picking_items
           WHERE picking_order_id = ${target.order.id} AND status <> 'cancelled'`
     );
-    const keys = linePartKeys(item.partNo, rows[0].wclItemNo);
+    // Match keys: the line's part + the wcl item nos registered for it in
+    // parts (covers the wcl-vs-MPN part_no dual convention on BOTH sides —
+    // the allocate path has no pbi row to read wcl_item_no from).
+    const keys = linePartKeys(item.partNo, rows[0]?.wclItemNo ?? null);
+    for (const w of await queryAll<{ wcl: string | null }>(
+      tx,
+      sql`SELECT DISTINCT wcl_item_no AS wcl FROM parts WHERE part_no = ${item.partNo}`
+    )) {
+      if (w.wcl?.trim()) keys.add(normalizePartNo(w.wcl));
+    }
     const targetItem = targetItems.find((it) => keys.has(normalizePartNo(it.partNo)));
     if (!targetItem) throw new HTTPException(409, { message: "target_order_missing_part" });
 
     const at = now();
     const totalQty = rows.reduce((s, r) => s + r.qty, 0);
+
+    // Un-picked path: nothing physical to move — refuse a target line that
+    // is already fully picked (open demand 0). Reason: the transfer only
+    // pre-books released stock against demand that still exists; on a full
+    // line the scoped allocate run would allocate nothing and the recorded
+    // transfer would be a no-op lie. (Decision 2026-12-09 enhancement.)
+    if (rows.length === 0) {
+      const picked = await queryGet<{ s: number }>(
+        tx,
+        sql`SELECT COALESCE(SUM(qty), 0)::int AS s FROM picking_packages WHERE picking_item_id = ${targetItem.id}`
+      );
+      if ((picked?.s ?? 0) >= targetItem.qty) {
+        throw new HTTPException(409, { message: "target_item_fulfilled" });
+      }
+      const transferId = newId();
+      await queryRun(
+        tx,
+        sql`INSERT INTO cancel_line_transfers (id, cancel_record_id, source_picking_item_id, target_order_id, target_item_id,
+                qty, packages_count, actor_id, created_date)
+            VALUES (${transferId}, ${rec.id}, ${item.id}, ${target.order.id}, ${targetItem.id}, 0, 0, ${input.actorId}, ${at})`
+      );
+      await logTransition(tx, {
+        entityType: "picking_item",
+        entityId: item.id,
+        fromState: "cancelled",
+        toState: "transferred_unpicked",
+        actorId: input.actorId,
+        metadata: {
+          fromOrderNo: item.orderNo,
+          toOrderId: target.order.id,
+          toOrderNo: target.order.orderNo,
+          toItemId: targetItem.id,
+          cancelRecordId: rec.id,
+          transferId,
+        },
+      });
+      await emitEvent(tx, {
+        type: "cancel_record.processed",
+        topics: ["/cancel-records"],
+        data: { source: rec.source, sourceId: rec.sourceId, outcome: "line_transferred", pickingItemId: item.id, targetOrderNo: target.order.orderNo, path: "allocate" },
+      });
+      await emitEvent(tx, {
+        type: "picking_order.updated",
+        topics: ["/picking-orders"],
+        data: { id: target.order.id, orderNo: target.order.orderNo, transferred: true },
+      });
+      return {
+        recordId: rec.id,
+        pickingItemId: item.id,
+        targetOrderId: target.order.id,
+        targetOrderNo: target.order.orderNo,
+        targetItemId: targetItem.id,
+        path: "allocate" as const,
+        packages: 0,
+        qty: 0,
+        tasksTransferred: 0,
+        partNo: targetItem.partNo,
+        transferId,
+      };
+    }
 
     // Re-point the packages and mark the put-back rows transferred. Reel
     // identity / label barcode / scanned batch fields stay untouched — the
@@ -426,6 +548,14 @@ export async function transferCancelLine(
       });
     }
 
+    // The audit row both detail views read (已轉去 / 接收自 links).
+    await queryRun(
+      tx,
+      sql`INSERT INTO cancel_line_transfers (id, cancel_record_id, source_picking_item_id, target_order_id, target_item_id,
+              qty, packages_count, actor_id, created_date)
+          VALUES (${newId()}, ${rec.id}, ${item.id}, ${target.order.id}, ${targetItem.id}, ${totalQty}, ${rows.length}, ${input.actorId}, ${at})`
+    );
+
     // Close put-back tasks whose items all moved (never worked by an
     // operator). The status guard keeps a concurrently-completed task
     // 'completed'.
@@ -459,7 +589,7 @@ export async function transferCancelLine(
     await emitEvent(tx, {
       type: "cancel_record.processed",
       topics: ["/cancel-records"],
-      data: { source: rec.source, sourceId: rec.sourceId, outcome: "line_transferred", pickingItemId: item.id, targetOrderNo: target.order.orderNo },
+      data: { source: rec.source, sourceId: rec.sourceId, outcome: "line_transferred", pickingItemId: item.id, targetOrderNo: target.order.orderNo, path: "packages" },
     });
     await emitEvent(tx, {
       type: "picking_order.updated",
@@ -478,9 +608,34 @@ export async function transferCancelLine(
       targetOrderId: target.order.id,
       targetOrderNo: target.order.orderNo,
       targetItemId: targetItem.id,
+      path: "packages" as const,
       packages: rows.length,
       qty: totalQty,
       tasksTransferred,
     };
   });
+
+  // Allocate path only: land the released stock on the target line (the run
+  // opens its own tx; the transfer is already recorded). A failure — work
+  // lock held, pool stock taken by other orders in the meantime — leaves the
+  // demand for the admin's manual Re-allocate; the recorded transfer stays
+  // truthful (qty stays 0).
+  if (txResult.path === "allocate") {
+    try {
+      await allocateForPickingOrder(db, txResult.targetOrderId, [txResult.partNo]);
+    } catch (err) {
+      console.warn(
+        `cancel transfer: allocate-on-target failed for picking order ${txResult.targetOrderId} (part ${txResult.partNo}):`,
+        err
+      );
+    }
+    const allocated = await queryGet<{ s: number }>(
+      db,
+      sql`SELECT COALESCE(SUM(qty), 0)::int AS s FROM allocations WHERE picking_item_id = ${txResult.targetItemId} AND qty > 0`
+    );
+    const qty = allocated?.s ?? 0;
+    await queryRun(db, sql`UPDATE cancel_line_transfers SET qty = ${qty} WHERE id = ${txResult.transferId}`);
+    return { ...txResult, qty, partNo: undefined, transferId: undefined } as TransferCancelLineResult;
+  }
+  return txResult as TransferCancelLineResult;
 }
