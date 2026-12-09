@@ -18,6 +18,7 @@ export default defineNuxtConfig({
     // open. 1 min keeps the banner timely.
     checkOutdatedBuildInterval: 60_000,
   },
+  extends: ["../../layers/i18n", "../../layers/app-update"],
   // Shared i18n base (common keys, LanguageSwitcher, persistence) comes from
   // the extended layer; app-specific sections live in i18n/locales/ below.
   // Nuxt i18n merges same-code locales across layers (app layer wins on
@@ -29,7 +30,6 @@ export default defineNuxtConfig({
       { code: "zh-HK", file: "zh-HK.ts" },
     ],
   },
-  extends: ["../../layers/i18n", "../../layers/app-update"],
   runtimeConfig: {
     public: {
       // 127.0.0.1, not localhost: some Android ROMs (NLS-MT95) fail to resolve
