@@ -49,6 +49,7 @@ export default {
       labelPrintRules: "标签打印规则",
       labelMapping: "标签对照表",
       customPrintLabel: "自定义打印标签",
+      customLabelPrints: "打印批次存底",
       inventoryLabels: "库存标签",
       dateCodePeriods: "日期码周期",
       outdatedWarnings: "过期日期码警告",
@@ -1630,7 +1631,28 @@ export default {
         downloadSmall: "下载 PDF（小标签）",
         downloadBoxes: "下载箱标签 PDF",
         downloading: "下载中…",
-        downloadError: "下载 PDF 失败：{detail}"
+        downloadError: "下载 PDF 失败：{detail}",
+        conflictError: "此订单已有打印记录（{filename}，{date}），请先删除旧记录再重新上传。",
+        goHistory: "前往打印批次存底",
+        reuseNotice: "沿用存底批次（{date}）— 重新打印用同一组 REEL NO／QR 编号，不会再取新号码。"
+      },
+      customLabelPrints: {
+        title: "打印批次存底",
+        description: "已上传打印的自定义标签批次清单。重新打印／下载 PDF 沿用同一组 REEL NO 及 QR 编号；删除记录后，同一订单号可重新上传并取新号码。",
+        empty: "暂无打印批次 — 上传 CSV 后首次打印会自动存底。",
+        colFilename: "文件",
+        colOrderNos: "订单号",
+        colSerial: "REEL NO 序号",
+        colLabelCount: "标签数量",
+        colCreatedBy: "打印者",
+        colCreatedDate: "时间",
+        reprint: "重新打印",
+        deleting: "删除中…",
+        deleteConfirm: "删除打印批次「{filename}」？删除后同一订单号可以重新上传取新号码。",
+        deleted: "已删除。",
+        reprintTitle: "重新打印存底批次",
+        reprintSummary: "存底共 {labels} 张小标签（{pages} 页 A4）及 {boxes} 张箱标签 — 全部用存底号码。",
+        reprintHint: "重新打印沿用存底的 payload：同一批号码原样重印，不会再取新序号。"
       },
       labelMapping: {
         title: "标签对照表",

@@ -322,6 +322,69 @@ export async function convertToPrintData(csvData: Record<string, string>[]) {
   return { smalllabel: result.smalllabel, boxLabels };
 }
 
+// -------------------------------------------------------------------------
+// Print archive (owner 2026-12-09) — 存底 per uploaded batch: the order_no
+// (單號) is the lock, the content hash is the reuse key. resolve-before-reserve:
+// the page asks the backend BEFORE reserving weekly serials (same hash →
+// reuse the archived payload; order_no overlap → 409, delete the old record
+// first), and archives the built payload before the first print job.
+// -------------------------------------------------------------------------
+
+export interface CustomLabelPrintSummary {
+  id: string;
+  orderNos: string[];
+  contentHash: string;
+  filename: string | null;
+  serialStart: number;
+  labelCount: number;
+  createdBy: string;
+  createdDate: string;
+  lastUpdateDate: string;
+}
+
+export interface CustomLabelPrintPayload {
+  smalllabel: Record<string, unknown>[];
+  boxLabels: Record<string, unknown>[];
+}
+
+export interface CustomLabelPrintRecord extends CustomLabelPrintSummary {
+  payload: CustomLabelPrintPayload;
+}
+
+/** Every distinct 單號 in the parsed rows (a truck manifest spans several
+ *  orders — ALL of them must be free of older records before a new batch). */
+export function extractOrderNos(rows: Record<string, string>[]): string[] {
+  const seen = new Set<string>();
+  for (const r of rows) {
+    const v = (r["單號"] ?? "").trim();
+    if (v) seen.add(v);
+  }
+  return [...seen];
+}
+
+/** Deterministic 64-bit FNV-1a (two independent 32-bit lanes) over the
+ *  canonical JSON of [header, rows]. crypto.subtle is unavailable on plain
+ *  http:// (non-secure context — the console is served over LAN http), and
+ *  the hash only has to be stable across uploads, not collision-proof:
+ *  same order numbers are locked by the order_no check regardless. */
+export function hashCustomLabelRows(header: string[], rows: Record<string, string>[]): string {
+  const canonical = JSON.stringify([header, rows]);
+  const lanes = [
+    [0x811c9dc5, 0x01000193],
+    [0xdeadbeef, 0x93d5b3c1],
+  ] as const;
+  const out: string[] = [];
+  for (const [base, prime] of lanes) {
+    let h = base >>> 0;
+    for (let i = 0; i < canonical.length; i++) {
+      h ^= canonical.charCodeAt(i);
+      h = Math.imul(h, prime) >>> 0;
+    }
+    out.push(h.toString(16).padStart(8, "0"));
+  }
+  return out.join("");
+}
+
 export function parseCustomLabelCsv(text: string): CustomLabelCsvResult {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // BOM would poison the first header name
   return buildResult(splitRecords(text));

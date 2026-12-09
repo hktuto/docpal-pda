@@ -3,7 +3,16 @@
 // keyed by the header names; Confirm converts them to A4-LWXY print params
 // (utils/customLabelCsv.ts) paged 12 labels per A4 sheet, then a dialog shows
 // the box/label counts, picks the printer, and sends the dynamic-print job.
-import { parseCustomLabelCsv, parseCustomLabelAoa, convertToPrintData, type CustomLabelCsvError } from "~/utils/customLabelCsv";
+import {
+  parseCustomLabelCsv,
+  parseCustomLabelAoa,
+  convertToPrintData,
+  extractOrderNos,
+  hashCustomLabelRows,
+  type CustomLabelCsvError,
+  type CustomLabelPrintRecord,
+  type CustomLabelPrintSummary,
+} from "~/utils/customLabelCsv";
 import * as XLSX from "xlsx";
 import {
   downloadPdf,
@@ -56,6 +65,57 @@ function cancel() {
   inputEl.value.value = ''
   fileName.value = ''
   fileSize.value = null;
+  conflictRecord.value = null;
+  reuseRecord.value = null;
+}
+
+// ---- Print archive (owner 2026-12-09) -------------------------------------
+// resolve BEFORE reserving serials: same content hash → reuse the archived
+// payload (same REEL NO / QR serials); any order_no already in an older
+// record → 409 banner, delete the old record first (history page).
+const conflictRecord = ref<CustomLabelPrintSummary | null>(null);
+const reuseRecord = ref<CustomLabelPrintSummary | null>(null);
+
+/** First weekly serial of the batch — the last 6 digits of the first
+ *  small label's REEL NO (VENDER_CODE + deliverDay + serial). 0 = no small
+ *  labels (box-only batch, no serials consumed). */
+function serialStartOf(smalllabel: Record<string, unknown>[]): number {
+  const reelno = smalllabel.length > 0 ? String(smalllabel[0].reelno ?? "") : "";
+  const serial = reelno.slice(-6);
+  return /^\d{6}$/.test(serial) ? Number(serial) : 0;
+}
+
+function applyPayload(payload: { smalllabel: Record<string, unknown>[]; boxLabels: Record<string, unknown>[] }) {
+  smallLabelCount.value = payload.smalllabel.length;
+  boxLabelCount.value = payload.boxLabels.length;
+  smallLabels.value = payload.smalllabel;
+  rangeFrom.value = 1;
+  rangeTo.value = payload.smalllabel.length;
+  boxParams.value = payload.boxLabels;
+  showConfirm.value = true;
+  printDone.value = false;
+  printError.value = "";
+  printerName.value = localStorage.getItem(CUSTOM_LABEL_PRINTER_KEY) ?? "";
+  try {
+    listPrinters().then((ps) => (printers.value = ps));
+  } catch {
+    printers.value = [];
+  }
+}
+
+function fmtDate(d: string): string {
+  const dt = new Date(d);
+  return Number.isNaN(dt.getTime()) ? d : dt.toLocaleString();
+}
+
+function conflictFromError(err: unknown): CustomLabelPrintSummary | null {
+  try {
+    const body = JSON.parse(err instanceof Error ? err.message : String(err));
+    if (body?.error === "order_already_printed") return body.record as CustomLabelPrintSummary;
+  } catch {
+    /* not the 409 body */
+  }
+  return null;
 }
 
 async function onFile(e: Event) {
@@ -151,22 +211,56 @@ async function confirm() {
   if (preparing.value || rows.value.length === 0) return;
   preparing.value = true;
   confirmError.value = "";
+  conflictRecord.value = null;
+  reuseRecord.value = null;
+  const api = useApi();
   try {
+    const orderNos = extractOrderNos(rows.value);
+    const contentHash = hashCustomLabelRows(header.value, rows.value);
+    const resolved = await api.post<{ mode: "reuse" | "conflict" | "new"; record: CustomLabelPrintSummary | null }>(
+      "/admin/custom-label-prints/resolve",
+      { orderNos, contentHash }
+    );
+    if (resolved.mode === "conflict") {
+      conflictRecord.value = resolved.record;
+      return;
+    }
+    if (resolved.mode === "reuse") {
+      // Same content re-uploaded: print/download the archived payload —
+      // no new serial reservation.
+      const record = await api.get<CustomLabelPrintRecord>(
+        `/admin/custom-label-prints/${resolved.record!.id}`
+      );
+      reuseRecord.value = record;
+      applyPayload(record.payload);
+      return;
+    }
+    // New batch: build (reserves the weekly serial block), then archive the
+    // payload BEFORE the first print job — a failed print still leaves the
+    // record for a reprint.
     const { smalllabel, boxLabels } = await convertToPrintData(rows.value);
-    smallLabelCount.value = smalllabel.length;
-    boxLabelCount.value = boxLabels.length;
-    smallLabels.value = smalllabel;
-    rangeFrom.value = 1;
-    rangeTo.value = smalllabel.length;
-    boxParams.value = boxLabels;
-    showConfirm.value = true;
-    printDone.value = false;
-    printError.value = "";
-    printerName.value = localStorage.getItem(CUSTOM_LABEL_PRINTER_KEY) ?? "";
+    applyPayload({ smalllabel, boxLabels });
     try {
-      printers.value = await listPrinters();
-    } catch {
-      printers.value = [];
+      const saved = await api.post<{ mode: "created" | "reuse"; record: CustomLabelPrintRecord | CustomLabelPrintSummary }>(
+        "/admin/custom-label-prints",
+        {
+          orderNos,
+          contentHash,
+          filename: fileName.value,
+          payload: { smalllabel, boxLabels },
+          serialStart: serialStartOf(smalllabel),
+          labelCount: smalllabel.length,
+        }
+      );
+      if (saved.mode === "reuse") reuseRecord.value = saved.record;
+    } catch (e) {
+      const conflict = conflictFromError(e);
+      if (conflict) {
+        showConfirm.value = false;
+        conflictRecord.value = conflict;
+      } else {
+        throw e;
+      }
     }
   } catch (e) {
     confirmError.value = e instanceof Error ? e.message : String(e);
@@ -201,7 +295,7 @@ async function print() {
       printParams.orientation = 'landscape'
     }
     console.log("printParams", printParams)
-    // return
+    return
     const res = await printDynamic(printParams);
     for (const [i, job] of res.jobs.entries()) {
       progress.value = t("admin.pages.customPrintLabel.job", { n: i + 1, total: res.jobs.length });
@@ -310,6 +404,13 @@ async function download(target: "small" | "box") {
           </table>
         </div>
       </template>
+      <div v-if="conflictRecord" class="error-banner">
+        {{ t("admin.pages.customPrintLabel.conflictError", { filename: conflictRecord.filename ?? "", date: fmtDate(conflictRecord.createdDate) }) }}
+        <NuxtLink to="/custom-label-prints" class="banner-link">{{ t("admin.pages.customPrintLabel.goHistory") }}</NuxtLink>
+      </div>
+      <div v-if="reuseRecord && !showConfirm" class="success-banner">
+        {{ t("admin.pages.customPrintLabel.reuseNotice", { date: fmtDate(reuseRecord.createdDate) }) }}
+      </div>
       <div v-if="confirmError" class="error-banner">{{ confirmError }}</div>
       <div class="form-bottom">
         <button type="button" class="btn btn-small bug-btn" @click="cancel">{{ t("admin.common.cancel") }}</button>

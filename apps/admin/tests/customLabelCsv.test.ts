@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { parseCustomLabelCsv, parseCustomLabelAoa, REQUIRED_LABEL_COLUMNS } from "~/utils/customLabelCsv";
+import { parseCustomLabelCsv, parseCustomLabelAoa, REQUIRED_LABEL_COLUMNS, extractOrderNos, hashCustomLabelRows } from "~/utils/customLabelCsv";
 
 // The real upload example committed for the custom-print-label handoff
 // (docs/dev-guide-zh/flows/custom-print-label.md §0.1).
@@ -171,5 +171,28 @@ describe("parseCustomLabelAoa", () => {
   it("reports empty for a sheet with no data rows", () => {
     expect(parseCustomLabelAoa([]).errors).toEqual([{ line: 0, kind: "empty" }]);
     expect(parseCustomLabelAoa([HEADER_EN]).errors).toEqual([{ line: 0, kind: "empty" }]);
+  });
+});
+
+describe("custom label print archive helpers", () => {
+  it("extractOrderNos: distinct 單號, blank-skipping, order-preserving", () => {
+    expect(
+      extractOrderNos([
+        { 單號: "A1", 物料號: "P1" },
+        { 單號: "B2", 物料號: "P1" },
+        { 單號: "A1", 物料號: "P2" },
+        { 單號: "  ", 物料號: "P3" },
+      ])
+    ).toEqual(["A1", "B2"]);
+    expect(extractOrderNos([])).toEqual([]);
+  });
+
+  it("hashCustomLabelRows: stable across calls, sensitive to content", () => {
+    const rows = [{ 單號: "A1", 數量: "25000" }];
+    const h1 = hashCustomLabelRows(["單號", "數量"], rows);
+    expect(hashCustomLabelRows(["單號", "數量"], rows)).toBe(h1);
+    expect(hashCustomLabelRows(["單號", "數量"], [{ 單號: "A1", 數量: "100" }])).not.toBe(h1);
+    expect(hashCustomLabelRows(["單號"], rows)).not.toBe(h1);
+    expect(h1).toMatch(/^[0-9a-f]{16}$/);
   });
 });

@@ -715,6 +715,13 @@
       "when": 1796783565213,
       "tag": "0102_easy_victor_mancha",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1796805137433,
+      "tag": "0103_striped_sumo",
+      "breakpoints": true
     }
   ]
 }

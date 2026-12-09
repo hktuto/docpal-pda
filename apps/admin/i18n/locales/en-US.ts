@@ -49,6 +49,7 @@ export default {
       labelPrintRules: "Label Print Rules",
       labelMapping: "Label Mapping",
       customPrintLabel: "Custom Print Label",
+      customLabelPrints: "Print Batches",
       inventoryLabels: "Inventory Labels",
       dateCodePeriods: "Date Code Periods",
       outdatedWarnings: "Outdated Warnings",
@@ -1633,7 +1634,28 @@ export default {
         downloadSmall: "Download PDF (small labels)",
         downloadBoxes: "Download box-label PDF",
         downloading: "Downloading…",
-        downloadError: "PDF download failed: {detail}"
+        downloadError: "PDF download failed: {detail}",
+        conflictError: "These orders already have a print record ({filename}, {date}) — delete the old record first, then re-upload.",
+        goHistory: "Open print batches",
+        reuseNotice: "Reusing the archived batch ({date}) — reprints keep the same REEL NO／QR serials, no new numbers are reserved."
+      },
+      customLabelPrints: {
+        title: "Print Batches",
+        description: "Archived custom print label batches. Reprint／PDF download reuse the same REEL NO and QR serials; after deleting a record, those order numbers can be uploaded again for fresh serials.",
+        empty: "No batches yet — the first print after uploading a CSV is archived automatically.",
+        colFilename: "File",
+        colOrderNos: "Order nos",
+        colSerial: "REEL NO serials",
+        colLabelCount: "Label count",
+        colCreatedBy: "Printed by",
+        colCreatedDate: "Time",
+        reprint: "Reprint",
+        deleting: "Deleting…",
+        deleteConfirm: "Delete print batch “{filename}”? The order numbers can then be uploaded again for fresh serials.",
+        deleted: "Deleted.",
+        reprintTitle: "Reprint archived batch",
+        reprintSummary: "Archived: {labels} small labels ({pages} A4 page(s)) and {boxes} box labels — all with the original serials.",
+        reprintHint: "Reprinting reuses the archived payload: the same serials reprint as-is, no new ones are reserved."
       },
       labelMapping: {
         title: "Label Mapping",

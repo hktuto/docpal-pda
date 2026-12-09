@@ -59,6 +59,7 @@ import { adminGoodsVerifyRoute } from "./goodsVerify.js";
 import { adminInternalTransferRoute } from "./internalTransferOrders.js";
 import { adminBugReportsRoute } from "./bugReports.js";
 import { adminSequencesRoute } from "./sequences.js";
+import { adminCustomLabelPrintsRoute } from "./customLabelPrints.js";
 import { uatInventoryWipeRoute } from "./uatInventoryWipe.js";
 import { shelfInventoryImportRoute } from "./shelfInventoryImport.js";
 import { parseScopeEntries, type UserScopeEntry } from "../../db/user-scope.js";
@@ -590,6 +591,10 @@ adminRoute.route("/bug-reports", adminBugReportsRoute);
 
 // Keyed sequence counters (plan 2026-11-12-seq-counters.md).
 adminRoute.route("/sequences", adminSequencesRoute);
+
+// Custom Print Label print archive (owner 2026-12-09) — per-batch 存底:
+// order_no lock + same-hash payload reuse + history page source.
+adminRoute.route("/custom-label-prints", adminCustomLabelPrintsRoute);
 
 // Per-shelf inventory Excel import (spec 2026-11-13-uat-inventory-tools-
 // design.md) — POST the decoded rows, GET the shelf's allowed org pairs.
