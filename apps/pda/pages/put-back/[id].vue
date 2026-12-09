@@ -31,6 +31,9 @@
         <DetailRow :label="$t('putBack.detail.shelf')">
           <span>{{ item.doneShelfCode ?? item.shelfCode ?? $t('putBack.detail.pendingShelf') }}</span>
         </DetailRow>
+        <DetailRow v-if="item.status === 'transferred'" :label="$t('putBack.detail.disposition')">
+          <span class="transferred-chip">{{ $t('putBack.status.transferred') }}</span>
+        </DetailRow>
       </div>
 
       <div v-if="detail.status === 'pending'" class="card" style="margin-top: 1.5rem;">
@@ -146,6 +149,11 @@ useVisibleReload(load);
 
 .shelf-missing {
   color: var(--muted);
+}
+
+.transferred-chip {
+  color: var(--success, #16a34a);
+  font-weight: 600;
 }
 
 .btn-primary {

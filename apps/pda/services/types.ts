@@ -1040,7 +1040,7 @@ export interface PutBackTaskItem {
   shelfCode: string | null;
   orgId: number | null;
   subInventoryCode: string | null;
-  status: string; // pending | put_back
+  status: string; // pending | put_back | transferred (moved to a replacement order)
   doneShelfCode?: string | null;
   doneAt?: string | null;
 }

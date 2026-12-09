@@ -1,0 +1,14 @@
+{
+  "id": "CR-089",
+  "dateRaised": "2026-12-09",
+  "raisedBy": "Sean",
+  "app": "Admin",
+  "functionId": "ADM-038",
+  "feature": "Cancel line transfer (轉單去替代單) — a cancelled invoice/TN line's picked stock no longer has to go put-back → shelf → re-allocate → re-pick: the admin opens 轉單 on /cancel-records, picks the replacement order (pre-filled with the recorded replacement invoice, server-side pre-check annotates every cancelled line with the target match), and transfers a line whole — all its not-yet-put-back packages re-point to the target order's matching part line in one transaction. The target's allocations shrink FIFO exactly as if the reels had been scanned (transfer promises skipped; qty beyond allocations tolerated until the next manual Re-allocate — open demand = qty − Σ packages so nothing double-books); the cancelled line stays cancelled with picked 0, a fresh target flips to picking (never auto-finished), put-back rows/tasks flip to 'transferred' (a fully-transferred task leaves the PDA queue; the put-back detail marks transferred items with a 已轉單 chip). Owner decisions: TN-only line granularity (invoice cancels stay whole-order), one line per transfer (batch later), target without the part refuses (409 target_order_missing_part — no auto line creation), admin-driven from /cancel-records. Printed inner labels transfer as-is — the replacement order prints its own; operators handle stale physical labels.",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner 2026-12-09: cancelled line 嘅貨多數係去替代單 — 慳返落架再揀嘅來回。",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Branch feat/cancel-line-transfer — commit 0808d1ee. Spec docs/superpowers/specs/2026-12-09-cancel-line-transfer-design.md. Backend: new src/db/cancelTransfer.ts (listCancelTransferableLines + transferCancelLine), routes GET /admin/cancel-records/:id/transferable + POST /admin/cancel-records/:id/transfer, migration 0101 (put_back_task_items.picking_item_id, idempotent + backfill — anchors the line grouping after packages re-point), ingest now records the cancelled item on every put-back row, reduceAllocation exported from picking.ts, SSE put_back_task.updated + cancel_record.processed outcome line_transferred. Admin: CancelTransferDialog.vue + 轉單 button on cancel-records (i18n en/zh-CN/zh-HK). PDA: put-back detail transferred chip + putBack.status.awaiting/transferred keys. Backend cancelTransfer.test.ts 7 tests green + cancelInvoice/putback 20 green + tsc clean; admin vitest 104 green; PDA vitest 566 green; nuxt prepare both apps green. Requires backend restart + migration 0101 on deploy."
+}

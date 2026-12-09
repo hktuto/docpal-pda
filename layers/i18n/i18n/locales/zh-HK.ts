@@ -829,7 +829,9 @@ export default {
     noTasks: "沒有退回上架任務",
     status: {
       pending: "待處理",
-      completed: "已完成"
+      awaiting: "待確認",
+      completed: "已完成",
+      transferred: "已轉單"
     },
     source: {
       cancel_invoice: "發票取消",
@@ -845,6 +847,7 @@ export default {
       qty: "數量",
       batch: "批次",
       shelf: "貨架",
+      disposition: "處置",
       pendingShelf: "需指定貨架",
       fallbackShelf: "目標貨架（已掃描）",
       scanHint: "掃描貨架，用於沒有來源貨架的項目",
@@ -3579,6 +3582,29 @@ export default {
     replacementPlaceholder: "單號",
     awaiting: "{n} 項待確認",
     confirmPutBack: "確認退回上架",
+    transfer: "轉單",
+    transferDialog: {
+      title: "轉單去替代單",
+      explainer: "將已取消行嘅已揀貨直接轉去替代單 — 唔使落架再揀，目標單嘅 allocation 會當作已掃描咁扣減。每次轉一行（該行全部未退回嘅包裝）；目標單必須已有呢個 part 嘅行。已印內標唔會重印 — 替代單會自己印。",
+      targetLabel: "替代單",
+      targetRequired: "請先輸入替代單號",
+      target_order_not_found: "呢個倉搵唔到呢張單",
+      target_order_ambiguous: "有多過一張開緊嘅單用同一單號",
+      target_order_not_open: "張單已完結（已揀完 / 已出貨 / 已取消）",
+      noPartOnTarget: "目標單冇呢個 part 嘅行",
+      colPart: "Part",
+      colOrder: "已取消單",
+      colItemQty: "行數量",
+      colPending: "可轉",
+      colTransferred: "已轉",
+      colPutBack: "已退回上架",
+      qtyPackages: "{qty} 件 · {n} 包",
+      transfer: "轉單",
+      transferring: "轉緊…",
+      success: "已轉 {qty} 件（{packages} 包）去 {order}",
+      none: "冇可轉嘅已取消行。",
+      close: "關閉"
+    },
     sources: {
       cancel_invoice: "發票取消",
       cancel_invoice_tn: "TN 行取消"

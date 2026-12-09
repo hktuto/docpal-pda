@@ -237,7 +237,7 @@ async function resolveItemSourceScope(
   };
 }
 
-async function reduceAllocation(tx: DbOrTx, allocationId: string, qty: number): Promise<void> {
+export async function reduceAllocation(tx: DbOrTx, allocationId: string, qty: number): Promise<void> {
   // Conditional decrement — audit 2026-11-03 #2: two scans of one allocation
   // (each read the pre-decrement qty) must not drive it negative. 0 rows =
   // the allocation no longer covers this scan.

@@ -840,7 +840,9 @@ export default {
     noTasks: "No put-back tasks",
     status: {
       pending: "Pending",
-      completed: "Completed"
+      awaiting: "Awaiting confirm",
+      completed: "Completed",
+      transferred: "Transferred"
     },
     source: {
       cancel_invoice: "Invoice cancel",
@@ -856,6 +858,7 @@ export default {
       qty: "Qty",
       batch: "Batch",
       shelf: "Shelf",
+      disposition: "Disposition",
       pendingShelf: "needs a shelf",
       fallbackShelf: "Target shelf (scanned)",
       scanHint: "Scan a shelf for items without a source shelf",
@@ -3593,6 +3596,29 @@ export default {
     replacementPlaceholder: "order no.",
     awaiting: "{n} awaiting confirm",
     confirmPutBack: "Confirm put-back",
+    transfer: "Transfer",
+    transferDialog: {
+      title: "Transfer cancelled line",
+      explainer: "Move the cancelled line's picked stock straight onto the replacement order — the packages skip the shelf put-back and the target order's allocation is consumed as if the reels had been scanned. Whole line at a time; the target must already have a line for the part. Printed inner labels are not reprinted — the replacement order prints its own.",
+      targetLabel: "Replacement order",
+      targetRequired: "Enter the replacement order first",
+      target_order_not_found: "Order not found in this warehouse",
+      target_order_ambiguous: "Several open orders share this order no.",
+      target_order_not_open: "Order is not open (finished / shipped / cancelled)",
+      noPartOnTarget: "Target order has no line for this part",
+      colPart: "Part",
+      colOrder: "Cancelled order",
+      colItemQty: "Line qty",
+      colPending: "Transferable",
+      colTransferred: "Transferred",
+      colPutBack: "Put back",
+      qtyPackages: "{qty} pcs · {n} pkg",
+      transfer: "Transfer",
+      transferring: "Transferring…",
+      success: "Transferred {qty} pcs ({packages} packages) to {order}",
+      none: "No cancelled lines with put-back stock.",
+      close: "Close"
+    },
     sources: {
       cancel_invoice: "Invoice cancel",
       cancel_invoice_tn: "TN line cancel"

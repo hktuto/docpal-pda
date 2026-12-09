@@ -707,12 +707,12 @@
     "id": "ADM-038",
     "app": "Admin",
     "module": "Picking",
-    "name": "Cancel invoices — ingest log of upstream cancelled invoices / TN lines (cancel-records page: source, matched order + replacement invoice links, outcome, message, put-back count, SSE auto-refresh; admin records the replacement invoice and confirms to release the awaiting put-back tasks to the PDA)",
+    "name": "Cancel invoices — ingest log of upstream cancelled invoices / TN lines (cancel-records page: source, matched order + replacement invoice links, outcome, message, put-back count, SSE auto-refresh; admin records the replacement invoice and confirms to release the awaiting put-back tasks to the PDA; cancel line transfer — move a cancelled line's picked packages straight onto the replacement order's matching line, target pre-check + whole-line granularity, allocation consumed FIFO)",
     "tester": "",
     "testDate": "",
     "result": "",
     "bugIds": "",
-    "remarks": "Spec docs/superpowers/specs/2026-11-07-cancel-invoice-putback-design.md"
+    "remarks": "Spec docs/superpowers/specs/2026-11-07-cancel-invoice-putback-design.md + docs/superpowers/specs/2026-12-09-cancel-line-transfer-design.md"
   },
   {
     "id": "ADM-039",

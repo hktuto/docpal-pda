@@ -74,7 +74,7 @@ export const putBackTasks = pgTable(
     // no FK ("" can never match a row) and NOT NULL so the unique index below
     // never treats two whole-order tasks as distinct.
     pickingItemId: text("picking_item_id").notNull().default(""),
-    status: text("status").notNull().default("pending"), // pending | completed
+    status: text("status").notNull().default("pending"), // pending | completed | transferred (all lines moved to a replacement order)
     assignee: text("assignee"),
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
     lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
@@ -93,6 +93,12 @@ export const putBackTaskItems = pgTable(
     putBackTaskId: text("put_back_task_id").notNull().references(() => putBackTasks.id, { onDelete: "cascade" }),
     /** The physical picked unit this row returns — unique: a package is never put back twice. */
     pickingPackageId: text("picking_package_id").notNull().references(() => pickingPackages.id, { onDelete: "cascade" }),
+    /** The cancelled line the package was picked for, recorded at ingest.
+     *  Anchors the row to its cancel line even after a cancel-line transfer
+     *  (spec 2026-12-09-cancel-line-transfer-design.md) re-points
+     *  picking_packages at the replacement order's item. NULL on rows
+     *  ingested before the column existed (backfilled by migration 0101). */
+    pickingItemId: text("picking_item_id"),
     partNo: text("part_no").notNull(),
     wclItemNo: text("wcl_item_no"),
     qty: integer("qty").notNull(),
@@ -104,7 +110,7 @@ export const putBackTaskItems = pgTable(
     shelfCode: text("shelf_code"),
     orgId: integer("org_id"),
     subInventoryCode: text("sub_inventory_code"),
-    status: text("status").notNull().default("pending"), // pending | put_back
+    status: text("status").notNull().default("pending"), // pending | put_back | transferred (moved to a replacement order, never returns to a shelf)
     /** Actual shelf the stock landed on (set on completion). */
     doneShelfCode: text("done_shelf_code"),
     doneAt: timestamp("done_at", { mode: "date" }),

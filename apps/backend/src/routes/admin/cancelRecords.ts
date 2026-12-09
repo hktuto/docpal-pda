@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { db } from "../../db.js";
 import { confirmCancelPutBack, listCancelRecords, setCancelReplacement } from "../../db/cancelInvoice.js";
+import { listCancelTransferableLines, transferCancelLine } from "../../db/cancelTransfer.js";
 import { actorFrom } from "../../auth/middleware.js";
 
 // Cancel-invoice ingest log for the admin console (spec
@@ -51,6 +52,35 @@ adminCancelRecordsRoute.patch("/cancel-records/:id", async (c) => {
 adminCancelRecordsRoute.post("/cancel-records/:id/confirm-putback", async (c) => {
   const result = await confirmCancelPutBack(db, {
     recordId: c.req.param("id"),
+    actorId: actorFrom(c).id,
+  });
+  return c.json(result, 200);
+});
+
+// GET /admin/cancel-records/:id/transferable?targetOrderNo= — the record's
+// cancelled lines with their put-back packages by disposition (pending /
+// put back / transferred), plus the target-order resolution and per-line
+// part match when targetOrderNo is given (the dialog's pre-check).
+adminCancelRecordsRoute.get("/cancel-records/:id/transferable", async (c) => {
+  return c.json(
+    await listCancelTransferableLines(db, c.req.param("id"), c.req.query("targetOrderNo") || undefined),
+    200
+  );
+});
+
+// POST /admin/cancel-records/:id/transfer { pickingItemId, targetOrderNo } —
+// move the cancelled line's transferable packages onto the replacement
+// order's matching line (spec 2026-12-09-cancel-line-transfer-design.md).
+// 409 target_order_missing_part / target_order_not_open /
+// target_order_ambiguous / no_transferable_packages on the owner-decided
+// refusals.
+adminCancelRecordsRoute.post("/cancel-records/:id/transfer", async (c) => {
+  const body = await readJson<{ pickingItemId?: string; targetOrderNo?: string }>(c);
+  if (!body.pickingItemId?.trim()) throw new HTTPException(400, { message: "picking_item_required" });
+  const result = await transferCancelLine(db, {
+    recordId: c.req.param("id"),
+    pickingItemId: body.pickingItemId.trim(),
+    targetOrderNo: body.targetOrderNo ?? "",
     actorId: actorFrom(c).id,
   });
   return c.json(result, 200);

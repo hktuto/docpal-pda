@@ -212,7 +212,8 @@ business-level, and is the contract for the sync service.
 | `put_away_task_cn.completed` | `/put-away-cn-tasks`, `/put-away-tasks` | `db/putawayCn.ts` |
 | `put_back_task.created` | `/put-back-tasks` | `db/cancelInvoice.ts` (cron create + admin confirm) |
 | `put_back_task.completed` | `/put-back-tasks` | `db/putback.ts` |
-| `cancel_record.processed` | `/cancel-records` | `db/cancelInvoice.ts` |
+| `put_back_task.updated` | `/put-back-tasks` | `db/cancelTransfer.ts` (cancel line transfer flips rows/tasks to `transferred`) |
+| `cancel_record.processed` | `/cancel-records` | `db/cancelInvoice.ts`, `db/cancelTransfer.ts` (`outcome: "line_transferred"`) |
 | `goods_verify.tasks_created` | `/goods-verify-tasks` | `db/goodsverify.ts` |
 | `outdated.warning.created` / `outdated.warning.resolved` | `/admin/outdated-warnings`, `/picking-orders` or `/receiving-orders` (per `orderKind`) | `db/outdated.ts` |
 | `shipping_box.shipped` | `/shipping-orders`, `/picking-orders` | `db/shipping.ts` |

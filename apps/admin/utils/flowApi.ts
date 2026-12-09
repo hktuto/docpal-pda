@@ -821,6 +821,55 @@ export interface CancelRecordRow {
   awaitingPutBacks: number;
 }
 
+/** GET /admin/cancel-records/:id/transferable — one cancelled line with its
+ *  put-back packages by disposition (spec 2026-12-09-cancel-line-transfer). */
+export interface CancelTransferableLine {
+  pickingItemId: string;
+  orderId: string;
+  orderNo: string;
+  partNo: string;
+  wclItemNo: string | null;
+  brand: string | null;
+  itemQty: number;
+  pendingPackages: number;
+  pendingQty: number;
+  putBackPackages: number;
+  putBackQty: number;
+  transferredPackages: number;
+  transferredQty: number;
+  /** Matching open item on the target order (null = target has no such part). */
+  targetItemId: string | null;
+  targetItemQty: number | null;
+  targetItemPickedQty: number | null;
+}
+
+export interface CancelTransferableResult {
+  record: {
+    id: string;
+    source: string;
+    invoiceNum: string | null;
+    tnLineId: number | null;
+    orderNo: string | null;
+    pickingOrderId: string | null;
+    replacementOrderNo: string | null;
+  };
+  targetOrder: { id: string; orderNo: string; status: string; open: boolean } | null;
+  targetError: "target_order_not_found" | "target_order_ambiguous" | "target_order_not_open" | null;
+  lines: CancelTransferableLine[];
+}
+
+/** POST /admin/cancel-records/:id/transfer result. */
+export interface CancelTransferResult {
+  recordId: string;
+  pickingItemId: string;
+  targetOrderId: string;
+  targetOrderNo: string;
+  targetItemId: string;
+  packages: number;
+  qty: number;
+  tasksTransferred: number;
+}
+
 /** GET /admin/internal-transfer-orders row — upstream-synced transfer order
  *  with per-order item aggregates. */
 export interface InternalTransferOrderRow {
@@ -1967,6 +2016,17 @@ export function useFlowApi() {
 
     confirmCancelPutBack: (id: string) =>
       api.post<{ id: string; tasksReleased: number }>(`/admin/cancel-records/${id}/confirm-putback`, {}),
+
+    // Cancel line transfer (spec 2026-12-09): the record's cancelled lines
+    // with put-back dispositions + the target-order pre-check, and the
+    // whole-line transfer onto the replacement order.
+    listCancelTransferable: (id: string, targetOrderNo?: string) => {
+      const q = targetOrderNo?.trim() ? `?targetOrderNo=${encodeURIComponent(targetOrderNo.trim())}` : "";
+      return api.get<CancelTransferableResult>(`/admin/cancel-records/${id}/transferable${q}`);
+    },
+
+    transferCancelLine: (id: string, input: { pickingItemId: string; targetOrderNo: string }) =>
+      api.post<CancelTransferResult>(`/admin/cancel-records/${id}/transfer`, input),
 
     // Internal transfer orders (upstream-synced; read-only until the flow
     // itself lands — spec 2026-09-28-internal-transfer-order-design.md).

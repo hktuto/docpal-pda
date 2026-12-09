@@ -89,6 +89,16 @@ async function confirmPutBack(row: CancelRecordRow) {
     busy.value[row.id] = false;
   }
 }
+
+// Cancel line transfer (spec 2026-12-09): move a cancelled line's picked
+// packages straight onto the replacement order instead of putting them back.
+const transferRecord = ref<CancelRecordRow | null>(null);
+const transferOpen = ref(false);
+
+function openTransfer(row: CancelRecordRow) {
+  transferRecord.value = row;
+  transferOpen.value = true;
+}
 </script>
 
 <template>
@@ -191,6 +201,13 @@ async function confirmPutBack(row: CancelRecordRow) {
                 </button>
               </div>
               <span v-else>{{ row.putBackTasks > 0 ? row.putBackTasks : "—" }}</span>
+              <button
+                v-if="row.putBackTasks > 0"
+                class="btn btn--sm transfer-btn"
+                @click="openTransfer(row)"
+              >
+                {{ $t("cancelRecords.transfer") }}
+              </button>
             </td>
             <td class="muted">{{ row.message ?? "—" }}</td>
             <td>{{ fmt(row.createdDate) }}</td>
@@ -201,6 +218,8 @@ async function confirmPutBack(row: CancelRecordRow) {
         </tbody>
       </table>
     </div>
+
+    <CancelTransferDialog v-model="transferOpen" :record="transferRecord" @changed="load" />
   </div>
 </template>
 
@@ -235,6 +254,10 @@ async function confirmPutBack(row: CancelRecordRow) {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+}
+
+.transfer-btn {
+  margin-top: 0.25rem;
 }
 
 .awaiting__chip {

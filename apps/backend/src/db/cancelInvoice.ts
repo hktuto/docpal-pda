@@ -221,9 +221,9 @@ async function applyCancel(tx: DbOrTx, source: CancelSource, row: CancelSourceRo
         for (const p of pkgs) {
           await queryRun(
             tx,
-            sql`INSERT INTO put_back_task_items (id, put_back_task_id, picking_package_id, part_no, wcl_item_no, qty,
+            sql`INSERT INTO put_back_task_items (id, put_back_task_id, picking_package_id, picking_item_id, part_no, wcl_item_no, qty,
                     date_code, lot_code, coo, cow, shelf_code, org_id, sub_inventory_code, status, created_date, last_update_date)
-                VALUES (${newId()}, ${task.id}, ${p.id}, ${p.partNo}, ${p.wclItemNo}, ${p.qty},
+                VALUES (${newId()}, ${task.id}, ${p.id}, ${p.pickingItemId}, ${p.partNo}, ${p.wclItemNo}, ${p.qty},
                     ${p.dateCode}, ${p.lotCode}, ${p.coo}, ${p.cow}, ${p.shelfCode}, ${p.orgId}, ${p.subInventoryCode},
                     'pending', ${now()}, ${now()})
                 ON CONFLICT (picking_package_id) DO NOTHING`
@@ -528,9 +528,9 @@ async function applyTransferLineCancel(
       for (const p of diverted) {
         await queryRun(
           tx,
-          sql`INSERT INTO put_back_task_items (id, put_back_task_id, picking_package_id, part_no, wcl_item_no, qty,
+          sql`INSERT INTO put_back_task_items (id, put_back_task_id, picking_package_id, picking_item_id, part_no, wcl_item_no, qty,
                   date_code, lot_code, coo, cow, shelf_code, org_id, sub_inventory_code, status, created_date, last_update_date)
-              VALUES (${newId()}, ${task!.id}, ${p.id}, ${p.partNo}, ${p.wclItemNo}, ${p.qty},
+              VALUES (${newId()}, ${task!.id}, ${p.id}, ${p.pickingItemId}, ${p.partNo}, ${p.wclItemNo}, ${p.qty},
                   ${p.dateCode}, ${p.lotCode}, ${p.coo}, ${p.cow}, ${p.shelfCode}, ${p.orgId}, ${p.subInventoryCode},
                   'pending', ${at}, ${at})
               ON CONFLICT (picking_package_id) DO NOTHING`
