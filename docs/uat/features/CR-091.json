@@ -1,0 +1,14 @@
+{
+  "id": "CR-091",
+  "dateRaised": "2026-12-09",
+  "raisedBy": "Sean",
+  "app": "Admin",
+  "functionId": "ADM-026",
+  "feature": "Cancel VMI upload orders — a newly uploaded VMI picking order (picking_order_type='vmi') that turned out to be wrong can be deleted from the admin picking-order detail (取消 button) so the same VMI Ref.No re-uploads (vmi-create no longer permanently 409s on a mistaken upload). Backend: DELETE /admin/picking-orders/:id/vmi (db/vmiOrderCancel.ts) HARD-deletes the order row inside one tx — items/allocations/packages/pack-scans/picking_tasks/packaging entries/cancel-line transfers FK-cascade; guards 409 (plain snake code) when the order was already touched: not_vmi_picking_order, picking_order_not_pending, picking_order_locked (live PDA work lock), picking_order_has_allocations, _has_scans (packages / pack_scans / picked_qty), _has_boxes (shipping_boxes + shipping_box_items, no-FK tables), _has_label_prints, _has_label_jobs (label_prints + auto_labeling_jobs, no-FK tables), _has_put_backs — plus transaction_logs transition row and SSE picking_order.deleted (topic /picking-orders; the admin list + PDA queue already listen). Admin: detail page shows the 取消 button only for VMI + pending + unallocated + zero picked/scan records; window.confirm dialog; success navigates back to /picking-orders; known 409 codes surface as localized messages (en/zh-CN/zh-HK).",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner 2026-12-09: VMI 單上傳後不能重新上傳同一張（vmi-create 對已存在 orderNo 409 reject）— 上錯單只能靠改 DB；要喺 detail 頁加取消動作，條件係冇任何 allocation。",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Branch feat/vmi-order-cancel. Backend: routes/admin/vmiPickingOrder.ts DELETE endpoint + db/vmiOrderCancel.ts (row-locked FOR UPDATE guards, hard delete, logTransition, emitEvent). Admin: flowApi.ts cancelVmiPickingOrder (api.del), pages/picking-orders/[id].vue 取消 button + canCancelVmi computed + localized 409 mapping, i18n en/zh-CN/zh-HK. Tests: vmiPickingOrder.test.ts 7 new cancel tests (hard delete + re-upload + audit/event, 404, non-VMI 409, allocations 409, scan trace 409, boxes 409, status/lock 409) all green; tsc clean; admin vitest 104 green. No migration needed (delete only). Fixtures CXL- prefix on warehouse_backend_test."
+}

@@ -1767,6 +1767,14 @@ export function useFlowApi() {
         `/admin/picking-orders/${id}/reset`,
         {}
       ),
+    // "Cancel VMI order": HARD-deletes a freshly uploaded VMI picking order
+    // (owner request 2026-12-09) so the same VMI Ref.No can be re-uploaded.
+    // Backend 409s (plain snake-code text) when the order has been touched:
+    // not_vmi_picking_order / picking_order_not_pending / picking_order_locked
+    // / picking_order_has_allocations / _has_scans / _has_boxes /
+    // _has_label_prints / _has_label_jobs / _has_put_backs.
+    cancelVmiPickingOrder: (id: string) =>
+      api.del<{ id: string; orderNo: string; deleted: boolean }>(`/admin/picking-orders/${id}/vmi`),
     // allocation is null when the scoped recompute failed (same as
     // confirm-arrival) — demand stays stale until the next Re-allocate.
     reallocateReceivingOrder: (id: string) =>

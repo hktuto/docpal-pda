@@ -137,3 +137,135 @@ test("validates shape: empty items and bad qty (400)", async () => {
     400
   );
 });
+
+// ---- Cancel VMI order (DELETE /admin/picking-orders/:id/vmi, owner
+// request 2026-12-09): fresh-order hard delete so the Ref.No re-uploads.
+
+function cancelOrder(id: string) {
+  return app.request(`/admin/picking-orders/${id}/vmi`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+async function createVmi(orderNo: string): Promise<string> {
+  const res = await create([vmiOrder(orderNo)]);
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { created: { id: string; orderNo: string }[] };
+  return body.created[0]!.id;
+}
+
+/** The 409/4xx body is the raw snake-code message (plain text), not JSON. */
+async function errorOf(res: Response): Promise<string> {
+  return ((await res.text()) as string).trim();
+}
+
+async function firstItemId(orderId: string): Promise<string> {
+  const item = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_items WHERE picking_order_id = ${orderId} ORDER BY id LIMIT 1`
+  );
+  return item!.id;
+}
+
+test("cancel: hard-deletes a fresh VMI order and the Ref.No re-uploads", async () => {
+  const orderId = await createVmi("CXL-VMI-58101");
+  const res = await cancelOrder(orderId);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { id: orderId, orderNo: "CXL-VMI-58101", deleted: true });
+
+  // Hard delete: order + items gone (allocations cascade via items).
+  const order = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM picking_orders WHERE id = ${orderId}`);
+  assert.equal(order, undefined);
+  const items = await queryAll<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_items WHERE picking_order_id = ${orderId}`
+  );
+  assert.equal(items.length, 0);
+
+  // Audit trail + SSE notice survive the delete.
+  const log = await queryGet<{ to_state: string }>(
+    client.db,
+    sql`SELECT to_state FROM transaction_logs WHERE entity_type = 'picking_order' AND entity_id = ${orderId} ORDER BY created_date DESC LIMIT 1`
+  );
+  assert.equal(log!.to_state, "deleted");
+  const evt = await queryGet<{ type: string }>(
+    client.db,
+    sql`SELECT type FROM app_events WHERE data->>'id' = ${orderId} ORDER BY id DESC LIMIT 1`
+  );
+  assert.equal(evt!.type, "picking_order.deleted");
+
+  // The point of the feature: the same VMI Ref.No uploads again.
+  assert.equal((await create([vmiOrder("CXL-VMI-58101")])).status, 200);
+});
+
+test("cancel: 404 on an unknown order", async () => {
+  assert.equal((await cancelOrder("CXL-NO-SUCH-ORDER")).status, 404);
+});
+
+test("cancel: rejects non-VMI orders (409)", async () => {
+  const seeded = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_orders WHERE order_no = 'SO-DEMO-0001'`
+  );
+  assert.ok(seeded);
+  const res = await cancelOrder(seeded!.id);
+  assert.equal(res.status, 409);
+  assert.equal(await errorOf(res), "not_vmi_picking_order");
+});
+
+test("cancel: rejects an order with allocations (409)", async () => {
+  const orderId = await createVmi("CXL-VMI-58102");
+  const itemId = await firstItemId(orderId);
+  const lot = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM inventory_lots LIMIT 1`);
+  assert.ok(lot);
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, inventory_lot_id, qty, created_date, last_update_date)
+        VALUES (gen_random_uuid()::text, ${itemId}, ${lot!.id}, 1, now(), now())`
+  );
+  const res = await cancelOrder(orderId);
+  assert.equal(res.status, 409);
+  assert.equal(await errorOf(res), "picking_order_has_allocations");
+  // Nothing was deleted.
+  const order = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM picking_orders WHERE id = ${orderId}`);
+  assert.ok(order);
+});
+
+test("cancel: rejects an order with a package scan trace (409)", async () => {
+  const orderId = await createVmi("CXL-VMI-58103");
+  await client.db.execute(
+    sql`INSERT INTO picking_packages (id, picking_order_id, picking_part_no, source_type, source_id, qty, created_date, last_update_date)
+        VALUES (gen_random_uuid()::text, ${orderId}, 'CXL-TEST-PART', 'inventory_lot', 'CXL-TEST-SRC', 1, now(), now())`
+  );
+  const res = await cancelOrder(orderId);
+  assert.equal(res.status, 409);
+  assert.equal(await errorOf(res), "picking_order_has_scans");
+});
+
+test("cancel: rejects an order with shipping boxes (409)", async () => {
+  const orderId = await createVmi("CXL-VMI-58104");
+  await client.db.execute(
+    sql`INSERT INTO shipping_boxes (id, picking_order_id, created_date, last_update_date)
+        VALUES ('BOX-CXL-58104', ${orderId}, now(), now())`
+  );
+  const res = await cancelOrder(orderId);
+  assert.equal(res.status, 409);
+  assert.equal(await errorOf(res), "picking_order_has_boxes");
+});
+
+test("cancel: rejects a non-pending status (409) and a live PDA work lock (409)", async () => {
+  const started = await createVmi("CXL-VMI-58105");
+  await client.db.execute(sql`UPDATE picking_orders SET status = 'picking' WHERE id = ${started}`);
+  const res = await cancelOrder(started);
+  assert.equal(res.status, 409);
+  assert.equal(await errorOf(res), "picking_order_not_pending");
+
+  const locked = await createVmi("CXL-VMI-58106");
+  const user = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM users WHERE username = 'operator' LIMIT 1`);
+  await client.db.execute(
+    sql`UPDATE picking_orders SET working_by = ${user!.id}, working_at = now() WHERE id = ${locked}`
+  );
+  const res2 = await cancelOrder(locked);
+  assert.equal(res2.status, 409);
+  assert.equal(await errorOf(res2), "picking_order_locked");
+});
