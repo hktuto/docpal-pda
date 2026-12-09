@@ -154,7 +154,10 @@ onBeforeUnmount(() => {
 
 .pos-panel {
   position: fixed;
-  z-index: 40;
+  /* Above the modal overlay (main.css .overlay = 100) — the panel teleports
+     to <body>, so inside a dialog (e.g. CancelTransferDialog) a low z-index
+     renders it BEHIND the dialog. */
+  z-index: 300;
   max-width: 26rem;
   max-height: 15rem;
   overflow-y: auto;
