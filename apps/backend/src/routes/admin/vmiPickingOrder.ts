@@ -167,11 +167,13 @@ adminVmiPickingOrderRoute.post("/picking-orders/vmi-create", async (c) => {
 });
 
 // DELETE /admin/picking-orders/:id/vmi — cancel a freshly uploaded VMI order
-// (owner request 2026-12-09): hard delete (order + items + related rows) so
-// the same VMI Ref.No can be re-uploaded (the vmi-create duplicate guard
-// above 409s on an existing order_no). 409s when the order has been touched
-// — allocations, scans, boxes, label jobs/prints, a live PDA work lock or a
-// non-pending status (docs in db/vmiOrderCancel.ts).
+// (owner request 2026-12-09; widened 2026-12-19 to also allow 'allocated'):
+// hard delete (order + items + related rows) so the same VMI Ref.No can be
+// re-uploaded (the vmi-create duplicate guard above 409s on an existing
+// order_no). Allocated orders release their allocations first (RESERVE
+// ledger + lot counters). 409s when the order has been touched — scans,
+// boxes, label jobs/prints, a live PDA work lock or a status past
+// allocated (docs in db/vmiOrderCancel.ts).
 adminVmiPickingOrderRoute.delete("/picking-orders/:id/vmi", async (c) => {
   return c.json(
     await cancelVmiPickingOrder(db, { orderId: c.req.param("id"), actorId: actorFrom(c).id }),

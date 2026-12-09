@@ -214,21 +214,108 @@ test("cancel: rejects non-VMI orders (409)", async () => {
   assert.equal(await errorOf(res), "not_vmi_picking_order");
 });
 
-test("cancel: rejects an order with allocations (409)", async () => {
+test("cancel: an allocated order releases allocations (ledger + freed lot) and deletes", async () => {
   const orderId = await createVmi("CXL-VMI-58102");
   const itemId = await firstItemId(orderId);
   const lot = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM inventory_lots LIMIT 1`);
   assert.ok(lot);
   await client.db.execute(
     sql`INSERT INTO allocations (id, picking_item_id, inventory_lot_id, qty, created_date, last_update_date)
-        VALUES (gen_random_uuid()::text, ${itemId}, ${lot!.id}, 1, now(), now())`
+        VALUES ('CXL-ALLOC-58102', ${itemId}, ${lot!.id}, 1, now(), now())`
   );
+  // The reservation shows in the lot counter — cancel must give it back.
+  await client.db.execute(sql`UPDATE inventory_lots SET allocated_qty = 1 WHERE id = ${lot!.id}`);
+  await client.db.execute(
+    sql`UPDATE picking_orders SET status = 'allocated', allocation_status = 'allocated' WHERE id = ${orderId}`
+  );
+
   const res = await cancelOrder(orderId);
-  assert.equal(res.status, 409);
-  assert.equal(await errorOf(res), "picking_order_has_allocations");
-  // Nothing was deleted.
+  assert.equal(res.status, 200);
+
+  // Allocation rows + order + items are gone.
+  const allocs = await queryAll<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM allocations WHERE picking_item_id = ${itemId}`
+  );
+  assert.equal(allocs.length, 0);
   const order = await queryGet<{ id: string }>(client.db, sql`SELECT id FROM picking_orders WHERE id = ${orderId}`);
-  assert.ok(order);
+  assert.equal(order, undefined);
+
+  // RESERVE-release ledger row naming the released allocation.
+  const ledger = await queryGet<{ delta: number; reason: string; actorId: string | null }>(
+    client.db,
+    sql`SELECT qty_delta AS delta, txn_reason AS reason, actor_id AS "actorId"
+        FROM inventory_transactions
+        WHERE txn_type = 'RESERVE' AND qty_type = 'reserved' AND inventory_lot_id = ${lot!.id}
+          AND reference_type = 'allocation' AND reference_id = 'CXL-ALLOC-58102'`
+  );
+  assert.ok(ledger);
+  assert.equal(ledger!.delta, -1);
+  assert.equal(ledger!.reason, "vmi order cancel: release allocation");
+  assert.ok(ledger!.actorId);
+
+  // The lot counter is back → available stock restored.
+  const lotRow = await queryGet<{ allocated: number; available: number; total: number }>(
+    client.db,
+    sql`SELECT allocated_qty AS allocated, available_qty AS available, total_qty AS total
+        FROM inventory_lots WHERE id = ${lot!.id}`
+  );
+  assert.equal(lotRow!.allocated, 0);
+  assert.equal(lotRow!.available, lotRow!.total);
+
+  // The Ref.No re-uploads even though the cancelled order was allocated.
+  assert.equal((await create([vmiOrder("CXL-VMI-58102")])).status, 200);
+});
+
+test("cancel: a transfer-promise allocation re-opens the transfer put-away task", async () => {
+  const orderId = await createVmi("CXL-VMI-58107");
+  const itemId = await firstItemId(orderId);
+  // Transfer order finished with an unshelved physical remainder — the
+  // picking promise covered it (no task yet); releasing the promise must
+  // restore a put-away task (syncTransferPutAwayTask contract).
+  await client.db.execute(
+    sql`INSERT INTO internal_transfer_orders (id, order_no, status) VALUES ('CXL-ITO-58107', 'ITO-CXL-58107', 'finished')`
+  );
+  await client.db.execute(
+    sql`INSERT INTO internal_transfer_items (id, transfer_order_id, part_no, qty)
+        VALUES ('CXL-ITI-58107', 'CXL-ITO-58107', 'VMI-TEST-PART', 5)`
+  );
+  await client.db.execute(
+    sql`INSERT INTO internal_transfer_packages (id, transfer_item_id, transfer_order_id, source_type, source_id, qty)
+        VALUES ('CXL-ITP-58107', 'CXL-ITI-58107', 'CXL-ITO-58107', 'inventory_lot', 'CXL-LOT-X', 3)`
+  );
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, internal_transfer_item_id, qty, created_date, last_update_date)
+        VALUES ('CXL-ALLOC-58107', ${itemId}, 'CXL-ITI-58107', 2, now(), now())`
+  );
+  await client.db.execute(sql`UPDATE picking_orders SET status = 'allocated' WHERE id = ${orderId}`);
+
+  const res = await cancelOrder(orderId);
+  assert.equal(res.status, 200);
+
+  // Promise allocation released — ledger row without a lot (part_no from the item).
+  const allocs = await queryAll<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM allocations WHERE picking_item_id = ${itemId}`
+  );
+  assert.equal(allocs.length, 0);
+  const ledger = await queryGet<{ delta: number; lotId: string | null; partNo: string }>(
+    client.db,
+    sql`SELECT qty_delta AS delta, inventory_lot_id AS "lotId", part_no AS "partNo"
+        FROM inventory_transactions
+        WHERE txn_type = 'RESERVE' AND qty_type = 'reserved' AND reference_id = 'CXL-ALLOC-58107'`
+  );
+  assert.ok(ledger);
+  assert.equal(ledger!.delta, -2);
+  assert.equal(ledger!.lotId, null);
+  assert.equal(ledger!.partNo, "VMI-TEST-PART");
+
+  // The transfer's put-away task came back for the unshelved remainder.
+  const task = await queryGet<{ status: string }>(
+    client.db,
+    sql`SELECT status FROM put_away_tasks WHERE internal_transfer_order_id = 'CXL-ITO-58107'`
+  );
+  assert.equal(task!.status, "pending");
 });
 
 test("cancel: rejects an order with a package scan trace (409)", async () => {
@@ -253,7 +340,8 @@ test("cancel: rejects an order with shipping boxes (409)", async () => {
   assert.equal(await errorOf(res), "picking_order_has_boxes");
 });
 
-test("cancel: rejects a non-pending status (409) and a live PDA work lock (409)", async () => {
+test("cancel: rejects a status past allocated (409) and a live PDA work lock (409)", async () => {
+  // 'allocated' is now cancellable (release case above); 'picking' is not.
   const started = await createVmi("CXL-VMI-58105");
   await client.db.execute(sql`UPDATE picking_orders SET status = 'picking' WHERE id = ${started}`);
   const res = await cancelOrder(started);
