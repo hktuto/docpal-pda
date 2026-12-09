@@ -718,12 +718,12 @@
     "id": "ADM-039",
     "app": "Admin",
     "module": "Printing",
-    "name": "Custom Print Label — upload a CSV, parse it in the browser, print the labels (placeholder page: file picker only)",
+    "name": "Custom Print Label — upload a CSV/Excel, parse it in the browser, print labels; same-order re-upload is blocked (409) until the old print record is deleted; same content re-uploads reuse the archived payload (same REEL NO/QR serials, no new serial reservation)",
     "tester": "",
     "testDate": "",
     "result": "",
     "bugIds": "",
-    "remarks": "Placeholder — parsing + printing not implemented yet"
+    "remarks": "Print archive owner 2026-12-09 (PR feat/custom-label-print-archive): custom_label_prints table + /admin/custom-label-prints resolve/create/list/get/delete; 存底 saved before the first print job so a failed print still reprints"
   },
   {
     "id": "PDA-028",
@@ -823,6 +823,17 @@
     "result": "",
     "bugIds": "",
     "remarks": "Spec docs/superpowers/specs/2026-12-08-admin-stock-shelf-move-design.md; backend POST /admin/inventory-lots/:id/move-shelf and /split-shelf (split reuses the PDA shelf-exchange commit); shelf_exchanges audit + MOVE ledger rows on both paths"
+  },
+  {
+    "id": "ADM-046",
+    "app": "Admin",
+    "module": "Printing",
+    "name": "Custom Label Prints history — list archived batches (file, order nos, REEL NO serial range, label count, printer, time); reprint the archived payload, download PDF, delete record (releases the order-no lock)",
+    "tester": "",
+    "testDate": "",
+    "result": "",
+    "bugIds": "",
+    "remarks": "apps/admin/pages/custom-label-prints.vue + /admin/custom-label-prints API; delete confirm restores re-upload eligibility"
   },
   {
     "id": "PDA-031",

@@ -49,6 +49,7 @@ export default {
       labelPrintRules: "標籤列印規則",
       labelMapping: "標籤對照表",
       customPrintLabel: "自訂列印標籤",
+      customLabelPrints: "列印批次存底",
       inventoryLabels: "庫存標籤",
       dateCodePeriods: "日期碼週期",
       outdatedWarnings: "過期日期碼警告",
@@ -1630,7 +1631,28 @@ export default {
         downloadSmall: "下載 PDF（小標籤）",
         downloadBoxes: "下載箱標籤 PDF",
         downloading: "下載中…",
-        downloadError: "下載 PDF 失敗：{detail}"
+        downloadError: "下載 PDF 失敗：{detail}",
+        conflictError: "此訂單已有列印記錄（{filename}，{date}），請先刪除舊記錄再重新上傳。",
+        goHistory: "前往列印批次存底",
+        reuseNotice: "沿用存底批次（{date}）— 重新列印用同一組 REEL NO／QR 編號，不會再取新號碼。"
+      },
+      customLabelPrints: {
+        title: "列印批次存底",
+        description: "已上傳列印的自訂標籤批次清單。重新列印／下載 PDF 沿用同一組 REEL NO 及 QR 編號；刪除記錄後，同一訂單號可重新上載並取新號碼。",
+        empty: "暫無列印批次 — 上傳 CSV 後首次列印會自動存底。",
+        colFilename: "檔案",
+        colOrderNos: "訂單號",
+        colSerial: "REEL NO 序號",
+        colLabelCount: "標籤數量",
+        colCreatedBy: "列印者",
+        colCreatedDate: "時間",
+        reprint: "重新打印",
+        deleting: "刪除中…",
+        deleteConfirm: "刪除列印批次「{filename}」？刪除後同一訂單號可以重新上載取新號碼。",
+        deleted: "已刪除。",
+        reprintTitle: "重新打印存底批次",
+        reprintSummary: "存底共 {labels} 張小標籤（{pages} 頁 A4）及 {boxes} 張箱標籤 — 全部用存底號碼。",
+        reprintHint: "重新打印沿用存底的 payload：同一批號碼原樣重印，不會再取新序號。"
       },
       labelMapping: {
         title: "標籤對照表",
