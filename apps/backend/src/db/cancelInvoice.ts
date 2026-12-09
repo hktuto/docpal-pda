@@ -148,23 +148,36 @@ async function applyCancel(tx: DbOrTx, source: CancelSource, row: CancelSourceRo
     // Record the matched order even when nothing is applied (ignored rows) —
     // the admin ingest log links the invoice/TN straight to the order detail.
     firstOrderId = firstOrderId ?? order.id;
-    if (order.status === "cancelled" || order.status === "shipped") {
+    if (order.status === "shipped") {
       sawTerminal = true;
-      message = message ?? `order ${order.orderNo} already ${order.status}`;
+      message = message ?? `order ${order.orderNo} already shipped`;
       continue;
     }
     sawOpen = true;
+    // A 'cancelled' order FALLS THROUGH instead of being skipped (race heal,
+    // 2026-12-09): the upstream sync can write picking_orders.status
+    // directly — it landed before the cron read the cancel row, so the
+    // order is already terminal here while the cancel WORK never ran
+    // (allocations still reserve stock, items still open, picked packages
+    // never got put-back rows; observed on HK ME2612-0139). Everything
+    // below is idempotent, so running it on an already-cancelled order is
+    // safe and heals the race; a fully-clean one applies nothing and stays
+    // 'ignored' ("already cancelled").
+    const healed = order.status === "cancelled";
+    let releasedCount = 0;
+    let flipCount = 0;
+    let pbiCreated = 0;
     const items =
       source === "cancel_invoice"
         ? await queryAll<{ id: string }>(
             tx,
-            sql`SELECT id FROM picking_items WHERE picking_order_id = ${order.id} AND status <> 'cancelled'`
+            sql`SELECT id FROM picking_items WHERE picking_order_id = ${order.id}`
           )
         : row.tnLineId === null
           ? []
           : await queryAll<{ id: string }>(
               tx,
-              sql`SELECT id FROM picking_items WHERE picking_order_id = ${order.id} AND line_id = ${row.tnLineId} AND status <> 'cancelled'`
+              sql`SELECT id FROM picking_items WHERE picking_order_id = ${order.id} AND line_id = ${row.tnLineId}`
             );
     if (items.length === 0) {
       message = message ?? (source === "cancel_invoice" ? `no open items on ${order.orderNo}` : `tn line ${row.tnLineId} not found on ${order.orderNo}`);
@@ -172,9 +185,11 @@ async function applyCancel(tx: DbOrTx, source: CancelSource, row: CancelSourceRo
     }
     const itemIds = items.map((i) => i.id);
     firstItemId = firstItemId ?? itemIds[0] ?? null;
-    applied = true;
 
-    await releaseAllocationsForItemsTx(tx, itemIds, null, ledgerReason);
+    // Allocated items include already-cancelled ones — the race leaves their
+    // rows alive while the order status flips upstream.
+    releasedCount = await releaseAllocationsForItemsTx(tx, itemIds, null, ledgerReason);
+    if (releasedCount > 0) applied = true;
 
     // Packages of the cancelled items are the put-back material (one task
     // item each), EXCEPT those in a shipped box — that stock is gone; leave
@@ -219,15 +234,20 @@ async function applyCancel(tx: DbOrTx, source: CancelSource, row: CancelSourceRo
       );
       if (task) {
         for (const p of pkgs) {
-          await queryRun(
+          const inserted = await queryGet<{ id: string }>(
             tx,
             sql`INSERT INTO put_back_task_items (id, put_back_task_id, picking_package_id, picking_item_id, part_no, wcl_item_no, qty,
                     date_code, lot_code, coo, cow, shelf_code, org_id, sub_inventory_code, status, created_date, last_update_date)
                 VALUES (${newId()}, ${task.id}, ${p.id}, ${p.pickingItemId}, ${p.partNo}, ${p.wclItemNo}, ${p.qty},
                     ${p.dateCode}, ${p.lotCode}, ${p.coo}, ${p.cow}, ${p.shelfCode}, ${p.orgId}, ${p.subInventoryCode},
                     'pending', ${now()}, ${now()})
-                ON CONFLICT (picking_package_id) DO NOTHING`
+                ON CONFLICT (picking_package_id) DO NOTHING
+                RETURNING id`
           );
+          if (inserted) {
+            pbiCreated += 1;
+            applied = true;
+          }
         }
         await emitEvent(tx, {
           type: "put_back_task.created",
@@ -273,39 +293,53 @@ async function applyCancel(tx: DbOrTx, source: CancelSource, row: CancelSourceRo
       hadPutback = true;
     }
 
-    await queryRun(
+    // Flip open items to cancelled (already-cancelled ones stay — the race
+    // leaves open items behind an upstream-cancelled order).
+    const flipped = await queryRun(
       tx,
       sql`UPDATE picking_items SET status = 'cancelled', last_update_date = ${now()}
-          WHERE ${inArray(sql`id`, itemIds)}`
+          WHERE ${inArray(sql`id`, itemIds)} AND status <> 'cancelled'`
     );
+    flipCount = flipped.changes;
+    if (flipCount > 0) applied = true;
 
-    // Whole order closes when nothing but cancelled items is left.
+    // Whole order closes when nothing but cancelled items is left (it may
+    // already BE cancelled — the race — then the UPDATE no-ops and only the
+    // flip counted as work).
     const remaining = await queryGet<{ c: number }>(
       tx,
       sql`SELECT COUNT(*)::int AS c FROM picking_items WHERE picking_order_id = ${order.id} AND status <> 'cancelled'`
     );
     if (!remaining || remaining.c === 0) {
-      await queryRun(
+      const closed = await queryRun(
         tx,
         sql`UPDATE picking_orders SET status = 'cancelled', working_by = NULL, working_at = NULL,
                   labeling_pending = false, label_printing_pending = false, label_check_pending = false, last_update_date = ${now()}
             WHERE id = ${order.id} AND status NOT IN ('cancelled', 'shipped')`
       );
-      await logTransition(tx, {
-        entityType: "picking_order",
-        entityId: order.id,
-        fromState: order.status,
-        toState: "cancelled",
-        actorId: null,
-        metadata: { cancel_source: source, key, source_id: row.id },
-      });
-      await emitEvent(tx, {
-        type: "picking_order.updated",
-        topics: ["/picking-orders"],
-        data: { id: order.id, orderNo: order.orderNo, cancelled: true },
-      });
+      if (closed.changes > 0) {
+        await logTransition(tx, {
+          entityType: "picking_order",
+          entityId: order.id,
+          fromState: order.status,
+          toState: "cancelled",
+          actorId: null,
+          metadata: { cancel_source: source, key, source_id: row.id },
+        });
+        await emitEvent(tx, {
+          type: "picking_order.updated",
+          topics: ["/picking-orders"],
+          data: { id: order.id, orderNo: order.orderNo, cancelled: true },
+        });
+      }
     }
-    message = message ?? `${source === "cancel_invoice" ? "order" : "line"} cancelled on ${order.orderNo}`;
+    if (healed && applied) {
+      message = `order ${order.orderNo} was cancelled directly upstream — healed: released ${releasedCount} allocations, ${pbiCreated} put-back rows, ${flipCount} items cancelled`;
+    } else if (healed) {
+      message = message ?? `order ${order.orderNo} already cancelled`;
+    } else {
+      message = message ?? `${source === "cancel_invoice" ? "order" : "line"} cancelled on ${order.orderNo}`;
+    }
   }
 
   // TN cancels also match internal transfer orders (order_no = tn_number):

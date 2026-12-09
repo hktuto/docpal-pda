@@ -346,6 +346,103 @@ test("shipped order → ignored, nothing changes", async () => {
   assert.equal(rec!.picking_order_id, orderId);
 });
 
+test("upstream direct-cancel race: a directly-cancelled order still gets its cancel work (heal)", async () => {
+  await allocateAll(client.db);
+  const orderId = await pickingOrderIdOf("SO-DEMO-0001");
+  // Simulate the upstream sync writing the status directly (the race): the
+  // order flips to cancelled WITHOUT the ingest — items stay open with live
+  // allocations and one picked package sits un-moved.
+  const alloc = await queryGet<{ itemId: string; lotId: string; partNo: string; shelf: string; qty: number }>(
+    client.db,
+    sql`SELECT pi.id AS "itemId", a.inventory_lot_id AS "lotId", pi.part_no AS "partNo", il.shelf_code AS "shelf", a.qty
+        FROM allocations a
+        JOIN picking_items pi ON pi.id = a.picking_item_id
+        JOIN inventory_lots il ON il.id = a.inventory_lot_id
+        WHERE pi.picking_order_id = ${orderId} AND a.qty > 0
+        LIMIT 1`
+  );
+  assert.ok(alloc?.lotId);
+  const pkgId = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
+        VALUES (${pkgId}, ${alloc!.itemId}, ${alloc!.partNo}, ${orderId}, 'inventory_lot', ${alloc!.lotId}, ${alloc!.qty}, now(), now())`
+  );
+  await client.db.execute(sql`UPDATE picking_orders SET status = 'cancelled', last_update_date = now() WHERE id = ${orderId}`);
+
+  const sourceId = await insertInvoiceCancel("SO-DEMO-0001");
+  await runCancelInvoiceSyncOnce(client.db);
+
+  // Allocations released with the ingest's ledger rows.
+  const left = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM allocations a
+        JOIN picking_items pi ON pi.id = a.picking_item_id
+        WHERE pi.picking_order_id = ${orderId} AND a.qty > 0`
+  );
+  assert.equal(left!.c, 0);
+  const ledger = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM inventory_transactions
+        WHERE txn_type = 'RESERVE' AND txn_reason = 'cancel invoice' AND reference_type = 'allocation'`
+  );
+  assert.ok(ledger!.c > 0);
+  // Items cancelled; the picked package got its put-back row (awaiting gate).
+  const itemStatuses = await queryAll<{ status: string }>(
+    client.db,
+    sql`SELECT status FROM picking_items WHERE picking_order_id = ${orderId}`
+  );
+  assert.ok(itemStatuses.every((i) => i.status === "cancelled"));
+  const pbi = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM put_back_task_items WHERE picking_package_id = ${pkgId}`
+  );
+  assert.equal(pbi!.c, 1);
+  const task = await queryGet<{ status: string }>(
+    client.db,
+    sql`SELECT t.status FROM put_back_tasks t
+        JOIN put_back_task_items i ON i.put_back_task_id = t.id
+        WHERE i.picking_package_id = ${pkgId}`
+  );
+  assert.equal(task!.status, "awaiting");
+  const rec = await cancelRecordOf("cancel_invoice", sourceId);
+  assert.equal(rec!.outcome, "cancelled_with_putback");
+  assert.match(rec!.message ?? "", /healed/);
+
+  // Reprocess (upstream re-publish with a bumped source_ts): the healed
+  // order is clean now — nothing applies, outcome falls back to ignored.
+  await client.db.execute(
+    sql`UPDATE cancel_invoice SET last_update_date = now() + interval '1 hour' WHERE id = ${sourceId}`
+  );
+  await runCancelInvoiceSyncOnce(client.db);
+  const rec2 = await cancelRecordOf("cancel_invoice", sourceId);
+  assert.equal(rec2!.outcome, "ignored");
+  assert.match(rec2!.message ?? "", /already cancelled/);
+  const pbi2 = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM put_back_task_items WHERE picking_package_id = ${pkgId}`
+  );
+  assert.equal(pbi2!.c, 1); // no duplicates
+});
+
+test("clean already-cancelled order → ignored 'already cancelled', nothing changes", async () => {
+  const orderId = await pickingOrderIdOf("SO-DEMO-0001");
+  await client.db.execute(
+    sql`UPDATE picking_items SET status = 'cancelled' WHERE picking_order_id = ${orderId}`
+  );
+  await client.db.execute(sql`UPDATE picking_orders SET status = 'cancelled', last_update_date = now() WHERE id = ${orderId}`);
+
+  const sourceId = await insertInvoiceCancel("SO-DEMO-0001");
+  await runCancelInvoiceSyncOnce(client.db);
+
+  const rec = await cancelRecordOf("cancel_invoice", sourceId);
+  assert.equal(rec!.outcome, "ignored");
+  assert.match(rec!.message ?? "", /already cancelled/);
+  assert.equal(
+    (await queryGet<{ c: number }>(client.db, sql`SELECT COUNT(*)::int AS c FROM put_back_tasks`))!.c,
+    0
+  );
+});
+
 test("unknown pi_invoice_num → no_match, no order cancelled, hidden from the admin list", async () => {
   const sourceId = await insertInvoiceCancel("NOPE-9999");
   await runCancelInvoiceSyncOnce(client.db);
