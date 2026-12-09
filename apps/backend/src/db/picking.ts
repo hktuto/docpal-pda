@@ -3520,6 +3520,26 @@ export async function finishPickingOrder(
             FROM allocations a2
             JOIN picking_items pi4 ON pi4.id = a2.picking_item_id
             WHERE a2.receiving_order_id IS NOT NULL AND pi4.picking_order_id = ${order.id}
+            UNION
+            -- Order-level reel-scan packages (picking_item_id NULL) are
+            -- attributed through receiving_invoice_item_id directly — the
+            -- three item-bound branches above all require a picking_items
+            -- JOIN and never matched these (HK 12 stuck receiving orders,
+            -- 2026-12-17).
+            SELECT ri4.receiving_order_id
+            FROM picking_packages pp4
+            JOIN receiving_invoice_items rii4 ON rii4.id = pp4.receiving_invoice_item_id
+            JOIN receiving_invoices ri4 ON ri4.id = rii4.receiving_invoice_id
+            WHERE pp4.picking_order_id = ${order.id}
+            UNION
+            -- Dock-typed allocations with receiving_order_id NULL but
+            -- receiving_invoice_item_id set still anchor the order.
+            SELECT ri5.receiving_order_id
+            FROM allocations a3
+            JOIN picking_items pi5 ON pi5.id = a3.picking_item_id
+            JOIN receiving_invoice_items rii5 ON rii5.id = a3.receiving_invoice_item_id
+            JOIN receiving_invoices ri5 ON ri5.id = rii5.receiving_invoice_id
+            WHERE pi5.picking_order_id = ${order.id}
           )`
     );
     if (receivingOrderIds.length > 0) {

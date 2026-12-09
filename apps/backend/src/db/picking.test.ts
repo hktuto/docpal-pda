@@ -3066,6 +3066,94 @@ test("reel scan date-code targeting: exact match first regardless of FIFO order;
   assert.equal(pkg!.dateCode, "2636");
 });
 
+// --- finish → receiving auto-clear discovery (2026-12-17 order-level fix) -----
+
+/** Dock fixture: an in_hand receiving order with one fully-received invoice
+ *  item, like the HK stuck orders (received, nothing left after the pick). */
+async function insertDockFixture(suffix: string, partNo: string, qty: number): Promise<{ roId: string; riiId: string }> {
+  const roId = randomUUID();
+  const invId = randomUUID();
+  const riiId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO receiving_orders (id, batch_no, org_id, status, created_date, last_update_date)
+    VALUES (${roId}, ${"BATCH-CLEAR-FIX-" + suffix}, 2, 'in_hand', now(), now())`);
+  await client.db.execute(sql`
+    INSERT INTO receiving_invoices (id, receiving_order_id, invoice_no, org_id, created_date, last_update_date)
+    VALUES (${invId}, ${roId}, ${"INV-CLEAR-FIX-" + suffix}, 2, now(), now())`);
+  await client.db.execute(sql`
+    INSERT INTO receiving_invoice_items (id, receiving_invoice_id, part_no, line_qty, received_qty, ctn_no,
+                                         date_code, coo, org_id, sub_inventory_code, created_date, last_update_date)
+    VALUES (${riiId}, ${invId}, ${partNo}, ${qty}, ${qty}, ${"CTN-" + suffix},
+            '2649', 'TH', 2, 'STORE1', now(), now())`);
+  return { roId, riiId };
+}
+
+test("finish: order-level reel-scan packages (picking_item_id NULL) still discover the receiving order for auto-clear", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const dock = await insertDockFixture("PKG", "RK73H1JTTD1002F", 500);
+
+  const orderId = await insertPickingOrder("SO-CLEARFIX-PKG", "pending");
+  await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  // Dock-typed allocation with receiving_order_id NULL (the second HK hole —
+  // allocations branch used to require receiving_order_id IS NOT NULL).
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, receiving_invoice_item_id, qty, created_date, last_update_date)
+        SELECT ${randomUUID()}, pi.id, ${dock.riiId}, 500, now(), now()
+        FROM picking_items pi WHERE pi.picking_order_id = ${orderId} AND pi.part_no = 'RK73H1JTTD1002F'`
+  );
+
+  // The real reel-scan flow: consumes the dock allocation FIFO and inserts
+  // ORDER-LEVEL packages (picking_item_id NULL, receiving_invoice_item_id set)
+  // — the three item-bound discovery branches all JOIN picking_items and
+  // never matched these rows.
+  const scan = await scanPickingOrderReel(client.db, orderId, { actorId, qty: 500, partNo: "RK73H1JTTD1002F" });
+  const pkg = await queryGet<{ pickingItemId: string | null; receivingInvoiceItemId: string | null }>(
+    client.db,
+    sql`SELECT picking_item_id AS "pickingItemId", receiving_invoice_item_id AS "receivingInvoiceItemId"
+        FROM picking_packages WHERE id = ${scan.packageIds[0]}`
+  );
+  assert.equal(pkg!.pickingItemId, null);
+  assert.equal(pkg!.receivingInvoiceItemId, dock.riiId);
+
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  const ro = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders WHERE id = ${dock.roId}`);
+  assert.equal(ro!.status, "clear");
+});
+
+test("finish: stale dock allocation (receiving_order_id NULL, rii set) alone discovers the receiving order", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const dock = await insertDockFixture("ALLOC", "RK73H1JTTD1002F", 500);
+
+  const orderId = await insertPickingOrder("SO-CLEARFIX-ALLOC", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 500);
+  // The pick drew from a SHELF lot (package + allocation lot-sourced, no
+  // receiving trace), while a stale dock-typed allocation (receiving_order_id
+  // NULL, receiving_invoice_item_id set — the HK 01a258e3 shape) still
+  // reserves the dock stock. remaining = 500 − 0 − 0 − 500 − 0 = 0.
+  const lotId = "00000000-0000-4000-9000-000000000044"; // RK73H1JTTD1002F / A0101
+  await client.db.execute(sql`UPDATE inventory_lots SET total_qty = 500 WHERE id = ${lotId}`);
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, inventory_lot_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${itemId}, ${lotId}, 500, now(), now())`
+  );
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, receiving_invoice_item_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${itemId}, ${dock.riiId}, 500, now(), now())`
+  );
+  await client.db.execute(
+    sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty, created_date, last_update_date)
+        VALUES (${randomUUID()}, ${itemId}, 'RK73H1JTTD1002F', ${orderId}, 'inventory_lot', ${lotId}, 500, now(), now())`
+  );
+
+  // No package references the receiving order — ONLY the allocations branch
+  // (receiving_invoice_item_id path) can discover it.
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  const ro = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders WHERE id = ${dock.roId}`);
+  assert.equal(ro!.status, "clear");
+});
+
 // --- box operations (spec 2026-11-01-picking-box-operations-design.md) ---------
 
 
