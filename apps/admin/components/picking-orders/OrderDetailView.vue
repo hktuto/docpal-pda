@@ -999,6 +999,7 @@ defineExpose({
           </AllocationsStockAllocationRow>
           <AllocationsTransferAllocationRow
             v-else-if="a.transfer"
+            :removable="true"
             :qty="a.qty"
             :removing="!!removingAlloc[a.id]"
             :remove-title="$t('admin.pages.pickingOrders.removeAllocation')"
