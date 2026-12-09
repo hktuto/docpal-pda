@@ -38,11 +38,13 @@ import { _setPickingShelfScanForTests } from "../config.js";
 before(() => _setPickingShelfScanForTests("off"));
 
 
-// Supplier outdated date-code scan warnings (spec
-// docs/superpowers/specs/2026-10-07-supplier-outdated-datecode-warning-design.md).
-// The reseeded demo world leaves supplier_profiles.outdated_limit_months NULL
-// (no check) — tests that need a limit set it explicitly. "0101" (week 1 of
-// 2001) is outdated under any plausible limit.
+// Outdated date-code scan warnings (spec
+// docs/superpowers/specs/2026-10-07-supplier-outdated-datecode-warning-design.md;
+// limit source migrated to brand_config 2026-12-16 — spec
+// docs/superpowers/specs/2026-12-02-brand-config-qr-profiles-design.md).
+// The reseeded demo world leaves brand_config.outdated_limit_months NULL
+// (no check) — tests that need a limit set it explicitly. The demo parts are
+// all brand KOA. "0101" (week 1 of 2001) is outdated under any plausible limit.
 
 let client: TestDb;
 
@@ -101,8 +103,14 @@ async function catchHttp(p: Promise<unknown>): Promise<HTTPException> {
   assert.fail("expected HTTPException");
 }
 
-async function setSupplierLimit(supplierCode: string, months: number | null): Promise<void> {
-  await client.db.execute(sql`UPDATE supplier_profiles SET outdated_limit_months = ${months} WHERE supplier_code = ${supplierCode}`);
+/** Upsert the brand-level outdated limit (the runtime check reads
+ *  brand_config only — supplier_profiles.outdated_limit_months is retired). */
+async function setBrandLimit(brand: string, months: number | null): Promise<void> {
+  await client.db.execute(
+    sql`INSERT INTO brand_config (id, brand, outdated_limit_months, creation_date, last_update_date)
+        VALUES (${randomUUID()}, ${brand}, ${months}, now(), now())
+        ON CONFLICT (brand) DO UPDATE SET outdated_limit_months = ${months}, last_update_date = now()`
+  );
 }
 
 async function eventsOfType(type: string): Promise<{ id: number; topics: string[]; data: Record<string, unknown> }[]> {
@@ -172,7 +180,7 @@ test("dateCodeRank: 2-digit-year window reads future YY a century earlier; inval
 
 test("check: boundary at exactly N months is clean, one week older is outdated", async () => {
   await reseed(client);
-  await setSupplierLimit("KOA", 12);
+  await setBrandLimit("KOA", 12);
   // The WWYY exactly 12 months before REF is the threshold — ranks below it
   // are outdated, the threshold itself is not.
   const thresholdDate = new Date(Date.UTC(2025, 9, 7));
@@ -180,23 +188,31 @@ test("check: boundary at exactly N months is clean, one week older is outdated",
   const olderCode = dateToDateCode(new Date(thresholdDate.getTime() - 7 * 24 * 3600 * 1000));
   assert.equal(dateCodeRank(boundaryCode, REF), outdatedThresholdRankMonths(12, REF));
 
-  assert.equal(await checkOutdatedDateCode(client.db, { supplierCode: "KOA", dateCode: boundaryCode, now: REF }), null);
-  assert.deepEqual(await checkOutdatedDateCode(client.db, { supplierCode: "KOA", dateCode: olderCode, now: REF }), { limitMonths: 12 });
+  assert.equal(await checkOutdatedDateCode(client.db, { wclItemNo: "RK73H1JTTD1002F", dateCode: boundaryCode, now: REF }), null);
+  assert.deepEqual(await checkOutdatedDateCode(client.db, { wclItemNo: "RK73H1JTTD1002F", dateCode: olderCode, now: REF }), { brand: "KOA", limitMonths: 12 });
 });
 
-test("check: missing profile / NULL limit / invalid or missing date code pass silently", async () => {
+test("check: no part row / no brand_config row / NULL limit / invalid or missing date code pass silently", async () => {
   await reseed(client);
-  // no profile for DAITO at all
-  assert.equal(await checkOutdatedDateCode(client.db, { supplierCode: "DAITO", dateCode: OLD_CODE, now: REF }), null);
-  // KOA profile exists but limit is NULL after reseed
-  assert.equal(await checkOutdatedDateCode(client.db, { supplierCode: "KOA", dateCode: OLD_CODE, now: REF }), null);
-  await setSupplierLimit("KOA", 12);
+  // no parts row at all
+  assert.equal(await checkOutdatedDateCode(client.db, { wclItemNo: "DAITO-NO-PART", dateCode: OLD_CODE, now: REF }), null);
+  // a part whose brand has no brand_config row
+  await client.db.execute(
+    sql`INSERT INTO parts (id, brand, part_no, wcl_item_no, creation_date, last_update_date)
+        VALUES (${randomUUID()}, 'YAGEO', 'YAGEO-RC-1', 'YAGEO-RC-1', now(), now())`
+  );
+  assert.equal(await checkOutdatedDateCode(client.db, { wclItemNo: "YAGEO-RC-1", dateCode: OLD_CODE, now: REF }), null);
+  // KOA brand_config row exists but limit is NULL after reseed
+  assert.equal(await checkOutdatedDateCode(client.db, { wclItemNo: "RK73H1JTTD1002F", dateCode: OLD_CODE, now: REF }), null);
+  await setBrandLimit("KOA", 12);
   // unparseable / missing date codes never warn
-  assert.equal(await checkOutdatedDateCode(client.db, { supplierCode: "KOA", dateCode: "9999", now: REF }), null);
-  assert.equal(await checkOutdatedDateCode(client.db, { supplierCode: "KOA", dateCode: null, now: REF }), null);
-  assert.equal(await checkOutdatedDateCode(client.db, { supplierCode: null, dateCode: OLD_CODE, now: REF }), null);
+  assert.equal(await checkOutdatedDateCode(client.db, { wclItemNo: "RK73H1JTTD1002F", dateCode: "9999", now: REF }), null);
+  assert.equal(await checkOutdatedDateCode(client.db, { wclItemNo: "RK73H1JTTD1002F", dateCode: null, now: REF }), null);
+  assert.equal(await checkOutdatedDateCode(client.db, { wclItemNo: null, partNo: null, dateCode: OLD_CODE, now: REF }), null);
   // and a valid old code warns again after the NULL-limit interlude
-  assert.deepEqual(await checkOutdatedDateCode(client.db, { supplierCode: "KOA", dateCode: OLD_CODE, now: REF }), { limitMonths: 12 });
+  assert.deepEqual(await checkOutdatedDateCode(client.db, { wclItemNo: "RK73H1JTTD1002F", dateCode: OLD_CODE, now: REF }), { brand: "KOA", limitMonths: 12 });
+  // part_no fallback (wcl_item_no absent on the caller side)
+  assert.deepEqual(await checkOutdatedDateCode(client.db, { partNo: "RK73H1JTTD1002F", dateCode: OLD_CODE, now: REF }), { brand: "KOA", limitMonths: 12 });
 });
 
 // --- picking scan ---------------------------------------------------------------
@@ -206,7 +222,7 @@ test("picking scan: outdated label warns (response + row + event + order surface
   await allocateAll(client.db);
   const actorId = await actorIdOf();
   const orderId = await pickingOrderIdOf("SO-DEMO-0001");
-  await setSupplierLimit("KOA", 12);
+  await setBrandLimit("KOA", 12);
 
   // brand → profile: item part RK73H1JTTD1002F has parts.brand KOA, covered by
   // the KOA profile's brands.
@@ -331,7 +347,7 @@ test("picking manual finish: held while a warning is unresolved; resolve + expli
   await allocateAll(client.db);
   const actorId = await actorIdOf();
   const orderId = await pickingOrderIdOf("SO-DEMO-0001");
-  await setSupplierLimit("KOA", 12);
+  await setBrandLimit("KOA", 12);
 
   // scan all three items in full — only the first label is outdated
   const scans: [string, number, string | undefined][] = [
@@ -362,14 +378,12 @@ test("picking manual finish: held while a warning is unresolved; resolve + expli
 
 // --- put-away scan ----------------------------------------------------------------
 
-/** Insert the DAITO profile with a 12-month limit, then create + confirm the
- *  DAITO receiving order into in_hand (same fixture as putaway.test.ts). */
+/** Set the 12-month brand limit (the order's part is brand KOA), then create
+ *  + confirm the DAITO receiving order into in_hand (same fixture as
+ *  putaway.test.ts). */
 async function daitoInHandWithLimit(): Promise<{ orderId: string; actorId: string }> {
   const actorId = await actorIdOf("operator");
-  await client.db.execute(
-    sql`INSERT INTO supplier_profiles (id, supplier_code, outdated_limit_months, creation_date, last_update_date)
-        VALUES (${randomUUID()}, 'DAITO', 12, now(), now())`
-  );
+  await setBrandLimit("KOA", 12);
   await insertReceivingOrder(client.db, "04958210", {
     order: { supplierCode: "DAITO", deliveryDate: "2026-07-29", dateCode: "2610" },
     invoices: [
@@ -400,13 +414,13 @@ test("put-away scan: outdated label warns; commit stays allowed; order clear hel
     qty: 100,
     dateCode: OLD_CODE,
   });
-  assert.deepEqual(scan.outdatedWarning, { supplierCode: "DAITO", dateCode: OLD_CODE, limitMonths: 12 });
+  assert.deepEqual(scan.outdatedWarning, { supplierCode: "KOA", dateCode: OLD_CODE, limitMonths: 12 });
 
   const warnings = await warningsOf("putaway", orderId);
   assert.equal(warnings.length, 1);
   assert.equal(warnings[0].orderItemId, itemId);
   assert.equal(warnings[0].packageId, scan.id); // the shelf_box_items scan row
-  assert.equal(warnings[0].supplierCode, "DAITO");
+  assert.equal(warnings[0].supplierCode, "KOA"); // the warning row stores the BRAND key
   assert.equal(warnings[0].qty, 100);
 
   const created = await eventsOfType("outdated.warning.created");
@@ -433,7 +447,7 @@ test("put-away scan: outdated label warns; commit stays allowed; order clear hel
   assert.equal(all.length, 1);
   assert.equal(all[0].orderNo, "04958210");
   assert.equal(all[0].orderKind, "putaway");
-  assert.equal(all[0].supplierName, "DAITO");
+  assert.equal(all[0].supplierName, "KOA"); // the brand key joins the KOA supplier for the display name
   assert.equal(all[0].dateCode, OLD_CODE);
   assert.equal(all[0].limitMonths, 12);
   assert.equal((await listOutdatedWarnings(client.db, { resolved: false })).length, 1);
@@ -457,10 +471,10 @@ test("put-away scan: outdated label warns; commit stays allowed; order clear hel
   assert.equal((await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders WHERE id = ${orderId}`))!.status, "clear");
 });
 
-// A supplier with no profile never warns (put-away reads the order's
-// supplier_code directly) — the seeded pending KOA order covers picking; the
-// DAITO order without the profile insert covers put-away.
-test("put-away scan: supplier without a profile passes silently", async () => {
+// A brand with no configured limit never warns — the seeded pending KOA
+// order covers picking; the DAITO order (part brand KOA, limit left NULL
+// after reseed) covers put-away.
+test("put-away scan: brand without a configured limit passes silently", async () => {
   await reseed(client);
   const actorId = await actorIdOf("operator");
   await insertReceivingOrder(client.db, "04958210", {
@@ -491,7 +505,7 @@ test("picking: pack-scanning a warned package is allowed (only completion is blo
   await allocateAll(client.db);
   const actorId = await actorIdOf();
   const orderId = await pickingOrderIdOf("SO-DEMO-0001");
-  await setSupplierLimit("KOA", 12);
+  await setBrandLimit("KOA", 12);
   const itemId = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
   const res = await scanPickingItem(client.db, itemId, {
     actorId,

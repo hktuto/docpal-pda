@@ -376,13 +376,16 @@
   `docs/superpowers/specs/2026-10-07-supplier-outdated-datecode-warning-design.md`):
   when a scan's label date code (post decode — label format, WWYY for
   `dateCodeFormat=wwyy` warehouses, canonicalized to YYWW for the check) is older than the
-  supplier's `supplier_profiles.outdated_limit_months` (NULL = no check),
+  part brand's `brand_config.outdated_limit_months` (NULL = no check;
+  migrated from `supplier_profiles` 2026-12-16 — spec
+  `docs/superpowers/specs/2026-12-02-brand-config-qr-profiles-design.md`),
   the scan still succeeds but records an `outdated_scan_warnings` row inside
-  the scan tx and the response carries
+  the scan tx (its `supplier_code` column carries the BRAND key) and the
+  response carries
   `outdatedWarning: {supplierCode, dateCode, limitMonths}` — the scan page
   shows a dismissible alert dialog (`components/OutdatedWarningDialog.vue`,
-  supplier + date code + limit) and scanning continues; the supplier is
-  resolved from the part's `parts.brand` ∈ `supplier_profiles.brands`
+  brand + date code + limit) and scanning continues; the brand is
+  resolved from the item's part key via `partsMasterByWcl`
   (`checkPartScanOutdated` in `apps/backend/src/db/outdated.ts`; the
   `shipping-boxes/:id/scan` path takes an optional `dateCode` body field
   because the barcode alone lacks the decoded date code). Order completion

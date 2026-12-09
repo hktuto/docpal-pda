@@ -55,7 +55,7 @@ Admin 侧:`pages/picking-orders`(Re-allocate、状态覆写、明细)、**New VM
 - **箱码 ≠ 标签码**:匹配不到模板的原始码按位置码处理——收货纸箱(`ctn_no`)整箱排队(内容已知且封箱,重扫拒绝);货架箱/架码打开 Pick-from-box 对话框,后续料号只在该箱分配内排队。
 - **先扫货架(flow config `pickingShelfScan`)**:开启时,货架/箱来源的行在设定位置前扫码被拒;纯 dock(收货区)来源不受此限。
 - **一箱一 COO**:加入不同 COO 被拒(无 COO 放行);Add all 例外,混了显示 ⚠ Mixed COO 标记。
-- **两类过期预警别混淆**:① 供应商扫码预警(`outdated_scan_warnings`,扫码成功但**阻止 finish**,需 admin 解除);② 分配库存年龄预警(仅展示,永不阻止)。
+- **两类过期预警别混淆**:① 品牌过期扫码预警(`outdated_scan_warnings`,扫码成功但**阻止 finish**,需 admin 解除;2026-12-16 起 limit 来源是 `brand_config.outdated_limit_months`,按 `parts.brand` 查,warning 行的 `supplier_code` 存品牌);② 分配库存年龄预警(仅展示,永不阻止)。
 - **列表可见性三段过滤全在服务端**(`src/db/user-scope.ts` + `pickingOrderOrgFilter`):assignee、用户 sub-inventory 范围、`allowedOrgIds` AND 组合;`invoice`/`vmi` 走同一谓词(精确 (org, sub) 对),`tn` 调拨单谓词不同(调拨归 org 不归 store;NCI org 143 看全部调拨),type 为 NULL(刚同步/未选类型的测试单)不过滤。越权明细 = 404。
 - **状态机**:`pending → allocated → picking → picking_finished → shipped`;侧态 `issue`/`skip`。`allocated`=管理员锁定分配(引擎不再动);`skip`=永不参与分配。
 

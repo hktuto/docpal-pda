@@ -56,7 +56,7 @@ supplier rows.
 | barcode_types | text[] | PDA hardware-scanner symbology whitelist; null = no restriction |
 | qr_profile_id | text FK → qr_code_profiles(id) | Hard override pinning this supplier to one brand-level QR profile (spec 2026-12-02): its template/encodings COALESCE over the row's own columns; null = own columns then brand profiles apply |
 | brands | text[] | parts.brand values this supplier covers — scan pages try brand-matching suppliers' templates first (fallback: all templates); null = unknown |
-| outdated_limit_months | integer | Per-supplier outdated date-code limit in months (spec 2026-10-07): a picking/put-away scan whose label date code (label format — WWYY for `dateCodeFormat=wwyy`; canonicalized to YYWW before the age check) is older warns (row in `outdated_scan_warnings` + completion held). NULL = no check; create defaults to 12; existing rows backfilled to 12 (migration 0025); admin PATCH with explicit null clears |
+| outdated_limit_months | integer | RETIRED 2026-12-16 — the runtime outdated check now reads `brand_config.outdated_limit_months` (spec 2026-12-02); this per-supplier column is kept for history but nothing reads it (was spec 2026-10-07: per-supplier limit, NULL = no check) |
 | remark | text | Free-form remark for extension |
 | creation_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
 | last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
@@ -72,7 +72,7 @@ format are keyed by `parts.brand`, not by supplier.
 | id | text PK | Config row id (UUID) |
 | brand | text NOT NULL UNIQUE | Same text domain as parts.brand / supplier_profiles.brands |
 | barcode_types | text[] | PDA hardware-scanner symbology whitelist (moved up from supplier_profiles); null = no restriction |
-| outdated_limit_months | integer | Brand-level outdated date-code limit; null = no check |
+| outdated_limit_months | integer | Brand-level outdated date-code limit (runtime source since 2026-12-16, migrated up from supplier_profiles; spec 2026-10-07 + 2026-12-02): a picking/put-away scan whose label date code is older warns (row in `outdated_scan_warnings` + completion held); null = no check |
 | date_code_format | text | Per-brand DISPLAY format (`wwyy\|yyww\|yymm\|yymmdd`) — migrated from flow config `dateCodeBrandFormats`; null = fall back to `dateCodeFormat`. Runtime getter merges flow map (deprecated) under these values |
 | remark | text | Free-form remark |
 | creation_date / last_update_date | timestamp | Conventions |
@@ -1283,9 +1283,14 @@ and `is_active` (PDA visibility). Managed via `/admin/inventory-labels` CRUD.
 
 One row per picking / put-away scan whose label date code (post
 `date_code_encoding` decode — label format, WWYY for `dateCodeFormat=wwyy`
-warehouses; canonicalized to YYWW for the age check and the stored snapshot) was older than the supplier's
-`supplier_profiles.outdated_limit_months` (2026-10-07,
-`docs/superpowers/specs/2026-10-07-supplier-outdated-datecode-warning-design.md`).
+warehouses; canonicalized to YYWW for the age check and the stored snapshot) was older than the part brand's
+`brand_config.outdated_limit_months` (2026-10-07,
+`docs/superpowers/specs/2026-10-07-supplier-outdated-datecode-warning-design.md`;
+limit source migrated from `supplier_profiles` to `brand_config` 2026-12-16 —
+`docs/superpowers/specs/2026-12-02-brand-config-qr-profiles-design.md`). The
+`supplier_code` column carries the BRAND key since the migration (semantic
+shift — the admin list falls back to the raw code when no supplier name
+joins).
 The scan still succeeds; the row is written inside the scan transaction (a
 rolled-back scan leaves no warning) and blocks order completion — the
 explicit picking finish 409s `unresolved_outdated_warnings` (boxing never

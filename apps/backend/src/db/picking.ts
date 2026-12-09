@@ -2654,11 +2654,12 @@ export async function scanPickingItem(
     }
     await tx.insert(inventoryTransactions).values(txnRows);
 
-    // Supplier outdated date-code check (spec 2026-10-07): the scan succeeds
+    // Outdated date-code check (spec 2026-10-07): the scan succeeds
     // regardless — a hit records the warning row in this tx (so a rolled-back
     // scan leaves no warning) and rides on the response for the PDA alert.
     // The label's own date code is checked; no date code on the scan = no
-    // check. Supplier = the profile whose brands cover the item part's brand.
+    // check. Limit key = the part's brand → brand_config (2026-12-16
+    // migration from supplier_profiles).
     let outdatedWarning: OutdatedWarningInfo | null = null;
     const outdatedHit = await checkPartScanOutdated(tx, { partNo: item.partNo, dateCode: scannedLabelDateCode });
     if (outdatedHit) {
@@ -3085,7 +3086,8 @@ export async function scanPickingOrderReel(
     }
     await tx.insert(inventoryTransactions).values(txnRows);
 
-    // 7. Outdated date-code check — same policy as the item-bound scan.
+    // 7. Outdated date-code check — same policy as the item-bound scan
+    // (limit key = the part's brand → brand_config).
     let outdatedWarning: OutdatedWarningInfo | null = null;
     const outdatedHit = await checkPartScanOutdated(tx, { partNo, dateCode: scannedLabelDateCode });
     if (outdatedHit) {

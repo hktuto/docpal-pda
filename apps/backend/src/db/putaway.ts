@@ -886,9 +886,9 @@ export async function recordPutAwayScan(
   input: RecordPutAwayScanInput
 ): Promise<PutAwayScanRow & { outdatedWarning: OutdatedWarningInfo | null }> {
   return db.transaction(async (tx) => {
-    const order = await queryGet<{ id: string; supplierCode: string | null }>(
+    const order = await queryGet<{ id: string }>(
       tx,
-      sql`SELECT id, supplier_code AS "supplierCode" FROM receiving_orders WHERE id = ${orderId}`
+      sql`SELECT id FROM receiving_orders WHERE id = ${orderId}`
     );
     if (!order) throw new HTTPException(404, { message: "receiving_order_not_found" });
     if (input.shelfBoxId && input.shelfCode) {
@@ -965,22 +965,27 @@ export async function recordPutAwayScan(
       await assignScanToBoxTx(tx, { scanId: id, shelfBoxId: targetBoxId, actorId: input.actorId });
     }
 
-    // Supplier outdated date-code check (spec 2026-10-07): the scan succeeds
+    // Outdated date-code check (spec 2026-10-07): the scan succeeds
     // regardless — a hit records the warning row in this tx and rides on the
-    // response for the PDA alert. Supplier = the receiving order's
-    // supplier_code; the label's own date code is checked (none = no check).
-    // The scanned label code is canonicalized to YYWW for the age rank and the
-    // stored warning row (spec 2026-10-22).
+    // response for the PDA alert. Limit key = the item part's brand →
+    // brand_config (2026-12-16 migration from supplier_profiles; the warning
+    // row's supplier_code column carries the brand). The label's own date
+    // code is checked (none = no check); it is canonicalized to YYWW for the
+    // age rank and the stored warning row (spec 2026-10-22).
     let outdatedWarning: OutdatedWarningInfo | null = null;
     const scannedCanonicalDateCode = toCanonicalDateCode(input.dateCode, dateCodeFormat());
-    const outdatedHit = await checkOutdatedDateCode(tx, { supplierCode: order.supplierCode, dateCode: scannedCanonicalDateCode });
+    const outdatedHit = await checkOutdatedDateCode(tx, {
+      wclItemNo: item.wclItemNo,
+      partNo: item.partNo,
+      dateCode: scannedCanonicalDateCode,
+    });
     if (outdatedHit) {
       outdatedWarning = await recordOutdatedWarning(tx, {
         orderKind: "putaway",
         orderId: order.id,
         orderItemId: item.id,
         packageId: id,
-        supplierCode: order.supplierCode!,
+        supplierCode: outdatedHit.brand,
         wclItemNo: item.wclItemNo,
         partNo: item.partNo,
         dateCode: scannedCanonicalDateCode!,
