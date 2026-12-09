@@ -25,7 +25,17 @@ export default defineNuxtConfig({
     // "reload to update" detection far too long.
     checkOutdatedBuildInterval: 60_000,
   },
-  // i18n comes from the shared layer (locales + LanguageSwitcher + persistence).
+  // Shared i18n base (common keys, LanguageSwitcher, persistence) comes from
+  // the extended layer; app-specific sections live in i18n/locales/ below.
+  // Nuxt i18n merges same-code locales across layers (app layer wins on
+  // overlap) — https://i18n.nuxtjs.org/docs/guide/layers
+  i18n: {
+    locales: [
+      { code: "en-US", file: "en-US.ts" },
+      { code: "zh-CN", file: "zh-CN.ts" },
+      { code: "zh-HK", file: "zh-HK.ts" },
+    ],
+  },
   extends: ["../../layers/i18n", "../../layers/app-update"],
   runtimeConfig: {
     public: {
