@@ -25,9 +25,10 @@
         <span v-if="match.labelSource === 'auto_machine' && stateOf(match.ruleId) === 'printed'" class="match-meta match-auto">
           {{ $t('picking.printLabels.autoLoadHint') }}
         </span>
-        <!-- Mapped rule (對照表, spec 2026-12-02): MOQ/MPQ review + chunk
-             toggle before printing. Collapsed by default; the per-part rows
-             load lazily on first expand. -->
+        <!-- Mapped rule (對照表, spec 2026-12-02): qty/MPQ review + chunk
+             toggle before printing (2026-12-09: MOQ is review-only — no
+             input, always the master value). Collapsed by default; the
+             per-part rows load lazily on first expand. -->
         <button
           v-if="isMapped(match)"
           class="btn btn--small match-expand"
@@ -38,7 +39,7 @@
             : $t('picking.printLabels.mappingExpand') }}
         </button>
       </div>
-      <!-- Mapped-rule editor: per-part qty / MOQ / MPQ + chunk mode. -->
+      <!-- Mapped-rule editor: per-part qty / MPQ + chunk mode. -->
       <div v-if="isMapped(match) && expandedOf(match.ruleId)" class="mapping-editor">
         <div v-if="loadingOf(match.ruleId)" class="mapping-loading">
           <InlineSpinner /> {{ $t('picking.printLabels.mappingLoading') }}
@@ -70,16 +71,6 @@
               <span class="mapping-part-qty">{{ $t('picking.printLabels.mappingQty', { qty: part.qty }) }}</span>
             </div>
             <div class="mapping-part-inputs">
-              <label>
-                MOQ
-                <input
-                  type="number"
-                  inputmode="numeric"
-                  min="0"
-                  v-model.number="editOf(match.ruleId, part.partKey).moq"
-                  :placeholder="part.moq != null ? String(part.moq) : '—'"
-                />
-              </label>
               <label>
                 MPQ
                 <input
@@ -191,9 +182,11 @@ const printingAll = ref(false);
 
 // ---------------------------------------------------------------------------
 // Mapped-rule editor (spec 2026-12-02-label-print-field-mapping): lazy per-
-// part preview + editable MOQ/MPQ + print-time chunk mode. Only rules whose
-// match carries printParams get the editor; overrides are sent at print
-// time and recorded in the payload — the parts master is never written back.
+// part preview + editable MPQ + print-time chunk mode (2026-12-09: MOQ is
+// never edited/overridden — it always comes from the parts master). Only
+// rules whose match carries printParams get the editor; overrides are sent
+// at print time and recorded in the payload — the parts master is never
+// written back.
 // ---------------------------------------------------------------------------
 
 function isMapped(match: LabelPrintRuleMatch): boolean {
@@ -209,7 +202,7 @@ const expanded = ref<Record<string, boolean>>({});
 const loading = ref<Record<string, boolean>>({});
 const partsByRule = ref<Record<string, MappedPartSummary[]>>({});
 // Per rule → per part edited values ("" = untouched → use the master value).
-const edits = ref<Record<string, Record<string, { moq: number | null; mpq: number | null }>>>({});
+const edits = ref<Record<string, Record<string, { mpq: number | null }>>>({});
 const chunkBy = ref<Record<string, boolean>>({});
 // Chunk mode per rule: the rule's stored print_params "chunkBy" ("mpq" =
 // 最小包裝 chunking, spec 2026-12-04; anything else keeps the legacy "moq").
@@ -227,9 +220,9 @@ function partsOf(ruleId: string): MappedPartSummary[] {
   return partsByRule.value[ruleId] ?? [];
 }
 
-function editOf(ruleId: string, partKey: string): { moq: number | null; mpq: number | null } {
+function editOf(ruleId: string, partKey: string): { mpq: number | null } {
   const byRule = edits.value[ruleId] ?? (edits.value[ruleId] = {});
-  return byRule[partKey] ?? (byRule[partKey] = { moq: null, mpq: null });
+  return byRule[partKey] ?? (byRule[partKey] = { mpq: null });
 }
 
 function chunkByOf(ruleId: string): boolean {
@@ -262,12 +255,8 @@ async function toggleExpand(match: LabelPrintRuleMatch): Promise<void> {
   }
 }
 
-/** Effective MOQ / MPQ for a part: page edit → master-resolved value → null. */
-function effectiveMoq(ruleId: string, part: MappedPartSummary): number | null {
-  const edited = edits.value[ruleId]?.[part.partKey]?.moq;
-  return edited != null && edited > 0 ? edited : part.moq;
-}
-
+/** Effective MPQ for a part: page edit → master-resolved value → null.
+ *  MOQ has no edit path (2026-12-09) — callers use part.moq directly. */
 function effectiveMpq(ruleId: string, part: MappedPartSummary): number | null {
   const edited = edits.value[ruleId]?.[part.partKey]?.mpq;
   return edited != null && edited > 0 ? edited : part.mpq;
@@ -278,7 +267,7 @@ function effectiveMpq(ruleId: string, part: MappedPartSummary): number | null {
 function hasUsableChunk(ruleId: string): boolean {
   const mpqMode = chunkModeOf(ruleId) === "mpq";
   return partsOf(ruleId).some((p) => {
-    const edited = edits.value[ruleId]?.[p.partKey]?.[mpqMode ? "mpq" : "moq"];
+    const edited = mpqMode ? edits.value[ruleId]?.[p.partKey]?.mpq : null;
     const master = mpqMode ? p.mpq : p.moq;
     return (edited != null && edited > 0) || (master != null && master > 0);
   });
@@ -287,9 +276,10 @@ function hasUsableChunk(ruleId: string): boolean {
 /** Label count for one part under the rule's current chunk mode + edits. */
 function partCount(match: LabelPrintRuleMatch, part: MappedPartSummary): number {
   if (chunkByOf(match.ruleId)) {
+    // moq mode: master MOQ only (no override since 2026-12-09).
     const chunkSize = chunkModeOf(match.ruleId) === "mpq"
       ? effectiveMpq(match.ruleId, part)
-      : effectiveMoq(match.ruleId, part);
+      : part.moq;
     return chunkSize && chunkSize > 0 ? Math.floor(part.qty / chunkSize) : 0;
   }
   return part.plainCount;
@@ -302,7 +292,8 @@ function liveCount(match: LabelPrintRuleMatch): number {
   return partsOf(match.ruleId).reduce((sum, p) => sum + partCount(match, p), 0);
 }
 
-/** Overrides = edited values that DIFFER from the master-resolved ones. */
+/** Overrides = edited MPQ values that DIFFER from the master-resolved ones
+ *  (MOQ is never overridden — 2026-12-09). */
 function overridesFor(ruleId: string): PrintLabelOverride[] {
   const parts = partsOf(ruleId);
   const byRule = edits.value[ruleId] ?? {};
@@ -310,10 +301,9 @@ function overridesFor(ruleId: string): PrintLabelOverride[] {
   for (const part of parts) {
     const edited = byRule[part.partKey];
     if (!edited) continue;
-    const override: PrintLabelOverride = { partKey: part.partKey };
-    if (edited.moq != null && edited.moq > 0 && edited.moq !== part.moq) override.moq = edited.moq;
-    if (edited.mpq != null && edited.mpq > 0 && edited.mpq !== part.mpq) override.mpq = edited.mpq;
-    if (override.moq !== undefined || override.mpq !== undefined) out.push(override);
+    if (edited.mpq != null && edited.mpq > 0 && edited.mpq !== part.mpq) {
+      out.push({ partKey: part.partKey, mpq: edited.mpq });
+    }
   }
   return out;
 }
@@ -334,7 +324,7 @@ const allPrinted = computed(() =>
 
 /** Clear per-row print state (the modal calls this each time it opens).
  *  The mapped-rule editor state is kept — re-opening the prompt after a
- *  partial print keeps the operator's MOQ corrections. */
+ *  partial print keeps the operator's MPQ corrections. */
 function reset(): void {
   rowStates.value = {};
   printingAll.value = false;

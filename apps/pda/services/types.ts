@@ -518,14 +518,16 @@ export interface LabelPrintRuleMatch {
    *  creates a job, then the operator loads material). */
   labelSource: "internal" | "external" | "auto_machine";
   /** Admin-maintained field mapping (對照表, spec 2026-12-02-label-print-
-   *  field-mapping): present → the print page offers the MOQ/MPQ review +
-   *  「按 MOQ 切件」editor; absent → code-converter rule (no editor). */
+   *  field-mapping): present → the print page offers the qty/MPQ review +
+   *  chunk editor (2026-12-09: MPQ is the only editable field); absent →
+   *  code-converter rule (no editor). */
   printParams?: Record<string, string> | null;
 }
 
 /** GET /picking-orders/:id/label-print-preview per-part row: the data the
  *  print page's mapped-rule editor shows for review/edit (master-resolved
- *  MOQ/MPQ; the page's edits ride the print request as overrides). */
+ *  MOQ/MPQ; the page's MPQ edits ride the print request as overrides —
+ *  MOQ is never overridden, 2026-12-09). */
 export interface MappedPartSummary {
   partKey: string;
   partNo: string;
@@ -540,8 +542,10 @@ export interface MappedPartSummary {
   chunkedMpqCount: number;
 }
 
-/** Print-time correction for one part (spec 2026-12-02): MOQ/MPQ override —
- *  applied per part key, wins over the parts master, never written back. */
+/** Print-time correction for one part (spec 2026-12-02): MPQ override —
+ *  applied per part key, wins over the parts master, never written back.
+ *  (PDA stopped sending `moq` overrides 2026-12-09; the field stays for the
+ *  backend payload shape.) */
 export interface PrintLabelOverride {
   partKey: string;
   moq?: number;
