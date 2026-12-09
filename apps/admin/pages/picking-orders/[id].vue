@@ -218,17 +218,18 @@ async function onOverrideStatus(payload: { status: string; reason: string }) {
   }
 }
 
-// "Cancel VMI order" (owner request 2026-12-09): HARD-deletes a freshly
-// uploaded VMI picking order so the same VMI Ref.No can be re-uploaded.
-// Shown only while the order looks untouched client-side — type 'vmi', still
-// pending, nothing allocated, nothing picked/scanned; the backend re-checks
+// "Cancel VMI order" (owner request 2026-12-09; widened 2026-12-19):
+// HARD-deletes a freshly uploaded VMI picking order so the same VMI Ref.No
+// can be re-uploaded. 'allocated' orders are cancellable too — the backend
+// releases their allocations (RESERVE ledger + freed lots) in the same tx.
+// Shown only while the order looks untouched client-side — type 'vmi',
+// still pending/allocated, nothing picked/scanned; the backend re-checks
 // all of it and 409s (plain snake-code text) otherwise.
 const cancellingVmi = ref(false);
 const canCancelVmi = computed(() => {
   const o = order.value;
   if (!o) return false;
-  if (o.pickingOrderType !== "vmi" || o.status !== "pending") return false;
-  if ((o.allocatedQty ?? 0) > 0 || o.allocationStatus !== "unallocated") return false;
+  if (o.pickingOrderType !== "vmi" || (o.status !== "pending" && o.status !== "allocated")) return false;
   const scanCount =
     (o.items ?? []).flatMap((i) => i.packages ?? []).length + (o.orderScanRecord ?? []).length;
   return scanCount === 0 && (o.items ?? []).every((i) => (i.pickedQty ?? 0) === 0);
@@ -249,7 +250,6 @@ async function cancelVmiOrder() {
       not_vmi_picking_order: t("admin.pages.pickingOrders.cancelVmiNotVmi"),
       picking_order_not_pending: t("admin.pages.pickingOrders.cancelVmiNotPending"),
       picking_order_locked: t("admin.pages.pickingOrders.cancelVmiLocked"),
-      picking_order_has_allocations: t("admin.pages.pickingOrders.cancelVmiHasAllocations"),
       picking_order_has_scans: t("admin.pages.pickingOrders.cancelVmiHasScans"),
       picking_order_has_boxes: t("admin.pages.pickingOrders.cancelVmiHasBoxes"),
       picking_order_has_label_prints: t("admin.pages.pickingOrders.cancelVmiHasLabelPrints"),
