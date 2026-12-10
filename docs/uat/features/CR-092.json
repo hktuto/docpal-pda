@@ -1,0 +1,14 @@
+{
+  "id": "CR-092",
+  "dateRaised": "2026-12-10",
+  "raisedBy": "Sean",
+  "app": "PDA",
+  "functionId": "PDA-010",
+  "feature": "CN put-away box-dialog batch accumulation + camera review + manual entry + detail search bar — (1) inside the CN carton-QR box dialog item scans/OCR-review confirms/manual entries ACCUMULATE as pending rows (part / qty / batch summary / × remove); one shelf scan stages every accumulated entry onto that shelf in one go and the dialog stays open on the same box for the next round (boxSelection became an entry list, one addCnPieces pass, boxId = ctnNo); closing or switching boxes flushes unstaged entries to the page-level pending list as shelf-less scans with the old ctnNo (next shelf scan claims them); dedup unchanged (serial/verbatim-raw checked at scan time, guards move into the seen-sets at stage time). (2) The dialog's camera capture opens CnBoxScanReviewModal (multi-item label review pattern, one row: part select over the box's lines — the select value IS the scan identity — editable qty/date-code/lot-code, COO/COW/drawing-no read-only chips); confirm routes through applyBoxScan and appends. (3) 手動輸入 toggle in the dialog: SearchableSelect over the box's not-done lines (by line id), typed qty validated against the netted line remaining, optional date/lot codes, appends the same pending entry (no dedup, no mismatch warning — typed values are the source of truth). (4) Put-away detail search bar (display-only substring filter over part/wcl/ctn/PO; scan matching unfiltered). No backend change — the batch commit posts any number of pieces.",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner 2026-12-09: 箱 dialog 每件貨都要「掃 item → 掃 shelf」循環；camera 捕捉結果直接 apply 冇 review；選箱冇手動輸入途徑；detail 頁冇搜索 bar。",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Branch feat/cn-putaway-box-batch-review. apps/pda: pages/put-away/[id].vue (searchGroups display filter, boxSelection entry-list + stageBoxSelection/flushBoxPending, CnBoxScanReviewModal wiring, onBoxManualEntry), components/put-away/CnBoxDialog.vue (pending list + manual form rewrite), components/put-away/CnBoxScanReviewModal.vue (new), i18n en-US/zh-CN/zh-HK (putAway.detail.searchPlaceholder + putAway.cn.box.*). Spec docs/superpowers/specs/2026-12-10-cn-putaway-box-batch-review-manual-design.md. Verify: targeted pda vitest (putAwayScan/cnBoxQr/putAwayScanToOpen 62 tests) green; vue-tsc error count unchanged vs master (66 pre-existing); backend untouched."
+}
