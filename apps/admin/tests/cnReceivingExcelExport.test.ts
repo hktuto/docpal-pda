@@ -63,6 +63,7 @@ const DETAIL: CnOrderDetail = {
       dateCode: "2641",
       subInventoryCode: "SZ01",
       orderData: { orderNo: "329062100T3", supplier: "TE", receivedOffice: "深圳仓" },
+      packingListNum: "329062100T3",
     }),
     item({
       id: "i2",
@@ -100,8 +101,8 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
     // only, so the assertions check the sheet cells directly.)
     expect(aoa2[0][0]).toBe("收貨確認及付款通知書");
     expect(aoa2[1][8]).toBe("TE20261010-2"); // 編號
-    expect(aoa2[3][1]).toBe("深圳"); // 收貨辦事處 ← instance warehouseCode (owner rule 2026-12-10)
-    expect(aoa2[3][7]).toBe("2026-10-10"); // 收貨日期 (delivery date)
+    expect(aoa2[3][1]).toBe("深圳倉"); // 收貨辦事處 ← instance warehouseCode (owner rule 2026-12-10)
+    expect(aoa2[3][8]).toBe("2026-10-10"); // 收貨日期 (delivery date)
     expect(aoa2[4][1]).toBe("TE"); // 供應商
     expect(aoa2[6][1]).toBe("張三"); // 收貨人 ← scannedByNames
     const headerIdx = aoa2.findIndex((r) => r[0] === "訂單號");
@@ -119,7 +120,7 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
     expect(rows[0][5]).toBe(2400); // 訂單數 (lineQty)
     expect(rows[0][6]).toBe(2400); // 實貨數 (scanQty)
     expect(rows[0][7]).toBe("SZ01");
-    expect(rows[0][8]).toBe("329062100T3");
+    expect(rows[0][8]).toBe("329062100T3"); // 发货项 = 裝箱單號 (packingListNum, owner 2026-12-10)
     expect(rows[1][0]).toBe("7004951244");
     expect(rows[1][5]).toBe(800);
     expect(rows[1][6]).toBe(800);
@@ -196,7 +197,7 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
     };
     const { aoa } = buildCnReceivingExportAoa(detail);
     expect(aoa[3][1]).toBe(""); // 收貨辦事處 never comes from the workflow — warehouseCode only (owner rule 2026-12-10)
-    expect(aoa[3][7]).toBe("2026-10-12"); // 收貨日期 ← workflow.receivedDate (no deliveryDate)
+    expect(aoa[3][8]).toBe("2026-10-12"); // 收貨日期 ← workflow.receivedDate (no deliveryDate)
     expect(aoa[4][1]).toBe("TE"); // 供應商 ← workflow
     expect(aoa[5][1]).toBe("TE20261010-2"); // 發票號碼 ← batchNo (CN 編號, owner rule 2026-12-10)
   });
@@ -209,7 +210,7 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
       workflow: null,
     };
     const { aoa } = buildCnReceivingExportAoa(detail, { warehouseCode: "hk" });
-    expect(aoa[3][1]).toBe("香港"); // 收貨辦事處 ← instance warehouseCode
+    expect(aoa[3][1]).toBe("香港倉"); // 收貨辦事處 ← instance warehouseCode
     expect(aoa[4][1]).toBe("KOA"); // 供應商 ← CN 編號 brand segment (no workflow row)
     expect(aoa[5][1]).toBe("HK-KOA-20261210-03"); // 發票號碼 ← batchNo (CN 編號)
     // The workflow supplier wins over the CN 編號 brand.
@@ -221,10 +222,10 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
   });
 
   it("maps only the three live warehouse codes to office names", () => {
-    expect(cnWarehouseOfficeName("sz")).toBe("深圳");
-    expect(cnWarehouseOfficeName("sh")).toBe("上海");
-    expect(cnWarehouseOfficeName("hk")).toBe("香港");
-    expect(cnWarehouseOfficeName("SZ")).toBe("深圳"); // case-insensitive like the /config reader
+    expect(cnWarehouseOfficeName("sz")).toBe("深圳倉");
+    expect(cnWarehouseOfficeName("sh")).toBe("上海倉");
+    expect(cnWarehouseOfficeName("hk")).toBe("香港倉");
+    expect(cnWarehouseOfficeName("SZ")).toBe("深圳倉"); // case-insensitive like the /config reader
     expect(cnWarehouseOfficeName("cn")).toBe(""); // non-live warehouse → blank
     expect(cnWarehouseOfficeName("")).toBe("");
     expect(cnWarehouseOfficeName(null)).toBe("");
