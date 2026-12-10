@@ -1528,6 +1528,10 @@ export interface CnOrderDetail {
     arrivedAt: string | null;
     arrivedBy: string | null;
     arrivedByName: string | null;
+    /** Display names of the users who scanned this order's items (distinct,
+     *  comma-joined; null until the PDA scan step writes scanned_by). Falls
+     *  back to the assignee in the Excel export's 收貨人 line. */
+    scannedByNames?: string | null;
     orgId: number;
     dateCode: string | null;
     createdDate: string;

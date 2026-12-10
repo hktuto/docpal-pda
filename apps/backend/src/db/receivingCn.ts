@@ -1493,6 +1493,15 @@ export interface CnOrderDetailItem {
   cow: string | null;
   orgId: number;
   subInventoryCode: string | null;
+  /** PDA receiving-scan outcome (null = unresolved): ok | warning | error. */
+  scanStatus: string | null;
+  /** Physically scanned qty (NULL until scanned). */
+  scanQty: number | null;
+  /** qty_mismatch | short_ship | over_ship | wrong_part | expired | other … */
+  scanReason: string | null;
+  scanNote: string | null;
+  /** users.id of the last scanner (join users for the display name). */
+  scannedBy: string | null;
   /** On-hand stock this order's CN put-away created for the item, summed per
    *  shelf/box (from the PUT_AWAY ledger rows carrying the CN item id in
    *  metadata). Empty until put-away completes. */
@@ -1515,6 +1524,10 @@ export interface CnOrderDetail {
     arrivedBy: string | null;
     /** users.display_name of arrivedBy (NULL when unset/unknown). */
     arrivedByName: string | null;
+    /** Display names of every user who scanned this order's items (distinct,
+     *  comma-joined; NULL until the PDA scan step writes scanned_by). The
+     *  admin detail/Excel export use it as the 收貨人 line. */
+    scannedByNames: string | null;
     orgId: number;
     dateCode: string | null;
     createdDate: Date;
@@ -1542,6 +1555,10 @@ export async function getCnOrderDetail(db: AppDb, batchNo: string): Promise<CnOr
     sql`SELECT ro.id, ro.batch_no AS "batchNo", ro.status, ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate",
                ro.arrived_at AS "arrivedAt", ro.arrived_by AS "arrivedBy",
                ua.display_name AS "arrivedByName",
+               (SELECT string_agg(DISTINCT u.display_name, ', ') FROM receiving_invoice_items_cn rii2
+                 JOIN receiving_invoices_cn ri2 ON ri2.id = rii2.receiving_invoice_id
+                 JOIN users u ON u.id = rii2.scanned_by
+                 WHERE ri2.receiving_order_id = ro.id) AS "scannedByNames",
                ro.org_id AS "orgId", ro.date_code AS "dateCode", ro.created_date AS "createdDate"
         FROM receiving_orders_cn ro
         LEFT JOIN users ua ON ua.id = ro.arrived_by
@@ -1565,6 +1582,9 @@ export async function getCnOrderDetail(db: AppDb, batchNo: string): Promise<CnOr
                rii.ctn_no AS "ctnNo", rii.packing_list_num AS "packingListNum",
                rii.date_code AS "dateCode", rii.lot_code AS "lotCode",
                rii.coo, rii.cow, rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode",
+               rii.scan_status AS "scanStatus", rii.scan_qty AS "scanQty",
+               rii.scan_reason AS "scanReason", rii.scan_note AS "scanNote",
+               rii.scanned_by AS "scannedBy",
                rii.additional_data AS "additionalData", rii.order_data AS "orderData",
                rii.org_id AS "itemOrgId", rii.sub_inventory_code AS "itemSubInventoryCode"
         FROM receiving_invoice_items_cn rii

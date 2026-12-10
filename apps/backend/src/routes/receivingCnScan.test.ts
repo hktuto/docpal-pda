@@ -1278,3 +1278,43 @@ test("shared admin reset race: scan either precedes reset or fails after it, nev
     assert.deepEqual(state, { status: "pending", revision: 1, scanQty: null, active: 0, total: 0 });
   }
 });
+
+test("admin order detail shows the scanned qty/status and the scanners' display names", async () => {
+  await reseed(client);
+  const operator = await login("operator", "DocPal2026!");
+  const admin = await login("admin", "DocPalAdmin2026!");
+  const batchNo = "CN-ADMIN-DETAIL";
+  const { orderId, itemIds } = await seedScanningOrder(batchNo, [
+    { partNo: "PART-A", lineQty: 100, wclItemNo: "WCL-A", poNo: "PO-1" },
+    { partNo: "PART-B", lineQty: 50, wclItemNo: "WCL-B", poNo: "PO-2" },
+  ]);
+  // Operator scans PART-A (with label identity fields), PART-B stays untouched.
+  const scan = await call(operator, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    wclItemNo: "WCL-A",
+    qty: 100,
+    dateCode: "2645",
+    coo: "JP",
+    cow: "CN",
+  });
+  assert.equal(scan.status, 200);
+
+  const res = await app.request(`/admin/receiving-cn/orders/${batchNo}`, {
+    headers: { Authorization: `Bearer ${admin}` },
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as {
+    order: { scannedByNames: string | null };
+    items: { id: string; scanStatus: string | null; scanQty: number | null; scanReason: string | null; dateCode: string | null; coo: string | null; cow: string | null }[];
+  };
+  assert.equal(body.order.scannedByNames, "Demo Operator");
+  const scanned = body.items.find((it) => it.id === itemIds[0])!;
+  const untouched = body.items.find((it) => it.id === itemIds[1])!;
+  assert.deepEqual(
+    { status: scanned.scanStatus, qty: scanned.scanQty, reason: scanned.scanReason, dc: scanned.dateCode, coo: scanned.coo, cow: scanned.cow },
+    { status: "ok", qty: 100, reason: null, dc: "2645", coo: "JP", cow: "CN" }
+  );
+  assert.deepEqual(
+    { status: untouched.scanStatus, qty: untouched.scanQty },
+    { status: null, qty: null }
+  );
+});

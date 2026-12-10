@@ -13,8 +13,10 @@ function item(partial: Partial<CnOrderItemRow> & Pick<CnOrderItemRow, "id" | "po
     wclItemNo: null,
     poLine: null,
     lineQty: null,
+    scanQty: null,
     putAwayQty: 0,
     ctnNo: "",
+    packingListNum: null,
     dateCode: null,
     lotCode: null,
     coo: null,
@@ -38,6 +40,7 @@ const DETAIL: CnOrderDetail = {
     arrivedAt: null,
     arrivedBy: null,
     arrivedByName: null,
+    scannedByNames: "張三",
     orgId: 2,
     dateCode: null,
     createdDate: "2026-10-10T08:00:00Z",
@@ -48,7 +51,9 @@ const DETAIL: CnOrderDetail = {
       id: "i1",
       poNo: "7004951243",
       poLine: "1",
+      lineQty: 2400,
       receivedQty: 2400,
+      scanQty: 2400,
       ctnNo: "3",
       dateCode: "2641",
       subInventoryCode: "SZ01",
@@ -58,7 +63,9 @@ const DETAIL: CnOrderDetail = {
       id: "i2",
       poNo: "7004951244",
       poLine: "2",
+      lineQty: 800,
       receivedQty: 800,
+      scanQty: 800,
       ctnNo: "1",
       dateCode: "2639",
       partNo: "TE-AMP(2-1971793-4)",
@@ -89,24 +96,32 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
     expect(aoa2[0][0]).toBe("收貨確認及付款通知書");
     expect(aoa2[1][8]).toBe("TE20261010-2"); // 編號
     expect(aoa2[3][1]).toBe("深圳仓"); // 收貨辦事處 ← orderData passthrough
-    expect(aoa2[3][7]).toBe("2026-10-10"); // 收貨日期
+    expect(aoa2[3][7]).toBe("2026-10-10"); // 收貨日期 (delivery date)
     expect(aoa2[4][1]).toBe("TE"); // 供應商
+    expect(aoa2[6][1]).toBe("張三"); // 收貨人 ← scannedByNames
     const headerIdx = aoa2.findIndex((r) => r[0] === "訂單號");
     const rows = aoa2.slice(headerIdx + 1, headerIdx + 3);
+    // Column order: 訂單號, 發票號碼, 箱数, 型號(wcl_item_no), 摘要(D/C), 訂單數, 實貨數, 辦事處, 发货項, 備註, 建議貨架.
+    expect(aoa2[headerIdx]).toEqual([
+      "訂單號", "發票號碼", "箱数", "型號", "摘要(D/C)", "訂單數", "實貨數", "辦事處", "发货项", "備註", "建議貨架",
+    ]);
     // 訂單號 carries the PO number, 发货项 carries the order no.
     expect(rows[0][0]).toBe("7004951243");
-    expect(rows[0][1]).toBe("3");
-    expect(rows[0][2]).toBe("TE-AMP(5205208-1)");
-    expect(rows[0][3]).toBe("2641");
-    expect(rows[0][4]).toBe(2400);
-    expect(rows[0][6]).toBe("SZ01");
-    expect(rows[0][7]).toBe("329062100T3");
+    expect(rows[0][1]).toBe("TE20261010-2"); // 發票號碼
+    expect(rows[0][2]).toBe("3");
+    expect(rows[0][3]).toBe("TE-AMP(5205208-1)");
+    expect(rows[0][4]).toBe("2641");
+    expect(rows[0][5]).toBe(2400); // 訂單數 (lineQty)
+    expect(rows[0][6]).toBe(2400); // 實貨數 (scanQty)
+    expect(rows[0][7]).toBe("SZ01");
+    expect(rows[0][8]).toBe("329062100T3");
     expect(rows[1][0]).toBe("7004951244");
-    expect(rows[1][4]).toBe(800);
-    // 合计 row.
+    expect(rows[1][5]).toBe(800);
+    expect(rows[1][6]).toBe(800);
+    // 合計 row: 箱数 (col 2) and 實貨數 (col 6).
     expect(String(aoa2[headerIdx + 3][0]).startsWith("合计")).toBe(true);
-    expect(aoa2[headerIdx + 3][1]).toBe(4);
-    expect(aoa2[headerIdx + 3][4]).toBe(3200);
+    expect(aoa2[headerIdx + 3][2]).toBe(4);
+    expect(aoa2[headerIdx + 3][6]).toBe(3200);
   });
 
   it("merges the title across A-E and keeps blanks when no jsonb passthrough exists", () => {
@@ -114,6 +129,51 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
     expect(merges).toEqual([{ s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }]);
     expect(aoa[3][1]).toBe(""); // 收貨辦事處 blank without orderData
     expect(aoa[4][1]).toBe(""); // 供應商 blank
+    expect(aoa[6][1]).toBe("張三"); // 收貨人 still the scanned names
+  });
+
+  it("falls back to the assignee on the 收貨人 line when nothing is scanned yet", () => {
+    const detail: CnOrderDetail = {
+      ...DETAIL,
+      order: { ...DETAIL.order, scannedByNames: null, assignee: "operator" },
+      items: [item({ id: "i3", poNo: "P1", receivedQty: 10 })],
+    };
+    const { aoa } = buildCnReceivingExportAoa(detail);
+    expect(aoa[6][1]).toBe("operator");
+  });
+
+  it("writes scan mismatch reasons into 備註 and keeps 型號 = wcl_item_no", () => {
+    const { aoa } = buildCnReceivingExportAoa({
+      ...DETAIL,
+      items: [
+        item({
+          id: "i1",
+          poNo: "P1",
+          receivedQty: 0,
+          lineQty: 100,
+          scanQty: 120,
+          scanStatus: "warning",
+          scanReason: "qty_mismatch",
+          wclItemNo: "WCL/181G",
+        }),
+        item({
+          id: "i2",
+          poNo: "P2",
+          receivedQty: 0,
+          lineQty: 50,
+          scanQty: 20,
+          scanStatus: "error",
+          scanReason: "short_ship",
+          scanNote: "缺兩箱",
+        }),
+      ],
+    });
+    const headerIdx = aoa.findIndex((r) => r[0] === "訂單號");
+    const rows = aoa.slice(headerIdx + 1, headerIdx + 3);
+    expect(rows[0][3]).toBe("WCL/181G"); // 型號 = wcl_item_no
+    expect(rows[0][9]).toBe("qty_mismatch");
+    expect(rows[1][9]).toBe("short_ship / 缺兩箱");
+    expect(rows[0][6]).toBe(120); // 實貨數 over-qty
   });
 
   it("falls back to the matched workflow's payload for the header fields", () => {
@@ -142,11 +202,11 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
       items: [item({ id: "i1", poNo: "P1", receivedQty: 10, suggestedShelf: "A-01-01" }), item({ id: "i2", poNo: "P2", receivedQty: 5 })],
     });
     const headerRow = aoa.find((r) => r[0] === "訂單號")!;
-    expect(headerRow[9]).toBe("建議貨架");
+    expect(headerRow[10]).toBe("建議貨架");
     const i1Row = aoa.find((r) => r[0] === "P1")!;
-    expect(i1Row[9]).toBe("A-01-01");
+    expect(i1Row[10]).toBe("A-01-01");
     const i2Row = aoa.find((r) => r[0] === "P2")!;
-    expect(i2Row[9]).toBe("");
+    expect(i2Row[10]).toBe("");
   });
 
   it("emits item rows sorted by po_line (numeric-aware, blanks last)", () => {

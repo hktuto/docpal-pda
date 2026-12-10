@@ -261,7 +261,16 @@ const itemColumnDefs = computed<AdminColumnDef<CnOrderItemRow>[]>(() => [
   },
   { key: "poLine", label: t("admin.pages.receivingCn.itemsTable.poLine"), size: 80 },
   { key: "lineQty", label: t("admin.pages.receivingCn.itemsTable.lineQty"), size: 90 },
-  { key: "receivedQty", label: t("admin.pages.receivingCn.itemsTable.receivedQty"), size: 90 },
+  // 實收數量 shows what the operators actually scanned (scan_qty, written by
+  // the PDA scan step); received_qty is only stamped at finalize, so it lags
+  // behind while scanning. Falls back to received_qty for rows that were
+  // received without a scan (scan_qty NULL).
+  {
+    key: "receivedQty",
+    label: t("admin.pages.receivingCn.itemsTable.receivedQty"),
+    accessor: (it) => it.scanQty ?? it.receivedQty,
+    size: 90,
+  },
   {
     key: "scan",
     label: cnScanColumnLabel(locale.value),
