@@ -93,7 +93,16 @@ async function downloadExcel() {
     const { buildCnReceivingExportAoa, cnPutAwayQrPayload } = await import("~/utils/cnReceivingExcelExport");
     const { Workbook } = await import("exceljs");
     const QRCode = (await import("qrcode")).default;
-    const { aoa, merges } = buildCnReceivingExportAoa(detail.value);
+    // 收貨辦事處 info row: the instance's warehouseCode from /config
+    // (same read useWarehouseLabelLayout does); a failed fetch just leaves
+    // the office row blank.
+    let warehouseCode = "";
+    try {
+      warehouseCode = String((await api.get<{ warehouseCode?: string }>("/config"))?.warehouseCode ?? "");
+    } catch {
+      // keep blank
+    }
+    const { aoa, merges } = buildCnReceivingExportAoa(detail.value, { warehouseCode });
 
     const workbook = new Workbook();
     const worksheet = workbook.addWorksheet("Sheet1");

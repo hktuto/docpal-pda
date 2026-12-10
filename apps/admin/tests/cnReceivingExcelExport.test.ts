@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createRequire } from "node:module";
-import { buildCnReceivingExportAoa, cnPutAwayQrPayload } from "~/utils/cnReceivingExcelExport";
+import {
+  buildCnReceivingExportAoa,
+  cnPutAwayQrPayload,
+  cnSupplierFromBatchNo,
+  cnWarehouseOfficeName,
+} from "~/utils/cnReceivingExcelExport";
 import type { CnOrderDetail, CnOrderItemRow } from "~/utils/flowApi";
 
 const require = createRequire(import.meta.url);
@@ -79,7 +84,7 @@ const DETAIL: CnOrderDetail = {
 describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
   it("re-reads the generated sheet with the same header fields, items and totals", () => {
     const XLSX = require("xlsx");
-    const { aoa, merges } = buildCnReceivingExportAoa(DETAIL);
+    const { aoa, merges } = buildCnReceivingExportAoa(DETAIL, { warehouseCode: "sz" });
 
     const ws = XLSX.utils.aoa_to_sheet(aoa);
     ws["!merges"] = merges;
@@ -95,7 +100,7 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
     // only, so the assertions check the sheet cells directly.)
     expect(aoa2[0][0]).toBe("收貨確認及付款通知書");
     expect(aoa2[1][8]).toBe("TE20261010-2"); // 編號
-    expect(aoa2[3][1]).toBe("深圳仓"); // 收貨辦事處 ← orderData passthrough
+    expect(aoa2[3][1]).toBe("深圳"); // 收貨辦事處 ← instance warehouseCode (owner rule 2026-12-10)
     expect(aoa2[3][7]).toBe("2026-10-10"); // 收貨日期 (delivery date)
     expect(aoa2[4][1]).toBe("TE"); // 供應商
     expect(aoa2[6][1]).toBe("張三"); // 收貨人 ← scannedByNames
@@ -127,8 +132,8 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
   it("merges the title across A-E and keeps blanks when no jsonb passthrough exists", () => {
     const { aoa, merges } = buildCnReceivingExportAoa({ ...DETAIL, items: [item({ id: "i3", poNo: "P1", receivedQty: 10 })] });
     expect(merges).toEqual([{ s: { r: 0, c: 0 }, e: { r: 0, c: 4 } }]);
-    expect(aoa[3][1]).toBe(""); // 收貨辦事處 blank without orderData
-    expect(aoa[4][1]).toBe(""); // 供應商 blank
+    expect(aoa[3][1]).toBe(""); // 收貨辦事處 blank without a warehouseCode option
+    expect(aoa[4][1]).toBe("TE"); // 供應商 ← the CN 編號's brand segment (legacy TE20261010-2)
     expect(aoa[6][1]).toBe("張三"); // 收貨人 still the scanned names
   });
 
@@ -190,10 +195,48 @@ describe("buildCnReceivingExportAoa — round-trip through the parser", () => {
       },
     };
     const { aoa } = buildCnReceivingExportAoa(detail);
-    expect(aoa[3][1]).toBe("深圳仓"); // 收貨辦事處 ← workflow
+    expect(aoa[3][1]).toBe(""); // 收貨辦事處 never comes from the workflow — warehouseCode only (owner rule 2026-12-10)
     expect(aoa[3][7]).toBe("2026-10-12"); // 收貨日期 ← workflow.receivedDate (no deliveryDate)
     expect(aoa[4][1]).toBe("TE"); // 供應商 ← workflow
-    expect(aoa[5][1]).toBe("RCPT-9"); // 發票號碼 ← workflow
+    expect(aoa[5][1]).toBe("TE20261010-2"); // 發票號碼 ← batchNo (CN 編號, owner rule 2026-12-10)
+  });
+
+  it("fills the info region: office from warehouseCode, supplier from workflow then the CN 編號 brand, 發票號碼 = batchNo", () => {
+    const detail: CnOrderDetail = {
+      ...DETAIL,
+      order: { ...DETAIL.order, batchNo: "HK-KOA-20261210-03" },
+      items: [item({ id: "i9", poNo: "P1", receivedQty: 10, orderData: null })],
+      workflow: null,
+    };
+    const { aoa } = buildCnReceivingExportAoa(detail, { warehouseCode: "hk" });
+    expect(aoa[3][1]).toBe("香港"); // 收貨辦事處 ← instance warehouseCode
+    expect(aoa[4][1]).toBe("KOA"); // 供應商 ← CN 編號 brand segment (no workflow row)
+    expect(aoa[5][1]).toBe("HK-KOA-20261210-03"); // 發票號碼 ← batchNo (CN 編號)
+    // The workflow supplier wins over the CN 編號 brand.
+    const withWf = buildCnReceivingExportAoa({
+      ...detail,
+      workflow: { supplier: "TE", receivedOffice: null, receiptNo: null, invoiceNo: null, receivedDate: null },
+    });
+    expect(withWf.aoa[4][1]).toBe("TE");
+  });
+
+  it("maps only the three live warehouse codes to office names", () => {
+    expect(cnWarehouseOfficeName("sz")).toBe("深圳");
+    expect(cnWarehouseOfficeName("sh")).toBe("上海");
+    expect(cnWarehouseOfficeName("hk")).toBe("香港");
+    expect(cnWarehouseOfficeName("SZ")).toBe("深圳"); // case-insensitive like the /config reader
+    expect(cnWarehouseOfficeName("cn")).toBe(""); // non-live warehouse → blank
+    expect(cnWarehouseOfficeName("")).toBe("");
+    expect(cnWarehouseOfficeName(null)).toBe("");
+  });
+
+  it("derives the supplier brand from the CN 編號 shapes, never from a truck ref", () => {
+    expect(cnSupplierFromBatchNo("HK-TE-20261010-01")).toBe("TE"); // branded upload
+    expect(cnSupplierFromBatchNo("SZ-KOA-20261210-2")).toBe("KOA");
+    expect(cnSupplierFromBatchNo("TE20261010-2")).toBe("TE"); // legacy shape
+    expect(cnSupplierFromBatchNo("HK-CN")).toBe(""); // manifest truck ref
+    expect(cnSupplierFromBatchNo("HK-TRUCK1-2")).toBe("");
+    expect(cnSupplierFromBatchNo("")).toBe("");
   });
 
   it("adds a 建議貨架 column with each item's suggestedShelf", () => {
