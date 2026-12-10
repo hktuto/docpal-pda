@@ -12,6 +12,7 @@ import type { CustItemLookupResult } from "~/utils/customLabelCsv";
 export const PICKING_SCAN_EXCEL_HEADERS = [
   "#",
   "order_no",
+  "po_no",
   "cus_item_no",
   "wcl_item_no",
   "moq",
@@ -65,7 +66,10 @@ export interface PickingScanExcelInput {
 }
 
 /** One row per package, in scan order. Effective date code = pick-time
- *  scanned value when set, else the source snapshot. */
+ *  scanned value when set, else the source snapshot. The yyyymmdd column
+ *  prefers the backend's day-precision dateCodeExact (recovered from the
+ *  lot code — KOA month counter + day etc., "YYYY-MM-DD"); the YYWW
+ *  week-Thursday fallback only applies when no exact date resolves. */
 export function buildPickingScanAoa(
   input: PickingScanExcelInput
 ): (string | number)[][] {
@@ -74,14 +78,15 @@ export function buildPickingScanAoa(
     (brand && dateCodeBrandFormats?.[brand]) || dateCodeFormat;
   const rows: (string | number)[][] = [[...PICKING_SCAN_EXCEL_HEADERS]];
   let seq = 1;
-  const emit = (wcl: string, p: PickingPackage) => {
+  const emit = (wcl: string, p: PickingPackage, poNo: string | null | undefined) => {
     const canonical = p.scannedDateCode ?? p.dateCode;
-    const yyyymmdd = canonicalDateCodeToYyyymmdd(canonical) ?? "";
+    const yyyymmdd = (p.dateCodeExact?.replaceAll("-", "")) || canonicalDateCodeToYyyymmdd(canonical) || "";
     const original = canonical ? (toBrandDateCode(canonical, resolveFormat(p.partBrand), dateCodeRender?.(p.dateCodeExact)) ?? canonical) : "";
     const cust = wcl ? input.custItemByWcl?.[wcl] : undefined;
     rows.push([
       seq++,
       order.orderNo,
+      poNo ?? "",
       cust?.custItemNumber ?? "",
       wcl,
       cust?.moq ?? "",
@@ -99,10 +104,10 @@ export function buildPickingScanAoa(
   // one-line-per-scan truth.
   for (const item of order.items ?? []) {
     if (item.status === "cancelled") continue;
-    for (const p of item.packages ?? []) emit(item.wclItemNo ?? item.partNo, p);
+    for (const p of item.packages ?? []) emit(item.wclItemNo ?? item.partNo, p, item.itemOrderNo);
   }
   for (const p of order.orderScanRecord ?? []) {
-    emit(p.scannedWclItemNo ?? p.scannedPartNo ?? "", p);
+    emit(p.scannedWclItemNo ?? p.scannedPartNo ?? "", p, p.itemOrderNo);
   }
   return rows;
 }
