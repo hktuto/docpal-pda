@@ -43,11 +43,11 @@ export function firstJsonb(items: CnOrderItemRow[], key: string): string {
 export function cnWarehouseOfficeName(warehouseCode: string | null | undefined): string {
   switch (String(warehouseCode ?? "").toLowerCase()) {
     case "sz":
-      return "深圳";
+      return "深圳倉";
     case "sh":
-      return "上海";
+      return "上海倉";
     case "hk":
-      return "香港";
+      return "香港倉";
     default:
       return "";
   }
@@ -134,7 +134,9 @@ export const CN_EXCEL_ITEM_COLUMNS: { header: string; value: (it: CnOrderItemRow
   { header: "訂單數", value: (it) => it.lineQty ?? "" },
   { header: "實貨數", value: (it) => it.scanQty ?? "" },
   { header: "辦事處", value: (it) => it.subInventoryCode ?? "" },
-  { header: "发货项", value: (it) => jsonbString(it.orderData, "orderNo") || jsonbString(it.additionalData, "orderNo") },
+  // 发货项 = the item's 裝箱單號 (owner 2026-12-10 — the jsonb orderNo is
+  // nearly always empty, the packing-list number is the real content).
+  { header: "发货项", value: (it) => it.packingListNum ?? "" },
   { header: "備註", value: cnScanRemark },
   { header: "建議貨架", value: (it) => it.suggestedShelf ?? "" },
 ];
@@ -189,6 +191,7 @@ export function buildCnReceivingExportAoa(detail: CnOrderDetail, opts: CnExportO
   aoa.push([
     "收貨辦事處:  ",
     cnWarehouseOfficeName(opts.warehouseCode),
+    "",
     "",
     "",
     "",
