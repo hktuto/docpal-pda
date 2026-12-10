@@ -527,6 +527,47 @@ test("detail: itemOrderNo — item rows + orderScanRecord carry additional_data.
   assert.equal(noPoRow.itemOrderNo, null);
 });
 
+test("detail: dateCodeExact — KOA lot recovers the day-precision date, non-decodable lot stays null", async () => {
+  await reseed(client);
+  const { orderId, actorId } = await seededOrderAllocated();
+
+  // Item-bound package: scanned lot "1223" = KOA counter 12 (2025/12 cycle →
+  // 2026/02), day 23 → 2026-02-23 (latest cycle candidate not in the future).
+  const itemId = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
+  const alloc = await allocationOf(itemId);
+  const { packageIds } = await scanPickingItem(client.db, itemId, {
+    actorId, allocationId: alloc.id, qty: 500, scannedLotCode: "1223",
+  });
+  const detail = await getPickingOrderDetail(client.db, orderId);
+  const koaPkg = detail.items.find((i) => i.partNo === "RK73H1JTTD1002F")!
+    .packages.find((p) => p.id === packageIds[0])!;
+  assert.equal(koaPkg.dateCodeExact, "2026-02-23");
+
+  // A non-decodable lot ("L2605A"-style) → null — the Excel yyyymmdd falls
+  // back to the YYWW week anchor.
+  const itemId2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F");
+  const alloc2 = await allocationOf(itemId2);
+  const { packageIds: packageIds2 } = await scanPickingItem(client.db, itemId2, {
+    actorId, allocationId: alloc2.id, qty: 200, scannedLotCode: "L2605A",
+  });
+  const detail1b = await getPickingOrderDetail(client.db, orderId);
+  const plainPkg = detail1b.items.find((i) => i.partNo === "RK73H1JTTD2202F")!
+    .packages.find((p) => p.id === packageIds2[0])!;
+  assert.equal(plainPkg.dateCodeExact, null);
+
+  // Unbound reel-scan package: scan-truth lot "1223" (the consumed lot's
+  // own code may differ) → orderScanRecord row still recovers the date.
+  await scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 100, partNo: "RK73H1JTTD1002F",
+    scannedLotCode: "1223", barcode: "2811225000000000000000100789",
+  });
+  const detail2 = await getPickingOrderDetail(client.db, orderId);
+  const reel = detail2.orderScanRecord.find((p) => p.partNo === "RK73H1JTTD1002F");
+  assert.ok(reel, "reel scan recorded at order level");
+  assert.equal(reel.scannedLotCode, "1223");
+  assert.equal(reel.dateCodeExact, "2026-02-23");
+});
+
 test("detail: allocation lot carries the shelf warning (null when unset)", async () => {
   await reseed(client);
   const { orderId } = await seededOrderAllocated();
