@@ -10,5 +10,5 @@
  "owner": "dev",
  "closedDate": "",
  "tester": "",
- "remarks": "Found by the docs-audit of docs/dev-guide-zh (2026-11-07); documented in docs/app-docs/flows/ad-hoc-put-away/ai-scope.md + docs/backend/api-design.md. Fix = admin page column + query param to 'brand' (and rename the db param)."
+ "remarks": "Found by the docs-audit of docs/dev-guide-zh (2026-11-07); documented in docs/app-docs/flows/ad-hoc-put-away/ai-scope.md + docs/backend/api-design.md. Fix = admin page column + query param to 'brand' (and rename the db param). 2026-12-16 (PR #54): FILTER half fixed as a side effect — the list route now also accepts the supplierCode the page sends (backend adHocPutAway.test.ts asserts it). The supplier COLUMN half (page renders row.supplierCode, absent) is still open."
 }

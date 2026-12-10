@@ -599,7 +599,8 @@ Read-only admin console endpoints (spec `2026-10-08-ad-hoc-put-away-admin-design
 
 | Endpoint | Description |
 |---|---|
-| `GET /admin/ad-hoc-put-aways` | List batches with pagination + filters. Query: `page`, `pageSize`, **`brand`**, `shelfCode`, `from`, `to` (the admin page still sends `supplierCode`, which the route ignores — BUG-049). Response: `{rows: [{id, brand, shelfCode, orgId, subInventoryCode, totalQty, itemCount, actorId, createdDate}], total}`. |
+| `GET /admin/ad-hoc-put-aways` | List batches with pagination + filters. Query: `page`, `pageSize`, `supplierCode` (accepted since 2026-12-16; the canonical **`brand`** still works — BUG-049 filter half fixed), `shelfCode`, `from`, `to`. Response: `{rows: [{id, brand, shelfCode, orgId, subInventoryCode, totalQty, itemCount, actorId, createdDate}], total}`. |
+| `GET /admin/ad-hoc-put-aways/export` | Excel export of ALL batches matching the list filters (no pagination, same default sort). Same query params as the list (minus paging). Columns mirror the admin DataTable; `Content-Disposition` filename `ad-hoc-put-aways-<today>.xlsx`. Registered before `/:id`. |
 | `GET /admin/ad-hoc-put-aways/:id` | Batch detail with full item list. Response: same fields as a list row plus `items: [{partNo, wclItemNo, qty, dateCode, lotCode, coo, cow, serialNo}]`. 404 if not found. |
 
 ## Shelf exchange
