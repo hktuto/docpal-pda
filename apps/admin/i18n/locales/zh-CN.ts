@@ -513,6 +513,8 @@ export default {
         filterFrom: "从",
         filterTo: "至",
         noResults: "未找到临时上架批次。",
+        exportExcel: "导出 Excel",
+        exportError: "导出 Excel 失败",
         detailTitle: "临时上架 — {id}",
         backToList: "返回列表",
         items: "明细",

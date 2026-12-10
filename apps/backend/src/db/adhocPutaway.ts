@@ -406,6 +406,22 @@ export interface AdHocPutAwayDetail extends AdHocPutAwayListRow {
   }>;
 }
 
+/** Shared WHERE builder for the admin list + export (same filters). */
+function adHocPutAwayFilter(opts: {
+  supplierCode?: string;
+  shelfCode?: string;
+  from?: string;
+  to?: string;
+}): SQL | undefined {
+  const { supplierCode, shelfCode, from, to } = opts;
+  const conditions: SQL[] = [];
+  if (supplierCode) conditions.push(eq(adHocPutAways.brand, supplierCode));
+  if (shelfCode) conditions.push(eq(adHocPutAways.shelfCode, shelfCode));
+  if (from) conditions.push(sql`${adHocPutAways.createdDate} >= ${from}`);
+  if (to) conditions.push(sql`${adHocPutAways.createdDate} <= ${to}`);
+  return conditions.length > 0 ? and(...conditions) : undefined;
+}
+
 /**
  * List ad-hoc put-away batches with optional filters. Used by the admin
  * console. Returns rows + total count for pagination.
@@ -422,12 +438,7 @@ export async function listAdHocPutAways(
   } = {}
 ): Promise<{ rows: AdHocPutAwayListRow[]; total: number }> {
   const { page = 1, pageSize = 20, supplierCode, shelfCode, from, to } = opts;
-  const conditions: SQL[] = [];
-  if (supplierCode) conditions.push(eq(adHocPutAways.brand, supplierCode));
-  if (shelfCode) conditions.push(eq(adHocPutAways.shelfCode, shelfCode));
-  if (from) conditions.push(sql`${adHocPutAways.createdDate} >= ${from}`);
-  if (to) conditions.push(sql`${adHocPutAways.createdDate} <= ${to}`);
-  const where = conditions.length > 0 ? and(...conditions) : undefined;
+  const where = adHocPutAwayFilter({ supplierCode, shelfCode, from, to });
 
   const rows = await db
     .select({
@@ -456,6 +467,39 @@ export async function listAdHocPutAways(
     rows: rows.map((r) => ({ ...r, createdDate: r.createdDate.toISOString() })),
     total: countRow[0]?.count ?? 0,
   };
+}
+
+/**
+ * All ad-hoc put-away batches matching the same filters as
+ * listAdHocPutAways — no pagination (the admin Excel export). Same default
+ * sort (createdDate desc).
+ */
+export async function exportAdHocPutAways(
+  db: AppDb,
+  opts: {
+    supplierCode?: string;
+    shelfCode?: string;
+    from?: string;
+    to?: string;
+  } = {}
+): Promise<AdHocPutAwayListRow[]> {
+  const where = adHocPutAwayFilter(opts);
+  const rows = await db
+    .select({
+      id: adHocPutAways.id,
+      brand: adHocPutAways.brand,
+      shelfCode: adHocPutAways.shelfCode,
+      orgId: adHocPutAways.orgId,
+      subInventoryCode: adHocPutAways.subInventoryCode,
+      totalQty: adHocPutAways.totalQty,
+      itemCount: adHocPutAways.itemCount,
+      actorId: adHocPutAways.actorId,
+      createdDate: adHocPutAways.createdDate,
+    })
+    .from(adHocPutAways)
+    .where(where)
+    .orderBy(desc(adHocPutAways.createdDate));
+  return rows.map((r) => ({ ...r, createdDate: r.createdDate.toISOString() }));
 }
 
 /**
