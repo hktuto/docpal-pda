@@ -1,7 +1,8 @@
-// Conversion behind the ad-hoc put-away date-code calendar picker
-// (components/DateCodeCalendarDialog.vue → labelDateCodeFromDate): a picked
-// calendar day becomes the ISO-week canonical YYWW code, converted to the
-// flow's label format — the shape the commit endpoint expects (it
+// Conversion behind the ad-hoc put-away date-code entry dialog
+// (components/DateCodeEntryDialog.vue → ymdQuickEntryDateCode):
+// labelDateCodeFromDate turns a calendar day (8-digit YYYYMMDD entry or the
+// retired calendar picker) into the ISO-week canonical YYWW code, converted
+// to the flow's label format — the shape the commit endpoint expects (it
 // canonicalizes server-side, same as scanned label codes).
 import { describe, expect, it } from "vitest";
 import { dateToDateCode, labelDateCodeFromDate, parseDateCode, parseYmdInput, swapDateCode } from "../utils/dateCode";
