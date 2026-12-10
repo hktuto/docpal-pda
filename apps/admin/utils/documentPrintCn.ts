@@ -1,11 +1,12 @@
 /**
  * CN receiving confirmation (收貨確認及付款通知書) → PrintDocument.
  *
- * Mirrors buildCnReceivingExportAoa (utils/cnReceivingExcelExport.ts) field
- * for field — same CN_EXPORT_ITEM_COLUMNS headers/values, same po_line
- * numeric-aware item sort, same jsonb-first header fallback, same 合计
- * totals and notice/signature lines — so the printed form and the .xlsx
- * download cannot drift apart. The vitest asserts the header list matches
+ * Mirrors the paper-form layout via CN_EXPORT_ITEM_COLUMNS (same headers/
+ * values, same po_line numeric-aware item sort, same jsonb-first header
+ * fallback, same 合計 totals and notice/signature lines). Deliberately NOT
+ * updated to the 2026-12 Excel column revision (CN_EXCEL_ITEM_COLUMNS) —
+ * the print doc keeps the original form; the .xlsx download uses the new
+ * column set instead. The vitest asserts the header list matches
  * CN_EXPORT_ITEM_COLUMNS exactly.
  */
 import type { CnOrderDetail } from "~/utils/flowApi";

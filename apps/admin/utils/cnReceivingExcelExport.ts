@@ -59,10 +59,11 @@ export function compareNumericAware(a: string, b: string): number {
 }
 
 /**
- * Item table column mapping, 訂單號 → 備註. CENTRALIZED here — the wire
- * contract swaps orderNo/poNo relative to the paper form (訂單號 carries the
- * PO number, 发货项 carries the order no), so adjust after visual
- * verification against a real regenerated file.
+ * Item table column mapping for the PRINT document (unchanged paper-form
+ * layout). CENTRALIZED here — the wire contract swaps orderNo/poNo relative
+ * to the paper form (訂單號 carries the PO number, 发货项 carries the order
+ * no), so adjust after visual verification against a real regenerated file.
+ * The Excel download uses CN_EXCEL_ITEM_COLUMNS below instead.
  */
 export const CN_EXPORT_ITEM_COLUMNS: { header: string; value: (it: CnOrderItemRow) => string | number }[] = [
   { header: "訂單號", value: (it) => it.poNo ?? "" },
@@ -74,6 +75,36 @@ export const CN_EXPORT_ITEM_COLUMNS: { header: string; value: (it: CnOrderItemRo
   { header: "辦事處", value: (it) => it.subInventoryCode ?? "" },
   { header: "发货项", value: (it) => jsonbString(it.orderData, "orderNo") || jsonbString(it.additionalData, "orderNo") },
   { header: "備註", value: () => "" },
+  { header: "建議貨架", value: (it) => it.suggestedShelf ?? "" },
+];
+
+/** 備註 short codes from the PDA scan outcome: the mismatch reason (warning
+ *  qty_mismatch, flag reasons like short_ship/wrong_part…) plus the operator
+ *  note. Empty when the line was scanned clean. */
+function cnScanRemark(it: CnOrderItemRow): string {
+  const parts: string[] = [];
+  if (it.scanStatus === "warning") parts.push(it.scanReason ?? "qty_mismatch");
+  else if (it.scanStatus === "error" && it.scanReason) parts.push(it.scanReason);
+  if (it.scanNote) parts.push(it.scanNote);
+  return parts.join(" / ");
+}
+
+/** Item table column mapping for the EXCEL download (2026-12 revision):
+ *  型號 uses wcl_item_no, a 發票號碼 column joins the invoice no, the weight
+ *  column is gone, 數量 splits into 訂單數 (ordered) / 實貨數 (actually
+ *  scanned), and 備註 carries the scan mismatch reason. The print document
+ *  keeps CN_EXPORT_ITEM_COLUMNS above. */
+export const CN_EXCEL_ITEM_COLUMNS: { header: string; value: (it: CnOrderItemRow) => string | number }[] = [
+  { header: "訂單號", value: (it) => it.poNo ?? "" },
+  { header: "發票號碼", value: (it) => it.invoiceNo ?? "" },
+  { header: "箱数", value: (it) => it.ctnNo ?? "" },
+  { header: "型號", value: (it) => it.wclItemNo || it.partNo },
+  { header: "摘要(D/C)", value: (it) => it.dateCode ?? "" },
+  { header: "訂單數", value: (it) => it.lineQty ?? "" },
+  { header: "實貨數", value: (it) => it.scanQty ?? "" },
+  { header: "辦事處", value: (it) => it.subInventoryCode ?? "" },
+  { header: "发货项", value: (it) => jsonbString(it.orderData, "orderNo") || jsonbString(it.additionalData, "orderNo") },
+  { header: "備註", value: cnScanRemark },
   { header: "建議貨架", value: (it) => it.suggestedShelf ?? "" },
 ];
 
@@ -121,13 +152,20 @@ export function buildCnReceivingExportAoa(detail: CnOrderDetail): CnExportAoa { 
   ]);
   aoa.push(["供應商:", firstJsonb(items, "supplier") || wf?.supplier || ""]);
   aoa.push(["發票號碼:", firstJsonb(items, "receiptNo") || wf?.receiptNo || ""]);
+  // 收貨人: the PDA operators who actually scanned the items (display names),
+  // falling back to the order assignee (username) when nothing is scanned yet.
+  aoa.push(["收貨人:", detail.order.scannedByNames || detail.order.assignee || ""]);
 
-  aoa.push(CN_EXPORT_ITEM_COLUMNS.map((c) => c.header));
+  aoa.push(CN_EXCEL_ITEM_COLUMNS.map((c) => c.header));
   for (const it of items) {
-    aoa.push(CN_EXPORT_ITEM_COLUMNS.map((c) => c.value(it)));
+    aoa.push(CN_EXCEL_ITEM_COLUMNS.map((c) => c.value(it)));
   }
 
-  aoa.push(["合计：", items.reduce((s, it) => s + numeric(it.ctnNo), 0), "", "", items.reduce((s, it) => s + it.receivedQty, 0)]);
+  // 合計: 箱数 (col 2) and 實貨數 (col 6) totals.
+  const totals: (string | number)[] = ["合计："];
+  totals[2] = items.reduce((s, it) => s + numeric(it.ctnNo), 0);
+  totals[6] = items.reduce((s, it) => s + (it.scanQty ?? 0), 0);
+  aoa.push(totals);
   aoa.push(["收貨注意事項:"]);
   aoa.push(["1. 收到以上貨品型號與實物一致嗎?     是_____or否_____(請在備註加以說明)"]);
   aoa.push(["2. 收到以上數量與實數量一致嗎?       是_____or否_____(請在備註加以說明)"]);
