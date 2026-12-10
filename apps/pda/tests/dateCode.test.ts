@@ -8,6 +8,7 @@ import {
   toBrandDateCode,
   toCanonicalDateCode,
   toLabelDateCode,
+  ymdQuickEntryDateCode,
 } from '../utils/dateCode';
 
 describe('dateToDateCode', () => {
@@ -178,5 +179,27 @@ describe('compareDateCodes', () => {
     // a WWYY label read as canonical YYWW: week pair 26 is fine but the
     // year pair 03 < 2015 → unparseable → do-not-reject
     expect(compareDateCodes('0326', '2626')).toBeNull();
+  });
+});
+
+describe('ymdQuickEntryDateCode (manual date-code fields: YYYYMMDD quick entry)', () => {
+  it('converts a complete real date to the label-format code', () => {
+    // 2026-12-07 is in ISO week 50 → YYWW 2650 → WWYY 5026.
+    expect(ymdQuickEntryDateCode('20261207', 'wwyy')).toEqual({ status: 'converted', code: '5026' });
+    expect(ymdQuickEntryDateCode('20261207', 'yyww')).toEqual({ status: 'converted', code: '2650' });
+  });
+
+  it('passes non-8-digit inputs through untouched (4-digit week codes etc.)', () => {
+    expect(ymdQuickEntryDateCode('5026', 'wwyy')).toEqual({ status: 'pass' });
+    expect(ymdQuickEntryDateCode('2650', 'yyww')).toEqual({ status: 'pass' });
+    expect(ymdQuickEntryDateCode('2026120', 'wwyy')).toEqual({ status: 'pass' }); // still typing
+    expect(ymdQuickEntryDateCode('', 'wwyy')).toEqual({ status: 'pass' });
+  });
+
+  it('flags an 8-digit impossible date as invalid instead of rolling over', () => {
+    expect(ymdQuickEntryDateCode('20261332', 'wwyy')).toEqual({ status: 'invalid' });
+    expect(ymdQuickEntryDateCode('20260231', 'yyww')).toEqual({ status: 'invalid' });
+    expect(ymdQuickEntryDateCode('20260010', 'wwyy')).toEqual({ status: 'invalid' }); // month 0
+    expect(ymdQuickEntryDateCode('20261200', 'wwyy')).toEqual({ status: 'invalid' }); // day 0
   });
 });

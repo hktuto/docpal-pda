@@ -27,8 +27,9 @@
           <label class="field">
             <span>{{ $t('manualEntry.dateCode') }}</span>
             <strong v-if="lockDate">{{ dateDisplay || dateCode || $t('internalTransfer.batch.dateFifo') }}</strong>
-            <input v-else v-model="dateCode" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('internalTransfer.batch.dateFifoPlaceholder')" />
+            <input v-else v-model="dateCode" type="text" inputmode="numeric" pattern="[0-9]*" :class="{ 'field-input--error': dateCodeError }" :placeholder="$t('internalTransfer.batch.dateFifoPlaceholder')" @input="onDateCodeInput" />
           </label>
+          <p v-if="dateCodeError" class="form-error">{{ $t('manualEntry.dateCodeInvalid') }}</p>
           <p v-if="!lockDate" class="hint">{{ $t('internalTransfer.batch.dateFifoHint') }}</p>
 
           <details class="advanced-fields" :open="!!(lotCode || coo || cow)">
@@ -59,7 +60,9 @@
 
 <script setup lang="ts">
 import type { InternalTransferBatchEntryInput } from "~/services/types";
+import { useFlowSteps } from "~/composables/useFlowSteps";
 import { internalTransferEntryCapacity, type InternalTransferItemGroup } from "~/utils/internalTransferBatch";
+import { ymdQuickEntryDateCode } from "~/utils/dateCode";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -78,9 +81,16 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+// Flow's label date-code format (GET /config dateCodeFormat): YYYYMMDD quick
+// entries convert to this shape — the backend canonicalizes the posted value
+// with the same config (toCanonicalDateCode server-side).
+const { dateCodeFormat } = useFlowSteps();
 const groupKey = ref("");
 const qty = ref<number | null>(null);
 const dateCode = ref("");
+// Set when the operator typed a complete 8-digit "date" that is not a real
+// calendar date (20261332) — the entry is NOT saved in that state.
+const dateCodeError = ref(false);
 const lotCode = ref("");
 const coo = ref("");
 const cow = ref("");
@@ -100,6 +110,7 @@ watch(
     groupKey.value = props.draft?.groupKey ?? "";
     qty.value = props.draft && props.draft.qty > 0 ? props.draft.qty : null;
     dateCode.value = props.draft?.dateCode ?? "";
+    dateCodeError.value = false;
     lotCode.value = props.draft?.lotCode ?? "";
     coo.value = props.draft?.coo ?? "";
     cow.value = props.draft?.cow ?? "";
@@ -109,6 +120,20 @@ watch(
 
 function close() {
   emit("update:modelValue", false);
+}
+
+// YYYYMMDD quick entry (same pattern as ManualEntryModal / the ad-hoc
+// put-away calendar dialog): a complete, real 8-digit date converts to the
+// flow's label-format date code; an impossible date (e.g. 20261332) shows an
+// explicit error. Shorter inputs pass through untouched.
+function onDateCodeInput() {
+  const result = ymdQuickEntryDateCode(dateCode.value, dateCodeFormat.value);
+  if (result.status === "converted") {
+    dateCode.value = result.code;
+    dateCodeError.value = false;
+  } else {
+    dateCodeError.value = result.status === "invalid";
+  }
 }
 
 function save() {
@@ -186,6 +211,9 @@ function save() {
   font: inherit;
   border: 1px solid var(--border);
   border-radius: var(--radius);
+}
+.field input.field-input--error {
+  border-color: var(--danger);
 }
 .hint {
   margin: -0.35rem 0 0.75rem;

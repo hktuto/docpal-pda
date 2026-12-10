@@ -236,6 +236,29 @@ export function labelDateCodeFromDate(date: Date, format: DateCodeFormat): strin
   return toLabelDateCode(dateToDateCode(date), format) as string;
 }
 
+/** Hand-typed date-code quick entry (ManualEntryModal, TransferEntryDialog,
+ *  manual-receiving item edit): a complete YYYYMMDD input converts to the
+ *  flow's label-format date code — the same shape a scanned label decode
+ *  produces, so the backend's label-format boundary treats it identically.
+ *  Statuses:
+ *  - "pass" — not a complete 8-digit date: the raw input stands (4-digit
+ *    week codes and other label formats are still valid entries);
+ *  - "invalid" — 8 digits but not a real calendar date (e.g. 20261332):
+ *    callers show an explicit error instead of committing the raw input;
+ *  - "converted" — real date: code is labelDateCodeFromDate(date, format). */
+export type YmdQuickEntryResult =
+  | { status: "pass" }
+  | { status: "invalid" }
+  | { status: "converted"; code: string };
+
+export function ymdQuickEntryDateCode(raw: string, format: DateCodeFormat): YmdQuickEntryResult {
+  const value = raw.trim();
+  if (!/^\d{8}$/.test(value)) return { status: "pass" };
+  const date = parseYmdInput(value);
+  if (!date) return { status: "invalid" };
+  return { status: "converted", code: labelDateCodeFromDate(date, format) };
+}
+
 /** YYYYMMDD quick-input parsing for the date-code calendar dialog. Returns
  *  the LOCAL Date for a complete, real calendar date, or null for anything
  *  else (incomplete input, non-digits, impossible month/day like 20261332).
