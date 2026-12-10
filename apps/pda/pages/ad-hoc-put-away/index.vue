@@ -126,7 +126,7 @@
               <!-- {{ $t('adHocPutAway.applyBatch') }} -->
             </button>
           </div>
-          <div v-if="batchDateError" class="batch-date-error">{{ $t('adHocPutAway.picker.dateError') }}</div>
+          <div v-if="batchDateError" class="batch-date-error">{{ $t('adHocPutAway.dateCodeError') }}</div>
         </div>
 
         <div class="item-list">
@@ -136,24 +136,31 @@
               <span class="item-card__qty">{{ item.qty }} pcs</span>
             </div>
             <div class="item-card__meta">
-              <span v-if="item.dateCode">{{ $t('adHocPutAway.dateCode') }}: {{ item.dateCode }}</span>
               <span v-if="item.lotCode">{{ $t('adHocPutAway.lotCode') }}: {{ item.lotCode }}</span>
               <span v-if="item.coo">COO: {{ item.coo }}</span>
             </div>
             <div class="item-card__actions">
-              <!-- Date-code entry (owner change 2026-12-09): tapping opens
-                   a simple input dialog — an 8-digit YYYYMMDD date converts
-                   to the flow's label-format code, a 4-digit week code is
-                   accepted verbatim, an impossible 8-digit date shows an
-                   explicit error. -->
-              <button
-                type="button"
-                class="item-input item-input--picker"
-                :disabled="committing"
-                @click="openDatePicker(item)"
-              >
-                {{ item.dateCode || $t('adHocPutAway.dateCode') }}
-              </button>
+              <!-- Inline date-code input (owner change 2026-12-09, no
+                   dialog): an 8-digit YYYYMMDD date converts on the fly to
+                   the flow's label-format code (same helper as the batch
+                   input), a 4-digit week code is accepted verbatim, and an
+                   impossible 8-digit date shows an inline red error with
+                   the invalid value NOT applied. -->
+              <div class="item-datecode">
+                <input
+                  :value="itemDateCodeValue(item)"
+                  type="text"
+                  inputmode="numeric"
+                  pattern="[0-9]*"
+                  class="item-input"
+                  :placeholder="$t('adHocPutAway.dateCode')"
+                  :disabled="committing"
+                  @input="onItemDateCodeInput(item, $event)"
+                />
+                <div v-if="itemDateCodeErrors.has(item)" class="item-datecode__error">
+                  {{ $t('adHocPutAway.dateCodeError') }}
+                </div>
+              </div>
               <input
                 v-model="item.lotCode"
                 type="text"
@@ -187,15 +194,6 @@
       </section>
 
       </template>
-
-    <!-- Date-code entry dialog (owner change 2026-12-09, replaces the
-         calendar picker) -->
-    <DateCodeEntryDialog
-      v-model:open="datePickerOpen"
-      :initial-code="datePickerItem?.dateCode ?? ''"
-      :format="dateCodeFormat"
-      @confirm="applyDatePicker"
-    />
 
     <ManualEntryModal
       v-model="manualEntryOpen"
@@ -257,7 +255,6 @@ import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import SearchableSelect from "~/components/SearchableSelect.vue";
 import ScanFab from "~/components/ScanFab.vue";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
-import DateCodeEntryDialog from "~/components/DateCodeEntryDialog.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import type { AdHocPutAwayItem, Shelf } from "~/services/types";
 
@@ -332,21 +329,40 @@ useHardwareScanner({
 // entry through the shared modal, master-resolved, staged like a scan.
 const manualEntryOpen = ref(false);
 
-// Item date-code entry dialog: an 8-digit YYYYMMDD date converts through
-// ymdQuickEntryDateCode to the flow's label-format code (ISO week +
-// dateCodeFormat pair swap); a manual 4-digit week code passes verbatim;
-// empty confirm clears.
-const datePickerOpen = ref(false);
-const datePickerItem = ref<AdHocPutAwayItem | null>(null);
+// Inline per-item date-code editing (owner change 2026-12-09, no dialog):
+// the input converts on the fly through resolveBatchDateCode (the same
+// YYYYMMDD quick entry as the batch input / ManualEntryModal) — a real
+// 8-digit date replaces the item's dateCode with the flow's label-format
+// code (ISO week + dateCodeFormat pair swap), a 4-digit week code passes
+// verbatim, an empty input clears to NULL (KOA no-date labels), and an
+// impossible 8-digit date shows an inline red error while the invalid
+// value is NOT applied (the item keeps its previous code). The draft map
+// holds the raw text only while it is invalid — on every valid edit the
+// input snaps back to the committed code.
+const itemDateCodeDrafts = ref(new Map<AdHocPutAwayItem, string>());
+const itemDateCodeErrors = ref(new Set<AdHocPutAwayItem>());
 
-function openDatePicker(item: AdHocPutAwayItem) {
-  datePickerItem.value = item;
-  datePickerOpen.value = true;
+function itemDateCodeValue(item: AdHocPutAwayItem): string {
+  return itemDateCodeDrafts.value.get(item) ?? item.dateCode ?? "";
 }
 
-function applyDatePicker(code: string) {
-  if (datePickerItem.value) datePickerItem.value.dateCode = code;
-  datePickerItem.value = null;
+function onItemDateCodeInput(item: AdHocPutAwayItem, event: Event) {
+  const raw = (event.target as HTMLInputElement).value;
+  if (!raw.trim()) {
+    item.dateCode = null;
+    itemDateCodeDrafts.value.delete(item);
+    itemDateCodeErrors.value.delete(item);
+    return;
+  }
+  const result = resolveBatchDateCode(raw, dateCodeFormat.value);
+  if (!result.ok) {
+    itemDateCodeDrafts.value.set(item, raw);
+    itemDateCodeErrors.value.add(item);
+    return;
+  }
+  item.dateCode = result.code;
+  itemDateCodeDrafts.value.delete(item);
+  itemDateCodeErrors.value.delete(item);
 }
 
 async function commitManualEntry(payload: {
@@ -701,6 +717,10 @@ function removeItem(idx: number) {
     itemScanKeys.delete(rawRemoved);
     seenScanKeys.value.delete(key);
   }
+  if (removed) {
+    itemDateCodeDrafts.value.delete(removed);
+    itemDateCodeErrors.value.delete(removed);
+  }
   // Last item gone → the batch is empty again; the next first product
   // re-picks the scan brand.
   if (!items.value.length) selectedBrand.value = "";
@@ -724,7 +744,11 @@ function applyBatch() {
     dateCode = result.code;
   }
   for (const item of items.value) {
-    if (dateCode) item.dateCode = dateCode;
+    if (dateCode) {
+      item.dateCode = dateCode;
+      itemDateCodeDrafts.value.delete(item);
+      itemDateCodeErrors.value.delete(item);
+    }
     if (batchLotCode.value) item.lotCode = batchLotCode.value;
   }
   batchDateCode.value = "";
@@ -766,6 +790,8 @@ async function confirmCommit() {
     items.value = [];
     seenScanKeys.value.clear();
     itemScanKeys.clear();
+    itemDateCodeDrafts.value.clear();
+    itemDateCodeErrors.value.clear();
     selectedShelf.value = "";
     selectedBrand.value = "";
     shelfScanMode.value = false;
@@ -1036,13 +1062,15 @@ async function confirmCommit() {
   font-size: 0.875rem;
 }
 
-.item-input--picker {
-  text-align: left;
-  background: var(--surface);
-  color: inherit;
-  cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.item-datecode {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.item-datecode__error {
+  font-size: 0.75rem;
+  color: var(--danger, #dc2626);
   white-space: nowrap;
 }
 

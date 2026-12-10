@@ -30,10 +30,12 @@ describe("stageAdHocDateCode", () => {
   });
 });
 
-// resolveBatchDateCode (2026-12-09): the ad-hoc put-away batch date input
-// applies the same YYYYMMDD quick-entry conversion as the entry dialog /
-// ManualEntryModal — an invalid 8-digit date must never be applied silently.
-describe("resolveBatchDateCode (batch date input → label-format code)", () => {
+// resolveBatchDateCode (2026-12-09): the ad-hoc put-away date-code inputs
+// — the batch input and the per-item inline input (2026-12-09 second
+// change: the entry dialog is gone entirely) — apply the same YYYYMMDD
+// quick-entry conversion as ManualEntryModal; an invalid 8-digit date must
+// never be applied silently (inline red error, previous code kept).
+describe("resolveBatchDateCode (batch + per-item inline date input → label-format code)", () => {
   it("a valid 8-digit date converts to the flow's label-format code", () => {
     // 2026-12-07 is ISO week 50 → canonical 2650, wwyy swaps to 5026.
     expect(resolveBatchDateCode("20261207", "wwyy")).toEqual({ ok: true, code: "5026" });

@@ -1,7 +1,7 @@
-// Conversion behind the ad-hoc put-away date-code entry dialog
-// (components/DateCodeEntryDialog.vue → ymdQuickEntryDateCode):
-// labelDateCodeFromDate turns a calendar day (8-digit YYYYMMDD entry or the
-// retired calendar picker) into the ISO-week canonical YYWW code, converted
+// Conversion behind the ad-hoc put-away date-code entry fields (the
+// batch / per-item inline inputs and ManualEntryModal →
+// ymdQuickEntryDateCode): labelDateCodeFromDate turns a calendar day
+// (8-digit YYYYMMDD entry) into the ISO-week canonical YYWW code, converted
 // to the flow's label format — the shape the commit endpoint expects (it
 // canonicalizes server-side, same as scanned label codes).
 import { describe, expect, it } from "vitest";

@@ -11,8 +11,9 @@
 
 import { labelDateCodeFromDate, ymdQuickEntryDateCode, type DateCodeFormat } from "./dateCode";
 
-// Batch date-code input (2026-12-09, replaces the raw pass-through): the
-// same YYYYMMDD quick entry as the dialog / ManualEntryModal — a complete,
+// Date-code input (2026-12-09, replaces the raw pass-through): the
+// same YYYYMMDD quick entry as ManualEntryModal and the ad-hoc put-away
+// batch / per-item inline inputs — a complete,
 // real 8-digit date converts to the flow's label-format code, an impossible
 // 8-digit date (e.g. 20261332) is REJECTED (ok:false — never applied
 // silently), and anything else (4-digit week code, other label formats)

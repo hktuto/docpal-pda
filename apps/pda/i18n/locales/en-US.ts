@@ -930,16 +930,7 @@ export default {
     shelfClear: "Clear shelf",
     shelfSelected: "Shelf {shelf} selected",
     locationRequired: "Please select a location for all items",
-    picker: {
-      title: "Enter date code",
-      inputLabel: "Date YYYYMMDD or 4-digit code",
-      inputPlaceholder: "e.g. 20261207 or 2650",
-      preview: "Date code",
-      dateError: "Invalid date — enter a real calendar date (YYYYMMDD)",
-      cancel: "Cancel",
-      confirm: "Confirm",
-      clear: "Clear",
-    },
+    dateCodeError: "Invalid date — enter a real calendar date (YYYYMMDD)",
   },
   shelfExchange: {
     stepSource: "Scan the source shelf QR code",
