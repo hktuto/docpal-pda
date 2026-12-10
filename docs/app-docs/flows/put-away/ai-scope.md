@@ -73,6 +73,18 @@
   The next shelf scan stages the selected piece with `boxId = ctn_no`;
   closing the dialog keeps staged pieces for the unchanged batch commit. The
   QR's item tail is never parsed — the DB is authoritative.
+  **Batch accumulation (spec
+  `docs/superpowers/specs/2026-12-10-cn-putaway-box-batch-review-manual-design.md`)**:
+  item scans inside the dialog no longer replace a single selection — they
+  APPEND to `boxSelection` (one entry per scanned/confirmed label, its own
+  batch fields riding along), the dialog lists the accumulated pending rows
+  (part / qty / batch summary / × remove), and ONE shelf scan stages every
+  entry onto that shelf in one `addCnPieces` pass, clears the list and
+  KEEPS the dialog open on the same box. Dedup (serial / verbatim raw) is
+  still applied at scan time; the guards only move into the seen-sets at
+  stage time. Closing or switching boxes with pending entries flushes them
+  to the page-level pending list as shelf-less scans with the old box's
+  ctnNo (the next shelf scan claims them via `selectShelf`).
   **Manual box picker (選箱, spec
   `docs/superpowers/specs/2026-12-04-cn-putaway-box-picker-exact-qty-design.md`)**:
   cartons without a printed QR open the same dialog via the 選箱 button —
@@ -95,6 +107,20 @@
   assigns the shelf to all shelf-less pieces and closes the dialog; a
   carton QR opens the box dialog and closes the pending dialog (pieces
   stay staged). The camera/OCR path still requires a shelf first.
+  **Box-dialog camera review (spec
+  `docs/superpowers/specs/2026-12-10-cn-putaway-box-batch-review-manual-design.md`)**:
+  the dialog's camera capture no longer applies directly — the parsed
+  result opens `CnBoxScanReviewModal.vue` (multi-item label review pattern,
+  one row: part picked from the box's lines with the select value AS the
+  scan identity, editable qty / date code / lot code, COO/COW/drawing-no
+  read-only chips); confirm routes through `applyBoxScan` (appends to the
+  accumulation). QR-only captures keep their verbatim raw for the dedup
+  guard. **Manual line entry**: a 手動輸入 toggle in the dialog reveals an
+  inline form (SearchableSelect over the box's not-done lines by LINE id,
+  typed qty, optional date/lot codes); confirm validates qty against the
+  line's remaining (netted by staged AND pending) and appends the same kind
+  of pending entry — no dedup, no mismatch warning (the operator's typed
+  values are the source of truth).
 - Show the put-away detail as **one aggregate read**
   (`GET /receiving-orders/:id/put-away`): expected invoice items (with
   remaining qty and a per-item shelf/box suggestion —

@@ -4,6 +4,17 @@
     <EmptyState v-else-if="error" error>{{ $t('common.errorPrefix', { message: error }) }}</EmptyState>
 
     <template v-else-if="order">
+      <!-- Detail search bar: display-only filter over the part groups —
+           scan matching stays unfiltered (owner 2026-12-09). -->
+      <div v-if="items.length > 0" class="detail-search">
+        <input
+          v-model="searchText"
+          type="text"
+          class="detail-search__input"
+          :placeholder="$t('putAway.detail.searchPlaceholder')"
+        />
+      </div>
+
       <!-- CN put-away: manual box picker (spec 2026-12-04) — cartons without
            a printed QR are selected here by tapping (or by scanning their
            carton barcode while the picker is open). -->
@@ -25,7 +36,7 @@
 
       <PutAwayLotsPanel
         v-model:expanded-items="expandedItems"
-        :groups="groups"
+        :groups="searchGroups"
         :scans="scans"
         :shelf-code="selectedShelf"
         :scanning="scanning"
@@ -83,16 +94,30 @@
     />
 
       <!-- CN carton-QR box dialog: scan a box label to work that physical
-           carton line by line — each line must be selected by scanning the
-           physical item's QR (spec 2026-11-22-cn-putaway-box-item-scan-design.md). -->
+           carton batch-wise — item scans ACCUMULATE pending entries and one
+           shelf scan stages them all onto that shelf (spec
+           2026-12-10-cn-putaway-box-batch-review-manual-design.md). -->
       <CnBoxDialog
         v-model="boxDialogOpen"
         :box="boxDialog"
         :lines="boxDialogLines"
-        :selected-item-id="boxSelectedItemId"
-        :selected-batch="boxSelection?.batch ?? null"
+        :pending-entries="boxPendingDisplay"
+        :pending-by-item="boxPendingByItem"
         :ocr-busy="scanning"
         @camera="onBoxCameraScan"
+        @remove-pending="removeBoxPending"
+        @manual="onBoxManualEntry"
+      />
+
+      <!-- Camera-capture review (box dialog): the parsed result opens an
+           editable review table before anything is applied (multi-item
+           label review pattern). -->
+      <CnBoxScanReviewModal
+        v-if="boxReview"
+        v-model="boxReviewOpen"
+        :row="boxReview"
+        :options="boxReviewOptions"
+        @apply="onBoxReviewApply"
       />
 
       <!-- Manual box picker: the task's box list doubles as the scan target
@@ -136,7 +161,7 @@ import {
 import { useWarehouse } from "~/composables/useWarehouse";
 import { useToast } from "~/composables/useToast";
 import { scrollToItem } from "~/utils/scroll";
-import { rawCode } from "~/utils/text";
+import { rawCode, normalizePartNo } from "~/utils/text";
 import { decodeLabel } from "~/utils/labelDecode";
 import { listCnBoxes, parseCnBoxQr, resolveCnBox, type CnBoxEntry, type CnBoxQr } from "~/utils/cnBoxQr";
 import { findCnPutAwayTargets, findPutAwayTargets, matchPutAwayCarton } from "~/utils/putAwayScan";
@@ -156,6 +181,7 @@ import LabelScanReviewModal from "~/components/LabelScanReviewModal.vue";
 import ScanMultiItemModal from "~/components/ScanMultiItemModal.vue";
 import PutAwayLotsPanel from "~/components/put-away/PutAwayLotsPanel.vue";
 import CnBoxDialog from "~/components/put-away/CnBoxDialog.vue";
+import CnBoxScanReviewModal, { type CnBoxReviewRow } from "~/components/put-away/CnBoxScanReviewModal.vue";
 import CnBoxPickerDialog, { type CnBoxPickerEntry } from "~/components/put-away/CnBoxPickerDialog.vue";
 import CnPendingScanDialog from "~/components/put-away/CnPendingScanDialog.vue";
 import { viewListRow } from "~/utils/viewConfig";
@@ -350,6 +376,23 @@ const groups = computed(() =>
   groupPutAwayItems(displayItems.value, stagedQtyByItem.value)
 );
 
+// Detail search bar (owner 2026-12-09): display-only substring filter over
+// the groups — part no / wcl item no / ctn no / po no (the fields the rows
+// render). Scan matching (matchItems / visibleItems / armedGroupItems) is
+// deliberately NOT filtered — a scan must always match the whole order.
+const searchText = ref("");
+const searchGroups = computed(() => {
+  const q = searchText.value.trim().toLowerCase();
+  if (!q) return groups.value;
+  const hit = (v: string | null | undefined) => !!v && v.toLowerCase().includes(q);
+  return groups.value.filter(
+    (g) =>
+      hit(g.partNo) ||
+      hit(g.wclItemNo) ||
+      g.items.some((it) => hit(it.ctnNo) || hit(it.poNo))
+  );
+});
+
 // Skip-scan (spec 2026-11-04): the shelve-without-scanning checkboxes render
 // only when the flow config opts the warehouse in.
 const skipScanEnabled = computed(() => putAwayConfig.value.skipScan);
@@ -412,6 +455,7 @@ useHardwareScanner({
     order.value.status !== "clear" &&
     !scanning.value &&
     !reviewOpen.value &&
+    !boxReviewOpen.value &&
     !multiOpen.value,
   onScan: async (rawValue: string) => {
     if (!order.value) return false;
@@ -426,7 +470,7 @@ useHardwareScanner({
         (s) => s.code.toUpperCase() === value.toUpperCase()
       );
       if (dialogShelf) {
-        if (!boxSelection.value) {
+        if (boxSelection.value.length === 0) {
           showToast(t("putAway.cn.box.selectFirst"));
           return false;
         }
@@ -739,7 +783,12 @@ const boxDialog = ref<{
 // Line ids, not a line snapshot: a reload after the batch commit refreshes
 // quantities while the dialog stays on the same box.
 const boxDialogLineIds = ref<string[]>([]);
-const boxSelection = ref<{
+// Batch accumulation (owner 2026-12-09): item scans APPEND entries instead
+// of replacing a single selection — one entry per scanned/confirmed label,
+// its own batch fields riding along. The next shelf scan stages ALL of them
+// onto that shelf in one go (spec
+// 2026-12-10-cn-putaway-box-batch-review-manual-design.md).
+interface BoxSelectionEntry {
   portions: { item: PutAwayExpectedItem; qty: number }[];
   batch: {
     dateCode: string | null;
@@ -750,17 +799,42 @@ const boxSelection = ref<{
     serialNo: string | null;
     raw: string | null;
   };
-} | null>(null);
+}
+const boxSelection = ref<BoxSelectionEntry[]>([]);
 
 const boxDialogOpen = computed({
   get: () => boxDialog.value !== null,
   set: (open: boolean) => {
     if (!open) {
+      // Flush the accumulated entries to the page-level pending list
+      // (shelf-less, boxId = this box) so the operator's work survives the
+      // close — the next shelf scan claims them via selectShelf.
+      if (flushBoxPending() > 0) pendingScanDialogOpen.value = true;
       boxDialog.value = null;
-      boxSelection.value = null;
     }
   },
 });
+
+/** Flush the dialog's accumulated entries onto the page-level pending list
+ *  as shelf-less scans (boxId kept). Returns the flushed piece count. */
+function flushBoxPending(): number {
+  const dialog = boxDialog.value;
+  if (!dialog || boxSelection.value.length === 0) return 0;
+  const count = boxPendingQty.value;
+  for (const entry of boxSelection.value) {
+    addCnPieces(entry.portions, entry.batch, { shelfCode: null, boxId: dialog.ctnNo });
+  }
+  boxSelection.value = [];
+  showToast(t("putAway.cn.box.flushedToPending", { count }));
+  return count;
+}
+
+const boxPendingQty = computed(() =>
+  boxSelection.value.reduce(
+    (sum, entry) => sum + entry.portions.reduce((s, p) => s + p.qty, 0),
+    0
+  )
+);
 
 // --- Manual box picker (spec 2026-12-04-cn-putaway-box-picker-exact-qty-design.md)
 // Picking's CartonPickerDialog pattern: a button lists the task's boxes
@@ -815,6 +889,9 @@ function closeBoxPicker() {
  *  carton-QR scan would set (the entry's numbering comes from the same
  *  resolveCnBox rule). */
 function openBoxDialogManual(raw: CnBoxEntry<PutAwayExpectedItem>) {
+  // Switching boxes keeps the accumulated-but-unstaged work: flush it
+  // (shelf-less, old box id) before the dialog re-targets.
+  flushBoxPending();
   boxDialog.value = {
     invoiceNo: raw.invoiceNo,
     ctnNo: raw.ctnNo,
@@ -901,12 +978,40 @@ const boxDialogLines = computed(() => {
   });
 });
 
-const boxSelectedItemId = computed(
-  () => boxSelection.value?.portions[0]?.item.id ?? null
+// Pending (accumulated, not yet staged) qty per line item id — drives the
+// dialog's per-line pending chip.
+const boxPendingByItem = computed<Record<string, number>>(() => {
+  const map: Record<string, number> = {};
+  for (const entry of boxSelection.value) {
+    for (const p of entry.portions) {
+      map[p.item.id] = (map[p.item.id] ?? 0) + p.qty;
+    }
+  }
+  return map;
+});
+
+// Dialog pending list display rows: one per accumulated label.
+const boxPendingDisplay = computed(() =>
+  boxSelection.value.map((entry) => {
+    const first = entry.portions[0];
+    return {
+      itemKey: first ? first.item.wclItemNo || first.item.partNo : "",
+      partNo: first?.item.partNo ?? "",
+      qty: entry.portions.reduce((sum, p) => sum + p.qty, 0),
+      dateCode: entry.batch.dateCode,
+      lotCode: entry.batch.lotCode,
+      coo: entry.batch.coo,
+      cow: entry.batch.cow,
+      drawingNo: entry.batch.drawingNo,
+    };
+  })
 );
 
 /** Carton QR scanned (page idle or dialog open — both may switch/switch boxes). */
 function openBoxDialog(qr: CnBoxQr): boolean {
+  // Switching boxes keeps the accumulated-but-unstaged work: flush it
+  // (shelf-less, old box id) before the dialog re-targets.
+  flushBoxPending();
   // items.value — the CN detail's expected-item rows (order.value is only
   // the header shape in CN mode, no items on it).
   const target = resolveCnBox(qr, items.value);
@@ -934,18 +1039,29 @@ function openBoxDialog(qr: CnBoxQr): boolean {
   return true;
 }
 
-/** Shelf scan while the dialog is open: stage the selected item onto it. */
+/** Shelf scan while the dialog is open: stage EVERY accumulated entry onto
+ *  that shelf in one go. The dialog stays open on the same box — the next
+ *  item scans accumulate for the following shelf. */
 function stageBoxSelection(shelfCode: string): boolean {
   const dialog = boxDialog.value;
-  const selection = boxSelection.value;
-  if (!dialog || !selection) return false;
-  addCnPieces(selection.portions, selection.batch, {
-    shelfCode,
-    boxId: dialog.ctnNo,
-  });
-  showToast(t("common.scanSuccess"));
-  boxSelection.value = null;
+  if (!dialog || boxSelection.value.length === 0) return false;
+  for (const entry of boxSelection.value) {
+    addCnPieces(entry.portions, entry.batch, {
+      shelfCode,
+      boxId: dialog.ctnNo,
+    });
+  }
+  showToast(
+    t("putAway.cn.box.stagedBatch", { count: boxPendingQty.value, shelf: shelfCode })
+  );
+  boxSelection.value = [];
   return true;
+}
+
+/** Remove one accumulated pending entry (dialog list ×). Guards are not
+ *  involved — they only move into the seen-sets at stage time. */
+function removeBoxPending(index: number) {
+  boxSelection.value.splice(index, 1);
 }
 
 /** Warn-and-accept batch check (CN): the scanned physical label is the source
@@ -1009,7 +1125,7 @@ function applyBoxScan(
     showToast(t("putAway.cn.duplicateLabel"));
     return false;
   }
-  boxSelection.value = {
+  boxSelection.value.push({
     portions,
     batch: {
       dateCode: rawCode(parsed.dateCode),
@@ -1020,7 +1136,7 @@ function applyBoxScan(
       serialNo: serial,
       raw: raw ?? null,
     },
-  };
+  });
   return true;
 }
 
@@ -1045,10 +1161,60 @@ async function scanBoxItem(raw: string): Promise<boolean> {
   }
 }
 
+// Camera-capture review state (box dialog): the parsed capture opens the
+// editable review modal; confirm routes through applyBoxScan.
+const boxReview = ref<CnBoxReviewRow | null>(null);
+const boxReviewOpen = ref(false);
+// The QR-only capture's verbatim raw rides to the dedup guard on confirm;
+// an image OCR capture has none.
+const boxReviewRaw = ref<string | null>(null);
+
+/** Resolve the parsed label identity to a box line's scan identity
+ *  (wclItemNo || partNo) for the review select's prefill: part/wcl keys
+ *  first, then the CN carton-number fallback. Null = operator must pick. */
+function resolveBoxReviewItemKey(input: {
+  partNo?: string;
+  wclItemNo?: string;
+}): string | null {
+  const keys = [input.partNo, input.wclItemNo]
+    .filter((v): v is string => !!v)
+    .map((v) => normalizePartNo(v));
+  if (keys.length > 0) {
+    for (const it of boxDialogItems.value) {
+      const itemKeys = [it.partNo, it.wclItemNo]
+        .filter((v): v is string => !!v)
+        .map((v) => normalizePartNo(v));
+      if (itemKeys.some((k) => keys.includes(k))) return it.wclItemNo || it.partNo;
+    }
+  }
+  const raw = (input.partNo ?? "").trim().toUpperCase();
+  if (raw) {
+    const byCtn = boxDialogItems.value.find(
+      (it) => (it.ctnNo ?? "").trim().toUpperCase() === raw
+    );
+    if (byCtn) return byCtn.wclItemNo || byCtn.partNo;
+  }
+  return null;
+}
+
+const boxReviewOptions = computed(() =>
+  boxDialogItems.value
+    .filter((it) => (it.remainingQty ?? 0) > 0)
+    .map((it) => {
+      const key = it.wclItemNo || it.partNo;
+      return {
+        value: key,
+        label:
+          it.wclItemNo && it.wclItemNo !== it.partNo ? `${key} (${it.partNo})` : key,
+      };
+    })
+);
+
 /** Camera (OCR) capture from inside the box dialog — same decode pipeline as
  *  the page-level CN camera scan (ad-hoc put-away pattern): a QR-only capture
  *  goes to the backend decode authority, an image capture through the local
- *  OCR heuristics; both then select the line via the shared applyBoxScan. */
+ *  OCR heuristics; the parsed result opens the review modal and only the
+ *  confirm applies it (owner 2026-12-09). */
 async function onBoxCameraScan() {
   if (!boxDialog.value || scanning.value) return;
   scanning.value = true;
@@ -1068,20 +1234,94 @@ async function onBoxCameraScan() {
       showToast(t("adHocPutAway.scanError"));
       return;
     }
-    // The QR-only capture's barcode value is the verbatim raw; an image OCR
-    // capture has no raw (serial fallback still applies).
-    const scanRaw = isQrOnly ? barcodes[0].value : undefined;
-    if (applyBoxScan(ocrResultToInput(result.parsed), scanRaw)) {
-      playScanSuccess();
-    } else {
-      playScanError();
-    }
+    const input = ocrResultToInput(result.parsed);
+    const qty = typeof input.qty === "number" ? input.qty : Number(input.qty);
+    boxReview.value = {
+      itemKey: resolveBoxReviewItemKey(input) ?? "",
+      qty: Number.isInteger(qty) && qty > 0 ? qty : null,
+      dateCode: input.dateCode ?? "",
+      lotCode: input.lotCode ?? "",
+      coo: input.coo ?? null,
+      cow: input.cow ?? null,
+      drawingNo: input.drawingNo ?? null,
+      serialNo: input.serialNo ?? null,
+    };
+    boxReviewRaw.value = isQrOnly ? barcodes[0].value : null;
+    boxReviewOpen.value = true;
+    playScanSuccess();
   } catch (e) {
     playScanError();
     showToast(errorMessage(e));
   } finally {
     scanning.value = false;
   }
+}
+
+/** Review confirm: apply the (possibly corrected) row into the pending
+ *  accumulation. The select's value IS the scan identity — passed as BOTH
+ *  partNo and wclItemNo so a stale parsed key can never match a wrong line. */
+function onBoxReviewApply(row: CnBoxReviewRow) {
+  if (!boxDialog.value) return;
+  const ok = applyBoxScan(
+    {
+      partNo: row.itemKey,
+      qty: row.qty as number,
+      wclItemNo: row.itemKey,
+      dateCode: row.dateCode || undefined,
+      lotCode: row.lotCode || undefined,
+      coo: row.coo ?? undefined,
+      cow: row.cow ?? undefined,
+      drawingNo: row.drawingNo ?? undefined,
+      serialNo: row.serialNo ?? undefined,
+    },
+    boxReviewRaw.value ?? undefined
+  );
+  if (ok) {
+    playScanSuccess();
+    boxReview.value = null;
+    boxReviewRaw.value = null;
+    boxReviewOpen.value = false;
+  } else {
+    playScanError();
+    // applyBoxScan already toasted the reason (no match / duplicate).
+  }
+}
+
+/** Manual line entry from the box dialog: pick the line, typed qty (batch
+ *  codes optional — no dedup, the operator's typed values are the source of
+ *  truth, same fall-through as the scan path backend-side). */
+function onBoxManualEntry(payload: { itemId: string; qty: number; dateCode: string; lotCode: string }) {
+  const dialog = boxDialog.value;
+  if (!dialog) return;
+  const item = boxDialogItems.value.find((it) => it.id === payload.itemId);
+  if (!item) return;
+  if (!Number.isInteger(payload.qty) || payload.qty <= 0) {
+    showToast(t("putAway.cn.box.manualQtyInvalid"));
+    return;
+  }
+  const remaining = Math.max(
+    0,
+    item.remainingQty -
+      (stagedQtyByItem.value[item.id] ?? 0) -
+      (boxPendingByItem.value[item.id] ?? 0)
+  );
+  if (payload.qty > remaining) {
+    showToast(t("putAway.cn.box.manualQtyTooHigh", { remaining }));
+    return;
+  }
+  boxSelection.value.push({
+    portions: [{ item, qty: payload.qty }],
+    batch: {
+      dateCode: rawCode(payload.dateCode),
+      lotCode: rawCode(payload.lotCode),
+      coo: null,
+      cow: null,
+      drawingNo: null,
+      serialNo: null,
+      raw: null,
+    },
+  });
+  showToast(t("common.scanSuccess"));
 }
 
 /** Stage one scanned label's portions onto the locally pending list. */
@@ -1693,6 +1933,21 @@ async function onRetake() {
 </script>
 
 <style scoped>
+.detail-search {
+  margin-bottom: 0.5rem;
+}
+
+.detail-search__input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.5rem 0.75rem;
+  font-size: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
 .shelf-banner {
   display: flex;
   align-items: center;

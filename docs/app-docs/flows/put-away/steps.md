@@ -73,13 +73,19 @@ label. Scanning it opens a **box dialog** listing exactly what is inside that
 carton (part, qty left, suggested shelf). Scan the physical part's QR code to
 select it — the label supplies the real date code, lot code, COO, COW and
 drawing no (if any of them differ from the order, a warning shows and the
-scanned values are used) — then scan the shelf to put it away; repeat per
-item, then scan the next carton's QR. Wrong-order or unknown boxes show a
-message and change nothing. (The app identifies the box from the order data,
-not from what the QR claims is inside, so a misprinted label cannot put the
-wrong stock away.) When one product sits on several lines of the same box,
-a scanned label whose quantity equals one line's remaining quantity goes
-wholly to that line; only otherwise is it split across the lines.
+scanned values are used). Scans ACCUMULATE in the dialog — keep scanning
+items without touching a shelf, the pending list at the bottom shows what
+has built up, and one shelf scan puts the whole accumulated list onto that
+shelf; the box stays open for the next round. A camera capture opens a
+confirmation table first (part, quantity, date code, lot code — correct and
+confirm), and 手動輸入 lets you pick a line and type the quantity by hand.
+Closing or switching boxes moves anything not yet shelved into the pending
+list. Wrong-order or unknown boxes show a message and change nothing. (The
+app identifies the box from the order data, not from what the QR claims is
+inside, so a misprinted label cannot put the wrong stock away.) When one
+product sits on several lines of the same box, a scanned label whose
+quantity equals one line's remaining quantity goes wholly to that line;
+only otherwise is it split across the lines.
 
 **Select box — CN flow only:** cartons without a printed QR can still be
 worked box by box — tap the **選箱 (Select box)** button to open the box list,
@@ -93,6 +99,11 @@ first. With no shelf scanned yet, every product (or whole-carton) scan
 stages into the pending-scan dialog; the shelf scan at the end puts the
 whole list onto that shelf at once, and the batch-commit footer stays
 available as before.
+
+**Search — all flows:** the detail page has a search bar at the top that
+filters the item cards by part number / WCL item no / carton no / PO no.
+It only narrows the display — scanning still matches every item on the
+order.
 
 ## 5. Scan the shelf
 
