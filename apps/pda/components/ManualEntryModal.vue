@@ -2,8 +2,10 @@
 import CountrySelect from "~/components/CountrySelect.vue";
 import SearchableSelect from "~/components/SearchableSelect.vue";
 import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
+import { useFlowSteps } from "~/composables/useFlowSteps";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import type { ParsedFields } from "~/utils/parseOcrScan";
+import { ymdQuickEntryDateCode } from "~/utils/dateCode";
 import { normalizePartNo } from "~/utils/text";
 import { newClientRequestId } from "~/utils/clientRequestId";
 import { isUnknownCommitOutcome } from "~/utils/commitOutcome";
@@ -66,6 +68,10 @@ const { t } = useI18n();
 const { showToast } = useToast();
 const { parseRawValue } = useLabelScan();
 const warehouse = useWarehouse();
+// Flow's label date-code format (GET /config dateCodeFormat): YYYYMMDD quick
+// entries convert to this shape — the same format the backend's manual-entry
+// commit boundary expects (toCanonicalDateCode server-side).
+const { dateCodeFormat } = useFlowSteps();
 
 // Free-entry mode (no candidates, e.g. manual-receiving): suggestions come
 // from the parts master — debounced GET /parts?search= (server-side ILIKE,
@@ -82,6 +88,9 @@ const brandPartSet = ref<Set<string> | null>(null);
 const partNo = ref("");
 const partTouched = ref(false);
 const dateCode = ref("");
+// Set when the operator typed a complete 8-digit "date" that is not a real
+// calendar date (20261332) — the value is NOT auto-committed in that state.
+const dateCodeError = ref(false);
 const lotCode = ref("");
 const coo = ref("");
 const cow = ref("");
@@ -238,6 +247,7 @@ watch(
       partTouched.value = false;
       partNo.value = props.items.length === 1 ? props.items[0].value : "";
       dateCode.value = "";
+      dateCodeError.value = false;
       lotCode.value = "";
       coo.value = "";
       cow.value = "";
@@ -259,6 +269,23 @@ function close() {
     return;
   }
   emit("update:modelValue", false);
+}
+
+// YYYYMMDD quick entry on the date-code field (same pattern as
+// DateCodeCalendarDialog): a complete, real 8-digit date immediately
+// converts to the flow's label-format date code; an impossible date (e.g.
+// 20261332) shows an explicit error instead of silently committing. Shorter
+// inputs — 4-digit week codes and other label formats — pass through
+// untouched. Scan fills bypass this handler (no input event), so scanned
+// label codes are never rewritten.
+function onDateCodeInput() {
+  const result = ymdQuickEntryDateCode(dateCode.value, dateCodeFormat.value);
+  if (result.status === "converted") {
+    dateCode.value = result.code;
+    dateCodeError.value = false;
+  } else {
+    dateCodeError.value = result.status === "invalid";
+  }
 }
 
 function payload(qty: number) {
@@ -437,6 +464,7 @@ async function handleModalScan(raw: string): Promise<boolean> {
   if (focusedField.value === "dateCode") {
     if (parsed?.dateCode) dateCode.value = parsed.dateCode;
     else dateCode.value = value;
+    dateCodeError.value = false;
     return true;
   }
   if (focusedField.value === "lotCode") {
@@ -468,6 +496,7 @@ async function handleModalScan(raw: string): Promise<boolean> {
       qtyPerBox.value = parsed?.qty && parsed.qty > 0 ? parsed.qty : null;
     } else {
       if (parsed?.dateCode) dateCode.value = parsed.dateCode;
+      dateCodeError.value = false;
       if (parsed?.lotCode) lotCode.value = parsed.lotCode;
       if (!qtyPerBox.value && parsed?.qty && parsed.qty > 0) qtyPerBox.value = parsed.qty;
     }
@@ -598,9 +627,12 @@ async function onCameraScan() {
           type="text"
           inputmode="numeric"
           pattern="[0-9]*"
+          :class="{ 'modal__input--error': dateCodeError }"
+          @input="onDateCodeInput"
           @focus="focusedField = 'dateCode'"
           @blur="focusedField = null"
         />
+        <span v-if="dateCodeError" class="modal__error">{{ $t("manualEntry.dateCodeInvalid") }}</span>
       </label>
 
       <label class="modal__field">

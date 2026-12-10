@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
 import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
+import { useFlowSteps } from "~/composables/useFlowSteps";
+import { ymdQuickEntryDateCode } from "~/utils/dateCode";
 import type {
   ManualReceivingSessionItem,
   ManualReceivingSessionItemInput,
@@ -27,6 +29,10 @@ const errorMessage = useErrorMessage();
 
 const session = ref<ManualReceivingSessionState | null>(null);
 const loading = ref(true);
+// Flow's label date-code format (GET /config dateCodeFormat): the item-edit
+// dialog's YYYYMMDD quick entry converts to this shape — matching the value a
+// scanned/decoded label carries.
+const { dateCodeFormat } = useFlowSteps();
 
 async function load(): Promise<void> {
   try {
@@ -173,6 +179,25 @@ interface ItemDraft {
   raw: string;
 }
 const editItemDraft = ref<ItemDraft | null>(null);
+// Set when the operator typed a complete 8-digit "date" that is not a real
+// calendar date (20261332) — the item is NOT saved in that state.
+const editDateCodeError = ref(false);
+
+// YYYYMMDD quick entry on the item-edit date-code field (same pattern as
+// ManualEntryModal): a complete, real 8-digit date converts to the flow's
+// label-format date code; an impossible date (e.g. 20261332) shows an
+// explicit error. Shorter inputs pass through untouched.
+function onEditDateCodeInput() {
+  const draft = editItemDraft.value;
+  if (!draft) return;
+  const result = ymdQuickEntryDateCode(draft.dateCode, dateCodeFormat.value);
+  if (result.status === "converted") {
+    draft.dateCode = result.code;
+    editDateCodeError.value = false;
+  } else {
+    editDateCodeError.value = result.status === "invalid";
+  }
+}
 
 function openEditItem(item: ManualReceivingSessionItem) {
   editItemDraft.value = {
@@ -186,12 +211,14 @@ function openEditItem(item: ManualReceivingSessionItem) {
     cow: item.cow ?? "",
     raw: item.raw ?? "",
   };
+  editDateCodeError.value = false;
   editItemIsNew.value = false;
   editItemOpen.value = true;
 }
 
 function openNewItemDraft(draft: Omit<ItemDraft, "id">) {
   editItemDraft.value = { ...draft, id: null };
+  editDateCodeError.value = false;
   editItemIsNew.value = true;
   editItemOpen.value = true;
 }
@@ -567,7 +594,16 @@ function orderTotal(order: ManualReceivingSessionOrder): number {
         </label>
         <label class="modal__field">
           <span>{{ $t("manualReceiving.fields.dateCode") }}</span>
-          <input v-model="editItemDraft.dateCode" class="modal__input" type="text" inputmode="numeric" pattern="[0-9]*" />
+          <input
+            v-model="editItemDraft.dateCode"
+            class="modal__input"
+            type="text"
+            inputmode="numeric"
+            pattern="[0-9]*"
+            :class="{ 'modal__input--error': editDateCodeError }"
+            @input="onEditDateCodeInput"
+          />
+          <span v-if="editDateCodeError" class="modal__error">{{ $t("manualEntry.dateCodeInvalid") }}</span>
         </label>
         <label class="modal__field">
           <span>{{ $t("manualReceiving.fields.lotCode") }}</span>
@@ -774,6 +810,13 @@ function orderTotal(order: ManualReceivingSessionOrder): number {
   border-radius: 0.5rem;
   width: 100%;
   box-sizing: border-box;
+}
+.modal__input--error {
+  border-color: var(--danger, #dc2626);
+}
+.modal__error {
+  font-size: 0.8rem;
+  color: var(--danger, #dc2626);
 }
 .modal__actions {
   display: flex;

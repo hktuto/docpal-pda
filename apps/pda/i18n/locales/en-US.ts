@@ -304,6 +304,7 @@ export default {
     noPartNo: "Scan did not resolve a product — pick a Part No first",
     qtyRequired: "Fill QTY / Box first",
     dateCode: "Date Code",
+    dateCodeInvalid: "Invalid date — enter a real calendar date (YYYYMMDD, e.g. 20261207)",
     coo: "COO",
     cow: "COW",
     qtyPerBox: "QTY / Box",

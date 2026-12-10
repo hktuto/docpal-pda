@@ -295,6 +295,7 @@ export default {
     noPartNo: "掃描未能識別產品，請先選擇 Part No",
     qtyRequired: "請先填 QTY/盒",
     dateCode: "Date Code",
+    dateCodeInvalid: "日期無效，請輸入真實日期（YYYYMMDD，例：20261207）",
     coo: "COO",
     cow: "COW",
     qtyPerBox: "QTY / 盒",
