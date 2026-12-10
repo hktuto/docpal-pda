@@ -107,6 +107,7 @@
               class="batch-input"
               :placeholder="$t('adHocPutAway.dateCode')"
               :disabled="committing"
+              @input="batchDateError = false"
             />
             <input
               v-model="batchLotCode"
@@ -125,6 +126,7 @@
               <!-- {{ $t('adHocPutAway.applyBatch') }} -->
             </button>
           </div>
+          <div v-if="batchDateError" class="batch-date-error">{{ $t('adHocPutAway.picker.dateError') }}</div>
         </div>
 
         <div class="item-list">
@@ -139,11 +141,11 @@
               <span v-if="item.coo">COO: {{ item.coo }}</span>
             </div>
             <div class="item-card__actions">
-              <!-- Date-code picker (owner request 2026-12): tapping opens a
-                   calendar dialog; picking a day applies the ISO-week YYWW
-                   code (converted to the flow's label format). The dialog
-                   keeps a manual 4-digit override, so the old input-box
-                   entry path still exists inside it. -->
+              <!-- Date-code entry (owner change 2026-12-09): tapping opens
+                   a simple input dialog — an 8-digit YYYYMMDD date converts
+                   to the flow's label-format code, a 4-digit week code is
+                   accepted verbatim, an impossible 8-digit date shows an
+                   explicit error. -->
               <button
                 type="button"
                 class="item-input item-input--picker"
@@ -186,8 +188,9 @@
 
       </template>
 
-    <!-- Calendar date-code picker (owner request 2026-12) -->
-    <DateCodeCalendarDialog
+    <!-- Date-code entry dialog (owner change 2026-12-09, replaces the
+         calendar picker) -->
+    <DateCodeEntryDialog
       v-model:open="datePickerOpen"
       :initial-code="datePickerItem?.dateCode ?? ''"
       :format="dateCodeFormat"
@@ -241,7 +244,7 @@ import { useBrandSymbologyScope, brandWhitelistUnion } from "~/composables/useSc
 import { I18nError } from "~/composables/i18nError";
 import { parseAndIdentify, type OcrParseResult } from "~/utils/parseOcrScan";
 import { decodeLabel } from "~/utils/labelDecode";
-import { stageAdHocDateCode } from "~/utils/adHocPutAwayDateCode";
+import { resolveBatchDateCode, stageAdHocDateCode } from "~/utils/adHocPutAwayDateCode";
 import { buildReelIdentity } from "~/utils/reelIdentity";
 import {
   isUnexpectedSymbology,
@@ -254,7 +257,7 @@ import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import SearchableSelect from "~/components/SearchableSelect.vue";
 import ScanFab from "~/components/ScanFab.vue";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
-import DateCodeCalendarDialog from "~/components/DateCodeCalendarDialog.vue";
+import DateCodeEntryDialog from "~/components/DateCodeEntryDialog.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import type { AdHocPutAwayItem, Shelf } from "~/services/types";
 
@@ -285,6 +288,9 @@ const selectedLocation = ref("");
 const selectedShelf = ref("");
 const items = ref<AdHocPutAwayItem[]>([]);
 const batchDateCode = ref("");
+// Invalid 8-digit batch date (e.g. 20261332): shown inline in red, and the
+// batch is NOT applied — cleared on the next input.
+const batchDateError = ref(false);
 const batchLotCode = ref("");
 const committing = ref(false);
 // Blocking scan dialog (same UX as picking order detail): a failed scan
@@ -326,9 +332,10 @@ useHardwareScanner({
 // entry through the shared modal, master-resolved, staged like a scan.
 const manualEntryOpen = ref(false);
 
-// Item date-code calendar picker: the dialog converts a picked day to the
-// flow's label-format YYWW (labelDateCodeFromDate — ISO week + dateCodeFormat
-// pair swap) or accepts a manual 4-digit override; empty confirm clears.
+// Item date-code entry dialog: an 8-digit YYYYMMDD date converts through
+// ymdQuickEntryDateCode to the flow's label-format code (ISO week +
+// dateCodeFormat pair swap); a manual 4-digit week code passes verbatim;
+// empty confirm clears.
 const datePickerOpen = ref(false);
 const datePickerItem = ref<AdHocPutAwayItem | null>(null);
 
@@ -700,13 +707,29 @@ function removeItem(idx: number) {
 }
 
 function applyBatch() {
-  if (!batchDateCode.value && !batchLotCode.value) return;
+  const rawDate = batchDateCode.value.trim();
+  if (!rawDate && !batchLotCode.value) return;
+  // YYYYMMDD quick entry (same conversion as the dialog / ManualEntryModal):
+  // a real 8-digit date converts to the flow's label format, an impossible
+  // 8-digit date rejects the whole batch application with an inline error
+  // (never applied silently), and a 4-digit week code passes verbatim. The
+  // commit endpoint canonicalizes server-side at the lot boundary.
+  let dateCode: string | null = null;
+  if (rawDate) {
+    const result = resolveBatchDateCode(rawDate, dateCodeFormat.value);
+    if (!result.ok) {
+      batchDateError.value = true;
+      return;
+    }
+    dateCode = result.code;
+  }
   for (const item of items.value) {
-    if (batchDateCode.value) item.dateCode = batchDateCode.value;
+    if (dateCode) item.dateCode = dateCode;
     if (batchLotCode.value) item.lotCode = batchLotCode.value;
   }
   batchDateCode.value = "";
   batchLotCode.value = "";
+  batchDateError.value = false;
   showToast(t("adHocPutAway.batchApplied"));
 }
 
@@ -942,6 +965,12 @@ async function confirmCommit() {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   font-size: 0.875rem;
+}
+
+.batch-date-error {
+  margin-top: 0.25rem;
+  font-size: 0.8125rem;
+  color: var(--danger, #dc2626);
 }
 
 .scan-row {

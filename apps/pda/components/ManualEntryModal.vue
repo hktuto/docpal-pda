@@ -272,7 +272,7 @@ function close() {
 }
 
 // YYYYMMDD quick entry on the date-code field (same pattern as
-// DateCodeCalendarDialog): a complete, real 8-digit date immediately
+// DateCodeEntryDialog): a complete, real 8-digit date immediately
 // converts to the flow's label-format date code; an impossible date (e.g.
 // 20261332) shows an explicit error instead of silently committing. Shorter
 // inputs — 4-digit week codes and other label formats — pass through
