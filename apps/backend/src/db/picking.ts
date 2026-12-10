@@ -915,6 +915,11 @@ export interface PickingPackageDetail {
   scannedDrawingNo?: string | null;
   /** Aggregate-scan part key — the raw part_no stored on unbound packages. */
   partNo?: string | null;
+  /** Order-level scan record only (2026-12-20 owner request): the PO/order_no
+   *  from the FIRST matching picking item's additional_data (part-level
+   *  association — the package itself is unbound). Null on item-bound rows
+   *  (the item payload carries it) and when no matching item holds one. */
+  itemOrderNo?: string | null;
   shippingBoxId: string | null;
   sourceType: string;
   sourceId: string;
@@ -945,6 +950,11 @@ export interface PickingItemDetail {
   /** 客戶料號 — picking_items.cust_part_no, populated by the VMI upload
    *  ("Customer Item" column); null on non-VMI/legacy rows. */
   custPartNo: string | null;
+  /** PO/order number from picking_items.additional_data ->> 'order_no'
+   *  (2026-12-20 owner request: the picking-finished scan table's PO No
+   *  column). Named itemOrderNo — distinct from the order-level poNo
+   *  (picking_orders.po_no) and from additional_data's own 'po_no' key. */
+  itemOrderNo: string | null;
   allocations: PickingAllocationDetail[];
   packages: PickingPackageDetail[];
 }
@@ -1113,7 +1123,8 @@ export async function getPickingOrderDetail(
         pi.qty, pi.picked_qty AS "pickedQty", pi.allocated_qty AS "allocatedQty",
         pi.line_id AS "lineId", pi.line_number AS "lineNumber",
         pi.shipment_number AS "shipmentNumber", pi.status,
-        pi.cust_part_no AS "custPartNo"
+        pi.cust_part_no AS "custPartNo",
+        pi.additional_data ->> 'order_no' AS "itemOrderNo"
       FROM picking_items pi
       -- Upstream-synced DBs may carry duplicate parts rows per wcl_item_no
       -- (the unique constraint is not enforced everywhere — observed on the
@@ -1311,6 +1322,10 @@ export async function getPickingOrderDetail(
            LIMIT 1),
           pp.picking_part_no
         ) AS "partNo",
+        (SELECT pi.additional_data ->> 'order_no' FROM picking_items pi
+         WHERE pi.picking_order_id = pp.picking_order_id AND pi.part_no = pp.picking_part_no
+           AND pi.additional_data ->> 'order_no' IS NOT NULL
+         ORDER BY pi.created_date, pi.id LIMIT 1) AS "itemOrderNo",
         il.drawing_no AS "drawingNo",
         il.shelf_code AS "sourceShelfCode",
         ro.batch_no AS "sourceBatchNo",

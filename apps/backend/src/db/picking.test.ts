@@ -480,6 +480,53 @@ test("detail: nested shape — order, items with allocations/packages, boxes; 40
   assert.equal(notFound.message, "picking_order_not_found");
 });
 
+// Item PO No (additional_data ->> 'order_no', owner request 2026-12-20):
+// item rows carry their own value; the order-level scan record inherits it
+// via the part-level item match (unbound reel packages).
+test("detail: itemOrderNo — item rows + orderScanRecord carry additional_data.order_no", async () => {
+  await reseed(client);
+  const { orderId } = await seededOrderAllocated();
+
+  await client.db.execute(
+    sql`UPDATE picking_items SET additional_data = jsonb_build_object('order_no', 'CUST-PO-77')
+        WHERE picking_order_id = ${orderId} AND part_no = 'RK73H1JTTD1002F'`
+  );
+
+  const detail = await getPickingOrderDetail(client.db, orderId);
+  const withPo = detail.items.find((i) => i.partNo === "RK73H1JTTD1002F")!;
+  const withoutPo = detail.items.find((i) => i.partNo === "RK73H1JTTD2202F")!;
+  assert.equal(withPo.itemOrderNo, "CUST-PO-77");
+  assert.equal(withoutPo.itemOrderNo, null);
+
+  // Unbound reel-scan package → orderScanRecord: no item binding, but the
+  // matching part's item order_no still rides the row.
+  const actorId = await actorIdOf();
+  await scanPickingOrderReel(client.db, orderId, {
+    actorId,
+    qty: 100,
+    partNo: "RK73H1JTTD1002F",
+    barcode: "2811225000000000000000100456",
+    scannedDateCode: "2551",
+  });
+  const detail2 = await getPickingOrderDetail(client.db, orderId);
+  assert.equal(detail2.orderScanRecord.length, 1);
+  assert.equal(detail2.orderScanRecord[0].partNo, "RK73H1JTTD1002F");
+  assert.equal(detail2.orderScanRecord[0].itemOrderNo, "CUST-PO-77");
+
+  // A scan of a part whose items hold no order_no → null (empty value).
+  await scanPickingOrderReel(client.db, orderId, {
+    actorId,
+    qty: 100,
+    partNo: "RK73H1JTTD2202F",
+    barcode: "2811225000000000000000100789",
+    scannedDateCode: "2551",
+  });
+  const detail3 = await getPickingOrderDetail(client.db, orderId);
+  const noPoRow = detail3.orderScanRecord.find((p) => p.partNo === "RK73H1JTTD2202F");
+  assert.ok(noPoRow);
+  assert.equal(noPoRow.itemOrderNo, null);
+});
+
 test("detail: allocation lot carries the shelf warning (null when unset)", async () => {
   await reseed(client);
   const { orderId } = await seededOrderAllocated();

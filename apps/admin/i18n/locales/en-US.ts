@@ -669,6 +669,7 @@ export default {
           statRescanned: "Re-scanned / required",
           statVerified: "Verified packages",
           scanDataTitle: "Actual pick scan data",
+          poNo: "PO No",
           rescanned: "Re-scan",
           source: "Source",
           sourceDc: "Source date code",
