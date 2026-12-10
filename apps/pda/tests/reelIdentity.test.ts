@@ -37,6 +37,23 @@ describe("buildReelIdentity", () => {
     ).toBe("P1|LOT9|S1|5");
   });
 
+  it("a KOA reel with NO lot AND no date decodes to NULL identity → the raw key guards it (2026-12-09 fix)", () => {
+    // BUG fix 2026-12-09: scanned ad-hoc items no longer inherit today's
+    // date code, so a KOA label like `:MPN::54:X::S606:KOA+MPN` (no lot, no
+    // date) stages dateCode NULL. There is nothing to fall back on for the
+    // lot component → identity NULL → the caller's whole-raw comparison
+    // decides: the identical raw string is blocked on a rescan; raw-tail
+    // variants of the same physical label are NOT blocked (unchanged from
+    // before the fix — the today-default never entered the identity, which
+    // was computed before the default was applied).
+    const koa = { partNo: "RK73H1JTTD1002F", dateCode: null, serialNo: "S606", qty: 300 };
+    expect(buildReelIdentity(koa)).toBeNull();
+    // Same input with a defaulted (today) date code would have produced an
+    // identity — the fix must NOT silently create one, or dedup keys would
+    // change with the scan date.
+    expect(buildReelIdentity({ ...koa, dateCode: "5026" })).toBe("RK73H1JTTD1002F|5026|S606|300");
+  });
+
   it("returns NULL when any component is still missing (raw fallback applies)", () => {
     expect(buildReelIdentity({ partNo: "P1", lotCode: "L", serialNo: "S1", qty: 5 })).not.toBeNull();
     expect(buildReelIdentity({ partNo: "", lotCode: "L", serialNo: "S1", qty: 5 })).toBeNull();

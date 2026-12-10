@@ -241,7 +241,7 @@ import { useBrandSymbologyScope, brandWhitelistUnion } from "~/composables/useSc
 import { I18nError } from "~/composables/i18nError";
 import { parseAndIdentify, type OcrParseResult } from "~/utils/parseOcrScan";
 import { decodeLabel } from "~/utils/labelDecode";
-import { dateToDateCode, toLabelDateCode } from "~/utils/dateCode";
+import { stageAdHocDateCode } from "~/utils/adHocPutAwayDateCode";
 import { buildReelIdentity } from "~/utils/reelIdentity";
 import {
   isUnexpectedSymbology,
@@ -372,7 +372,10 @@ async function commitManualEntry(payload: {
     partNo,
     wclItemNo,
     qty: payload.qty,
-    dateCode: payload.dateCode || null,
+    // Manual-entry path: an empty date code defaults to today in the flow's
+    // label format (the old addItem default, now scoped to manual entry so a
+    // scanned label with no date — e.g. KOA QR — keeps NULL).
+    dateCode: stageAdHocDateCode(payload.dateCode || null, "manual", dateCodeFormat.value),
     lotCode: payload.lotCode || null,
     coo: payload.coo || null,
     cow: payload.cow || null,
@@ -671,15 +674,13 @@ function addItem(item: AdHocPutAwayItem, rawScan?: string): boolean {
     item.orgId = Number(orgId);
     item.subInventoryCode = subInventoryCode;
   }
-  // Default date code to today's code. The commit endpoint treats the whole
-  // body as the label/upstream format and canonicalizes it server-side at the
-  // lot boundary (spec 2026-10-22), so the default is converted canonical →
-  // label before posting — the stored lot lands on canonical YYWW either way.
-  // Scanned label codes are posted verbatim (they already ARE label format);
-  // converting them here as well would double-swap on the backend.
-  if (!item.dateCode) {
-    item.dateCode = toLabelDateCode(dateToDateCode(new Date()), dateCodeFormat.value);
-  }
+  // Date code: posted verbatim in the label format — scanned label codes
+  // already ARE label format, and a scanned label with no date (e.g. KOA QR
+  // without a date segment) keeps NULL (label facts win; BUG fix 2026-12-09:
+  // the old today-default here wrongly stamped scanned items). The commit
+  // endpoint canonicalizes server-side at the lot boundary (spec 2026-10-22).
+  // Only the manual-entry path defaults an empty code (stageAdHocDateCode in
+  // commitManualEntry, applied before addItem is called).
   // Newest first: last scanned label shows at the top of the list.
   items.value.unshift(item);
   return true;
