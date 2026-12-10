@@ -7,7 +7,9 @@ const api = useApi();
 const rows = ref<any[]>([]);
 const total = ref(0);
 const loading = ref(false);
+const exporting = ref(false);
 const error = ref("");
+const apiBaseUrl = useRuntimeConfig().public.apiBaseUrl as string;
 
 // Filters
 const filterSupplier = ref("");
@@ -93,6 +95,37 @@ function applyFilters() {
   load();
 }
 
+// Export ALL batches matching the current filters (server ignores paging) as
+// an xlsx download — backend GET /admin/ad-hoc-put-aways/export.
+async function exportExcel() {
+  if (exporting.value) return;
+  exporting.value = true;
+  error.value = "";
+  try {
+    const params = new URLSearchParams();
+    if (filterSupplier.value) params.set("supplierCode", filterSupplier.value);
+    if (filterShelf.value) params.set("shelfCode", filterShelf.value);
+    if (filterFrom.value) params.set("from", filterFrom.value);
+    if (filterTo.value) params.set("to", filterTo.value);
+    const token = localStorage.getItem("admin_token");
+    const res = await fetch(`${apiBaseUrl}/admin/ad-hoc-put-aways/export?${params}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!res.ok) throw new Error((await res.text()).trim() || `Request failed (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ad-hoc-put-aways-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (e: any) {
+    error.value = `${t("admin.pages.adHocPutAways.exportError")}: ${e.message}`;
+  } finally {
+    exporting.value = false;
+  }
+}
+
 onMounted(() => {
   load();
   loadFilterOptions();
@@ -136,6 +169,9 @@ onMounted(() => {
         <span>{{ $t("admin.pages.adHocPutAways.filterTo") }}</span>
         <input v-model="filterTo" type="date" @change="applyFilters" />
       </label>
+      <button class="btn" :disabled="exporting" @click="exportExcel">
+        {{ $t("admin.pages.adHocPutAways.exportExcel") }}
+      </button>
     </div>
 
     <div v-if="error" class="error-banner">{{ error }}</div>

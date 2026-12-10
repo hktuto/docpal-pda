@@ -513,6 +513,8 @@ export default {
         filterFrom: "From",
         filterTo: "To",
         noResults: "No ad-hoc put-away batches found.",
+        exportExcel: "Export to Excel",
+        exportError: "Excel export failed",
         detailTitle: "Ad-Hoc Put-Away — {id}",
         backToList: "Back to list",
         items: "Items",
