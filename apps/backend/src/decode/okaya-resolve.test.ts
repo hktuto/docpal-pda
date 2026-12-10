@@ -4,7 +4,10 @@
 // resolves the bare base MPN through the parts master (brands/okaya.ts,
 // KOA resolver pattern); exact XT parts ("LE104-M-C-XT", "RE474-L-XT")
 // match the label's own values on the normal pass and are untouched; no
-// master hit stays unmatched (manual flow). Mirrors resolve.test.ts.
+// master hit stays unmatched (manual flow). The normal pass (gated=false,
+// no targets — ad-hoc put-away) does the same reverse-lookup without the
+// target vouch, exact hits only (owner follow-up 2026-12-09).
+// Mirrors resolve.test.ts.
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -88,6 +91,40 @@ test("real XT part numbers exact-match and are never rewritten", async () => {
     assert.equal(result.matched, true, partNo);
     assert.equal(result.parsed.itemId, partNo);
   }
+});
+
+test("ad-hoc (no targets, normal pass): XT-tail label resolves the base part", async () => {
+  // Owner follow-up 2026-12-09: ad-hoc put-away carries no order targets, so
+  // the resolver only runs gated=false — the bare base MPN must still be
+  // reverse-resolved through the master (exact hit earns the rewrite).
+  const result = await decodeScan(client.db, {
+    raw: "C26X30-4480{02LE104XT[LE104      XT!4000^2026/12/1+0967058",
+  });
+  assert.equal(result.matched, true);
+  assert.equal(result.parsed.itemId, "LE104");
+  assert.equal(result.parsed.wclItemNo, "OKAYA-LE104");
+  assert.equal(result.parsed.qty, 4000);
+  assert.equal(result.parsed.serialNo, "0967058");
+});
+
+test("ad-hoc (no targets, normal pass): real XT part keeps the label's own values", async () => {
+  // The full needle exact-matches the master ("RE474-L-XT") — no rewrite;
+  // parsed.itemId stays the template-normalized label value (dashes kept).
+  const result = await decodeScan(client.db, {
+    raw: "C26X30-4481{RE474-L-XT!100",
+  });
+  assert.equal(result.matched, true);
+  assert.equal(result.parsed.itemId, "RE474-L-XT");
+});
+
+test("ad-hoc (no targets, normal pass): unknown part with XT tail is not fabricated", async () => {
+  // No master row claims the base — the label's own values stand (matched
+  // stays true; the downstream no_match flow takes over).
+  const result = await decodeScan(client.db, {
+    raw: "C26X30-4482{LE999      XT!10",
+  });
+  assert.equal(result.matched, true);
+  assert.equal(result.parsed.itemId, "LE999XT");
 });
 
 test("no matching master row stays unmatched (manual flow, no fabrication)", async () => {
