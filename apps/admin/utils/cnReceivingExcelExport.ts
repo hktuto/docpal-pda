@@ -36,6 +36,37 @@ export function firstJsonb(items: CnOrderItemRow[], key: string): string {
   return "";
 }
 
+/** Instance office name for the 收貨辦事處 info row, keyed by the backend
+ *  /config warehouseCode (WAREHOUSE_CODE env). Only the three live warehouse
+ *  instances map to a name — anything else (unknown code / read failure)
+ *  stays blank (owner rule 2026-12-10). */
+export function cnWarehouseOfficeName(warehouseCode: string | null | undefined): string {
+  switch (String(warehouseCode ?? "").toLowerCase()) {
+    case "sz":
+      return "深圳";
+    case "sh":
+      return "上海";
+    case "hk":
+      return "香港";
+    default:
+      return "";
+  }
+}
+
+/** Supplier 簡稱 derived from the order's own CN 編號 when the workflow row
+ *  carries no supplier (e.g. upstream-synced orders without an upload
+ *  workflow). Number shapes: `[WH]-[BRAND]-yyyymmdd-[seq]` (branded uploads,
+ *  e.g. HK-TE-20261010-01 → TE) and the legacy `[BRAND]yyyymmdd-[seq]`
+ *  (e.g. TE20261010-2 → TE). Manifest orders (`[WH]-[truckRef]`) don't match
+ *  either shape — the truck ref is not a supplier — so they stay blank. */
+export function cnSupplierFromBatchNo(batchNo: string): string {
+  const no = (batchNo ?? "").toUpperCase();
+  const branded = no.match(/^[A-Z0-9]+-([A-Z0-9]+)-\d{8}-\d+$/);
+  if (branded) return branded[1] ?? "";
+  const legacy = no.match(/^([A-Z]+)\d{8}-\d+$/);
+  return legacy ? (legacy[1] ?? "") : "";
+}
+
 function numeric(value: string | null): number {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
@@ -122,10 +153,19 @@ export function sortCnItemsByPoLine(items: CnOrderItemRow[]): CnOrderItemRow[] {
   });
 }
 
+export interface CnExportOptions {
+  /** The instance's warehouseCode from GET /config (WAREHOUSE_CODE env) —
+   *  drives the 收貨辦事處 info row (SZ=深圳, SH=上海, HK=香港). The caller
+   *  (pages/receiving-cn/[batchNo].vue downloadExcel) fetches /config and
+   *  passes it; blank/unknown = blank row. */
+  warehouseCode?: string | null;
+}
+
 /** Build the sheet AOA for a CN order detail, mirroring the original form.
  * Item rows are emitted sorted by po_line (the sheet's row index; blanks
  * trail) so a re-imported file preserves the intended order. */
-export function buildCnReceivingExportAoa(detail: CnOrderDetail): CnExportAoa {  const items = sortCnItemsByPoLine(detail.items);
+export function buildCnReceivingExportAoa(detail: CnOrderDetail, opts: CnExportOptions = {}): CnExportAoa {
+  const items = sortCnItemsByPoLine(detail.items);
   const aoa: (string | number)[][] = [];
 
   // Title (merged A-E) and the 編號 row, exactly where the parser looks.
@@ -136,13 +176,19 @@ export function buildCnReceivingExportAoa(detail: CnOrderDetail): CnExportAoa { 
   aoa.push(refRow);
   aoa.push([]);
 
-  // Label/value header rows. Precedence: the items' jsonb passthrough (when
-  // the workflow stored them there), then the matched upload workflow's
-  // payload (the _cn tables carry none of these), else blank.
+  // Label/value header rows (owner rules 2026-12-10 — the info region used
+  // to come out empty because the jsonb/workflow sources rarely carry the
+  // values):
+  // - 收貨辦事處: the INSTANCE's warehouseCode (SZ=深圳, SH=上海, HK=香港),
+  //   never the sheet's own header value.
+  // - 供應商: the upload template's supplier — items' jsonb passthrough,
+  //   then the matched upload workflow row, then the brand segment of the
+  //   CN 編號 (covers synced orders with no workflow row).
+  // - 發票號碼: the order's batchNo (the CN 編號), per the owner's rule.
   const wf = detail.workflow;
   aoa.push([
     "收貨辦事處:  ",
-    firstJsonb(items, "receivedOffice") || wf?.receivedOffice || "",
+    cnWarehouseOfficeName(opts.warehouseCode),
     "",
     "",
     "",
@@ -150,8 +196,8 @@ export function buildCnReceivingExportAoa(detail: CnOrderDetail): CnExportAoa { 
     "收貨日期:",
     detail.order.deliveryDate ?? wf?.receivedDate ?? "",
   ]);
-  aoa.push(["供應商:", firstJsonb(items, "supplier") || wf?.supplier || ""]);
-  aoa.push(["發票號碼:", firstJsonb(items, "receiptNo") || wf?.receiptNo || ""]);
+  aoa.push(["供應商:", firstJsonb(items, "supplier") || wf?.supplier || cnSupplierFromBatchNo(detail.order.batchNo)]);
+  aoa.push(["發票號碼:", detail.order.batchNo]);
   // 收貨人: the PDA operators who actually scanned the items (display names),
   // falling back to the order assignee (username) when nothing is scanned yet.
   aoa.push(["收貨人:", detail.order.scannedByNames || detail.order.assignee || ""]);
