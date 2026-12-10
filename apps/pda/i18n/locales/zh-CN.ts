@@ -929,16 +929,7 @@ export default {
     shelfClear: "清除货架",
     shelfSelected: "已选择货架 {shelf}",
     locationRequired: "请为所有明细选择位置",
-    picker: {
-      title: "输入日期码",
-      inputLabel: "日期 YYYYMMDD 或 4 位周码",
-      inputPlaceholder: "例如 20261207 或 2650",
-      preview: "日期代码",
-      dateError: "无效日期，请输入真实存在的日期（YYYYMMDD）",
-      cancel: "取消",
-      confirm: "确认",
-      clear: "清除",
-    },
+    dateCodeError: "无效日期，请输入真实存在的日期（YYYYMMDD）",
   },
   shelfExchange: {
     stepSource: "扫描源货架二维码",

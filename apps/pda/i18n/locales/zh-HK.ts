@@ -920,16 +920,7 @@ export default {
     shelfClear: "清除貨架",
     shelfSelected: "已選擇貨架 {shelf}",
     locationRequired: "請為所有項目選擇位置",
-    picker: {
-      title: "輸入日期碼",
-      inputLabel: "日期 YYYYMMDD 或 4 位週碼",
-      inputPlaceholder: "例如 20261207 或 2650",
-      preview: "日期代碼",
-      dateError: "無效日期，請輸入真實存在的日期（YYYYMMDD）",
-      cancel: "取消",
-      confirm: "確認",
-      clear: "清除",
-    },
+    dateCodeError: "無效日期，請輸入真實存在的日期（YYYYMMDD）",
   },
   shelfExchange: {
     stepSource: "掃描源貨架二維碼",
