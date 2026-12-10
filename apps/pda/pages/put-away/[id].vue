@@ -899,7 +899,7 @@ function openBoxDialogManual(raw: CnBoxEntry<PutAwayExpectedItem>) {
     totalBoxes: raw.totalBoxes,
   };
   boxDialogLineIds.value = raw.lines.map((l) => l.id);
-  boxSelection.value = null;
+  boxSelection.value = [];
 }
 
 function onBoxPickerSelect(entry: CnBoxPickerEntry) {
@@ -1035,7 +1035,7 @@ function openBoxDialog(qr: CnBoxQr): boolean {
     totalBoxes: qr.totalBoxes,
   };
   boxDialogLineIds.value = target.lines.map((l) => l.id);
-  boxSelection.value = null;
+  boxSelection.value = [];
   return true;
 }
 
