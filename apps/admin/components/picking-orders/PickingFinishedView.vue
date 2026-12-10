@@ -235,6 +235,9 @@ interface ScanRow {
   id: string;
   partNo: string;
   wclItemNo: string | null;
+  /** PO No — the item's additional_data.order_no (owner request
+   *  2026-12-20); null on orderScanRecord rows without a matching item. */
+  poNo: string | null;
   line: string;
   qty: number;
   rescannedQty: number;
@@ -302,6 +305,7 @@ const scanRows = computed<ScanRow[]>(() => [
         id: p.id,
         partNo: item.partNo,
         wclItemNo: item.wclItemNo,
+        poNo: item.itemOrderNo ?? null,
         line: `${item.lineNumber ?? "—"} / ${item.shipmentNumber ?? "—"}`,
         qty: p.qty,
         rescannedQty: p.rescannedQty ?? 0,
@@ -339,6 +343,7 @@ const scanRows = computed<ScanRow[]>(() => [
       id: p.id,
       partNo: p.scannedWclItemNo ?? p.scannedPartNo ?? props.order.orderNo ?? "",
       wclItemNo: p.scannedWclItemNo ?? null,
+      poNo: p.itemOrderNo ?? null,
       line: "—",
       qty: p.qty,
       rescannedQty: p.rescannedQty ?? 0,
@@ -368,6 +373,7 @@ const scanRows = computed<ScanRow[]>(() => [
 
 const scanColumnDefs = computed<AdminColumnDef<ScanRow>[]>(() => [
   { key: "partNo", label: t("admin.fields.partNo"), accessor: (r) => r.wclItemNo ?? r.partNo, size: 150 },
+  { key: "poNo", label: t("admin.pages.pickingOrders.pickingFinished.poNo"), accessor: (r) => r.poNo ?? "—", size: 120 },
   { key: "line", label: t("admin.pages.pickingOrders.line"), accessor: (r) => r.line, size: 100 },
   { key: "qty", label: t("admin.pages.pickingOrders.required"), size: 80 },
   { key: "rescannedQty", label: t("admin.pages.pickingOrders.pickingFinished.rescanned"), size: 90 },

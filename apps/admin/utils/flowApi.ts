@@ -72,6 +72,11 @@ export interface PickingItemRow {
    *  Item" column; null on non-VMI/legacy rows (optional — backends predating
    *  the column omit it). */
   custPartNo?: string | null;
+  /** PO/order no — picking_items.additional_data ->> 'order_no' (owner
+   *  request 2026-12-20: the picking-finished scan table's PO No column).
+   *  Distinct from the order-level poNo (picking_orders.po_no). Optional —
+   *  backends predating the field omit it. */
+  itemOrderNo?: string | null;
   allocations: {
     id: string;
     qty: number;
@@ -159,6 +164,10 @@ export interface PickingItemRow {
     sourceShelfCode?: string | null;
     sourceBatchNo?: string | null;
     sourceDateCode?: string | null;
+    /** orderScanRecord rows only: the matching picking item's
+     *  additional_data.order_no (part-level association; the package itself
+     *  is unbound). Null on item-bound rows — the parent item carries it. */
+    itemOrderNo?: string | null;
   }[];
   /** Order-level scan record (2026-11-19 aggregate scan-record): unbound
    *  reel-scan packages — one row per scan, independent of line items. */

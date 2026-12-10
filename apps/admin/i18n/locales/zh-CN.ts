@@ -668,6 +668,7 @@ export default {
           statRescanned: "已复扫 / 需求",
           statVerified: "已查货包装",
           scanDataTitle: "实际拣货扫描数据",
+          poNo: "PO 号",
           rescanned: "复扫",
           source: "来源",
           sourceDc: "来源日期码",
