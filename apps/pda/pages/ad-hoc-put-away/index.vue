@@ -242,7 +242,7 @@ import { useBrandSymbologyScope, brandWhitelistUnion } from "~/composables/useSc
 import { I18nError } from "~/composables/i18nError";
 import { parseAndIdentify, type OcrParseResult } from "~/utils/parseOcrScan";
 import { decodeLabel } from "~/utils/labelDecode";
-import { resolveBatchDateCode, stageAdHocDateCode } from "~/utils/adHocPutAwayDateCode";
+import { resolveBatchDateCode } from "~/utils/adHocPutAwayDateCode";
 import { buildReelIdentity } from "~/utils/reelIdentity";
 import {
   isUnexpectedSymbology,
@@ -395,10 +395,10 @@ async function commitManualEntry(payload: {
     partNo,
     wclItemNo,
     qty: payload.qty,
-    // Manual-entry path: an empty date code defaults to today in the flow's
-    // label format (the old addItem default, now scoped to manual entry so a
-    // scanned label with no date — e.g. KOA QR — keeps NULL).
-    dateCode: stageAdHocDateCode(payload.dateCode || null, "manual", dateCodeFormat.value),
+    // Manual-entry path: no date-code default on any path — an empty date
+    // code stays NULL (owner decision 2026-12-09; a fabricated production
+    // date is worse than a NULL lot boundary).
+    dateCode: payload.dateCode || null,
     lotCode: payload.lotCode || null,
     coo: payload.coo || null,
     cow: payload.cow || null,
@@ -702,8 +702,8 @@ function addItem(item: AdHocPutAwayItem, rawScan?: string): boolean {
   // without a date segment) keeps NULL (label facts win; BUG fix 2026-12-09:
   // the old today-default here wrongly stamped scanned items). The commit
   // endpoint canonicalizes server-side at the lot boundary (spec 2026-10-22).
-  // Only the manual-entry path defaults an empty code (stageAdHocDateCode in
-  // commitManualEntry, applied before addItem is called).
+  // No path defaults an empty code to today (owner decision 2026-12-09:
+  // manual entry posts payload.dateCode || null directly).
   // Newest first: last scanned label shows at the top of the list.
   items.value.unshift(item);
   return true;
