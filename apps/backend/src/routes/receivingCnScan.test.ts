@@ -48,6 +48,7 @@ interface SeedItem {
   wclItemNo?: string;
   poNo?: string;
   poLine?: string;
+  ctnNo?: string;
   dateCode?: string;
   lotCode?: string;
   coo?: string;
@@ -71,9 +72,9 @@ async function seedScanningOrder(batchNo: string, items: SeedItem[]): Promise<{ 
     itemIds.push(itemId);
     const it = items[i];
     await client.db.execute(
-      sql`INSERT INTO receiving_invoice_items_cn (id, receiving_invoice_id, part_no, wcl_item_no, po_no, po_line, line_qty, received_qty, date_code, lot_code, coo, cow, org_id, sub_inventory_code)
+      sql`INSERT INTO receiving_invoice_items_cn (id, receiving_invoice_id, part_no, wcl_item_no, po_no, po_line, line_qty, received_qty, ctn_no, date_code, lot_code, coo, cow, org_id, sub_inventory_code)
           VALUES (${itemId}, ${`cn-inv-${batchNo}`}, ${it.partNo}, ${it.wclItemNo ?? null}, ${it.poNo ?? "PO-1"}, ${it.poLine ?? null},
-                  ${it.lineQty}, 0, ${it.dateCode ?? null}, ${it.lotCode ?? null}, ${it.coo ?? null}, ${it.cow ?? null}, 2, 'STORE1')`
+                  ${it.lineQty}, 0, ${it.ctnNo ?? null}, ${it.dateCode ?? null}, ${it.lotCode ?? null}, ${it.coo ?? null}, ${it.cow ?? null}, 2, 'STORE1')`
     );
   }
   return { orderId, itemIds };
@@ -484,6 +485,142 @@ test("aggregate scan: validation 400s; non-scanning order → 409; unknown order
   const closed = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-A", qty: 1 });
   assert.equal(closed.status, 409);
   assert.match(await closed.text(), /order_not_scanning/);
+});
+
+test("box scan (takes): one event credits different parts at their remaining qty; resolved lines skipped; no over-credit", async () => {
+  await reseed(client);
+  const token = await login("operator", "DocPal2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SCAN-BOX1", [
+    { partNo: "PART-A", lineQty: 100, ctnNo: "1" },
+    { partNo: "PART-B", lineQty: 50, ctnNo: "1" },
+    { partNo: "PART-C", lineQty: 10, ctnNo: "2" },
+  ]);
+  // PART-B partially scanned first (40/50) so the box credit must cap it.
+  const pre = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, { partNo: "PART-B", qty: 40 });
+  assert.equal(pre.status, 200);
+
+  const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    takes: [
+      { itemId: itemIds[0], qty: 100 }, // full remaining → ok
+      { itemId: itemIds[1], qty: 999 }, // capped at remaining 10
+      { itemId: itemIds[2], qty: 3 }, // different part, same event
+    ],
+    raw: "0;INV-CN-SCAN-BOX1;1;2;3;...",
+  });
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as AggregateResponse;
+  const [l1, l2, l3] = body.items;
+  assert.deepEqual([l1.scanQty, l1.scanStatus], [100, "ok"]);
+  assert.deepEqual([l2.scanQty, l2.scanStatus], [50, "ok"]); // 40 + capped 10
+  assert.deepEqual([l3.scanQty, l3.scanStatus], [3, null]); // partial stays open
+  assert.equal(body.lastScan.overQty, 0); // box takes never over-credit
+  // The event's takes carry the CAPPED amounts and qty is their sum.
+  const event = body.scanEvents[0];
+  assert.deepEqual(event.takes, [
+    { itemId: itemIds[0], qty: 100 },
+    { itemId: itemIds[1], qty: 10 },
+    { itemId: itemIds[2], qty: 3 },
+  ]);
+  assert.equal(event.qty, 113);
+  assert.equal(event.raw, "0;INV-CN-SCAN-BOX1;1;2;3;...");
+
+  // Detail rows expose invoice_no (the PDA's box grouping key).
+  const detailRes = await call(token, "GET", `/receiving-cn/scan-tasks/${orderId}`);
+  const detail = (await detailRes.json()) as AggregateResponse & { items: { invoiceNo: string | null }[] };
+  assert.equal(detail.items[0].invoiceNo, "INV-CN-SCAN-BOX1");
+});
+
+test("box scan (takes): validation, foreign/resolved itemIds, all-done 409, idempotent replay + conflict", async () => {
+  await reseed(client);
+  const token = await login("operator", "DocPal2026!");
+  const { orderId, itemIds } = await seedScanningOrder("CN-SCAN-BOX2", [
+    { partNo: "PART-A", lineQty: 100, ctnNo: "1" },
+    { partNo: "PART-B", lineQty: 50, ctnNo: "1" },
+  ]);
+
+  // Validation 400s: non-array / empty / bad entries / duplicate ids / qty together with takes.
+  for (const bad of [
+    { takes: "nope" },
+    { takes: [] },
+    { takes: [{ itemId: itemIds[0], qty: 0 }] },
+    { takes: [{ itemId: itemIds[0], qty: 1.5 }] },
+    { takes: [{ itemId: 5, qty: 1 }] },
+    { takes: [{ itemId: itemIds[0], qty: 1 }, { itemId: itemIds[0], qty: 2 }] },
+    { takes: [{ itemId: itemIds[0], qty: 1 }], qty: 5 },
+  ]) {
+    const res = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, bad);
+    assert.equal(res.status, 400, JSON.stringify(bad));
+    assert.match(await res.text(), /invalid_payload/);
+  }
+
+  // Foreign itemId → 404 receiving_invoice_item_cn_not_found.
+  const foreign = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    takes: [{ itemId: "cn-item-elsewhere", qty: 1 }],
+  });
+  assert.equal(foreign.status, 404);
+  assert.match(await foreign.text(), /receiving_invoice_item_cn_not_found/);
+
+  // A resolved (flagged) line is skipped, the open one still credits.
+  await flag(token, orderId, itemIds[0], { reason: "expired", mismatchText: "2641" });
+  const skip = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    takes: [
+      { itemId: itemIds[0], qty: 100 }, // flagged → skipped
+      { itemId: itemIds[1], qty: 20 },
+    ],
+  });
+  assert.equal(skip.status, 200);
+  const skipBody = (await skip.json()) as AggregateResponse;
+  assert.deepEqual(skipBody.scanEvents[0].takes, [{ itemId: itemIds[1], qty: 20 }]);
+
+  // Idempotent replay: same clientScanId + same takes → same event, credited once.
+  const clientScanId = nextTestRequestId();
+  const first = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    clientScanId, source: "scan", takes: [{ itemId: itemIds[1], qty: 10 }], raw: "box-raw",
+  });
+  assert.equal(first.status, 200);
+  const replay = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    clientScanId, source: "scan", takes: [{ itemId: itemIds[1], qty: 10 }], raw: "box-raw",
+  });
+  assert.equal(replay.status, 200);
+  const a = (await first.json()) as AggregateResponse;
+  const b = (await replay.json()) as AggregateResponse;
+  assert.equal(a.lastScan.eventId, b.lastScan.eventId);
+  const state = await queryGet<{ scanQty: number; events: number }>(
+    client.db,
+    sql`SELECT rii.scan_qty AS "scanQty",
+               (SELECT COUNT(*)::int FROM receiving_cn_scan_events e WHERE e.order_id = ro.id) AS events
+        FROM receiving_orders_cn ro JOIN receiving_invoices_cn ri ON ri.receiving_order_id = ro.id
+        JOIN receiving_invoice_items_cn rii ON rii.receiving_invoice_id = ri.id
+        WHERE ro.id = ${orderId} AND rii.id = ${itemIds[1]}`
+  );
+  assert.deepEqual(state, { scanQty: 30, events: 2 });
+
+  // Same request ID with different takes → scan_request_conflict, no credit change.
+  const conflict = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    clientScanId, source: "scan", takes: [{ itemId: itemIds[1], qty: 5 }], raw: "box-raw",
+  });
+  assert.equal(conflict.status, 409);
+  assert.match(await conflict.text(), /scan_request_conflict/);
+
+  // Rescanning the whole box once every line is resolved → 409, nothing written.
+  // Finish PART-B first (30 scanned → 50 = ok).
+  const lastTake = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    takes: [{ itemId: itemIds[1], qty: 50 }],
+  });
+  assert.equal(lastTake.status, 200);
+  const exhausted = await call(token, "POST", `/receiving-cn/scan-tasks/${orderId}/scan-aggregate`, {
+    takes: [
+      { itemId: itemIds[0], qty: 100 },
+      { itemId: itemIds[1], qty: 50 },
+    ],
+  });
+  assert.equal(exhausted.status, 409);
+  assert.match(await exhausted.text(), /no_open_matching_item/);
+  const afterExhausted = await queryGet<{ events: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS events FROM receiving_cn_scan_events WHERE order_id = ${orderId}`
+  );
+  assert.deepEqual(afterExhausted, { events: 3 }); // skip + replay + lastTake; the exhausted rescan wrote nothing
 });
 
 test("flag: reason → error + mirrored mismatch columns; wrong_part carries wrongPartNo; invalid reason → 400", async () => {

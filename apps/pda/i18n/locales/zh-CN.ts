@@ -440,6 +440,27 @@ export default {
     source: {
       scan: "标签扫描",
       manual: "手动输入"
+    },
+    box: {
+      scanBtn: "扫箱",
+      title: "箱待列表",
+      searchPlaceholder: "搜索箱号 / 发票号",
+      scanHint: "保持此窗口打开时，扫描箱 QR code 或箱号条码即可选箱",
+      seq: "第 {boxSeq}/{totalBoxes} 箱",
+      lines: "{n} 个物料",
+      creditQty: "可扫 {qty} 件",
+      done: "已全部扫完",
+      noBarcodeHint: "没有 QR code 的箱可以直接点击该行选箱",
+      confirmTitle: "确认扫箱 {ctn}",
+      confirmBody: "该箱 {n} 个物料合计 {qty} 件，确认后一次性全部入账。",
+      confirmUnknown: "另有 {n} 个物料没有预期数量，不会计入箱扫（请逐件扫标签或手动输入）。",
+      confirmDone: "另有 {n} 个物料已扫完或已标记，不会重复计算。",
+      confirmCredit: "确认入账",
+      credited: "箱 {ctn}：{n} 个物料共 {qty} 件已入账。",
+      notABox: "此扫描不是可选择的箱号。",
+      wrongOrder: "此箱不属于这张收货单。",
+      boxNotFound: "找不到此箱号。",
+      allScanned: "此箱所有项目已全部扫完，无需再扫。"
     }
   },
   receiving: {

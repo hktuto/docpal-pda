@@ -5,8 +5,11 @@ import { buildCnScanGroups, cnScanGroupKey, type CnScanGroup } from "~/utils/cnS
 import { newClientRequestId } from "~/utils/clientRequestId";
 import { commitErrorCode, isUnknownCommitOutcome } from "~/utils/commitOutcome";
 import { cnDetailHasRequest, normalizePartKey, shouldApplyCnScanDetail } from "~/utils/cnReceivingScan";
+import { parseCnBoxQr, resolveCnBox } from "~/utils/cnBoxQr";
+import { buildCnScanBoxEntries, findCnScanBoxEntry, type CnScanBoxEntry } from "~/utils/cnScanBox";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
+import CnScanBoxDialog from "~/components/receiving-cn-scan/CnScanBoxDialog.vue";
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
 import type {
   CnFlagItemInput,
@@ -82,6 +85,14 @@ function applyDetail(next: CnScanTaskDetail, options: { interruptReviews?: boole
   const newer = currentRevision !== null && next.order.scanRevision > currentRevision;
   detail.value = next;
   error.value = null;
+  // A box-scan confirm holds a pre-computed takes list — re-derive it from
+  // the refreshed detail so a concurrent scan on another PDA never lets the
+  // operator confirm stale quantities.
+  if (boxScanConfirm.value) {
+    const sel = boxScanConfirm.value;
+    const fresh = findCnScanBoxEntry(scanBoxEntries.value, sel.entry.invoiceNo, sel.entry.ctnNo);
+    boxScanConfirm.value = fresh ? { entry: fresh, raw: sel.raw } : null;
+  }
   const uncertain = pendingScan.value;
   if (uncertain && cnDetailHasRequest(next, uncertain.clientScanId)) {
     pendingScan.value = null;
@@ -190,7 +201,11 @@ async function submitNormalScan(input: CnScanAggregateInput): Promise<boolean> {
 
 async function handleRawScan(raw: string): Promise<boolean> {
   const value = raw.trim();
-  if (!value || !detail.value || pendingScan.value || scanBlock.value) return false;
+  if (!value || !detail.value) return false;
+  // Box-scan dialog open: it owns the scan (carton QR / carton number),
+  // mirroring the CN put-away box-picker routing.
+  if (boxScanActive.value) return handleBoxScan(value);
+  if (pendingScan.value || scanBlock.value) return false;
   try {
     const result = await parseRawValue(value);
     const parsed = result.parsed;
@@ -243,14 +258,16 @@ useHardwareScanner({
   enabled: () =>
     !!detail.value &&
     !scanning.value &&
-    !scanBlock.value &&
-    !pendingScan.value &&
-    !flagOpen.value &&
-    !resetOpen.value &&
-    !finalizeOpen.value &&
-    !removeEvent.value &&
-    !submitting.value &&
-    !manualEntryOpen.value,
+    (boxScanActive.value
+      ? !pendingScan.value // the box dialog owns the scan; retry banner first
+      : !scanBlock.value &&
+        !pendingScan.value &&
+        !flagOpen.value &&
+        !resetOpen.value &&
+        !finalizeOpen.value &&
+        !removeEvent.value &&
+        !submitting.value &&
+        !manualEntryOpen.value),
   onScan: handleRawScan,
 });
 
@@ -292,6 +309,124 @@ async function reconcileManualRequest(clientScanId: string): Promise<boolean> {
   if (detail.value && cnDetailHasRequest(detail.value, clientScanId)) return true;
   const refreshed = await load();
   return !!refreshed && cnDetailHasRequest(refreshed, clientScanId);
+}
+
+// ---- box scan (掃箱, 2026-12-11): one carton QR credits every still-open
+// line of that box at once, each at its remaining qty. The takes ride the
+// aggregate endpoint's box-scan mode (one event, one clientScanId). While
+// the picker is open it owns the hardware scan: a carton QR (or a carton
+// number matching exactly one box) opens the confirm; rows are tappable.
+const boxScanOpen = ref(false);
+const boxScanConfirm = ref<{ entry: CnScanBoxEntry; raw: string | null } | null>(null);
+const boxScanActive = computed(() => boxScanOpen.value || !!boxScanConfirm.value);
+const scanBoxEntries = computed(() => buildCnScanBoxEntries(items.value));
+const boxMultiInvoice = computed(
+  () => new Set(scanBoxEntries.value.map((e) => e.invoiceNo)).size > 1
+);
+
+function toggleBoxScan() {
+  boxScanOpen.value = !boxScanOpen.value;
+  boxScanConfirm.value = null;
+}
+
+function closeBoxScan() {
+  boxScanOpen.value = false;
+  boxScanConfirm.value = null;
+}
+
+function selectBoxEntry(entry: CnScanBoxEntry, raw: string | null = null): void {
+  if (entry.takes.length === 0) {
+    // Same-box rescan after everything is credited: nothing left to send.
+    showToast(t("receivingScan.box.allScanned"));
+    return;
+  }
+  boxScanConfirm.value = { entry, raw };
+}
+
+async function handleBoxScan(value: string): Promise<boolean> {
+  if (!detail.value) return false;
+  if (scanning.value || pendingScan.value) return false;
+  const qr = parseCnBoxQr(value);
+  if (qr) {
+    const resolved = resolveCnBox(qr, items.value);
+    if ("error" in resolved) {
+      showToast(
+        resolved.error === "wrong_order"
+          ? t("receivingScan.box.wrongOrder")
+          : t("receivingScan.box.boxNotFound")
+      );
+      return false;
+    }
+    const entry = findCnScanBoxEntry(scanBoxEntries.value, qr.invoiceNo, resolved.ctnNo);
+    if (!entry) {
+      showToast(t("receivingScan.box.boxNotFound"));
+      return false;
+    }
+    selectBoxEntry(entry, value);
+    return true;
+  }
+  // Carton barcode: a plain ctn number selects exactly one listed box.
+  const matches = scanBoxEntries.value.filter((e) => e.ctnNo === value);
+  if (matches.length === 1) {
+    selectBoxEntry(matches[0], value);
+    return true;
+  }
+  showToast(t("receivingScan.box.notABox"));
+  return false;
+}
+
+async function submitBoxScan(sel: { entry: CnScanBoxEntry; raw: string | null }): Promise<void> {
+  const takes = sel.entry.takes;
+  if (takes.length === 0 || scanning.value) return;
+  const input: CnScanAggregateInput = {
+    clientScanId: newClientRequestId(),
+    source: "scan",
+    takes,
+    raw: sel.raw ?? `cn-box:${sel.entry.invoiceNo}:${sel.entry.boxSeq}`,
+  };
+  scanning.value = true;
+  try {
+    const updated = await warehouse.scanCnTaskAggregate(taskId, input);
+    pendingScan.value = null;
+    boxScanConfirm.value = null;
+    applyDetail(updated);
+    showToast(
+      t("receivingScan.box.credited", { ctn: sel.entry.ctnNo, n: takes.length, qty: sel.entry.takeQty })
+    );
+  } catch (e) {
+    const code = commitErrorCode(e);
+    if (isUnknownCommitOutcome(e)) {
+      // Outcome uncertain: drop the box dialog so the shared retry banner is
+      // visible; the retry resends this exact input (same takes → idempotent).
+      closeBoxScan();
+      pendingScan.value = input; // frozen by convention: retry uses this exact object
+      showToast(t("receivingScan.outcomeUnknown"));
+    } else {
+      pendingScan.value = null;
+      if (code === "no_open_matching_item") {
+        await load();
+        boxScanConfirm.value = null;
+        showToast(t("receivingScan.box.allScanned"));
+      } else if (code === "order_not_scanning") {
+        await leaveTerminal(t("receivingScan.inactive"));
+      } else if (code === "receiving_invoice_item_cn_not_found") {
+        await load();
+        boxScanConfirm.value = null;
+        showToast(t("receivingScan.box.boxNotFound"));
+      } else if (code === "scan_request_conflict" || code === "scan_request_removed") {
+        await load();
+        showToast(
+          t(code === "scan_request_conflict" ? "receivingScan.requestConflict" : "receivingScan.requestRemoved")
+        );
+      } else if (code === "scan_state_changed") {
+        await load();
+      } else {
+        showToast(errorMessage(e));
+      }
+    }
+  } finally {
+    scanning.value = false;
+  }
 }
 
 async function onCameraScan() {
@@ -768,6 +903,9 @@ const flagReasons: CnFlagItemInput["reason"][] = [
       <ScanFab :loading="scanning" @click="onCameraScan" />
 
       <div class="footer">
+        <button class="btn btn--ghost" :disabled="!!pendingScan" @click="toggleBoxScan">
+          {{ $t("receivingScan.box.scanBtn") }}
+        </button>
         <button class="btn btn--ghost" :disabled="!!pendingScan" @click="manualEntryOpen = true">
           {{ $t("manualEntry.title") }}
         </button>
@@ -795,6 +933,56 @@ const flagReasons: CnFlagItemInput["reason"][] = [
       :idempotent="true"
       :reconcile-request="reconcileManualRequest"
     />
+
+    <!-- Box scan (掃箱): the task's cartons, searchable; while open the
+         hardware scan selects a box (carton QR / carton number), rows are
+         tappable. A selection asks for a confirm before the one-shot credit. -->
+    <CnScanBoxDialog
+      v-if="boxScanOpen"
+      :entries="scanBoxEntries"
+      :multi-invoice="boxMultiInvoice"
+      @select="(entry) => selectBoxEntry(entry)"
+      @close="closeBoxScan"
+    />
+
+    <!-- Box-credit confirm: shows the box's live item count + total qty so a
+         mis-scan can be caught before one aggregate takes event credits it. -->
+    <div
+      v-if="boxScanConfirm"
+      class="modal-backdrop modal-backdrop--top"
+      @click.self="boxScanConfirm = null"
+    >
+      <div class="modal">
+        <h3 class="modal__title">
+          {{ $t("receivingScan.box.confirmTitle", { ctn: boxScanConfirm.entry.ctnNo }) }}
+        </h3>
+        <p v-if="boxMultiInvoice" class="item-meta">{{ boxScanConfirm.entry.invoiceNo }}</p>
+        <p class="item-meta">
+          {{ $t("receivingScan.box.seq", {
+            boxSeq: boxScanConfirm.entry.boxSeq,
+            totalBoxes: boxScanConfirm.entry.totalBoxes,
+          }) }}
+        </p>
+        <p>
+          {{ $t("receivingScan.box.confirmBody", {
+            n: boxScanConfirm.entry.takes.length,
+            qty: boxScanConfirm.entry.takeQty,
+          }) }}
+        </p>
+        <p v-if="boxScanConfirm.entry.unknownQtyCount > 0" class="item-meta item-meta--note">
+          {{ $t("receivingScan.box.confirmUnknown", { n: boxScanConfirm.entry.unknownQtyCount }) }}
+        </p>
+        <p v-if="boxScanConfirm.entry.doneCount > 0" class="item-meta">
+          {{ $t("receivingScan.box.confirmDone", { n: boxScanConfirm.entry.doneCount }) }}
+        </p>
+        <div class="modal__actions">
+          <button class="btn btn--ghost" @click="boxScanConfirm = null">{{ $t("actions.cancel") }}</button>
+          <button class="btn" :disabled="scanning" @click="submitBoxScan(boxScanConfirm)">
+            {{ scanning ? $t("actions.confirming") : $t("receivingScan.box.confirmCredit") }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <!-- Flag dialog (applies to the group's open lines) -->
     <div v-if="flagOpen && flagGroup" class="modal-backdrop" @click.self="flagOpen = false">
@@ -1047,6 +1235,10 @@ const flagReasons: CnFlagItemInput["reason"][] = [
   align-items: center;
   justify-content: center;
   padding: 1rem;
+}
+/* The box-credit confirm stacks above the box picker (z 100). */
+.modal-backdrop--top {
+  z-index: 110;
 }
 .modal {
   background: var(--surface);

@@ -1,0 +1,14 @@
+{
+  "id": "CR-094",
+  "dateRaised": "2026-12-11",
+  "raisedBy": "Sean",
+  "app": "PDA",
+  "functionId": "PDA-008",
+  "feature": "CN receiving scan page (receiving-cn-scan/:id) gains 「掃箱」: a footer button opens a searchable box list (order items grouped by ctn_no with the printed carton-QR numbering); while the dialog is open a carton-QR scan (or a carton number matching one box, or a tapped row) opens a confirm showing the box's live item count + total qty, and confirming sends ONE aggregate scan event with takes [{itemId, qty}] that credits every still-open line of the box at once — each take capped at the line's remaining qty server-side, resolved lines skipped, NULL-lineQty lines excluded (scan their labels / manual entry instead). Result toast per box; rescanning a fully-credited box shows 已全部掃晒 without a request; same idempotent-retry semantics as label scans.",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner request 2026-12-11: box-by-box receiving on the CN scan page — instead of scanning every piece label inside a carton, scan the carton QR once and credit the whole box in one step.",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Spec docs/superpowers/specs/2026-12-11-cn-scan-box-credit-design.md. Backend: POST /receiving-cn/scan-tasks/:id/scan-aggregate body gains takes (box-scan mode) + CnScanItemRow.invoiceNo exposure; PDA: utils/cnScanBox.ts + components/receiving-cn-scan/CnScanBoxDialog.vue + page footer button/confirm. Verified: backend targeted receivingCnScan.test.ts 38/38 (2 new box-take tests), backend tsc clean, PDA vitest 583/583, nuxt prepare clean."
+}

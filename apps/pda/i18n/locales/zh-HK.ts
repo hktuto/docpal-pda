@@ -431,6 +431,27 @@ export default {
     source: {
       scan: "標籤掃描",
       manual: "手動輸入"
+    },
+    box: {
+      scanBtn: "掃箱",
+      title: "箱待列表",
+      searchPlaceholder: "搜尋箱號 / 發票號",
+      scanHint: "開住呢個視窗時，掃描箱 QR code 或箱號 barcode 就可以揀箱",
+      seq: "第 {boxSeq}/{totalBoxes} 箱",
+      lines: "{n} 個物料",
+      creditQty: "可掃 {qty} 件",
+      done: "已全部掃晒",
+      noBarcodeHint: "冇 QR code 嘅箱可以直接撳該行揀箱",
+      confirmTitle: "確認掃箱 {ctn}",
+      confirmBody: "該箱 {n} 個物料合計 {qty} 件，確認後一次過全部入數。",
+      confirmUnknown: "另有 {n} 個物料冇預期數量，唔會計入箱掃（請逐件掃標籤或手動輸入）。",
+      confirmDone: "另有 {n} 個物料已掃完或已標記，唔會重複計。",
+      confirmCredit: "確認入數",
+      credited: "箱 {ctn}：{n} 個物料共 {qty} 件已入數。",
+      notABox: "此掃描唔係可揀嘅箱號。",
+      wrongOrder: "此箱唔屬於呢張收貨單。",
+      boxNotFound: "搵唔到此箱號。",
+      allScanned: "此箱所有項目已全部掃晒，無需再掃。"
     }
   },
   receiving: {

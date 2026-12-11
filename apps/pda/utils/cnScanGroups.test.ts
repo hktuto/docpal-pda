@@ -10,6 +10,7 @@ function item(over: Partial<CnScanTaskItem>): CnScanTaskItem {
     poNo: null,
     poLine: null,
     lineQty: 100,
+    invoiceNo: null,
     ctnNo: null,
     dateCode: null,
     lotCode: null,

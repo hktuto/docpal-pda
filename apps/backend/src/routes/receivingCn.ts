@@ -74,12 +74,44 @@ receivingCnRoute.get("/receiving-cn/scan-tasks/:id", async (c) => {
 
 // One request ID per intended physical scan/manual commit. The server owns
 // idempotency, serial-bearing raw dedup, matching and FIFO credit under one lock.
+// `takes` (box-scan mode) replaces qty: explicit per-line takes, capped
+// server-side at each line's remaining qty.
+function takesFrom(body: Record<string, unknown>): CnScanAggregateInput["takes"] {
+  const value = body.takes;
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw new HTTPException(400, { message: "invalid_payload: takes must be an array" });
+  }
+  if (value.length === 0) {
+    throw new HTTPException(400, { message: "invalid_payload: takes must not be empty" });
+  }
+  const takes: { itemId: string; qty: number }[] = [];
+  for (const entry of value) {
+    const e = entry as Record<string, unknown> | null;
+    const itemId = typeof e?.itemId === "string" ? e.itemId : undefined;
+    const qty = e?.qty;
+    if (!itemId || typeof qty !== "number" || !Number.isInteger(qty) || qty <= 0) {
+      throw new HTTPException(400, {
+        message: "invalid_payload: takes entries need an itemId string and a positive integer qty",
+      });
+    }
+    takes.push({ itemId, qty });
+  }
+  return takes;
+}
+
 receivingCnRoute.post("/receiving-cn/scan-tasks/:id/scan-aggregate", async (c) => {
   if (!cnReceiving()) throw new HTTPException(404, { message: "not_found" });
   const body = (await readJson(c)) as Record<string, unknown>;
-  const qty = body.qty;
-  if (typeof qty !== "number" || !Number.isInteger(qty) || qty <= 0) {
-    throw new HTTPException(400, { message: "invalid_payload: qty must be a positive integer" });
+  const takes = takesFrom(body);
+  let qty: number | undefined;
+  if (takes === undefined) {
+    qty = body.qty as number;
+    if (typeof qty !== "number" || !Number.isInteger(qty) || qty <= 0) {
+      throw new HTTPException(400, { message: "invalid_payload: qty must be a positive integer" });
+    }
+  } else if (body.qty !== undefined) {
+    throw new HTTPException(400, { message: "invalid_payload: qty must be omitted when takes is provided" });
   }
   const input: CnScanAggregateInput = {
     clientScanId: optString(body, "clientScanId") ?? "",
@@ -88,6 +120,7 @@ receivingCnRoute.post("/receiving-cn/scan-tasks/:id/scan-aggregate", async (c) =
     wclItemNo: optString(body, "wclItemNo"),
     partNo: optString(body, "partNo"),
     qty,
+    takes,
     dateCode: optString(body, "dateCode"),
     lotCode: optString(body, "lotCode"),
     coo: optString(body, "coo"),
