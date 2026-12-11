@@ -43,7 +43,8 @@
 
           <label v-if="reason === 'expired'" class="field">
             <span>{{ $t('reportIssueModal.dateCode') }}</span>
-            <input v-model="mismatchText" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('reportIssueModal.dateCodePlaceholder')" :disabled="isBusy" />
+            <input v-model="mismatchText" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('reportIssueModal.dateCodePlaceholder')" :disabled="isBusy" @input="onDateCodeInput" />
+            <p v-if="dateCodeError" class="field-error">{{ $t('manualEntry.dateCodeInvalid') }}</p>
           </label>
 
           <label v-if="reason === 'other'" class="field">
@@ -72,12 +73,16 @@
 
 <script setup lang="ts">
 import { validateMismatchInputs } from "~/utils/mismatch";
+import { ymdQuickEntryDateCode } from "~/utils/dateCode";
 import { mismatchReasons, type MismatchReason } from "~/services/types";
 import { I18nError } from "~/composables/i18nError";
 import type { DisplayReceivingItem } from "~/components/receiving/types";
 
 const { t } = useI18n();
 const getErrorMessage = useErrorMessage();
+// Flow's label date-code format (GET /config dateCodeFormat): YYYYMMDD quick
+// entry on the expired-reason date-code field converts to this.
+const { dateCodeFormat } = useFlowSteps();
 
 const props = defineProps<{
   modelValue: boolean;
@@ -104,6 +109,28 @@ const mismatchText = ref("");
 const note = ref("");
 const validationError = ref<string | null>(null);
 const openedForEdit = ref(false);
+const dateCodeError = ref(false);
+
+// YYYYMMDD quick entry on the hand-typed date-code field (same pattern as
+// ManualEntryModal): a complete, real 8-digit date immediately converts to
+// the flow's label-format date code; an impossible date (e.g. 20261332)
+// shows an explicit error instead of silently committing. Shorter inputs —
+// 4-digit week codes and other label formats — pass through untouched. The
+// mismatch-edit prefill (resetForm) updates the value programmatically (no
+// input event), so a stored date code is never rewritten on open.
+function onDateCodeInput() {
+  const result = ymdQuickEntryDateCode(mismatchText.value, dateCodeFormat.value);
+  if (result.status === "converted") {
+    mismatchText.value = result.code;
+    dateCodeError.value = false;
+  } else {
+    dateCodeError.value = result.status === "invalid";
+  }
+}
+
+watch(reason, (r) => {
+  if (r !== "expired") dateCodeError.value = false;
+});
 
 const isBusy = computed(() => props.saving);
 const title = computed(() => openedForEdit.value ? t('reportIssueModal.titleEdit') : t('reportIssueModal.titleReport'));
@@ -111,6 +138,7 @@ const title = computed(() => openedForEdit.value ? t('reportIssueModal.titleEdit
 function resetForm() {
   openedForEdit.value = !!props.item?.mismatch;
   validationError.value = null;
+  dateCodeError.value = false;
   if (props.item?.mismatch) {
     reason.value = props.item.mismatch.reason ?? "";
     mismatchQty.value = props.item.mismatch.mismatchQty ?? null;
@@ -259,6 +287,12 @@ function onConfirm() {
   color: var(--danger);
   font-size: 0.875rem;
   margin: 0.75rem 0 0;
+}
+
+.field-error {
+  color: var(--danger);
+  font-size: 0.75rem;
+  margin: 0;
 }
 
 .actions {
