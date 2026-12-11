@@ -869,6 +869,7 @@ export default {
         hint: "继续扫描货品加入清单；扫描货架即可一次过全部上架",
         groupQty: "{count} 件 / {qty}",
         required: "需 {qty}",
+        suggested: "推荐: {shelves}",
         total: "共 {count} 件待上架",
         empty: "清单已空",
         remove: "移除此件",

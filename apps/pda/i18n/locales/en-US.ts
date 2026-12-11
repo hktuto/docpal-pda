@@ -870,6 +870,7 @@ export default {
         hint: "Keep scanning products to add to the list; scan a shelf to put everything onto it in one go",
         groupQty: "{count} pcs / {qty}",
         required: "need {qty}",
+        suggested: "Suggested: {shelves}",
         total: "{count} pcs pending put-away",
         empty: "List is empty",
         remove: "Remove this piece",

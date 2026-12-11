@@ -138,6 +138,7 @@
         v-if="cnMode && pendingScanDialogOpen"
         :scans="cnPendingScans"
         :required-by-part="cnRequiredByPart"
+        :suggested-by-part="cnSuggestedByPart"
         @remove="removeCnPendingScan"
         @close="pendingScanDialogOpen = false"
       />
@@ -954,6 +955,20 @@ const cnRequiredByPart = computed<Record<string, number>>(() => {
   for (const it of items.value) {
     const qty = it.lineQty ?? it.remainingQty + it.putAwayQty;
     out[it.partNo] = (out[it.partNo] ?? 0) + qty;
+  }
+  return out;
+});
+
+// Recommended shelf per part_no (owner 2026-12-11): the expected items each
+// carry the backend's suggestedShelfCode; same part across several items
+// normally agrees — the distinct " / " join mirrors putAwayGroupSuggestion.
+const cnSuggestedByPart = computed<Record<string, string>>(() => {
+  const out: Record<string, string> = {};
+  for (const it of items.value) {
+    if (!it.suggestedShelfCode?.trim()) continue;
+    const shelves = (out[it.partNo] ?? "").split(" / ").filter(Boolean);
+    if (!shelves.includes(it.suggestedShelfCode.trim())) shelves.push(it.suggestedShelfCode.trim());
+    out[it.partNo] = shelves.join(" / ");
   }
   return out;
 });

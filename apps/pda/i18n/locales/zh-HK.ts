@@ -860,6 +860,7 @@ export default {
         hint: "繼續掃描貨品加入清單；掃描貨架即可一次過全部上架",
         groupQty: "{count} 件 / {qty}",
         required: "需 {qty}",
+        suggested: "推薦: {shelves}",
         total: "共 {count} 件待上架",
         empty: "清單已空",
         remove: "移除此件",

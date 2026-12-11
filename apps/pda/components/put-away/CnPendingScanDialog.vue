@@ -20,7 +20,15 @@
           <ul class="pending-scan__list">
             <li v-for="group in groups" :key="group.partNo">
               <button type="button" class="pending-scan__group" @click="toggleGroup(group.partNo)">
-                <span class="pending-scan__part">{{ group.label }}</span>
+                <span class="pending-scan__part">
+                  {{ group.label }}
+                  <!-- Recommended shelf for this part (owner 2026-12-11):
+                       from the expected items' suggestedShelfCode — hidden
+                       when the part has none. -->
+                  <span v-if="suggestionOf(group.partNo)" class="pending-scan__suggested">
+                    {{ $t('putAway.cn.pendingScan.suggested', { shelves: suggestionOf(group.partNo) }) }}
+                  </span>
+                </span>
                 <span class="pending-scan__summary">
                   {{ $t('putAway.cn.pendingScan.groupQty', { count: group.scans.length, qty: fmtQty(group.total) }) }}
                 </span>
@@ -76,11 +84,19 @@ const props = defineProps<{
   /** Whole-order required qty per part_no — shown per group so the operator
    *  sees how much the order needs, not just what is staged. */
   requiredByPart?: Record<string, number>;
+  /** Recommended shelf per part_no (owner 2026-12-11) — the page joins the
+   *  expected items' suggestedShelfCode values; hidden when absent. */
+  suggestedByPart?: Record<string, string>;
 }>();
 
 function requiredOf(partNo: string): number | null {
   const v = props.requiredByPart?.[partNo];
   return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function suggestionOf(partNo: string): string | null {
+  const v = props.suggestedByPart?.[partNo]?.trim();
+  return v || null;
 }
 
 const emit = defineEmits<{
@@ -227,6 +243,14 @@ function fmtQty(qty: number): string {
 .pending-scan__part {
   flex: 1;
   word-break: break-word;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+.pending-scan__suggested {
+  font-weight: 400;
+  font-size: 0.75rem;
+  color: var(--muted);
 }
 .pending-scan__summary {
   font-weight: 400;
