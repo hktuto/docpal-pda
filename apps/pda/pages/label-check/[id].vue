@@ -14,7 +14,7 @@
         <DetailRow :label="$t('picking.detail.customer')" :value="order.customerCode" />
         <DetailRow
           :label="$t('labelCheck.progressLabel')"
-          :value="$t('labelCheck.progress', { done: appliedCount, total: labels.length })"
+          :value="progressText"
         />
       </div>
 
@@ -123,6 +123,21 @@ const diffFields = ref<LabelFieldCompare[]>([]);
 const diffMessage = ref<string | null>(null);
 
 const appliedCount = computed(() => labels.value.filter((l) => l.applied).length);
+
+// Header progress: printed-label counts stay label-based; external-template
+// orders have no printed labels — show the qty-budget totals instead of a
+// misleading 0/0 (2026-12-11 SZ 中車 label-check report).
+const progressText = computed(() => {
+  if (labels.value.length > 0) {
+    return t("labelCheck.progress", { done: appliedCount.value, total: labels.value.length });
+  }
+  if (externalTargets.value.length > 0) {
+    const done = externalTargets.value.reduce((s, x) => s + x.appliedQty, 0);
+    const total = externalTargets.value.reduce((s, x) => s + x.qty, 0);
+    return t("labeling.apply.externalMeta", { done, total });
+  }
+  return t("labelCheck.progress", { done: 0, total: 0 });
+});
 
 // Grouped view (one row per product reel): part, printed qty, checked/total
 // labels. Each check is still one scan per label — a group tap checks its
