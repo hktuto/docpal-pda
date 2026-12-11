@@ -339,7 +339,9 @@ const itemColumnDefs = computed<AdminColumnDef<CnOrderItemRow>[]>(() => [
   { key: "coo", label: t("admin.pages.receivingCn.itemsTable.coo"), size: 70 },
   { key: "cow", label: t("admin.pages.receivingCn.itemsTable.cow"), size: 70 },
   { key: "subInventoryCode", label: t("admin.pages.receivingCn.itemsTable.subInventory"), size: 110 },
-  { key: "suggestedShelf", label: t("admin.pages.receivingCn.itemsTable.suggestedShelf"), size: 110 },
+  // 建議貨架 now carries a comma-joined multi-shelf list (2026-12-11 owner
+  // rule) — wider than the old single-shelf column.
+  { key: "suggestedShelf", label: t("admin.pages.receivingCn.itemsTable.suggestedShelf"), size: 170 },
 ]);
 
 type GroupTable = ReturnType<typeof useAdminTable<CnOrderItemRow>>;

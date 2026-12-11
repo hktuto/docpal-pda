@@ -123,14 +123,14 @@
   values are the source of truth).
 - Show the put-away detail as **one aggregate read**
   (`GET /receiving-orders/:id/put-away`): expected invoice items (with
-  remaining qty and a per-item shelf/box suggestion —
-  `suggestedShelfCode` / `suggestedBoxId` / `suggestionReason`, ranked
-  within the item's org + sub-inventory (the partition pair lives on
-  receiving ITEMS — items with no pair get no suggestion): most recent OPEN
-  shelf box containing the same part → shelf of the most recent lot of the
-  same part →
-  first shelf whose advisory `shelves.sub_inventory_scopes` contain the
-  item's org + sub-inventory pair;
+  remaining qty and a per-item shelf suggestion —
+  `suggestedShelfCode` / `suggestionReason` (2026-12-11 owner rule,
+  replacing the old box/stock/affinity ranking): every shelf the same part
+  occupies in the item's org + sub-inventory (the partition pair lives on
+  receiving ITEMS — items with no pair get no suggestion), comma-joined
+  ("A0102, A0103"); no stock in that sub-inventory → the sub-inventory's
+  location `<org_info.office_code>/<sub>` (e.g. "NHK/STORE1"; bare `<sub>`
+  when office_code is null);
   `steps.put-away.suggestShelf=off` suppresses it; advisory only, computed
   at read time, never stored), materialized inventory lots, staging scans,
   and the non-staging shelf boxes with their item rows.
@@ -281,13 +281,9 @@
 
 ## Out of scope
 
-- Velocity/zone/capacity-aware slotting (the suggestion hint is
-  same-part-box / existing-stock / org-affinity only; fixed slots would be a
-  new `suggestShelf` strategy). `shelves.sub_inventory_scopes` is advisory — it
-  ranks suggestions but is not enforced at scan time. It is a
-  jsonb array of `{ orgId, code }` pairs (a shelf can serve several
-  sub-inventories, org-scoped since codes repeat across orgs), edited with an
-  org-grouped picker in the admin shelves CRUD.
+- Velocity/zone/capacity-aware slotting (the suggestion hint is the
+  existing-shelf list / sub-inventory location only; fixed slots would be a
+  new `suggestShelf` strategy).
 - Forklift or robot integration.
 - Multi-step directed put-away with confirmation checkpoints.
 - Operator assignment / work locks on put-away tasks; manual

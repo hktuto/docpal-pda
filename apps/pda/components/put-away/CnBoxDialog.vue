@@ -411,6 +411,9 @@ function close() {
   border-radius: 999px;
   border: 1px solid var(--border);
   color: var(--muted);
+  /* shelf lists can be long ("A0102, A0103, …") — let the pill wrap */
+  max-width: 100%;
+  word-break: break-word;
 }
 
 .box-line__qty {

@@ -1265,14 +1265,14 @@ export interface PutAwayExpectedItem {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
-  /** Advisory shelf suggestion from the backend's suggestShelf strategy —
-   *  null when the part has no stock history or suggestions are off. */
+  /** Advisory shelf suggestion (2026-12-11 owner rule): every shelf the same
+   *  part occupies in the item's sub-inventory, comma-joined
+   *  ("A0102, A0103"); no stock → the sub-inventory location
+   *  ("NHK/STORE1"). Null when the item's pair is NULL or suggestions are
+   *  off. */
   suggestedShelfCode?: string | null;
-  /** An OPEN shelf box already containing the same part (part_no match, any
-   *  date code) — set when suggestionReason is "same-part-box". */
-  suggestedBoxId?: string | null;
   /** Which strategy produced the suggestion. */
-  suggestionReason?: "same-part-box" | "same-part-stock" | "sub-inventory-shelf" | null;
+  suggestionReason?: "existing-shelves" | "no-stock-subinventory" | null;
 }
 
 /** Inventory lot materialized from this order (via inventory_lot_sources). */

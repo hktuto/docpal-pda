@@ -44,7 +44,7 @@ flowchart TD
 - **Item-first(armed)**:卡片「枪扫」按钮锁定部件组,组满/切换/重载自动解除;非组内料号 → `scanned_part_does_not_match_item`。free-match 会静默接受「恰好解析成订单内部件」的外标签,所以现场推荐 armed。
 - **FIFO 跨行拆分**:一张标签数量可覆盖同部件多行(300+20000),`findPutAwayTargets` 拆成逐行写;raw+serial 只挂第一份避免自撞去重。
 - **批次回写是「填充」不是「覆盖」**:`recordPutAwayScan` 用 `COALESCE(旧值,新值)` 回填 `receiving_invoice_items`——已有非空值永远赢过扫到的值(ai-scope 已同步为此措辞)。
-- **货架建议 advisory、读时算、不落库**:三级排序 same-part-box → same-part-stock → 子库亲和(`shelves.sub_inventory_scopes`);`suggestShelf=off` 全抑制。
+- **货架建议 advisory、读时算、不落库**:同款货同子库列出全部所在架位(逗号连接, eg "A0102, A0103");该子库完全无货 → 显子库位置 `<office_code>/<sub>`(eg NHK/STORE1, office_code 缺失则净显 sub);`suggestShelf=off` 全抑制。(2026-12-11 owner 规则,取代旧三级排序 same-part-box → same-part-stock → 子库亲和)
 - **剩余量守卫**:`received − picked − put_away − allocated − staged`;lot 已有拣货分配 → 撤销 409 `lot_has_pick_allocations`。
 - **完成显示与守卫不同源**:卡片 Done 看 `put_away + staged ≥ received − picked`(`putAwayGroupComplete`,不含 allocated)——被分配去拣货的存货不会令卡片显示已完成,改显「已分配拣货 N 件」警示 chip;守卫本身仍扣 allocated(多扫会 409 `scanned_qty_exceeds_remaining`)。
 - **assignee 语义**:队列列表**无** `allowedOrgIds` 过滤(有任务就能干),candidates 有;foreign assignee detail 404 = 权限语义,不是缺行。

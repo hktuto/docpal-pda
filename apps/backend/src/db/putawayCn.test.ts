@@ -136,7 +136,6 @@ test("detail: admin suggestedShelf override (additional_data) wins over the comp
   const detail = await getCnPutAwayTaskDetail(client.db, taskId);
   assert.equal(detail.items[0].suggestedShelfCode, "A0999");
   assert.equal(detail.items[0].suggestionReason, null);
-  assert.equal(detail.items[0].suggestedBoxId, null);
 });
 
 test("complete: partial put-away creates on-hand lot + ledger, task stays pending", async () => {
