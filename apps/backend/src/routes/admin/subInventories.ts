@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm";
 import { db } from "../../db.js";
 import { queryAll, queryGet } from "../../db/query.js";
 import { mapDbError, optInt, optStr, reqInt, reqStr } from "./crud.js";
+import { allowedOrgCondition } from "../../db/org-filter.js";
 
 // ---------------------------------------------------------------------------
 // Sub-inventories: the (org_id, secondary_inventory_name) group level all
@@ -37,10 +38,14 @@ const GROUP_COLS = sql`si.org_id AS "orgId", si.secondary_inventory_name AS "sec
        si.creation_date AS "creationDate", si.last_update_date AS "lastUpdateDate"`;
 
 adminSubInventoriesRoute.get("/", async (c) => {
+  // List is scoped to flow config allowedOrgIds ([] = all orgs); CRUD routes
+  // below stay unfiltered so existing ids remain editable.
+  const orgCond = allowedOrgCondition(sql`si.org_id`);
   const rows = await queryAll(
     db,
     sql`SELECT ${GROUP_COLS}
         FROM org_info si
+        ${orgCond ? sql`WHERE ${orgCond}` : sql``}
         ORDER BY si.org_id, si.secondary_inventory_name`
   );
   return c.json(rows);

@@ -5,6 +5,7 @@ import { sql } from "drizzle-orm";
 import { db } from "../../db.js";
 import { queryAll, queryGet, queryRun } from "../../db/query.js";
 import { mapDbError, optStr } from "./crud.js";
+import { allowedOrgCondition } from "../../db/org-filter.js";
 
 // ---------------------------------------------------------------------------
 // Sub-inventory share groups (sub_inventory_share_members): members of the
@@ -32,6 +33,10 @@ function parseMemberId(id: string): { orgId: number; code: string } {
 }
 
 adminSubInventoryShareGroupsRoute.get("/", async (c) => {
+  // Mirrors the /admin/sub-inventories list scope (flow config allowedOrgIds;
+  // [] = all) so members of hidden orgs don't surface as empty share-group
+  // shells next to the filtered list. PUT/DELETE stay unfiltered.
+  const orgCond = allowedOrgCondition(sql`m.org_id`);
   const rows = await queryAll(
     db,
     sql`SELECT m.share_group AS "shareGroup", m.org_id AS "orgId", m.code,
@@ -39,6 +44,7 @@ adminSubInventoryShareGroupsRoute.get("/", async (c) => {
                m.created_date AS "createdDate", m.last_update_date AS "lastUpdateDate"
         FROM sub_inventory_share_members m
         JOIN org_info si ON si.org_id = m.org_id AND si.secondary_inventory_name = m.code
+        ${orgCond ? sql`WHERE ${orgCond}` : sql``}
         ORDER BY m.share_group, m.org_id, m.code`
   );
   return c.json(rows);
