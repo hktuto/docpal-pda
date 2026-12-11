@@ -32,6 +32,7 @@ import { adminIssuesRoute } from "./issues.js";
 import { adminAppDownloadRoute } from "./appDownload.js";
 import { adminFlowConfigRoute } from "./flowConfig.js";
 import { adminReceivingShipperRoute } from "./receivingShipper.js";
+import { adminPutawayRecordsRoute } from "./putawayRecords.js";
 import { adminPartsLookupRoute } from "./partsLookup.js";
 import { adminCustItemLookupRoute } from "./custItemLookup.js";
 import { adminCustPartRefsRoute } from "./custPartRefs.js";
@@ -526,6 +527,9 @@ adminRoute.route("/", adminAppDownloadRoute);
 
 // Shipper xlsx download for a receiving order (live + finished modes).
 adminRoute.route("/", adminReceivingShipperRoute);
+
+// Put-away records (上貨記錄) xlsx download — standard receiving order + CN order.
+adminRoute.route("/", adminPutawayRecordsRoute);
 
 // Picking-list xlsx download for a picking order (read-only, flat allocation rows).
 adminRoute.route("/", adminPickingListRoute);

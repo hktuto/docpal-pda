@@ -137,6 +137,40 @@ async function downloadExcel() {
   }
 }
 
+// Put-away records (上貨記錄) xlsx (backend-generated, owner 2026-12-11) —
+// one row per (put-away lot × source invoice) for this CN order. Same
+// blob-download pattern as the standard receiving detail page.
+const downloadingPutawayRecords = ref(false);
+
+async function downloadPutawayRecords() {
+  if (!detail.value || downloadingPutawayRecords.value) return;
+  downloadingPutawayRecords.value = true;
+  error.value = "";
+  try {
+    const apiBaseUrl = useRuntimeConfig().public.apiBaseUrl as string;
+    const token = localStorage.getItem("admin_token");
+    const res = await fetch(`${apiBaseUrl}/admin/receiving-cn/orders/${encodeURIComponent(batchNo)}/putaway-records`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!res.ok) throw new Error((await res.text()).trim() || `Request failed (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const disposition = res.headers.get("Content-Disposition") ?? "";
+    const match = disposition.match(/filename\*=UTF-8''([^;]+)/i) ?? disposition.match(/filename="?([^";]+)"?/i);
+    a.download = match
+      ? decodeURIComponent(match[1]!.trim())
+      : `putaway-records-${batchNo}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (e: any) {
+    error.value = `${t("admin.pages.receivingCn.putawayRecordsError")}: ${e.message}`;
+  } finally {
+    downloadingPutawayRecords.value = false;
+  }
+}
+
 async function load() {
   loading.value = true;
   error.value = "";
@@ -518,6 +552,9 @@ function putAwayStatusClass(s: string): string {
         </button>
         <button class="btn" :disabled="downloading || loading" @click="downloadExcel">
           {{ downloading ? $t("admin.common.loading") : $t("admin.pages.receivingCn.downloadExcel") }}
+        </button>
+        <button class="btn" :disabled="downloadingPutawayRecords || loading" @click="downloadPutawayRecords">
+          {{ $t("admin.pages.receivingCn.downloadPutawayRecords") }}
         </button>
         <button class="btn" :disabled="!detail || loading" @click="printOpen = true">
           {{ $t("admin.pages.receivingCn.printPng") }}
