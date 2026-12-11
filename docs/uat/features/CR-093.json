@@ -1,0 +1,14 @@
+{
+  "id": "CR-093",
+  "dateRaised": "2026-12-18",
+  "raisedBy": "Sean",
+  "app": "Admin",
+  "functionId": "ADM-022",
+  "feature": "Receiving order detail and CN receiving order detail each gain a 下載上貨記錄 Excel button: one flat Sheet1 (header + one row per (put-away lot × source invoice)) with WCL Item No | Shelf-date code (shelf + '-' + date_code) | qty | invoice No | Batch No (order batch no constant). Served by GET /admin/receiving-orders/:id/putaway-records and GET /admin/receiving-cn/orders/:batchNo/putaway-records (CN gated by the receiving-cn flow step).",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner request 2026-12-11 with example put-away-record.xlsx (CN order SZ-202612081, invoices SZ-26120018…).",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Backfill — see PR #56 (feat/putaway-records-export, merge b2e2a562). Data source probed on HK (192.168.3.99) + SZ (192.168.6.99): the lot↔invoice link reads the PUT_AWAY on_hand ledger (inventory_transactions) — HK rows carry receiving_invoice_item_id directly, CN rows carry the CN item id in metadata.receivingInvoiceItemCnId (completeCnPutAwayTx shape); the same source as the admin put-away audit sub-table. Grain = one row per (lot, invoice): a lot sourced by several lines of one invoice aggregates into one row (qty summed); different invoices split rows; qty is the ORDER's put-away contribution, not the whole-lot total (shared lots must not double-count). Sort: wcl asc → shelf asc → date asc → invoice asc, NULLs last. Decisions reported to owner: example header typo 'Shelf-date ocde' corrected; Batch No emits the DB batch_no verbatim (CN 'SZ-202612081', HK 'BATCH-…'); HK's daily upstream re-import wipes ledger/lot_sources so old cleared orders may export only the header (same exposure as the existing put-away audit table). Verification: putawayRecords.test.ts 6/6 targeted (aggregation, sort, empty order → header only, HK/CN 404, CN gate off), backend tsc clean, admin nuxt build clean."
+}
