@@ -58,6 +58,22 @@ the labeling stage gains an **apply & verify** section before Finish:
   (`labeling_apply_incomplete`) — 貼標未完成就去唔到 pack: the pack page
   rejects scans with `labeling_pending` until this stage completes.
 
+### Customer labels (external rules)
+
+When the order's labels are customer-printed (external label rule), the same
+product-first pairing applies and progress shows per PART:
+
+- Scan the **product reel QR** first — its part is marked 待配對 (pending
+  pair, amber badge on that part's row).
+- Then scan the **customer label QR** — it must be the same item as the held
+  product; both sides matching = one pair recorded (已配對 qty / 需要量 per
+  part updates).
+- A label of a DIFFERENT part is rejected (錯 part toast) and the held
+  product stays — scan the matching label next.
+- Scanning another product reel re-selects it as the pending product.
+- Pure label scanning (without the product reel first) still works — the
+  qty budget settles package by package as before.
+
 ## 4. Finish labeling
 
 Tap **Finish labeling** and confirm. The order leaves the queue and its boxes

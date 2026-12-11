@@ -1,0 +1,14 @@
+{
+  "id": "CR-095",
+  "dateRaised": "2026-12-11",
+  "raisedBy": "Sean",
+  "app": "PDA",
+  "functionId": "PDA-031",
+  "feature": "External (customer label) 檢查/貼標 pairing becomes a product-first pair flow like the internal one: scan the product reel QR first (its part is marked 待配對 with an amber badge), then the customer label QR — the label must decode to the same part (server-side product_mismatch gate); the paired qty credits the part's total. Progress is now shown PER PART (已配對 qty / 需要量, summed over the part's packages from the order pick qty) instead of per-package budget rows; scanning another product reel re-selects the pending product; a wrong-part label keeps the pending product with a localized 錯 part toast. Pure label scanning (no product scan first) still works — the qty-budget flow is unchanged, and full completion still auto-clears the check task into pack.",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner decision 2026-12-11 (SZ 中車 external rule 0ca236f1 report): external label-check used to 409 label_unparsable when the operator scanned the product reel QR first — the external flow now pairs product+label like the internal one and tracks each part's total.",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Spec docs/superpowers/specs/2026-12-11-external-label-check-pair-design.md. Backend: no functional change (verifyLabelApplyTemplate already accepts productRaw for external rules) — locked by a new labelVerifyEngine.test.ts pair test (matching product pairs, wrong part 409 product_mismatch). PDA: composables/useExternalPairScan.ts (shared by pages/label-check/[id].vue + pages/labeling/[id].vue), per-part external groups + 待配對 badge, i18n ×3 (externalPairHint/externalPartMeta/pendingBadge/productPending/productSet/partMismatch/productUnknown + errors.product_mismatch). Verified: backend labelVerify* 39/39 + tsc clean; PDA vitest 595/595 (9 new state-machine tests), i18nParity green, nuxt prepare clean."
+}

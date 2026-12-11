@@ -40,8 +40,9 @@
         <p v-if="codeType" class="apply-section__hint">{{ $t(codeType.toLowerCase() === 'qr' ? 'labeling.apply.scanQr' : 'labeling.apply.scanBarcode') }}</p>
         <h3 class="apply-section__title">{{ $t('labeling.apply.title') }}</h3>
         <p v-if="pendingProduct" class="apply-section__product">
-          {{ $t('labeling.apply.product', { raw: pendingProduct }) }}
-          <button class="btn btn--small btn--secondary" @click="pendingProduct = null">
+          <template v-if="pendingPart">{{ $t('labeling.apply.productPending', { part: pendingPart }) }} · {{ pendingProduct }}</template>
+          <template v-else>{{ $t('labeling.apply.product', { raw: pendingProduct }) }}</template>
+          <button class="btn btn--small btn--secondary" @click="clearPendingProduct">
             {{ $t('labeling.apply.productClear') }}
           </button>
         </p>
@@ -57,23 +58,24 @@
             </button>
           </li>
         </ul>
-        <!-- External verify targets (spec 2026-12-04): customer labels pair
-             per package against a qty budget — scan-driven only, no tap
-             fallback (there is no registered raw to send). -->
-        <template v-if="externalTargets.length > 0">
-          <p class="apply-section__hint">{{ $t('labeling.apply.externalHint') }}</p>
+        <!-- External verify targets (owner 2026-12-11 pair flow): customer
+             labels pair against the held product reel — progress shown per
+             PART (已配對 qty / 需要量, summed over the part's packages). -->
+        <template v-if="externalGroups.length > 0">
+          <p class="apply-section__hint">{{ $t('labeling.apply.externalPairHint') }}</p>
           <ul class="apply-list">
             <li
-              v-for="t in externalTargets"
-              :key="t.packageId"
-              :class="{ 'apply-list__row--done': t.remaining === 0 }"
+              v-for="g in externalGroups"
+              :key="g.key"
+              :class="{ 'apply-list__row--done': g.done, 'apply-list__row--pending': g.pending }"
             >
               <span class="apply-list__row apply-list__row--static">
-                <span class="apply-list__raw">{{ t.wclItemNo || t.partNo }}</span>
+                <span class="apply-list__raw">{{ g.label }}</span>
+                <span v-if="g.pending" class="apply-list__badge">{{ $t('labeling.apply.pendingBadge') }}</span>
                 <span class="apply-list__meta">
-                  {{ $t('labeling.apply.externalMeta', { done: t.appliedQty, total: t.qty }) }}
+                  {{ $t('labeling.apply.externalPartMeta', { done: g.appliedQty, total: g.qty }) }}
                 </span>
-                <span v-if="t.remaining === 0" class="apply-list__done">✓</span>
+                <span v-if="g.done" class="apply-list__done">✓</span>
               </span>
             </li>
           </ul>
@@ -105,6 +107,8 @@ import { badgeClass } from "~/composables/useStatusBadge";
 import { computed, ref } from "vue";
 import { finishLabelingOrAlreadyDone } from "~/utils/labeling";
 import { extractVerifyDiff } from "~/utils/labelVerifyDiff";
+import { decodeLabel } from "~/utils/labelDecode";
+import { normalizePartNo } from "~/utils/text";
 import type {
   ExternalVerifyTarget,
   LabelFieldCompare,
@@ -143,7 +147,75 @@ const panel = ref<InstanceType<typeof LabelPrintRulesPanel> | null>(null);
 const applyLabels = ref<LabelingApplyEntry[]>([]);
 const externalTargets = ref<ExternalVerifyTarget[]>([]);
 const codeType = ref<string | null>(null);
-const pendingProduct = ref<string | null>(null);
+const verifyMode = ref<LabelingApplyList["verifyMode"]>("raw");
+
+// External (customer label) pairing state machine — owner 2026-12-11: the
+// external flow pairs like the internal one (product reel first, then the
+// label; both sides must decode to the same part). Same machine as the
+// label-check page.
+const {
+  pendingProduct,
+  pendingPart,
+  scanning: pairScanning,
+  onScan: externalScan,
+  clearPending: clearPendingProduct,
+} = useExternalPairScan({
+  targets: () => externalTargets.value,
+  verify: async (raw, productRaw) => {
+    const r = await warehouse.verifyLabelingLabel(orderId, raw, productRaw);
+    if (r.moqWarning) showToast(t("labeling.apply.moqWarning", { qty: r.reelQty, moq: r.moq }));
+    return r;
+  },
+  decode: async (raw, targets) => {
+    try {
+      const r = await decodeLabel(warehouse, raw, { targets });
+      const partKey = normalizePartNo(r.parsed.wclItemNo ?? r.parsed.itemId ?? "");
+      return { matched: r.matched, partKey: partKey || null };
+    } catch {
+      // Decode hard errors (network / actionable rejections) → no product
+      // identity; the composable toasts the unknown-scan hint.
+      return { matched: false, partKey: null };
+    }
+  },
+  reload: loadApplyList,
+  toast: (kind, part) => {
+    const keys = {
+      productSet: ["labeling.apply.productSet", { part: part ?? "" }],
+      partMismatch: ["labeling.apply.partMismatch", {}],
+      productUnknown: ["labeling.apply.productUnknown", {}],
+      checkedOne: ["common.scanSuccess", {}],
+      packageDone: ["labeling.apply.packageDone", {}],
+    } as const;
+    const [key, params] = keys[kind];
+    showToast(t(key, params));
+  },
+  diff: showVerifyDiff,
+  error: (e) => showToast(errorMessage(e)),
+});
+
+// External-template mode: no printed labels — the customer labels pair
+// against the qty budgets, driven by the product-first scan machine.
+const externalActive = computed(
+  () => verifyMode.value === "external-template" && externalTargets.value.length > 0
+);
+
+// Per-part progress (owner 2026-12-11: 追蹤每個產品的總量) — the per-package
+// budgets summed over the packages of the same part: 已配對 qty / 需要量.
+const externalGroups = computed(() => {
+  const byPart = new Map<string, { key: string; label: string; qty: number; appliedQty: number }>();
+  for (const t of externalTargets.value) {
+    const key = normalizePartNo(t.wclItemNo || t.partNo || "");
+    const g = byPart.get(key) ?? { key, label: t.wclItemNo || t.partNo || key, qty: 0, appliedQty: 0 };
+    g.qty += t.qty;
+    g.appliedQty += t.appliedQty;
+    byPart.set(key, g);
+  }
+  return [...byPart.values()].map((g) => ({
+    ...g,
+    done: g.qty > 0 && g.appliedQty >= g.qty,
+    pending: pendingPart.value === g.key,
+  }));
+});
 
 // Verify-diff overlay (spec 2026-12-04): label_verify_mismatch bodies render
 // label-vs-expected per field; label_unparsable shows the parse reason.
@@ -158,10 +230,12 @@ async function loadApplyList() {
     applyLabels.value = list.labels;
     externalTargets.value = list.externalTargets ?? [];
     codeType.value = list.codeType ?? null;
+    verifyMode.value = list.verifyMode;
   } catch {
     applyLabels.value = [];
     externalTargets.value = [];
     codeType.value = null;
+    verifyMode.value = "raw";
   }
 }
 
@@ -237,9 +311,16 @@ async function scanRawLabel(raw: string) {
 }
 
 useHardwareScanner({
-  enabled: () => !finishing.value && !applyScanning.value && !diffOpen.value,
+  enabled: () => !finishing.value && !applyScanning.value && !pairScanning.value && !diffOpen.value,
   onScan: async (raw) => {
     const trimmed = raw.trim();
+    // External customer labels (owner 2026-12-11): the product-first pair
+    // state machine owns every scan — reel QR is held 待配對, the label QR
+    // pairs against it.
+    if (externalActive.value) {
+      await externalScan(trimmed);
+      return;
+    }
     // Template mode (spec 2026-12-04): in template/external-template mode the
     // scanned label is parsed by the rule template — raw keys no longer
     // preselect the row. Anything that is not a printed-label raw key stays
@@ -252,7 +333,7 @@ useHardwareScanner({
     // External customer labels: no registered raw keys — every scan is a
     // label attempt; only an exact printed-label key misses fall back to the
     // product context when the verify mode is raw.
-    if (externalTargets.value.length > 0 || codeType.value) {
+    if (codeType.value || externalTargets.value.length > 0) {
       await scanRawLabel(trimmed);
       return;
     }
@@ -426,6 +507,18 @@ useVisibleReload(load, ["/labeling-orders", "/picking-orders"]);
   flex: 1;
   font-weight: 600;
   word-break: break-all;
+}
+.apply-list__row--pending {
+  border-color: var(--warning, #f59e0b);
+}
+.apply-list__badge {
+  flex: none;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  color: var(--warning, #b45309);
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 0.0625rem 0.5rem;
 }
 .apply-list__meta {
   font-size: 0.75rem;

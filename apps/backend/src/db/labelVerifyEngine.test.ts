@@ -528,6 +528,44 @@ test("fallback: a rule without verify settings keeps the raw exact-match branch"
 const TE_GS1_RAW =
   "[)>\u001e06\u001dLT3S0852E7816537\u001dPN2232553-1\u001dRVB\u001dQT13500\u001dPO200234252464\u001dBT26227DA\u001dBX1\u001dDC26227\u001e";
 
+// 2026-12-11 owner decision (external label-check 對法): the external flow
+// pairs like the internal one — scan the product reel QR first, then the
+// customer label; both sides must decode to the same part. The engine
+// already accepts the product raw on external rules (the product pairing
+// gate runs for both sources) — locked here so it stays that way.
+test("external rule: product+label pairing — matching product raw pairs, a different part rejects product_mismatch", async () => {
+  await insertRule("SO-DEMO-*", { source: "external", template: "P:[part_no];Q:[qty]" });
+  const fx = await finishedOrder();
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  // A reel-shaped product raw of the SAME part pairs with the label.
+  const paired = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};Q:400`,
+    productRaw: `:${PART}::4000:X:L2603A:P0001:KOA+${PART}`,
+    actorId: fx.actorId,
+  });
+  assert.equal(paired.applied, 1);
+  assert.equal(await labelVerifiedOf(fx.packageIds[0]!), false); // 400 of 1000 credited
+
+  // A product raw of a DIFFERENT part rejects with product_mismatch.
+  const wrong = await catchHttp(
+    verifyLabelApply(client.db, {
+      orderId: fx.orderId,
+      raw: "P:RK73H1JTTD2202F;Q:500",
+      productRaw: `:${PART}::4000:X:L2603A:P0002:KOA+${PART}`,
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(wrong.status, 409);
+  assert.equal((wrong as HTTPException).message, "product_mismatch");
+
+  // The rejected pairing credited nothing.
+  const targets = await listExternalVerifyTargets(client.db, fx.orderId);
+  const untouched = targets!.targets.find((t) => t.partNo === "RK73H1JTTD2202F")!;
+  assert.equal(untouched.appliedQty, 0);
+});
+
 test("product pairing: TE GS1 product raw (no delimiters) passes via the template decode", async () => {
   const ruleId = await insertRule("SO-DEMO-*", { template: "P:[part_no];Q:[qty]" });
   const fx = await finishedOrder();

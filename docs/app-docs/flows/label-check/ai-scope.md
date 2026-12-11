@@ -47,6 +47,20 @@
 - Tests: `apps/backend/src/db/labelCheck.test.ts` (check on: finish is
   confirm-only + queues the task; last pairing clears it; nothing printed →
   straight to pack; check off: unchanged gate).
+- EXTERNAL (customer label) rules — pair flow (owner 2026-12-11, spec
+  `docs/superpowers/specs/2026-12-11-external-label-check-pair-design.md`):
+  the engine (`verifyLabelApplyTemplate`) already accepts `{raw, productRaw}`
+  for external rules — the label raw selects the target by identity +
+  remaining budget, `productRaw` must decode to the target's part keys (409
+  `product_mismatch` otherwise), the parsed qty credits the package budget.
+  The PDA drives the product-first scan order via
+  `composables/useExternalPairScan.ts` (shared with the labeling page):
+  label-first scans still work (budget flow); a `label_unparsable` scan is
+  decoded as the product reel and held 待配對; a second reel re-selects;
+  `product_mismatch` toasts and KEEPS the pending product. The check page's
+  external section shows PER-PART totals (已配對 qty / 需要量 — externalTargets
+  summed over the part's packages) with a 待配對 badge on the held part.
+  External-target totals and the pack gate stay budget-based (unchanged).
 
 ## Out of scope
 
