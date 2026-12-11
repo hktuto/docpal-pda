@@ -903,7 +903,14 @@ const flagReasons: CnFlagItemInput["reason"][] = [
       <ScanFab :loading="scanning" @click="onCameraScan" />
 
       <div class="footer">
-        <button class="btn btn--ghost" :disabled="!!pendingScan" @click="toggleBoxScan">
+        <!-- Owner 2026-12-11: an order with no carton numbers has nothing to
+             box-scan — hide the button entirely. -->
+        <button
+          v-if="items.some((i) => !!i.ctnNo)"
+          class="btn btn--ghost"
+          :disabled="!!pendingScan"
+          @click="toggleBoxScan"
+        >
           {{ $t("receivingScan.box.scanBtn") }}
         </button>
         <button class="btn btn--ghost" :disabled="!!pendingScan" @click="manualEntryOpen = true">
