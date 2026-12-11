@@ -32,7 +32,11 @@ import { isUnknownCommitOutcome } from "~/utils/commitOutcome";
 //   call); records + running total shown, 完成 just closes. Raw scan values
 //   are never sent — the fields typed/scanned here are the source of truth.
 // simpleQty replaces both with a single 數量 field committed on 完成
-// (shelf-exchange / ad-hoc put-away: one qty, no box math).
+// (shelf-exchange: one qty, no box math).
+// boxesOnly keeps the boxes fields but hides the mode tabs (ad-hoc
+// put-away: the page has its own scan intake — a per-scan commit tab
+// inside the modal would double-track the batch; scans in the modal fill
+// the fields only).
 type ManualEntryPayload = { partNo: string; qty: number; dateCode: string; lotCode: string; coo: string; cow: string };
 type IdempotentManualPayload = ManualEntryPayload & { clientScanId: string };
 interface PendingManualRequest {
@@ -51,6 +55,9 @@ const props = defineProps<{
   commit: (payload: ManualEntryPayload & { clientScanId?: string }) => Promise<void>;
   /** Single 數量 field instead of the box-count / per-box-scan modes. */
   simpleQty?: boolean;
+  /** Boxes fields without the mode tabs — no scan mode, so a scan only
+   *  fills the fields (never credits a box). */
+  boxesOnly?: boolean;
   /** Brand pre-selected on open (e.g. the parent page's current brand).
    *  Read once per open; the operator can still change it in the modal. */
   initialBrand?: string;
@@ -563,7 +570,7 @@ async function onCameraScan() {
       </div>
 
       <fieldset class="manual-fields" :disabled="!!pendingRequest || checking">
-      <div v-if="!simpleQty" class="mode-tabs">
+      <div v-if="!simpleQty && !boxesOnly" class="mode-tabs">
         <button
           class="filter-chip"
           :class="{ 'filter-chip--active': mode === 'boxes' }"
@@ -674,7 +681,7 @@ async function onCameraScan() {
         </p>
       </template>
 
-      <template v-else-if="!simpleQty">
+      <template v-else-if="!simpleQty && !boxesOnly">
         <p class="modal__hint">{{ $t("manualEntry.scanHint") }}</p>
         <div v-if="groupedRecords.length" class="records">
           <div v-for="row in groupedRecords" :key="row.part" class="records__row">
@@ -700,9 +707,10 @@ async function onCameraScan() {
         <button v-else class="btn" @click="close">{{ $t("manualEntry.finish") }}</button>
       </div>
 
-      <!-- Camera scan also fills fields in simpleQty mode (no scan-mode
-           tabs there, but the operator may still scan instead of typing). -->
-      <ScanFab v-if="mode === 'scan' || simpleQty" :loading="scanning" @click="onCameraScan" />
+      <!-- Camera scan fills fields in simpleQty / boxesOnly mode (no
+           scan-mode tabs there, but the operator may still scan instead of
+           typing — boxes mode never commits on a scan). -->
+      <ScanFab v-if="mode === 'scan' || simpleQty || boxesOnly" :loading="scanning" @click="onCameraScan" />
       </fieldset>
     </div>
   </div>
