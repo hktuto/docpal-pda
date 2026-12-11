@@ -1545,6 +1545,8 @@ export interface CnScanTaskItem {
   poNo: string | null;
   poLine: string | null;
   lineQty: number | null;
+  /** Invoice no of the line's invoice (box grouping key; null on legacy rows). */
+  invoiceNo: string | null;
   ctnNo: string | null;
   dateCode: string | null;
   lotCode: string | null;
@@ -1610,7 +1612,11 @@ export interface CnScanAggregateInput {
   itemId?: string;
   wclItemNo?: string;
   partNo?: string;
-  qty: number;
+  qty?: number;
+  /** Box-scan mode (整箱掃描): explicit per-line takes across any parts of
+   *  the order, capped server-side at each line's remaining qty; resolved
+   *  lines are skipped. qty must be omitted (derived as the take sum). */
+  takes?: { itemId: string; qty: number }[];
   dateCode?: string;
   lotCode?: string;
   coo?: string;

@@ -441,6 +441,27 @@ export default {
     source: {
       scan: "Label scan",
       manual: "Manual entry"
+    },
+    box: {
+      scanBtn: "Scan box",
+      title: "Box list",
+      searchPlaceholder: "Search box no / invoice no",
+      scanHint: "While this dialog is open, scan a box QR code or box-no barcode to pick a box",
+      seq: "Box {boxSeq}/{totalBoxes}",
+      lines: "{n} items",
+      creditQty: "{qty} pcs to scan",
+      done: "All scanned",
+      noBarcodeHint: "Boxes without a QR code can be picked by tapping their row",
+      confirmTitle: "Scan box {ctn}",
+      confirmBody: "This box has {n} items totalling {qty} pcs — confirming credits them all at once.",
+      confirmUnknown: "{n} further item(s) have no expected qty and are not box-creditable (scan their labels or use manual entry).",
+      confirmDone: "{n} further item(s) are already scanned or flagged and will not be double-counted.",
+      confirmCredit: "Confirm credit",
+      credited: "Box {ctn}: {n} items totalling {qty} pcs credited.",
+      notABox: "This scan is not a selectable box.",
+      wrongOrder: "This box does not belong to this receiving order.",
+      boxNotFound: "Box not found.",
+      allScanned: "All items of this box are already scanned — nothing left to credit."
     }
   },
   receiving: {

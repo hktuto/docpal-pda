@@ -62,6 +62,7 @@ export interface CnScanItemRow {
   poNo: string | null;
   poLine: string | null;
   lineQty: number | null;
+  invoiceNo: string | null;
   ctnNo: string | null;
   dateCode: string | null;
   lotCode: string | null;
@@ -81,6 +82,7 @@ const CN_SCAN_ITEM_SELECT = sql`
   SELECT
     rii.id, rii.part_no AS "partNo", rii.wcl_item_no AS "wclItemNo",
     rii.po_no AS "poNo", rii.po_line AS "poLine", rii.line_qty AS "lineQty",
+    ri.invoice_no AS "invoiceNo",
     rii.ctn_no AS "ctnNo", rii.date_code AS "dateCode", rii.lot_code AS "lotCode",
     rii.coo, rii.cow, rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode",
     rii.scan_status AS "scanStatus", rii.scan_qty AS "scanQty",
@@ -331,7 +333,12 @@ export interface CnScanAggregateInput {
   itemId?: string;
   wclItemNo?: string;
   partNo?: string;
-  qty: number;
+  qty?: number;
+  /** Box-scan mode (整箱掃描): explicit per-line takes across ANY parts of
+   *  the order, capped server-side at each line's remaining qty; resolved
+   *  lines are skipped. When present, qty must be omitted (it is derived
+   *  as the sum of the credited takes). */
+  takes?: { itemId: string; qty: number }[];
   dateCode?: string;
   lotCode?: string;
   coo?: string;
@@ -350,6 +357,13 @@ function optionalTrimmed(value: string | undefined): string | undefined {
 }
 
 function cnScanRequestHash(input: CnScanAggregateInput, raw?: string, serialNo?: string): string {
+  // Takes are sorted so a retry/replay of the same box commit hashes equal
+  // regardless of the caller's line order.
+  const takes = input.takes
+    ? [...input.takes]
+        .sort((a, b) => (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : a.qty - b.qty))
+        .map((t) => ({ itemId: t.itemId, qty: t.qty }))
+    : null;
   // Property order is fixed by this literal; undefined/null normalize to null.
   const canonical = {
     version: 1,
@@ -358,7 +372,8 @@ function cnScanRequestHash(input: CnScanAggregateInput, raw?: string, serialNo?:
     itemId: input.itemId ?? null,
     wclItemNo: input.wclItemNo ?? null,
     partNo: input.partNo ?? null,
-    qty: input.qty,
+    qty: input.qty ?? null,
+    takes,
     dateCode: input.dateCode ?? null,
     lotCode: input.lotCode ?? null,
     coo: input.coo ?? null,
@@ -389,7 +404,32 @@ export async function scanCnTaskAggregate(
   if (input.source !== "scan" && input.source !== "manual") {
     throw new HTTPException(400, { message: "invalid_payload: source must be scan or manual" });
   }
-  if (!Number.isInteger(input.qty) || input.qty <= 0) {
+  if (input.takes) {
+    if (!Array.isArray(input.takes) || input.takes.length === 0) {
+      throw new HTTPException(400, { message: "invalid_payload: takes must be a non-empty array" });
+    }
+    const takeIds = new Set<string>();
+    for (const take of input.takes) {
+      if (
+        !take ||
+        typeof take.itemId !== "string" ||
+        take.itemId.trim() === "" ||
+        !Number.isInteger(take.qty) ||
+        take.qty <= 0
+      ) {
+        throw new HTTPException(400, {
+          message: "invalid_payload: takes entries need an itemId string and a positive integer qty",
+        });
+      }
+      takeIds.add(take.itemId);
+    }
+    if (takeIds.size !== input.takes.length) {
+      throw new HTTPException(400, { message: "invalid_payload: takes itemIds must be unique" });
+    }
+    if (input.qty !== undefined) {
+      throw new HTTPException(400, { message: "invalid_payload: qty must be omitted when takes is provided" });
+    }
+  } else if (!Number.isInteger(input.qty) || (input.qty ?? 0) <= 0) {
     throw new HTTPException(400, { message: "invalid_payload: qty must be a positive integer" });
   }
   const raw = optionalTrimmed(input.raw);
@@ -403,7 +443,7 @@ export async function scanCnTaskAggregate(
       .filter((v): v is string => typeof v === "string" && v.trim() !== "")
       .map((v) => normalizePartNo(v))
   );
-  if (labelKeys.size === 0) {
+  if (labelKeys.size === 0 && !input.takes) {
     throw new HTTPException(400, { message: "invalid_payload: a part identity (itemId, wclItemNo or partNo) is required" });
   }
 
@@ -437,31 +477,50 @@ export async function scanCnTaskAggregate(
 
       const at = now();
       const items = await loadCnScanItems(tx, orderId);
-      const partMatches = (item: CnScanItemRow) =>
-        (item.partNo && labelKeys.has(normalizePartNo(item.partNo))) ||
-        (item.wclItemNo && labelKeys.has(normalizePartNo(item.wclItemNo)));
-      const eligible = items.filter((item) => item.scanStatus === null && partMatches(item));
-      if (eligible.length === 0) {
-        if (items.some(partMatches)) throw new HTTPException(409, { message: "no_open_matching_item" });
-        throw new HTTPException(404, { message: "no_matching_item" });
-      }
-      const fifo = [...eligible.filter((i) => i.lineQty !== null), ...eligible.filter((i) => i.lineQty === null)];
-      let left = input.qty;
-      let overQty = 0;
       const credits: { item: CnScanItemRow; take: number }[] = [];
-      for (const item of fifo) {
-        if (left <= 0) break;
-        const capacity = item.lineQty === null ? left : Math.max(0, item.lineQty - (item.scanQty ?? 0));
-        const take = Math.min(left, capacity);
-        if (take > 0) {
-          credits.push({ item, take });
-          left -= take;
+      let overQty = 0;
+      if (input.takes) {
+        // Box-scan mode (整箱掃描): one event credits the exact takes the
+        // client derived from the carton QR — across any parts of the order.
+        // Each take is capped at the line's remaining qty (lineQty − scanQty);
+        // resolved (scanned/flagged) lines are skipped, and NULL line_qty
+        // lines take the full requested amount. Never over-credits.
+        const byId = new Map(items.map((item) => [item.id, item]));
+        for (const take of input.takes) {
+          const item = byId.get(take.itemId);
+          if (!item) throw new HTTPException(404, { message: "receiving_invoice_item_cn_not_found" });
+          if (item.scanStatus !== null) continue;
+          const capacity = item.lineQty === null ? take.qty : Math.max(0, item.lineQty - (item.scanQty ?? 0));
+          const amount = Math.min(take.qty, capacity);
+          if (amount > 0) credits.push({ item, take: amount });
+        }
+        if (credits.length === 0) throw new HTTPException(409, { message: "no_open_matching_item" });
+      } else {
+        const partMatches = (item: CnScanItemRow) =>
+          (item.partNo && labelKeys.has(normalizePartNo(item.partNo))) ||
+          (item.wclItemNo && labelKeys.has(normalizePartNo(item.wclItemNo)));
+        const eligible = items.filter((item) => item.scanStatus === null && partMatches(item));
+        if (eligible.length === 0) {
+          if (items.some(partMatches)) throw new HTTPException(409, { message: "no_open_matching_item" });
+          throw new HTTPException(404, { message: "no_matching_item" });
+        }
+        const fifo = [...eligible.filter((i) => i.lineQty !== null), ...eligible.filter((i) => i.lineQty === null)];
+        let left = input.qty!;
+        for (const item of fifo) {
+          if (left <= 0) break;
+          const capacity = item.lineQty === null ? left : Math.max(0, item.lineQty - (item.scanQty ?? 0));
+          const take = Math.min(left, capacity);
+          if (take > 0) {
+            credits.push({ item, take });
+            left -= take;
+          }
+        }
+        if (left > 0) {
+          credits[credits.length - 1].take += left;
+          overQty = left;
         }
       }
-      if (left > 0) {
-        credits[credits.length - 1].take += left;
-        overQty = left;
-      }
+      const eventQty = credits.reduce((sum, { take }) => sum + take, 0);
       for (const { item, take } of credits) {
         const newQty = (item.scanQty ?? 0) + take;
         const derived = deriveCnCredit(item.lineQty, newQty);
@@ -498,7 +557,7 @@ export async function scanCnTaskAggregate(
       await tx.insert(receivingCnScanEvents).values({
         id: eventId,
         orderId,
-        qty: input.qty,
+        qty: eventQty,
         raw: raw ?? null,
         takes: credits.map(({ item, take }) => ({ itemId: item.id, qty: take })),
         clientScanId: input.clientScanId,
