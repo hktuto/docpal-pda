@@ -499,6 +499,39 @@ async function downloadShipper(finished: boolean) {
   }
 }
 
+// Put-away records (上貨記錄) xlsx (backend-generated, owner 2026-12-11) —
+// one row per (put-away lot × source invoice). Same blob-download pattern as
+// the shipper buttons above.
+const downloadingPutawayRecords = ref(false);
+
+async function downloadPutawayRecords() {
+  if (!order.value || downloadingPutawayRecords.value) return;
+  downloadingPutawayRecords.value = true;
+  error.value = "";
+  try {
+    const token = localStorage.getItem("admin_token");
+    const res = await fetch(`${apiBaseUrl}/admin/receiving-orders/${orderId}/putaway-records`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    });
+    if (!res.ok) throw new Error((await res.text()).trim() || `Request failed (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const disposition = res.headers.get("Content-Disposition") ?? "";
+    const match = disposition.match(/filename\*=UTF-8''([^;]+)/i) ?? disposition.match(/filename="?([^";]+)"?/i);
+    a.download = match
+      ? decodeURIComponent(match[1]!.trim())
+      : `putaway-records-${order.value.batchNo}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch (e: any) {
+    error.value = `${t("admin.pages.receiving.putawayRecordsError")}: ${e.message}`;
+  } finally {
+    downloadingPutawayRecords.value = false;
+  }
+}
+
 async function actMismatch(item: ReceivingItemRow, action: "confirm" | "cancel") {
   mismatchActing.value[item.id] = action;
   error.value = "";
@@ -758,6 +791,9 @@ const {
           v-if="order && (order.status === 'clear')"
         class="btn" :disabled="downloadingShipper || !order" @click="downloadShipper(true)">
           {{ $t("admin.pages.receiving.downloadFinishedShipper") }}
+        </button>
+        <button class="btn" :disabled="downloadingPutawayRecords || !order" @click="downloadPutawayRecords">
+          {{ $t("admin.pages.receiving.downloadPutawayRecords") }}
         </button>
         <button
           v-if="order && order.status === 'in_hand'"
