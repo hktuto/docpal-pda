@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPickingScanAoa, canonicalDateCodeToYyyymmdd, PICKING_SCAN_EXCEL_HEADERS } from "~/utils/pickingScanExcel";
+import { buildPickingScanAoa, canonicalDateCodeToYyyymmdd, dateCodeOfExact, PICKING_SCAN_EXCEL_HEADERS } from "~/utils/pickingScanExcel";
 import type { PickingOrderDetail } from "~/utils/flowApi";
 
 function pkg(overrides: Partial<Parameters<typeof buildPickingScanAoa>[0]["order"]["items"][number]["packages"][number]> = {}) {
@@ -69,6 +69,30 @@ describe("canonicalDateCodeToYyyymmdd", () => {
     expect(canonicalDateCodeToYyyymmdd("2753")).toBeNull(); // 2027 has 52 ISO weeks
     expect(canonicalDateCodeToYyyymmdd(null)).toBeNull();
     expect(canonicalDateCodeToYyyymmdd("abc")).toBeNull();
+  });
+});
+
+describe("dateCodeOfExact", () => {
+  it("maps the SZ2612-0152 exact date to its ISO week (2025-07-23 → 2530)", () => {
+    expect(dateCodeOfExact("2025-07-23")).toBe("2530");
+  });
+
+  it("round-trips with canonicalDateCodeToYyyymmdd (week-Thursday anchor)", () => {
+    for (const code of ["2601", "2637", "2530", "2640"]) {
+      expect(dateCodeOfExact(canonicalDateCodeToYyyymmdd(code)?.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3") ?? null))
+        .toBe(code);
+    }
+  });
+
+  it("maps a late-December date into the next ISO year's week 1", () => {
+    expect(dateCodeOfExact("2025-12-29")).toBe("2601");
+  });
+
+  it("rejects absent/invalid values", () => {
+    expect(dateCodeOfExact(null)).toBeNull();
+    expect(dateCodeOfExact("")).toBeNull();
+    expect(dateCodeOfExact("2025-02-30")).toBeNull();
+    expect(dateCodeOfExact("not-a-date")).toBeNull();
   });
 });
 
@@ -217,6 +241,62 @@ describe("buildPickingScanAoa", () => {
     // the original column still renders through the exact date (2026-02-23
     // is ISO week 09 — same code here, but the render sees day precision)
     expect(aoa[1][8]).toBe("2609");
+  });
+
+  it("date_code anchor derives from the exact date when present (SZ2612-0152), legacy fallback unchanged", () => {
+    const o = order({
+      items: [
+        {
+          id: "i1",
+          partNo: "PART-A",
+          wclItemNo: "wcl_item_A",
+          qty: 20000,
+          pickedQty: 20000,
+          allocatedQty: 20000,
+          lineId: null,
+          lineNumber: 1,
+          shipmentNumber: 1,
+          status: "normal",
+          allocations: [],
+          packages: [
+            // KOA scan truth: source snapshot 2540, scanned lot decodes to
+            // 2025-07-23 = ISO week 30 of 2025 → YYWW 2530 — the original
+            // column must show 2530 (scan truth), not the 2540 fallback.
+            pkg({ id: "p1", dateCode: "2540", scannedDateCode: null, dateCodeExact: "2025-07-23", scannedLotCode: "9523C138" }),
+            // No exact date → legacy canonical fallback untouched.
+            pkg({ id: "p2", dateCode: "2601", scannedDateCode: null, dateCodeExact: null }),
+          ],
+        },
+      ],
+    } as Partial<PickingOrderDetail>) as PickingOrderDetail;
+    const aoa = buildPickingScanAoa({ order: o, dateCodeFormat: "yyww" });
+    expect(aoa[1][7]).toBe("20250723"); // yyyymmdd = scan-truth exact date
+    expect(aoa[1][8]).toBe("2530"); // original = YYWW derived FROM that date
+    expect(aoa[2][7]).toBe("20260101"); // legacy fallback
+    expect(aoa[2][8]).toBe("2601");
+  });
+
+  it("date_code_original renders the brand format from the exact-anchored code (wwyy pair swap)", () => {
+    const o = order({
+      items: [
+        {
+          id: "i1",
+          partNo: "PART-A",
+          wclItemNo: "wcl_item_A",
+          qty: 20000,
+          pickedQty: 20000,
+          allocatedQty: 20000,
+          lineId: null,
+          lineNumber: 1,
+          shipmentNumber: 1,
+          status: "normal",
+          allocations: [],
+          packages: [pkg({ id: "p1", dateCode: "2540", dateCodeExact: "2025-07-23" })],
+        },
+      ],
+    } as Partial<PickingOrderDetail>) as PickingOrderDetail;
+    const aoa = buildPickingScanAoa({ order: o, dateCodeFormat: "wwyy" });
+    expect(aoa[1][8]).toBe("3025"); // 2530 → wwyy pair swap
   });
 
   it("omits box columns entirely", () => {

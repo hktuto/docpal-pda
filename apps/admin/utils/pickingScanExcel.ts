@@ -47,6 +47,26 @@ export function canonicalDateCodeToYyyymmdd(code: string | null | undefined): st
 
 type PickingPackage = PickingOrderDetail["items"][number]["packages"][number];
 
+/** Exact date ("YYYY-MM-DD") → its ISO-week canonical YYWW — the inverse of
+ *  canonicalDateCodeToYyyymmdd so date_code and date_code_yyyymmdd always
+ *  describe the same date (walk to the ISO week's Thursday, count weeks from
+ *  week 1's Monday). All-UTC math (no local-timezone drift); null when the
+ *  exact value is missing/invalid. */
+export function dateCodeOfExact(exact: string | null | undefined): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(exact ?? "");
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (d.getUTCMonth() !== Number(m[2]) - 1 || d.getUTCDate() !== Number(m[3])) return null;
+  const thursday = new Date(d);
+  thursday.setUTCDate(d.getUTCDate() + 3 - ((d.getUTCDay() + 6) % 7));
+  const jan4 = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 4));
+  const jan4Monday = new Date(jan4);
+  jan4Monday.setUTCDate(jan4.getUTCDate() - ((jan4.getUTCDay() + 6) % 7));
+  const week = Math.round((thursday.getTime() - jan4Monday.getTime()) / (7 * 86400000)) + 1;
+  if (week < 1 || week > 53) return null;
+  return `${String(thursday.getUTCFullYear() % 100).padStart(2, "0")}${String(week).padStart(2, "0")}`;
+}
+
 export interface PickingScanExcelInput {
   order: PickingOrderDetail;
   /** Date-code format config (canonical YYWW vs label WWYY) — used to
@@ -80,8 +100,16 @@ export function buildPickingScanAoa(
   let seq = 1;
   const emit = (wcl: string, p: PickingPackage, poNo: string | null | undefined) => {
     const canonical = p.scannedDateCode ?? p.dateCode;
+    // Scan-truth anchor (2026-12-15 SZ2612-0152): when the backend recovered
+    // the day-precision date from the lot (KOA-type brands), the date-code
+    // columns show the YYWW derived FROM that exact date — the source
+    // snapshot's canonical fallback contradicted the yyyymmdd column
+    // (e.g. 2540 vs 20250723). No exact date → legacy canonical fallback
+    // (old packages keep their behavior).
+    const exactYyww = p.dateCodeExact ? dateCodeOfExact(p.dateCodeExact) : null;
+    const anchor = exactYyww ?? canonical;
     const yyyymmdd = (p.dateCodeExact?.replaceAll("-", "")) || canonicalDateCodeToYyyymmdd(canonical) || "";
-    const original = canonical ? (toBrandDateCode(canonical, resolveFormat(p.partBrand), dateCodeRender?.(p.dateCodeExact)) ?? canonical) : "";
+    const original = anchor ? (toBrandDateCode(anchor, resolveFormat(p.partBrand), dateCodeRender?.(p.dateCodeExact)) ?? anchor) : "";
     const cust = wcl ? input.custItemByWcl?.[wcl] : undefined;
     rows.push([
       seq++,

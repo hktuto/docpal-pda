@@ -13,7 +13,7 @@ import { recomputeTransferItem } from "./internalTransferAllocate.js";
 import { autoFinishFullyPickedTransferByPackages } from "./internalTransferPicking.js";
 import { lockInternalTransferOrderRow } from "./internalTransferAvailability.js";
 import { isStepEnabled, outdatedStockYears, pickingFromSubinventoryOrgs, pickingShelfScan, receivingSubInventoryRules, dateCodeFormat } from "../config.js";
-import { dateCodeRank, outdatedThresholdRank, swapDateCode, toCanonicalDateCode } from "./dateCode.js";
+import { dateCodeRank, dateToDateCode, outdatedThresholdRank, swapDateCode, toCanonicalDateCode } from "./dateCode.js";
 import { lotExactDate } from "./lotExactDate.js";
 import { listDateCodePeriods } from "./dateCodePeriods.js";
 import { allowedOrgCondition, allowedOrgFilter } from "./org-filter.js";
@@ -2480,6 +2480,33 @@ function scannedPackageFields(input: ScanPickingItemInput, fmt: ReturnType<typeo
   };
 }
 
+/** Lot-date fallback for scanned_date_code (2026-12-15 SZ2612-0152 scan-truth
+ *  fix): lot-decodable brands (KOA month counter + day, NCC/COPAL/NIDEC
+ *  ymmdd — lotExactDate) carry the date INSIDE the lot code. When the scan
+ *  decoded no explicit date (older PDA, client OCR fallback, decode miss)
+ *  but the scanned lot landed, derive the canonical YYWW from it so the
+ *  package's scanned_date_code holds the label's own date and the scan
+ *  truth is consistent across the chain. The package date_code keeps the
+ *  source-snapshot semantics — consumers (Excel) pick the scan truth. The
+ *  outdated gate is NOT fed by this: checkPartScanOutdated keeps comparing
+ *  the explicitly posted label date code (unchanged behavior). */
+async function scannedFieldsWithLotDate(
+  tx: DbOrTx,
+  partNo: string,
+  fields: ReturnType<typeof scannedPackageFields>
+): Promise<ReturnType<typeof scannedPackageFields>> {
+  if (fields.scannedDateCode || !fields.scannedLotCode) return fields;
+  const brandRow = await queryGet<{ brand: string | null }>(
+    tx,
+    sql`SELECT MIN(brand) AS brand FROM parts WHERE wcl_item_no = ${partNo}`
+  );
+  if (!brandRow?.brand) return fields;
+  const exact = lotExactDate(brandRow.brand, fields.scannedLotCode, await listDateCodePeriods(tx));
+  if (!exact) return fields;
+  const canonical = dateToDateCode(new Date(`${exact}T00:00:00Z`));
+  return /^\d{4}$/.test(canonical) ? { ...fields, scannedDateCode: canonical } : fields;
+}
+
 export async function scanPickingItem(
   db: AppDb,
   pickingItemId: string,
@@ -2605,6 +2632,10 @@ export async function scanPickingItem(
     const at = now();
     const packageIds: string[] = [];
     const txnRows: (typeof inventoryTransactions.$inferInsert)[] = [];
+    // Scan-truth fields are input-only — resolve once for all portions. The
+    // lot-date fallback stamps the scanned_date_code when the label decoded
+    // no explicit date but carried a decodable lot (KOA-type brands).
+    const fields = await scannedFieldsWithLotDate(tx, item.partNo, scannedPackageFields(input, fmt));
     for (const p of portions) {
       const pid = newId();
       // Case C: the physical reel's code (the scanned one) is what shipped —
@@ -2623,8 +2654,7 @@ export async function scanPickingItem(
       // "the label carried this value" and NULL drives the verify/measuring
       // fallback to the stored source snapshot (legacy behavior). The scanned
       // date code is stored canonical (label format → YYWW at this boundary).
-      const { scannedDateCode, scannedLotCode, scannedCoo, scannedCow, scannedDrawingNo } =
-        scannedPackageFields(input, fmt);
+      const { scannedDateCode, scannedLotCode, scannedCoo, scannedCow, scannedDrawingNo } = fields;
       await queryRun(
         tx,
         sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
@@ -3044,7 +3074,7 @@ export async function scanPickingOrderReel(
     // Diverted transfer portions (spec 2026-11-23) keep their own rows with
     // the exact internal_transfer_packages link.
     const at = now();
-    const fields = scannedPackageFields(input, fmt);
+    const fields = await scannedFieldsWithLotDate(tx, partNo, scannedPackageFields(input, fmt));
     const packageIds: string[] = [];
     // Case C: the physical reel's code (the scanned one) is what shipped —
     // the package + ledger carry it while the consumed lot row is untouched.

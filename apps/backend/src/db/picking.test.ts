@@ -568,6 +568,68 @@ test("detail: dateCodeExact — KOA lot recovers the day-precision date, non-dec
   assert.equal(reel.dateCodeExact, "2026-02-23");
 });
 
+// Scan-truth stamp (2026-12-15 SZ2612-0152): KOA-type labels carry the date
+// inside the lot code — when the scan decoded no explicit date, the
+// scanned lot's KOA resolution stamps scanned_date_code so the scan truth
+// is consistent across the chain. The package date_code keeps the source
+// snapshot; the outdated gate stays on the posted label date code.
+test("scan: lot-date stamp — decodable scanned lot stamps scanned_date_code, source snapshot + outdated gate unchanged", async () => {
+  await reseed(client);
+  const { orderId, actorId } = await seededOrderAllocated();
+  const itemId = await pickingItemIdOf(orderId, "RK73H1JTTD1002F");
+  const alloc = await allocationOf(itemId);
+
+  // Item-bound scan: lot "9523C138" = KOA counter 95 + day 23 → 2025-07-23
+  // (previous cycle 10=2018/06 … 99=2025/11 — the current cycle would be
+  // future) → canonical YYWW 2530. date_code stays the source snapshot.
+  const { packageIds } = await scanPickingItem(client.db, itemId, {
+    actorId, allocationId: alloc.id, qty: 500, scannedLotCode: "9523C138",
+  });
+  const pkg = await queryGet<{ scannedDateCode: string | null; scannedLotCode: string | null; dateCode: string | null }>(
+    client.db,
+    sql`SELECT scanned_date_code AS "scannedDateCode", scanned_lot_code AS "scannedLotCode",
+               date_code AS "dateCode" FROM picking_packages WHERE id = ${packageIds[0]}`
+  );
+  assert.equal(pkg!.scannedDateCode, "2530");
+  assert.equal(pkg!.scannedLotCode, "9523C138");
+  assert.equal(pkg!.dateCode, "0326"); // source snapshot untouched
+
+  // Aggregate reel scan gets the same stamp.
+  await scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 100, partNo: "RK73H1JTTD1002F",
+    scannedLotCode: "9523C138", barcode: "2811225000000000000000100456",
+  });
+  const reel = await queryGet<{ scannedDateCode: string | null; dateCode: string | null }>(
+    client.db,
+    sql`SELECT scanned_date_code AS "scannedDateCode", date_code AS "dateCode"
+        FROM picking_packages WHERE picking_order_id = ${orderId} AND picking_item_id IS NULL
+          AND label_barcode = '2811225000000000000000100456'`
+  );
+  assert.equal(reel!.scannedDateCode, "2530");
+
+  // An explicit scanned date wins (no derivation overwrites it).
+  const scanExplicit = await scanPickingItem(client.db, itemId, {
+    actorId, allocationId: alloc.id, qty: 100,
+    scannedDateCode: "2551", scannedLotCode: "9523C138",
+  });
+  const pkgExplicit = await queryGet<{ scannedDateCode: string | null }>(
+    client.db,
+    sql`SELECT scanned_date_code AS "scannedDateCode" FROM picking_packages WHERE id = ${scanExplicit.packageIds[0]}`
+  );
+  assert.equal(pkgExplicit!.scannedDateCode, toCanonicalDateCode("2551", "wwyy"));
+
+  // A non-decodable lot (no digit-leading KOA resolution) leaves
+  // scanned_date_code NULL — the Excel falls back to the source snapshot.
+  const scanPlain = await scanPickingItem(client.db, itemId, {
+    actorId, allocationId: alloc.id, qty: 50, scannedLotCode: "L2605A",
+  });
+  const pkgPlain = await queryGet<{ scannedDateCode: string | null }>(
+    client.db,
+    sql`SELECT scanned_date_code AS "scannedDateCode" FROM picking_packages WHERE id = ${scanPlain.packageIds[0]}`
+  );
+  assert.equal(pkgPlain!.scannedDateCode, null);
+});
+
 test("detail: allocation lot carries the shelf warning (null when unset)", async () => {
   await reseed(client);
   const { orderId } = await seededOrderAllocated();
