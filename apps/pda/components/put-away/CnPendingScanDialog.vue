@@ -20,7 +20,7 @@
           <ul class="pending-scan__list">
             <li v-for="group in groups" :key="group.partNo">
               <button type="button" class="pending-scan__group" @click="toggleGroup(group.partNo)">
-                <span class="pending-scan__part">{{ group.partNo }}</span>
+                <span class="pending-scan__part">{{ group.label }}</span>
                 <span class="pending-scan__summary">
                   {{ $t('putAway.cn.pendingScan.groupQty', { count: group.scans.length, qty: fmtQty(group.total) }) }}
                 </span>
@@ -34,7 +34,7 @@
               <ul v-if="expanded.has(group.partNo)" class="pending-scan__details">
                 <li v-for="scan in group.scans" :key="scan.id" class="pending-scan__detail">
                   <span class="pending-scan__detail-part">
-                    {{ group.partNo }}<span v-if="scan.dateCode" class="pending-scan__dc">({{ scan.dateCode }})</span>
+                    {{ scan.wclItemNo?.trim() || group.partNo }}<span v-if="scan.dateCode" class="pending-scan__dc">({{ scan.dateCode }})</span>
                   </span>
                   <span class="pending-scan__detail-qty">{{ fmtQty(scan.qty) }}</span>
                   <button type="button" class="pending-scan__remove" :aria-label="$t('putAway.cn.pendingScan.remove')" @click="emit('remove', scan.id)">×</button>
@@ -90,6 +90,9 @@ const emit = defineEmits<{
 
 interface PendingScanGroup {
   partNo: string;
+  /** Display label: the master's wcl item no when the scan carried one
+   *  (owner 2026-12-11 — part_no shows the TE AMP() wrapper form). */
+  label: string;
   scans: PutAwayScan[];
   total: number;
 }
@@ -110,7 +113,12 @@ const groups = computed<PendingScanGroup[]>(() => {
   }
   return order.map((partNo) => {
     const scans = byPart.get(partNo)!;
-    return { partNo, scans, total: scans.reduce((sum, s) => sum + s.qty, 0) };
+    return {
+      partNo,
+      label: scans[0]?.wclItemNo?.trim() || partNo,
+      scans,
+      total: scans.reduce((sum, s) => sum + s.qty, 0),
+    };
   });
 });
 
