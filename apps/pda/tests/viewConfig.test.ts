@@ -169,7 +169,7 @@ describe('detail field values', () => {
     expect(receivingItemFieldValue('lot_code', receivingItem)).toBe('—');
   });
 
-  it('putAwayItemFieldValue maps fields incl. suggested shelf/box pair', () => {
+  it('putAwayItemFieldValue maps fields incl. the suggested shelf list', () => {
     const item = {
       partNo: 'PN-1',
       wclItemNo: 'WCL-1',
@@ -180,13 +180,12 @@ describe('detail field values', () => {
       lotCode: null,
       coo: null,
       cow: null,
-      suggestedShelfCode: 'A-01',
-      suggestedBoxId: 'BOX-1',
+      suggestedShelfCode: 'A-01, B-02',
     };
     for (const field of PDA_DETAIL_FIELDS.putAwayDetail) {
       expect(typeof putAwayItemFieldValue(field, item)).toBe('string');
     }
-    expect(putAwayItemFieldValue('suggested_shelf', item)).toBe('A-01 / BOX-1');
+    expect(putAwayItemFieldValue('suggested_shelf', item)).toBe('A-01, B-02');
     expect(putAwayItemFieldValue('suggested_shelf', { ...item, suggestedShelfCode: null })).toBe('—');
   });
 

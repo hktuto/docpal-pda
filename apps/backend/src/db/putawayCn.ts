@@ -117,7 +117,6 @@ export interface CnPutAwayItemRow {
   coo: string | null;
   cow: string | null;
   suggestedShelfCode: string | null;
-  suggestedBoxId: string | null;
   suggestionReason: PutAwaySuggestionReason | null;
 }
 
@@ -207,19 +206,18 @@ export async function getCnPutAwayTaskDetail(db: AppDb, taskId: string, username
   const suggestions =
     putAwayConfig().suggestShelf !== "off"
       ? await computeItemShelfSuggestions(db, rawItems)
-      : new Map<string, { shelfCode: string | null; boxId: string | null; reason: PutAwaySuggestionReason }>();
+      : new Map<string, { shelfCode: string | null; reason: PutAwaySuggestionReason }>();
   const items: CnPutAwayItemRow[] = rawItems.map((it) => {
     const s = suggestions.get(it.partNo);
     // Admin override wins (set on the CN order detail, stored in
     // additional_data.suggestedShelf) — a user-picked shelf is not a computed
-    // suggestion, so the reason/box come along only for computed ones.
+    // suggestion, so the reason comes along only for computed ones.
     const override = it.additionalData?.suggestedShelf;
     const overrideShelf = typeof override === "string" && override.trim() !== "" ? override.trim() : null;
     const { itemOrgId: _o, itemSubInventoryCode: _si, additionalData: _ad, ...row } = it;
     return {
       ...row,
       suggestedShelfCode: overrideShelf ?? s?.shelfCode ?? null,
-      suggestedBoxId: overrideShelf ? null : (s?.boxId ?? null),
       suggestionReason: overrideShelf ? null : (s?.reason ?? null),
     };
   });

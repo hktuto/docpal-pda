@@ -494,7 +494,7 @@ export interface PutAwayBoxItemRow {
   verifiedAt: Date | null;
 }
 
-export type PutAwaySuggestionReason = "same-part-box" | "same-part-stock" | "sub-inventory-shelf";
+export type PutAwaySuggestionReason = "existing-shelves" | "no-stock-subinventory";
 
 export interface PutAwayExpectedItemRow {
   id: string;
@@ -513,10 +513,14 @@ export interface PutAwayExpectedItemRow {
   /** The invoice item's plain-text carton number (箱号) — the put-away page's
    *  carton-scan match key (scan the carton barcode to put away all its lines). */
   ctnNo: string | null;
-  /** Advisory shelf/box suggestion (spec 2026-08-12-put-away-shelf-org-suggestion-design.md);
-   *  all null when nothing matches or suggestShelf is "off". */
+  /** Advisory shelf suggestion (2026-12-11 owner rule): every shelf the same
+   *  part occupies in the item's sub-inventory, comma-joined
+   *  ("A0102, A0103"); when the part has no stock anywhere in that
+   *  sub-inventory the fallback is the sub-inventory's location
+   *  ("<org_info.office_code>/<sub>", e.g. "NHK/STORE1" — bare "<sub>"
+   *  when the org_info row carries no office_code). Null when the item's
+   *  pair is NULL or suggestShelf is "off". */
   suggestedShelfCode: string | null;
-  suggestedBoxId: string | null;
   suggestionReason: PutAwaySuggestionReason | null;
 }
 
@@ -620,10 +624,10 @@ export async function getPutAwayAggregate(db: AppDb, orderId: string): Promise<P
     `
   );
 
-  // Per-item shelf/box suggestion, ranked within the ITEM's org +
-  // sub-inventory (item-level partitioning since 2026-08-18; same rules as
-  // the put-away task detail). Advisory, computed at read time, never stored;
-  // all null when the item's pair is NULL or suggestShelf is "off".
+  // Per-item shelf suggestion, ranked within the ITEM's org + sub-inventory
+  // (item-level partitioning since 2026-08-18; same rules as the put-away
+  // task detail). Advisory, computed at read time, never stored; null when
+  // the item's pair is NULL or suggestShelf is "off".
   const suggestions =
     putAwayConfig().suggestShelf !== "off"
       ? await computeItemShelfSuggestions(db, items)
@@ -634,7 +638,6 @@ export async function getPutAwayAggregate(db: AppDb, orderId: string): Promise<P
     return {
       ...row,
       suggestedShelfCode: s?.shelfCode ?? null,
-      suggestedBoxId: s?.boxId ?? null,
       suggestionReason: s?.reason ?? null,
     };
   });
@@ -733,19 +736,24 @@ export async function getPutAwayAggregate(db: AppDb, orderId: string): Promise<P
 }
 
 interface ShelfSuggestion {
-  shelfCode: string | null;
-  boxId: string | null;
+  /** Comma-joined distinct shelf list ("A0102, A0103") when the part has
+   *  stock in the sub-inventory, else the sub-inventory's location fallback
+   *  ("NHK/STORE1" or bare "STORE1"). Never empty. */
+  shelfCode: string;
   reason: PutAwaySuggestionReason;
 }
 
 /**
- * Shelf/box suggestions per part_no, ranked within the given org +
- * sub-inventory pair (spec 2026-08-12-put-away-shelf-org-suggestion-design.md):
- *   1. same-part-box   — most recent OPEN shelf box already containing the
- *                        part (part_no only, any date code) → its shelf + box
- *   2. same-part-stock — shelf of the most recent lot of the same part
- *   3. sub-inventory-shelf — first shelf (by code) tagged with the
- *      sub-inventory
+ * Shelf suggestions per part_no within the given org + sub-inventory pair
+ * (2026-12-11 owner rule, replacing spec 2026-08-12's box/stock/affinity
+ * ranking): "same part, same sub-inventory — is it in the warehouse, where?"
+ *
+ *   1. existing-shelves       — every DISTINCT shelf_code the part's
+ *                               inventory_lots occupy in that pair, sorted
+ *                               by shelf code, comma-joined
+ *   2. no-stock-subinventory  — no lot/shelf at all: the sub-inventory's
+ *                               location as <office_code>/<sub> (bare <sub>
+ *                               when the org_info row has no office_code)
  */
 async function computeShelfSuggestions(
   db: AppDb,
@@ -756,52 +764,31 @@ async function computeShelfSuggestions(
   const suggestions = new Map<string, ShelfSuggestion>();
   if (partNos.length === 0) return suggestions;
   const partList = sql.join(partNos.map((p) => sql`${p}`), sql`, `);
-  // 1. same-part-box: most recent OPEN shelf box already holding the part
-  //    (part_no only — date code intentionally not matched)
-  const boxRows = await queryAll<{ partNo: string; boxId: string; shelfCode: string }>(
+  const stockRows = await queryAll<{ partNo: string; shelves: string }>(
     db,
-    sql`SELECT DISTINCT ON (sbi.part_no) sbi.part_no AS "partNo",
-               sb.id AS "boxId", sb.shelf_code AS "shelfCode"
-        FROM shelf_box_items sbi
-        JOIN shelf_boxes sb ON sb.id = sbi.shelf_box_id
-        WHERE sbi.part_no IN (${partList})
-          AND sb.status = 'open'
-          AND sb.org_id = ${orgId}
-          AND sb.sub_inventory_code = ${subInventoryCode}
-          AND sb.shelf_code IS NOT NULL
-        ORDER BY sbi.part_no, sb.created_date DESC, sb.id`
-  );
-  for (const r of boxRows) suggestions.set(r.partNo, { shelfCode: r.shelfCode, boxId: r.boxId, reason: "same-part-box" });
-  // 2. same-part-stock: shelf of the most recent lot of the same part
-  const stockRows = await queryAll<{ partNo: string; shelfCode: string }>(
-    db,
-    sql`SELECT DISTINCT ON (part_no) part_no AS "partNo", shelf_code AS "shelfCode"
+    sql`SELECT part_no AS "partNo",
+               string_agg(DISTINCT shelf_code, ', ' ORDER BY shelf_code) AS shelves
         FROM inventory_lots
         WHERE part_no IN (${partList})
           AND org_id = ${orgId}
           AND sub_inventory_code = ${subInventoryCode}
           AND shelf_code IS NOT NULL
-        ORDER BY part_no, created_date DESC, id`
+        GROUP BY part_no`
   );
-  for (const r of stockRows) {
-    if (!suggestions.has(r.partNo)) suggestions.set(r.partNo, { shelfCode: r.shelfCode, boxId: null, reason: "same-part-stock" });
-  }
-  // 3. sub-inventory-shelf fallback for parts with no stock history at all
-  //    (affinity pairs are org-scoped: sub-inventory codes repeat across orgs)
+  for (const r of stockRows) suggestions.set(r.partNo, { shelfCode: r.shelves, reason: "existing-shelves" });
+  // No stock anywhere in this sub-inventory → the sub-inventory's location
+  // (org_info.office_code is an upstream field — null in some synced rows,
+  // then the bare sub-inventory code is the best we can show).
   const missing = partNos.filter((p) => !suggestions.has(p));
   if (missing.length > 0) {
-    // typeof guard: legacy rows double-encoded the scopes as a jsonb string,
-    // and jsonb_array_elements errors on scalars — skip those shelves.
-    const taggedShelf = await queryGet<{ code: string }>(
+    const sub = await queryGet<{ officeCode: string | null }>(
       db,
-      sql`SELECT code FROM shelves
-          WHERE jsonb_typeof(sub_inventory_scopes) = 'array'
-            AND EXISTS (SELECT 1 FROM jsonb_array_elements(sub_inventory_scopes) e
-                        WHERE (e->>'orgId')::int = ${orgId} AND e->>'code' = ${subInventoryCode})
-          ORDER BY code LIMIT 1`
+      sql`SELECT office_code AS "officeCode"
+          FROM org_info WHERE org_id = ${orgId} AND secondary_inventory_name = ${subInventoryCode}`
     );
-    if (taggedShelf) {
-      for (const p of missing) suggestions.set(p, { shelfCode: taggedShelf.code, boxId: null, reason: "sub-inventory-shelf" });
+    if (sub) {
+      const fallback = sub.officeCode ? `${sub.officeCode}/${subInventoryCode}` : subInventoryCode;
+      for (const p of missing) suggestions.set(p, { shelfCode: fallback, reason: "no-stock-subinventory" });
     }
   }
   return suggestions;

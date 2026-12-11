@@ -298,20 +298,22 @@ describe("groupPutAwayItems", () => {
     expect(putAwayGroupFieldValue("coo", group)).toBe("—");
   });
 
-  it("group suggestion joins distinct shelves and appends one box", () => {
+  it("group suggestion renders the backend's comma-joined shelf list", () => {
     const noSuggestion = groupPutAwayItems([fullItem("ABC123")], {});
     expect(putAwayGroupSuggestion(noSuggestion[0])).toBeNull();
 
     const single = groupPutAwayItems([
-      fullItem("ABC123", { suggestedShelfCode: "A0102", suggestedBoxId: "BOX-H-1" }),
+      fullItem("ABC123", { suggestedShelfCode: "A0102, A0103" }),
     ], {});
-    expect(putAwayGroupSuggestion(single[0])).toBe("A0102 / BOX-H-1");
+    expect(putAwayGroupSuggestion(single[0])).toBe("A0102, A0103");
 
-    const multi = groupPutAwayItems([
-      fullItem("ABC123", { suggestedShelfCode: "A0102", suggestedBoxId: "BOX-H-1" }),
-      fullItem("ABC123", { suggestedShelfCode: "A0103" }),
+    // Backend sends one suggestion string per part — group members agree;
+    // a rare mismatch still joins distinct values.
+    const mixed = groupPutAwayItems([
+      fullItem("ABC123", { suggestedShelfCode: "A0102, A0103" }),
+      fullItem("ABC123", { suggestedShelfCode: "NHK/STORE1" }),
     ], {});
-    expect(putAwayGroupSuggestion(multi[0])).toBe("A0102 / A0103");
+    expect(putAwayGroupSuggestion(mixed[0])).toBe("A0102, A0103 / NHK/STORE1");
   });
 });
 

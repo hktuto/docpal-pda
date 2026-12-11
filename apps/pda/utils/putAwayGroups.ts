@@ -119,10 +119,11 @@ export function skipScanLines(
   return out;
 }
 
-/** The group's shelf suggestion for the collapsed meta line: distinct member
- *  shelf codes joined, with the box id appended when a single suggestion
- *  carries one (a box suggestion only makes sense unambiguously). Null when
- *  no member has a suggestion — the meta segment is then omitted. */
+/** The group's shelf suggestion for the collapsed meta line: the backend
+ *  already sends one comma-joined shelf list per part (2026-12-11 rule), so
+ *  all members of a part group normally agree — the distinct join just
+ *  normalises whitespace variations. Null when no member has a suggestion —
+ *  the meta segment is then omitted. */
 export function putAwayGroupSuggestion(group: PutAwayItemGroup): string | null {
   const shelves = [
     ...new Set(
@@ -131,10 +132,5 @@ export function putAwayGroupSuggestion(group: PutAwayItemGroup): string | null {
         .filter((v): v is string => !!v)
     ),
   ];
-  if (shelves.length === 0) return null;
-  const withBox = group.items.filter((i) => i.suggestedShelfCode && i.suggestedBoxId);
-  if (shelves.length === 1 && withBox.length > 0) {
-    return `${shelves[0]} / ${withBox[0].suggestedBoxId}`;
-  }
-  return shelves.join(" / ");
+  return shelves.length ? shelves.join(" / ") : null;
 }

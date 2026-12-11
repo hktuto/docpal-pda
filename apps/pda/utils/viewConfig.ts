@@ -362,7 +362,6 @@ interface PutAwayItemLike {
   coo: string | null;
   cow: string | null;
   suggestedShelfCode?: string | null;
-  suggestedBoxId?: string | null;
 }
 
 /** Value of one putAwayDetail field for a put-away expected item. */
@@ -380,11 +379,7 @@ export function putAwayItemFieldValue(field: string, item: PutAwayItemLike): str
     case "coo": return text(item.coo);
     case "cow": return text(item.cow);
     case "suggested_shelf":
-      return item.suggestedShelfCode
-        ? item.suggestedBoxId
-          ? `${item.suggestedShelfCode} / ${item.suggestedBoxId}`
-          : item.suggestedShelfCode
-        : NO_DATA;
+      return text(item.suggestedShelfCode);
     default: return NO_DATA;
   }
 }

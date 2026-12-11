@@ -101,11 +101,11 @@ system; the current production demo (`apps/api` + `apps/web`) is documented in
   - `GET /receiving-orders/:id/put-away` — one aggregate for the detail
     screen: order + expected items (per invoice item: qty counters,
     `allocatedQty`, `remainingQty` = the candidates formula, batch fields),
-    each with the advisory per-item `suggestedShelfCode`/`suggestedBoxId`/
-    `suggestionReason` (most recent open box or lot of the same part in the
-    item's org + sub-inventory, else the sub-inventory-tagged shelf;
-    `steps.put-away.suggestShelf=off` suppresses), + materialized lots +
-    staging scans + non-staging boxes with their items.
+    each with the advisory per-item `suggestedShelfCode`/`suggestionReason`
+    (all shelves the same part occupies in the item's org + sub-inventory,
+    comma-joined; no stock there → the sub-inventory location
+    `<office_code>/<sub>`; `steps.put-away.suggestShelf=off` suppresses), +
+    materialized lots + staging scans + non-staging boxes with their items.
   - `POST /receiving-orders/:id/put-away-scans` `{receivingInvoiceItemId, qty, dateCode?, lotCode?, coo?, cow?, shelfBoxId?}`
     — staging scan insert (auto-creates the staging box), batch-attr backfill
     on the item, 409 `scanned_qty_exceeds_remaining`; with `shelfBoxId` the

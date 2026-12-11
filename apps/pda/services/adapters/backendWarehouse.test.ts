@@ -1204,8 +1204,7 @@ describe('backendWarehouse CN put-away flow', () => {
             coo: 'JP',
             cow: null,
             suggestedShelfCode: 'A0102',
-            suggestedBoxId: null,
-            suggestionReason: 'same-part-stock',
+            suggestionReason: 'existing-shelves',
           },
         ],
         lots: [
@@ -1263,8 +1262,7 @@ describe('backendWarehouse CN put-away flow', () => {
       cow: null,
       ctnNo: 'C001',
       suggestedShelfCode: 'A0102',
-      suggestedBoxId: null,
-      suggestionReason: 'same-part-stock',
+      suggestionReason: 'existing-shelves',
     });
     // The created on-hand lot survives normalization (extra CN location
     // fields ride along harmlessly).

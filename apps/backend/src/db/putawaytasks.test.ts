@@ -242,7 +242,7 @@ test("partial put-away: task stays pending, unboxedItems decreases", async () =>
 
 // --- detail + shelf suggestion ------------------------------------------------
 
-test("detail: aggregate + suggestion ranking (box > stock > sub-inventory-shelf)", async () => {
+test("detail: suggestion joins every shelf the part's stock occupies", async () => {
   await reseed(client);
   _setPutAwayConfigForTests({ autoCreateTasks: true });
   try {
@@ -259,25 +259,28 @@ test("detail: aggregate + suggestion ranking (box > stock > sub-inventory-shelf)
     assert.equal(detail.task.status, "pending");
     const byPart = new Map(detail.items.map((it) => [it.partNo, it]));
     const g181 = byPart.get("RK73B1JTTD181G")!;
-    assert.equal(g181.suggestedShelfCode, "A0103"); // the box's shelf
-    assert.equal(g181.suggestedBoxId, box.id); // same part already in this open box
-    assert.equal(g181.suggestionReason, "same-part-box");
+    // every shelf its lots occupy — the seed's A0102 history plus the fresh
+    // put-away lot on the box's shelf A0103 — comma-joined, sorted
+    assert.equal(g181.suggestedShelfCode, "A0102, A0103");
+    assert.equal(g181.suggestionReason, "existing-shelves");
     const f4702 = byPart.get("RK73H1JTTD4702F")!;
     assert.equal(f4702.suggestedShelfCode, "A0102"); // seed history
-    assert.equal(f4702.suggestedBoxId, null);
-    assert.equal(f4702.suggestionReason, "same-part-stock");
+    assert.equal(f4702.suggestionReason, "existing-shelves");
   } finally {
     _setPutAwayConfigForTests({ autoCreateTasks: false });
   }
 });
 
-test("detail: sub-inventory-shelf fallback when the part has no stock history", async () => {
+test("detail: no-stock fallback shows the sub-inventory location (office_code)", async () => {
   await reseed(client);
   _setPutAwayConfigForTests({ autoCreateTasks: true });
   try {
     const actorId = await actorIdOf("operator");
-    // seed: A0405 is the only sub-inventory-tagged shelf (STORE1)
-    // brand-new part (no lots, no boxes anywhere)
+    // office_code is an upstream-synced field — seed it for org 2/STORE1
+    await client.db.execute(
+      sql`UPDATE org_info SET office_code = 'NHK' WHERE org_id = 2 AND secondary_inventory_name = 'STORE1'`
+    );
+    // brand-new part (no lots anywhere in STORE1)
     await client.db.execute(
       sql`INSERT INTO parts (id, brand, part_no, wcl_item_no) VALUES ('test-part-new-1', 'DAITO', 'ZZZ-NEW-PART-1', 'WCL/ZZZ-NEW-PART-1')`
     );
@@ -299,25 +302,20 @@ test("detail: sub-inventory-shelf fallback when the part has no stock history", 
     const task = await taskOf(orderId);
     const detail = await getPutAwayTaskDetail(client.db, task!.id);
     assert.equal(detail.items.length, 1);
-    assert.equal(detail.items[0].suggestedShelfCode, "A0405"); // STORE1 shelf
-    assert.equal(detail.items[0].suggestedBoxId, null);
-    assert.equal(detail.items[0].suggestionReason, "sub-inventory-shelf");
+    assert.equal(detail.items[0].suggestedShelfCode, "NHK/STORE1");
+    assert.equal(detail.items[0].suggestionReason, "no-stock-subinventory");
   } finally {
     _setPutAwayConfigForTests({ autoCreateTasks: false });
   }
 });
 
-test("detail: a shelf with a malformed (scalar) sub_inventory_scopes is skipped, not a 500", async () => {
+test("detail: no-stock fallback falls back to the bare sub code when office_code is null", async () => {
   await reseed(client);
   _setPutAwayConfigForTests({ autoCreateTasks: true });
   try {
-    // Legacy double-encoded row: scopes stored as a jsonb STRING — observed on
-    // real data 2026-10-27; jsonb_array_elements errors on scalars, which 500'd
-    // the whole put-away aggregate before the typeof guard.
-    await client.db.execute(
-      sql`UPDATE shelves SET sub_inventory_scopes = to_jsonb('[{"orgId":2,"code":"STORE1"}]'::text) WHERE code = 'A0405'`
-    );
     const actorId = await actorIdOf("operator");
+    // seed org_info carries no office_code — the fallback is then the bare
+    // sub-inventory code (nothing better to show)
     await client.db.execute(
       sql`INSERT INTO parts (id, brand, part_no, wcl_item_no) VALUES ('test-part-new-2', 'DAITO', 'ZZZ-NEW-PART-2', 'WCL/ZZZ-NEW-PART-2')`
     );
@@ -339,9 +337,8 @@ test("detail: a shelf with a malformed (scalar) sub_inventory_scopes is skipped,
     const task = await taskOf(orderId);
     const detail = await getPutAwayTaskDetail(client.db, task!.id);
     assert.equal(detail.items.length, 1);
-    // the malformed shelf is skipped — no suggestion, no error
-    assert.equal(detail.items[0].suggestedShelfCode, null);
-    assert.equal(detail.items[0].suggestionReason, null);
+    assert.equal(detail.items[0].suggestedShelfCode, "STORE1");
+    assert.equal(detail.items[0].suggestionReason, "no-stock-subinventory");
   } finally {
     _setPutAwayConfigForTests({ autoCreateTasks: false });
   }
@@ -360,7 +357,6 @@ test("detail: suggestShelf=off suppresses the hint", async () => {
     const detail = await getPutAwayTaskDetail(client.db, task!.id);
     for (const it of detail.items) {
       assert.equal(it.suggestedShelfCode, null);
-      assert.equal(it.suggestedBoxId, null);
       assert.equal(it.suggestionReason, null);
     }
   } finally {
@@ -385,6 +381,5 @@ test("aggregate (no task): plain put-away detail also carries shelf hints", asyn
   const byPart = new Map(agg.items.map((it) => [it.partNo, it]));
   const g181 = byPart.get("RK73B1JTTD181G")!;
   assert.equal(g181.suggestedShelfCode, "A0102"); // seed history
-  assert.equal(g181.suggestedBoxId, null);
-  assert.equal(g181.suggestionReason, "same-part-stock");
+  assert.equal(g181.suggestionReason, "existing-shelves");
 });

@@ -153,7 +153,6 @@ interface CnPutAwayItemRaw {
   coo: string | null;
   cow: string | null;
   suggestedShelfCode: string | null;
-  suggestedBoxId: string | null;
   suggestionReason: PutAwayTaskDetail["items"][number]["suggestionReason"];
 }
 
@@ -663,7 +662,6 @@ export function createBackendWarehouseService(
           poNo: i.poNo,
           poLine: i.poLine,
           suggestedShelfCode: i.suggestedShelfCode,
-          suggestedBoxId: i.suggestedBoxId,
           suggestionReason: i.suggestionReason,
         })),
         lots: raw.lots,
