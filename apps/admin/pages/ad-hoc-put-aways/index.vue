@@ -23,7 +23,10 @@ const shelfOptions = ref<{ value: string; label: string }[]>([]);
 
 const columnDefs = computed<AdminColumnDef<any>[]>(() => [
   { key: "id", label: t("admin.pages.adHocPutAways.id"), size: 100 },
-  { key: "supplierCode", label: t("admin.pages.adHocPutAways.supplier"), size: 120 },
+  // BUG-049: rows carry the brand column (ad_hoc_put_aways.brand) — the old
+  // supplierCode key rendered blank. The supplier filter keeps sending
+  // ?supplierCode=, which the backend list route aliases to the brand filter.
+  { key: "brand", label: t("admin.pages.adHocPutAways.supplier"), size: 120 },
   { key: "shelfCode", label: t("admin.pages.adHocPutAways.shelf"), size: 110 },
   { key: "orgId", label: t("admin.pages.adHocPutAways.org"), size: 60 },
   { key: "subInventoryCode", label: t("admin.pages.adHocPutAways.subInventory"), size: 120 },

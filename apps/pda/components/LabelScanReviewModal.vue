@@ -41,12 +41,13 @@
           </label>
           <label class="field">
             <span>{{ $t('labelScanReviewModal.dateCode') }}</span>
-            <input @focus="selectAll" v-model="editable.dateCode" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('labelScanReviewModal.placeholderDateCode')" />
+            <input @focus="selectAll" @input="onDateCodeInput" v-model="editable.dateCode" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('labelScanReviewModal.placeholderDateCode')" />
             <CandidateChips
               v-model="editable.dateCode"
               :candidates="dateCodeCandidates"
               :label="$t('labelScanReviewModal.dateCode')"
             />
+            <p v-if="dateCodeError" class="field-error">{{ $t('manualEntry.dateCodeInvalid') }}</p>
           </label>
           <label class="field">
             <span>{{ $t('labelScanReviewModal.lotCode') }}</span>
@@ -154,12 +155,16 @@
 <script setup lang="ts">
 import { Capacitor } from '@capacitor/core';
 import type { OcrInput } from '~/utils/ocrNormalize';
+import { ymdQuickEntryDateCode } from '~/utils/dateCode';
 import { runScanMatcher, useScanMatchers, type ScanMatchResult, type ScanTaskContext } from '~/composables/useScanMatchers';
 import type { CandidateOptions } from '~/utils/parseOcrScan';
 
 const { t } = useI18n();
 const getErrorMessage = useErrorMessage();
 const matchers = useScanMatchers();
+// Flow's label date-code format (GET /config dateCodeFormat): YYYYMMDD quick
+// entry on the date-code field converts to this.
+const { dateCodeFormat } = useFlowSteps();
 
 const props = defineProps<{
   modelValue: boolean;
@@ -226,6 +231,24 @@ const qtyChipValue = computed({
 const applying = ref(false);
 const matching = ref(false);
 const applyError = ref<string | null>(null);
+const dateCodeError = ref(false);
+
+// YYYYMMDD quick entry on the hand-typed date-code field (same pattern as
+// ManualEntryModal): a complete, real 8-digit date immediately converts to
+// the flow's label-format date code; an impossible date (e.g. 20261332)
+// shows an explicit error instead of silently committing. Shorter inputs —
+// 4-digit week codes and other label formats — pass through untouched.
+// Scan prefill and candidate chips update the value programmatically (no
+// input event), so scanned label codes are never rewritten.
+function onDateCodeInput() {
+  const result = ymdQuickEntryDateCode(editable.value.dateCode, dateCodeFormat.value);
+  if (result.status === "converted") {
+    editable.value.dateCode = result.code;
+    dateCodeError.value = false;
+  } else {
+    dateCodeError.value = result.status === "invalid";
+  }
+}
 
 const imageSrc = computed(() => {
   if (!props.imagePath) return '';
@@ -233,7 +256,7 @@ const imageSrc = computed(() => {
 });
 
 watch(() => props.matchResult, (v) => { localMatchResult.value = v; });
-watch(() => props.parsed, (v) => { editable.value = { ...v, coo: '', cow: '' }; });
+watch(() => props.parsed, (v) => { editable.value = { ...v, coo: '', cow: '' }; dateCodeError.value = false; });
 
 async function findMatch() {
   matching.value = true;
@@ -402,6 +425,12 @@ function formatRecord(record: unknown): string {
   background: var(--bg);
   color: var(--text);
   font-size: 0.9375rem;
+}
+
+.field-error {
+  color: var(--danger);
+  font-size: 0.75rem;
+  margin: 0;
 }
 
 .field textarea {

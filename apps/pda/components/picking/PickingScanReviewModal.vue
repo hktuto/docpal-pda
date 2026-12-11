@@ -58,13 +58,14 @@
               </label>
               <label class="field">
                 <span>{{ $t('labelScanReviewModal.dateCode') }}</span>
-                <input v-model="row.parsed.dateCode" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('labelScanReviewModal.placeholderDateCode')" @focus="selectAll" />
+                <input v-model="row.parsed.dateCode" type="text" inputmode="numeric" pattern="[0-9]*" :placeholder="$t('labelScanReviewModal.placeholderDateCode')" @focus="selectAll" @input="onDateCodeInput(row)" />
                 <CandidateChips
                   show-single
                   v-model="row.parsed.dateCode"
                   :candidates="row.options.dateCodes"
                   :label="$t('labelScanReviewModal.dateCode')"
                 />
+                <p v-if="dateCodeErrors[row.id]" class="field-error">{{ $t('manualEntry.dateCodeInvalid') }}</p>
               </label>
               <label class="field">
                 <span>{{ $t('labelScanReviewModal.lotCode') }}</span>
@@ -113,6 +114,7 @@
 import CandidateChips from "~/components/CandidateChips.vue";
 import CountrySelect from "~/components/CountrySelect.vue";
 import type { OcrInput } from "~/utils/ocrNormalize";
+import { ymdQuickEntryDateCode } from "~/utils/dateCode";
 import type { CandidateOptions, ScanMultiRowResult } from "~/utils/parseOcrScan";
 
 type ReviewRow = { parsed: OcrInput; options: CandidateOptions };
@@ -135,6 +137,12 @@ const emit = defineEmits<{
 
 let nextRowId = 0;
 
+// Flow's label date-code format (GET /config dateCodeFormat): YYYYMMDD quick
+// entry on the date-code fields converts to this.
+const { dateCodeFormat } = useFlowSteps();
+// Per-row invalid-date flag (8-digit input that is not a real calendar date).
+const dateCodeErrors = ref<Record<number, boolean>>({});
+
 function cloneRows(rows: ReviewRow[]): EditableReviewRow[] {
   return rows.map((row) => ({
     id: nextRowId++,
@@ -149,11 +157,30 @@ watch(
   () => props.rows,
   (rows) => {
     editableRows.value = cloneRows(rows);
+    dateCodeErrors.value = {};
   }
 );
 
 function statusOf(index: number): ScanMultiRowResult | undefined {
   return props.results?.find((result) => result.index === index);
+}
+
+// YYYYMMDD quick entry on a hand-typed date-code field (same pattern as
+// ManualEntryModal): a complete, real 8-digit date immediately converts to
+// the flow's label-format date code; an impossible date (e.g. 20261332)
+// flags an explicit per-row error instead of silently committing. Shorter
+// inputs — 4-digit week codes and other label formats — pass through
+// untouched. Scan prefill and candidate chips update the value
+// programmatically (no input event), so scanned label codes are never
+// rewritten.
+function onDateCodeInput(row: EditableReviewRow) {
+  const result = ymdQuickEntryDateCode(row.parsed.dateCode, dateCodeFormat.value);
+  if (result.status === "converted") {
+    row.parsed.dateCode = result.code;
+    delete dateCodeErrors.value[row.id];
+  } else {
+    dateCodeErrors.value[row.id] = result.status === "invalid";
+  }
 }
 
 function partNoOptions(row: ReviewRow) {
@@ -350,6 +377,12 @@ function selectAll(event: FocusEvent) {
 .status-ok {
   color: #16a34a;
   font-weight: 700;
+}
+
+.field-error {
+  color: var(--danger);
+  font-size: 0.75rem;
+  margin: 0;
 }
 
 .error {
