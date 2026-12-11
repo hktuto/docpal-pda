@@ -195,10 +195,15 @@
 
       </template>
 
+    <!-- boxes-only (owner change 2026-12-11): 箱數 × QTY/盒 without the
+         mode tabs — the page already has its own scan intake, a per-scan
+         commit tab inside the modal would double-track the batch. The
+         camera FAB stays for field-fill only (boxes mode never commits on
+         a scan). -->
     <ManualEntryModal
       v-model="manualEntryOpen"
       :items="[]"
-      simple-qty
+      boxes-only
       :initial-brand="selectedBrand"
       :commit="commitManualEntry"
     />
