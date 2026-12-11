@@ -1,0 +1,129 @@
+// learnDrawnoPart tests (owner request 2026-12-11, NCC drawno fallback
+// learning): the wcl_part_drawno table is created by the test itself (same
+// provisioning as partDrawno.test.ts — reseed() never truncates it) and
+// cleared per test. Cases: master match records the association (and the
+// normal lookup then resolves the drawing code), truncated-name substring
+// match, master-less scans record nothing, ambiguity needs a target
+// disambiguation, and a resolved part outside the given targets is rejected.
+
+import { test, before, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { setupTestDb, type TestDb } from "./test-helper.js";
+import { learnDrawnoPart } from "./drawnoLearn.js";
+import { lookupPartsByDrawingNo } from "./partDrawno.js";
+import { queryAll } from "./query.js";
+
+let client: TestDb;
+
+before(async () => {
+  client = await setupTestDb();
+  await client.db.execute(sql`CREATE TABLE IF NOT EXISTS wcl_part_drawno (
+    id varchar(100) PRIMARY KEY,
+    wcl_part_no varchar(255) NOT NULL,
+    drawno varchar(2000) NOT NULL
+  )`);
+  await client.db.execute(sql`ALTER TABLE wcl_part_drawno ADD COLUMN IF NOT EXISTS organization_id bigint`);
+});
+
+beforeEach(async () => {
+  await client.db.execute(sql`DELETE FROM wcl_part_drawno`);
+});
+
+async function drawnoRowCount(drawno: string): Promise<number> {
+  const rows = await queryAll<{ n: number }>(
+    client.db,
+    sql`SELECT count(*)::int AS n FROM wcl_part_drawno WHERE drawno = ${drawno}`
+  );
+  return rows[0]?.n ?? 0;
+}
+
+async function insertPart(partNo: string, wclItemNo: string): Promise<void> {
+  await client.db.execute(
+    sql`INSERT INTO parts (id, brand, part_no, wcl_item_no) VALUES (${randomUUID()}, 'NCC', ${partNo}, ${wclItemNo}) ON CONFLICT (wcl_item_no) DO NOTHING`
+  );
+}
+
+test("master match records the association and the drawing code then resolves", async () => {
+  await insertPart("EKLJ401ELL470MM20S", "NCC-EKLJ401ELL470MM20S");
+  assert.equal(await drawnoRowCount("424307"), 0);
+
+  const result = await learnDrawnoPart(client.db, {
+    drawno: "424307",
+    partName: "EKLJ401ELL470MM20S",
+    targets: ["NCC-EKLJ401ELL470MM20S"],
+  });
+  assert.equal(result.learned, true);
+  if (!result.learned) return;
+  assert.equal(result.partNo, "EKLJ401ELL470MM20S");
+  assert.equal(result.wclItemNo, "NCC-EKLJ401ELL470MM20S");
+  assert.equal(result.recorded, true);
+  assert.equal(await drawnoRowCount("424307"), 1);
+
+  // The whole point: the normal drawno lookup (the NCC resolver's path)
+  // resolves the learned drawing code from now on.
+  assert.deepEqual(await lookupPartsByDrawingNo(client.db, "424307"), [
+    { wclItemNo: "NCC-EKLJ401ELL470MM20S", partNo: "EKLJ401ELL470MM20S" },
+  ]);
+});
+
+test("re-learning the same association stays one row (idempotent)", async () => {
+  await insertPart("EKLJ401ELL470MM20S", "NCC-EKLJ401ELL470MM20S");
+  for (let i = 0; i < 2; i++) {
+    const result = await learnDrawnoPart(client.db, { drawno: "424308", partName: "EKLJ401ELL470MM20S" });
+    assert.equal(result.learned, true);
+  }
+  assert.equal(await drawnoRowCount("424308"), 1);
+});
+
+test("truncated / differently-normalized name resolves via the substring fallback", async () => {
+  await insertPart("EKLJ401ELL470MM20S", "NCC-EKLJ401ELL470MM20S");
+  const result = await learnDrawnoPart(client.db, { drawno: "424309", partName: "401ell470mm20s" });
+  assert.equal(result.learned, true);
+  assert.equal(await drawnoRowCount("424309"), 1);
+});
+
+test("name matching a part stored under several wcl keys records every key", async () => {
+  await insertPart("EKLJ401ELL470MM20S", "NCC-EKLJ401ELL470MM20S");
+  await insertPart("EKLJ401ELL470MM20S", "NCC-EKLJ401ELL470MM20S-B");
+  const result = await learnDrawnoPart(client.db, { drawno: "424310", partName: "EKLJ401ELL470MM20S" });
+  assert.equal(result.learned, true);
+  assert.equal(await drawnoRowCount("424310"), 2);
+});
+
+test("part not in the parts master → part_not_found, nothing recorded", async () => {
+  const result = await learnDrawnoPart(client.db, { drawno: "424311", partName: "NOSUCHPART999" });
+  assert.deepEqual(result, { learned: false, reason: "part_not_found" });
+  assert.equal(await drawnoRowCount("424311"), 0);
+});
+
+test("ambiguous name (substring siblings) → ambiguous_part_name unless targets disambiguate", async () => {
+  await insertPart("1-1571983-1", "AMP(1-1571983-1)");
+  await insertPart("1-1571983-11", "AMP(1-1571983-11)");
+
+  const ambiguous = await learnDrawnoPart(client.db, { drawno: "424312", partName: "1571983-1" });
+  assert.deepEqual(ambiguous, { learned: false, reason: "ambiguous_part_name" });
+  assert.equal(await drawnoRowCount("424312"), 0);
+
+  const resolved = await learnDrawnoPart(client.db, {
+    drawno: "424312",
+    partName: "1571983-1",
+    targets: ["AMP(1-1571983-11)"],
+  });
+  assert.equal(resolved.learned, true);
+  if (!resolved.learned) return;
+  assert.equal(resolved.wclItemNo, "AMP(1-1571983-11)");
+  assert.equal(await drawnoRowCount("424312"), 1);
+});
+
+test("resolved part not among the given targets → part_not_on_order, nothing recorded", async () => {
+  await insertPart("EKLJ401ELL470MM20S", "NCC-EKLJ401ELL470MM20S");
+  const result = await learnDrawnoPart(client.db, {
+    drawno: "424313",
+    partName: "EKLJ401ELL470MM20S",
+    targets: ["NCC-SOME-OTHER-PART"],
+  });
+  assert.deepEqual(result, { learned: false, reason: "part_not_on_order" });
+  assert.equal(await drawnoRowCount("424313"), 0);
+});

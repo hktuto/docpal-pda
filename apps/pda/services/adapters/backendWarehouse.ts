@@ -70,6 +70,8 @@ import type {
   SupplierQrcodeTemplate,
   ScanDecodeInput,
   ScanDecodeResult,
+  DrawnoLearnInput,
+  DrawnoLearnResult,
   PartOption,
   ScanPickingItemResult,
   ScanPickingOrderReelResult,
@@ -862,6 +864,13 @@ export function createBackendWarehouseService(
     // drawing-code resolution require DB lookups (POST /scan/decode).
     async decodeScan(input: ScanDecodeInput): Promise<ScanDecodeResult> {
       return client.post<ScanDecodeResult>("/scan/decode", input);
+    },
+
+    // NCC fallback scan (POST /scan/drawno-learn): records the drawing code
+    // ↔ part association learned from the reel's second (parts-name)
+    // barcode after a drawno_not_found error.
+    async learnDrawnoPart(input: DrawnoLearnInput): Promise<DrawnoLearnResult> {
+      return client.post<DrawnoLearnResult>("/scan/drawno-learn", input);
     },
 
     // Stock search — one aggregate read; filters are optional ANDed query

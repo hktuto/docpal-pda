@@ -86,6 +86,8 @@ import type {
   SupplierQrcodeTemplate,
   ScanDecodeInput,
   ScanDecodeResult,
+  DrawnoLearnInput,
+  DrawnoLearnResult,
   PartOption,
   AdHocPutAwayItem,
   AdHocPutAwayResult,
@@ -388,6 +390,12 @@ export interface WarehouseService {
   // Server-side label decode (POST /scan/decode): supplier templates +
   // month-counter periods + NCC drawing-code resolution need DB lookups.
   decodeScan(input: ScanDecodeInput): Promise<ScanDecodeResult>;
+
+  // NCC fallback scan (POST /scan/drawno-learn): after drawno_not_found the
+  // operator scans the reel's parts-name barcode — a unique parts-master
+  // resolution is recorded into wcl_part_drawno so the drawing code
+  // resolves on every later scan.
+  learnDrawnoPart(input: DrawnoLearnInput): Promise<DrawnoLearnResult>;
 
   // Stock search — one aggregate read (GET /stock-search) replaces the old
   // suppliers → parts → lots cascade; zero-qty lots come back by design.

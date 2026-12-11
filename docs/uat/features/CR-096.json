@@ -1,0 +1,14 @@
+{
+  "id": "CR-096",
+  "dateRaised": "2026-12-11",
+  "raisedBy": "Sean",
+  "app": "Both",
+  "functionId": "PDA-014",
+  "feature": "NCC drawno fallback scan: when a label scan hard-fails with drawno_not_found (drawing code not in wcl_part_drawno), the picking unified page prompts the operator to scan the reel's SECOND barcode (parts name / part number) instead of only saying contact-admin. The scanned name is resolved against the parts master (normalized + ILIKE, target-gated) and a unique resolution is recorded into wcl_part_drawno (idempotent, org-scoped, one row per wcl key) so every later scan of that drawing code resolves directly; the PDA then replays the original label scan through the normal flow. Master-less / ambiguous / not-on-order name scans record nothing and keep the fallback prompt active (cancel button available).",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner request 2026-12-11: the 2026-11-24 hard error (contact admin) dead-ends NCC picking when the drawing code is missing; NCC reels carry a second scannable parts-name barcode, so the operator can teach the system the association at scan time.",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Spec docs/superpowers/specs/2026-12-11-ncc-drawno-fallback-scan-design.md. Backend POST /scan/drawno-learn (JWT — it writes; scan_events audit row source drawno_learn) + learnDrawnoPart in db/drawnoLearn.ts; PDA composables/useDrawnoFallback.ts wired into pages/picking/unified/[id].vue (aggregate + per-line), symbology widened during fallback. Deliberately NOT applied yet to receiving/put-away/ad-hoc (they keep the old message) — owner decision pending. Verification: backend drawnoLearn.test.ts 7 cases + partDrawno/decode targeted 42/42 green, PDA vitest drawnoFallback/labelDecode/i18nParity/usePickingScan* 87 green, backend tsc + pda build clean."
+}

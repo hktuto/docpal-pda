@@ -28,6 +28,31 @@ export interface SupplierQrcodeTemplate {
   brands?: string[] | null;
 }
 
+/** Request for POST /scan/drawno-learn — the NCC fallback scan (owner
+ *  2026-12-11): after a `drawno_not_found` hard error the operator scans the
+ *  reel's second barcode (parts name / part number) and it is posted here
+ *  with the original drawing code so the association can be recorded. */
+export interface DrawnoLearnInput {
+  /** The label's unresolved drawing code (from the drawno_not_found error). */
+  drawno: string;
+  /** The scanned parts-name barcode content. */
+  partName: string;
+  /** The scanning context's part keys — a resolved part outside them is
+   *  rejected (mis-scan), nothing recorded. */
+  targets?: string[];
+}
+
+/** Response of POST /scan/drawno-learn. learned:false carries a reason i18n
+ *  code under `errors.`; nothing is recorded unless learned:true. */
+export interface DrawnoLearnResult {
+  learned: boolean;
+  reason?: 'part_not_found' | 'ambiguous_part_name' | 'part_not_on_order';
+  partNo?: string;
+  wclItemNo?: string;
+  /** false only when the externally-managed table is missing (dev). */
+  recorded?: boolean;
+}
+
 /** Request for POST /scan/decode — the server-side decode authority (spec
  *  docs/superpowers/specs/2026-11-03-backend-scan-decode-design.md). Order
  *  context rides along like the retired parseQrCapture options did. */

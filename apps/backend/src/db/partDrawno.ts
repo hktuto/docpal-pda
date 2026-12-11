@@ -46,7 +46,10 @@ async function queryDrawno(db: DbOrTx, q: ReturnType<typeof sql>): Promise<Drawn
   }
 }
 
-const DRAWNO_ORG_ID = 160;
+/** The upstream org id whose wcl_part_drawno rows the lookups are scoped
+ *  to — exported so the drawno fallback learner (db/drawnoLearn.ts) stamps
+ *  its learned rows with the same scope. */
+export const DRAWNO_ORG_ID = 160;
 
 const SELECT = sql`SELECT DISTINCT d.wcl_part_no AS "wclItemNo", p.part_no AS "partNo"
   FROM wcl_part_drawno d

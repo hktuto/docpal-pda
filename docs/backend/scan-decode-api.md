@@ -237,3 +237,21 @@ curl -X POST "http://127.0.0.1:3002/scan/part-details" \
 2. `raw` 请原样传入完整的扫码内容；如果扫码枪会在末尾带换行，建议先 `trim`。
 3. NCC（Chemi-Con）标签上的数字图号是**内部绘图码**，接口会自动通过图号对照表解析出真实货号；TE 品牌标签截断的 MPN 也会自动从物料主档补全。
 4. 需要新增 / 调整某家供应商的解析模板时，请在仓库后台的供应商资料中维护 QR 模板，无需改动调用方代码。
+
+## 图号回退学习（`POST /scan/drawno-learn`，2026-12-11）
+
+`/scan/decode` 对 NCC 标签回 `matched:false` + `reason:"drawno_not_found"`（图号不在 `wcl_part_drawno`）时，PDA 会提示操作员扫描同一卷料的**第二个条码**（零件名称 / 料号），然后把内容 POST 到本接口：
+
+```bash
+curl -X POST "http://127.0.0.1:3002/scan/drawno-learn" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <jwt>" \
+  -d '{ "drawno": "999999", "partName": "EKLJ401ELL470MM20S", "targets": ["NCC-EKLJ401ELL470MM20S"] }'
+```
+
+**注意：本接口需要 JWT（会写入数据库），不在上面免鉴权清单内。**
+
+- 响应：`{ "learned": true, "partNo": "…", "wclItemNo": "…", "recorded": true }`，或 `{ "learned": false, "reason": "part_not_found" | "ambiguous_part_name" | "part_not_on_order" }`。
+- 唯一命中时，系统把「图号 ↔ 料号」对应写进外部管理的 `wcl_part_drawno`（幂等、按上游 org 160 记录；同一零件存于多个 wcl key 时每个 key 一行）——之后该图号的扫描经正常 `/scan/decode` 直接解析。
+- 查无 / 多义 / 不在扫描目标内 → 一律**不写任何数据**。
+- 写入同时记一条 `scan_events` 审计行（source `drawno_learn`，含操作员）。

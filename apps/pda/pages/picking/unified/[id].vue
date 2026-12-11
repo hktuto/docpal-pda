@@ -10,6 +10,20 @@
         {{ $t('picking.detail.heldBy', { name: heldByOther }) }}
       </div>
 
+      <!-- NCC drawno fallback (owner 2026-12-11): after a drawno_not_found
+           hard error the operator is prompted to scan the reel's SECOND
+           barcode (parts name); scanning it records the drawing-code
+           association and replays the original label. Stays until resolved
+           or cancelled — never silent. -->
+      <div v-if="drawnoFallback.active.value" class="shelf-banner drawno-fallback-banner">
+        <span>
+          {{ $t('picking.scanSession.drawnoFallbackBanner', { drawingNo: drawnoFallback.fallback.value?.drawingNo ?? '' }) }}
+        </span>
+        <button class="btn btn--small btn--secondary" @click="drawnoFallback.cancel()">
+          {{ $t('common.cancel') }}
+        </button>
+      </div>
+
       <div
         v-if="requireShelfScan && !guidedMode && !completed && (pendingShelf || shelfWorkRemaining)"
         class="shelf-banner"
@@ -201,6 +215,7 @@ import PickingUnifiedItems from "~/components/picking/PickingUnifiedItems.vue";
 import GuidedPickView from "~/components/picking/GuidedPickView.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import { useGuidedPicking, partProgress } from "~/composables/useGuidedPicking";
+import { useDrawnoFallback } from "~/composables/useDrawnoFallback";
 import { attachOrderScanRecords } from "~/utils/pickingUnifiedItems";
 import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
 import LabelPrintPrompt from "~/components/picking/LabelPrintPrompt.vue";
@@ -332,6 +347,11 @@ watch(printPromptOpen, (open) => {
 // docs/superpowers/specs/2026-10-14-picking-unified-scan-auto-apply-design.md:
 // every queued scan is applied immediately (the queuedCount watch below), so
 // there is no Confirm button; a mis-scan is undone via Remove scan.
+// NCC drawno fallback state (owner 2026-12-11) — activated when a label
+// scan hard-fails with drawno_not_found; targets scope the learned part to
+// this order.
+const drawnoFallback = useDrawnoFallback(warehouse, () => session.orderTargets.value);
+
 const session = usePickingScanSession({
   orderItems: computed(() => order.value?.items ?? []),
   scope: computed(() => ({
@@ -422,12 +442,14 @@ const orderPartNos = computed(() => orderItems.value.map((i) => i.partNo));
 // PDF417 labels). Restores on close/unmount via useBrandSymbologyScope.
 // Replaces the removed "All barcode types" footer toggle.
 const symbologyScopeBrands = computed(() =>
-  cartonPickerOpen.value ? [] : session.orderBrands.value
+  drawnoFallback.active.value || cartonPickerOpen.value ? [] : session.orderBrands.value
 );
 
 // Restrict the hardware decoder to the order brands' barcode-type whitelist
 // (e.g. KOA → PDF417) while this page is open; restored on leave. Shelf/box
 // QR labels stay decodable — every scan path on this page matches them.
+// WIDENED while the NCC drawno fallback is active: the parts-name barcode's
+// symbology (usually Code128) is outside the label whitelist.
 useBrandSymbologyScope(symbologyScopeBrands, { withShelfCodes: true });
 
 // Collapsed-row format (spec §5): the new allocations chips by default, the
@@ -439,6 +461,32 @@ const collapsedStyle = computed(() => viewConfig.value.pickingDetail.collapsedSt
 // composable owns logic.
 async function deliverScan(rawValue: string): Promise<boolean> {
   if (!order.value) return false;
+  // NCC drawno fallback (owner 2026-12-11): while active, the next scan is
+  // the reel's parts-name barcode — learn the drawing-code association, then
+  // replay the ORIGINAL failed label through the normal flow (targets gate
+  // included, now that the drawing code resolves).
+  if (drawnoFallback.active.value) {
+    const drawingNo = drawnoFallback.fallback.value?.drawingNo ?? "";
+    try {
+      const outcome = await drawnoFallback.scanPartName(rawValue);
+      if (!outcome.ok || !outcome.replay) {
+        scanBlock.value = {
+          raw: rawValue.trim(),
+          reason: t(`errors.${outcome.message ?? "part_not_found"}`),
+        };
+        playScanError();
+        return false;
+      }
+      showToast(t("picking.scanSession.drawnoLearned", { drawingNo }));
+      return await deliverScan(outcome.replay);
+    } catch (e) {
+      // Network/request failure: the fallback stays active, report like any
+      // other failed request.
+      scanBlock.value = { raw: rawValue.trim(), reason: errorMessage(e) };
+      playScanError();
+      return false;
+    }
+  }
   // Carton-picker dialog (spec 2026-11-28): it owns the scan while open —
   // order-link QRs still navigate (useful to hop orders), cartons queue +
   // close, everything else is a no_match toast with the dialog kept open.
@@ -517,6 +565,18 @@ async function deliverScan(rawValue: string): Promise<boolean> {
     }
     return true;
   } catch (e) {
+    // NCC drawno fallback (owner 2026-12-11): the drawno_not_found hard
+    // error becomes the actionable parts-name prompt instead of a dead end.
+    if (drawnoFallback.start(e, rawValue)) {
+      scanBlock.value = {
+        raw: rawValue.trim(),
+        reason: t("picking.scanSession.drawnoFallbackPrompt", {
+          drawingNo: drawnoFallback.fallback.value?.drawingNo ?? "",
+        }),
+      };
+      playScanError();
+      return false;
+    }
     scanBlock.value = { raw: "", reason: errorMessage(e) };
     playScanError();
     return false;
@@ -1034,6 +1094,13 @@ onUnmounted(() => window.removeEventListener("beforeunload", beforeUnload));
   font-size: 1rem;
   padding: 0.75rem 1rem;
   margin-bottom: 1rem;
+}
+
+/* NCC drawno fallback: amber — an actionable mode, not an error state. */
+.drawno-fallback-banner {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #92400e;
 }
 
 .shelf-banner--empty {

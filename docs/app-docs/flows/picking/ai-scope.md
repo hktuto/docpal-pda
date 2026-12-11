@@ -692,6 +692,22 @@
   chips format, default — or `fields` — the old itemFields meta line),
   validated only on `pickingDetail`.
 
+### NCC drawno fallback scan (owner 2026-12-11)
+
+When a label scan hard-fails with `drawno_not_found` (NCC drawing code with
+no row in the parts-master map), the unified page no longer dead-ends on the
+contact-admin message: it activates a fallback mode (amber banner + blocking
+prompt 請掃描零件名稱條碼, hardware symbology widened) where the next scan is
+the reel's second barcode (parts name / part number). That scan is posted to
+`POST /scan/drawno-learn` with the original drawing code — a unique
+parts-master resolution records the association into `wcl_part_drawno`
+(server-side, `db/drawnoLearn.ts`) and the page replays the ORIGINAL label
+raw through the normal scan flow. Master-less / ambiguous / not-on-order
+scans record nothing and keep the mode active with an `errors.*` message.
+State machine in `composables/useDrawnoFallback.ts`; applies to both
+aggregate and per-line modes (both route through `deliverScan`). Other NCC
+scan surfaces (receiving / put-away) keep the old contact-admin message.
+
 ## Out of scope
 
 - Real camera barcode scanning (typed input / Android native rectangle detection only).
