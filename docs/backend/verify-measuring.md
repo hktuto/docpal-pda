@@ -63,8 +63,12 @@ portion inserts a `pack_scans` row (raw + the SCANNED batch fields + qty +
 credited package + box). The box card shows a grouped summary (part + total
 pcs / scan count) with one row per scan below — scans are the movable/
 removable unit (`POST /pack-scans/:id/move`, `DELETE /pack-scans/:id`).
-Consequences: (1) the same raw scans **once per order** — a repeat is 409
-`pack_scan_duplicate` even while aggregate remaining exists; (2) matching is
+Consequences: (1) the same raw scans **once per order** for serial-bearing
+labels — a repeat is 409 `pack_scan_duplicate` even while aggregate remaining
+exists (owner rule 2026-12-13: serial-less labels — OKAYA — are exempt, the
+aggregate matcher + remaining qty protect; `pack_scans.serial_no` records the
+decoded serial and the (order, package, raw) unique index is
+serial-conditional); (2) matching is
 **part-level** — the scan's date/lot/COO/COW may legitimately differ from the
 pick-time anchor (they are recorded as scanned, never a rejection reason); the
 raw-equality physical-label gate still attributes the exact package when the

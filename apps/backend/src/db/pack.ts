@@ -947,12 +947,17 @@ export async function scanPack(
 
     // Duplicate guard (operator feedback 2026-11-21): one barcode credits
     // once per order's pack session — a repeat scan of the same raw is
-    // rejected even while aggregate remaining exists.
-    const dup = await queryGet<{ id: string }>(
-      tx,
-      sql`SELECT id FROM pack_scans WHERE picking_order_id = ${order.id} AND raw = ${raw} LIMIT 1`
-    );
-    if (dup) throw new HTTPException(409, { message: "pack_scan_duplicate" });
+    // rejected even while aggregate remaining exists. Owner rule
+    // (2026-12-13): the raw key applies ONLY when the scan decoded a serial
+    // — serial-less labels (OKAYA) share byte-identical raws across
+    // different reels; the aggregate remaining/qty matcher is the protection.
+    if (scan.serialNo) {
+      const dup = await queryGet<{ id: string }>(
+        tx,
+        sql`SELECT id FROM pack_scans WHERE picking_order_id = ${order.id} AND raw = ${raw} LIMIT 1`
+      );
+      if (dup) throw new HTTPException(409, { message: "pack_scan_duplicate" });
+    }
 
     // 4. Label mode of the credited order: the raw must be that order's
     // printed inner label (dedupe via the print row's package link); the
@@ -1002,11 +1007,11 @@ export async function scanPack(
         tx,
         sql`INSERT INTO pack_scans
               (id, picking_order_id, picking_package_id, shipping_box_id, raw,
-               part_no, wcl_item_no, date_code, lot_code, coo, cow, qty, actor_id, created_date, last_update_date)
+               part_no, wcl_item_no, date_code, lot_code, coo, cow, serial_no, qty, actor_id, created_date, last_update_date)
             VALUES (${newId()}, ${order.id}, ${credit.packageId}, ${box.id}, ${raw},
                     ${scan.partNo ?? pkg?.partNo ?? ""}, ${scan.wclItemNo ?? null},
                     ${scan.dateCode ? toCanonicalDateCode(scan.dateCode, format) : null},
-                    ${scan.lotCode ?? null}, ${scan.coo ?? null}, ${scan.cow ?? null},
+                    ${scan.lotCode ?? null}, ${scan.coo ?? null}, ${scan.cow ?? null}, ${scan.serialNo ?? null},
                     ${credit.qty}, ${input.actorId}, ${at}, ${at})`
       );
       await logTransition(tx, {

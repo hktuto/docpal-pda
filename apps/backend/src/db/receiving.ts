@@ -469,7 +469,12 @@ export async function scanReceivingOrder(
     // segment-6 serials repeat across lots of the same part, so serial-only
     // keys false-reject different labels. Manual scans without a raw fall
     // back to the part-scoped serial key.
-    if (raw) {
+    // Owner rule (2026-12-13): raw dedup applies ONLY when the scan decoded
+    // a serial — serial-less labels (OKAYA: part+lot+qty, no serial) share
+    // byte-identical raws across different reels, so the raw guard
+    // false-rejected the second physical reel. The over-receipt guard below
+    // (remaining-qty cap) is the only protection on serial-less scans.
+    if (raw && serialNo) {
       const dup = await queryGet<{ id: string }>(
         tx,
         sql`SELECT id FROM receiving_scan_labels

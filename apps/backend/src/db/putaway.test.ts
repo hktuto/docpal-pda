@@ -310,12 +310,19 @@ test("scan: raw dedups per order; same part+serial with a different raw is allow
   const second = await recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: itemId, qty: 100, raw: raw2, serialNo: "602" });
   assert.ok(first.id && second.id);
 
-  // repeating the same physical label is rejected (raw key, before the qty guard)
+  // repeating the same physical label is rejected (raw key + decoded serial,
+  // before the qty guard — owner rule 2026-12-13: the raw guard is
+  // serial-conditional)
   const dup = await catchHttp(
-    recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: itemId, qty: 100, raw: raw1 })
+    recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: itemId, qty: 100, raw: raw1, serialNo: "602" })
   );
   assert.equal(dup.status, 409);
   assert.equal(dup.message, "label_already_scanned");
+
+  // owner rule regression: a serial-less label (OKAYA) with the same raw is
+  // a different physical reel — both stage (remaining-qty cap protects)
+  await recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: itemId, qty: 100, raw: raw1 });
+  await recordPutAwayScan(client.db, orderId, { actorId, receivingInvoiceItemId: itemId, qty: 100, raw: raw1 });
 
   // deleting the first scan frees its raw for a genuine re-scan
   await deleteStagedPutAwayScan(client.db, { scanId: first.id, actorId });

@@ -53,6 +53,9 @@ const ITEM = {
   qty: 1000,
   dateCode: "2649",
   lotCode: "LOT-1",
+  // Serial-bearing — the session-wide raw guard (owner rule 2026-12-13)
+  // applies only to serial-bearing labels.
+  serialNo: "S-1",
 };
 
 test("ensure: creates one open session; a second join returns the same one", async () => {
@@ -140,6 +143,29 @@ test("items: brand lock, session-wide duplicate raw, remove releases the guard",
   });
   assert.equal(rescan.orders[0]!.items.length, 1);
   assert.equal(rescan.orders[0]!.items[0]!.scannedBy, b.id);
+});
+
+test("items: serial-less raw is exempt from the session-wide dedup (owner rule 2026-12-13, OKAYA)", async () => {
+  await reseed(client);
+  const a = await actor();
+  const s = await ensureManualReceivingSession(client.db, a);
+  const s1 = await addManualSessionOrder(client.db, { sessionId: s.id, orderNo: "PO-100", actor: a });
+  const orderId = s1.orders[0]!.id;
+
+  // Two different reels of the same part/lot/qty print byte-identical raws
+  // when the label carries no serial — both scan in (no serial → no guard).
+  const noSerial = { ...ITEM, serialNo: null };
+  await addManualSessionItem(client.db, {
+    sessionId: s.id,
+    item: { ...noSerial, orderId, raw: "OKAYA-SAME-RAW" },
+    actor: a,
+  });
+  const second = await addManualSessionItem(client.db, {
+    sessionId: s.id,
+    item: { ...noSerial, orderId, raw: "OKAYA-SAME-RAW" },
+    actor: a,
+  });
+  assert.equal(second.orders[0]!.items.length, 2);
 });
 
 test("revision gate: a stale expectedRevision rejects with scan_state_changed", async () => {

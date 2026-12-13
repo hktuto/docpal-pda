@@ -359,15 +359,17 @@ test("dedup: committed raw label rejects a repeat commit (409 label_already_scan
   await reseed(client);
   const { itemId, taskId } = await seedCnPutAwayWorld();
   const actorId = await actorIdOf("operator");
+  // Raw dedup is serial-conditional (owner rule 2026-12-13) — the label
+  // carries a decoded serial so the guard applies.
   await completeCnPutAway(client.db, {
     taskId,
-    items: [{ itemId, qty: 40, shelfCode: "A0103", raw: "QR-LABEL-001" }],
+    items: [{ itemId, qty: 40, shelfCode: "A0103", raw: "QR-LABEL-001", serialNo: "SN-OK" }],
     actorId,
   });
   // Line still has remaining (60) — the qty guard alone would pass this.
   const dup = await completeCnPutAway(client.db, {
     taskId,
-    items: [{ itemId, qty: 40, shelfCode: "A0103", raw: "QR-LABEL-001" }],
+    items: [{ itemId, qty: 40, shelfCode: "A0103", raw: "QR-LABEL-001", serialNo: "SN-OK" }],
     actorId,
   }).catch((e) => e);
   assert.equal(dup.status, 409);
@@ -378,6 +380,30 @@ test("dedup: committed raw label rejects a repeat commit (409 label_already_scan
     sql`SELECT put_away_qty AS "putAway" FROM receiving_invoice_items_cn WHERE id = ${itemId}`
   );
   assert.equal(item!.putAway, 40);
+});
+
+test("dedup: serial-less raw repeats are exempt (owner rule 2026-12-13, OKAYA)", async () => {
+  await reseed(client);
+  const { itemId, taskId } = await seedCnPutAwayWorld();
+  const actorId = await actorIdOf("operator");
+  // Two different reels of the same part/lot/qty print byte-identical raws
+  // when the label carries no serial — both commit (remaining-qty cap).
+  await completeCnPutAway(client.db, {
+    taskId,
+    items: [{ itemId, qty: 40, shelfCode: "A0103", raw: "OKAYA-SAME-RAW" }],
+    actorId,
+  });
+  const second = await completeCnPutAway(client.db, {
+    taskId,
+    items: [{ itemId, qty: 40, shelfCode: "A0103", raw: "OKAYA-SAME-RAW" }],
+    actorId,
+  });
+  assert.equal(second.taskCompleted, false);
+  const item = await queryGet<{ putAway: number }>(
+    client.db,
+    sql`SELECT put_away_qty AS "putAway" FROM receiving_invoice_items_cn WHERE id = ${itemId}`
+  );
+  assert.equal(item!.putAway, 80);
 });
 
 test("dedup: split portions of one label are one event; a different raw on the same part commits", async () => {

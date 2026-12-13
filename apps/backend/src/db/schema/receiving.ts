@@ -112,7 +112,13 @@ export const receivingScanLabels = pgTable(
     lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
   },
   (t) => ({
-    orderRawUq: uniqueIndex("idx_receiving_scan_labels_order_raw").on(t.receivingOrderId, t.raw),
+    // Owner rule (2026-12-13): raw dedup applies ONLY to scans that decoded a
+    // serial (OKAYA and similar serial-less brands print two different reels
+    // with byte-identical raw strings — the raw guard false-rejected the
+    // second reel; the remaining-qty cap is the over-receipt protection).
+    orderRawUq: uniqueIndex("idx_receiving_scan_labels_order_raw")
+      .on(t.receivingOrderId, t.raw)
+      .where(sql`${t.raw} IS NOT NULL AND ${t.serialNo} IS NOT NULL`),
     orderPartSerialUq: uniqueIndex("idx_receiving_scan_labels_order_part_serial")
       .on(t.receivingOrderId, t.partNo, t.serialNo)
       .where(sql`raw IS NULL`),

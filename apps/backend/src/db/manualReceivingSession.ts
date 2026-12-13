@@ -32,6 +32,7 @@ export interface ManualSessionItem {
   coo: string | null;
   cow: string | null;
   raw: string | null;
+  serialNo: string | null;
   scannedBy: string;
   scannedByName: string | null;
   createdDate: Date;
@@ -92,7 +93,7 @@ async function loadSessionState(db: DbOrTx, sessionId: string): Promise<ManualSe
     db,
     sql`SELECT i.id, i.order_id AS "orderId", i.part_no AS "partNo", i.wcl_item_no AS "wclItemNo",
                i.brand, i.supplier_code AS "supplierCode", i.qty,
-               i.date_code AS "dateCode", i.lot_code AS "lotCode", i.coo, i.cow, i.raw,
+               i.date_code AS "dateCode", i.lot_code AS "lotCode", i.coo, i.cow, i.raw, i.serial_no AS "serialNo",
                i.scanned_by AS "scannedBy", u.display_name AS "scannedByName",
                i.created_date AS "createdDate"
         FROM manual_receiving_session_items i
@@ -275,6 +276,9 @@ export interface ManualSessionItemInput {
   coo?: string | null;
   cow?: string | null;
   raw?: string | null;
+  /** Decoded supplier serial — gates the session-wide raw dedup (owner rule
+   *  2026-12-13: serial-less labels are exempt). */
+  serialNo?: string | null;
 }
 
 export async function addManualSessionItem(
@@ -295,9 +299,13 @@ export async function addManualSessionItem(
     );
     if (!order) throw new HTTPException(404, { message: "manual_order_not_found" });
     // Session-wide duplicate label guard (stricter than the old per-order
-    // local check — one physical label = one receipt line).
+    // local check — one physical label = one receipt line). Owner rule
+    // (2026-12-13): the raw key applies ONLY when the scan decoded a serial
+    // — serial-less labels (OKAYA) share byte-identical raws across
+    // different reels.
     const raw = item.raw?.trim() || null;
-    if (raw) {
+    const serialNo = item.serialNo?.trim() || null;
+    if (raw && serialNo) {
       const dupe = await queryGet<{ id: string }>(
         tx,
         sql`SELECT id FROM manual_receiving_session_items
@@ -322,11 +330,11 @@ export async function addManualSessionItem(
     await tx.execute(
       sql`INSERT INTO manual_receiving_session_items
             (id, session_id, order_id, part_no, wcl_item_no, brand, supplier_code, qty,
-             date_code, lot_code, coo, cow, raw, scanned_by, created_date, last_update_date)
+             date_code, lot_code, coo, cow, raw, serial_no, scanned_by, created_date, last_update_date)
           VALUES (${newId()}, ${input.sessionId}, ${item.orderId}, ${partNo},
                   ${item.wclItemNo?.trim() || null}, ${brand}, ${item.supplierCode?.trim() || null},
                   ${item.qty}, ${item.dateCode?.trim() || null}, ${item.lotCode?.trim() || null},
-                  ${item.coo?.trim() || null}, ${item.cow?.trim() || null}, ${raw},
+                  ${item.coo?.trim() || null}, ${item.cow?.trim() || null}, ${raw}, ${serialNo},
                   ${input.actor.id}, ${now()}, ${now()})`
     );
     await bumpSession(tx, input.sessionId, "item_added", input.actor.id);

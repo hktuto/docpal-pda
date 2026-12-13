@@ -373,14 +373,14 @@ export async function completeCnPutAwayTx(
       partNos.add(item.partNo);
     }
     if (partNos.size === 1) group.partNo = [...partNos][0];
-    if (group.raw) {
+    if (group.raw && group.serialNo) {
       const dup = await queryGet<{ id: string }>(
         tx,
         sql`SELECT id FROM put_away_cn_scan_events
             WHERE receiving_order_cn_id = ${task.receivingOrderCnId} AND raw = ${group.raw} LIMIT 1`
       );
       if (dup) throw new HTTPException(409, { message: "label_already_scanned" });
-    } else if (group.partNo) {
+    } else if (!group.raw && group.partNo && group.serialNo) {
       // Raw-less serial fallback — scoped to the label's part.
       const dup = await queryGet<{ id: string }>(
         tx,

@@ -2871,7 +2871,12 @@ export async function scanPickingOrderReel(
         });
       }
     }
-    if (input.barcode?.trim()) {
+    // Owner rule (2026-12-13): the raw barcode key applies ONLY when the
+    // scan decoded a serial — serial-less labels (OKAYA) share byte-
+    // identical raws across different reels of the same part/lot/qty; the
+    // per-part room check below is the protection. A carton barcode still
+    // queues per-part rows with no serial — equally exempt.
+    if (input.barcode?.trim() && input.serialNo?.trim()) {
       const dup = await queryGet<{ id: string }>(
         tx,
         sql`SELECT id FROM picking_packages

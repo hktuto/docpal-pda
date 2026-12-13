@@ -20,6 +20,7 @@ vi.mock('~/composables/useLabelScan', () => ({
     coo: parsed.coo ?? '',
     cow: parsed.cow ?? '',
     wclItemNo: parsed.wclItemNo ?? null,
+    serialNo: parsed.serialNo ?? null,
   }),
 }));
 
@@ -136,7 +137,9 @@ describe('usePickingScanSession', () => {
 
   it('rejects a duplicate raw label', async () => {
     const { session } = setup('off');
-    parseRawValue.mockResolvedValue(label('PART-1', 1000));
+    // Serial-bearing label — the raw guard applies (owner rule 2026-12-13:
+    // serial-less labels are exempt from raw dedup).
+    parseRawValue.mockResolvedValue(label('PART-1', 1000, { serialNo: 'S1' }));
     await session.handleQrOrBoxScan(':A::1:X:L:S:F');
     const r = await session.handleQrOrBoxScan(':A::1:X:L:S:F');
     expect(r).toEqual({ ok: false, message: 'duplicate' });

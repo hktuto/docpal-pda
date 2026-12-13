@@ -59,6 +59,10 @@ export const manualReceivingSessionItems = pgTable(
     lotCode: text("lot_code"),
     coo: text("coo"),
     cow: text("cow"),
+    /** The label's decoded supplier serial (owner rule 2026-12-13): raw dedup
+     *  applies only to serial-bearing scans — the session-wide raw guard and
+     *  the (session, raw) unique index are both serial-conditional. */
+    serialNo: text("serial_no"),
     /** The verbatim scanned label — session-wide duplicate guard. */
     raw: text("raw"),
     scannedBy: text("scanned_by").notNull().references(() => users.id),
@@ -72,7 +76,7 @@ export const manualReceivingSessionItems = pgTable(
   (t) => ({
     rawUnique: uniqueIndex("idx_manual_receiving_session_items_raw")
       .on(t.sessionId, t.raw)
-      .where(sql`${t.raw} IS NOT NULL AND ${t.removedAt} IS NULL`),
+      .where(sql`${t.raw} IS NOT NULL AND ${t.serialNo} IS NOT NULL AND ${t.removedAt} IS NULL`),
     sessionIdx: index("idx_manual_receiving_session_items_session").on(t.sessionId),
   })
 );

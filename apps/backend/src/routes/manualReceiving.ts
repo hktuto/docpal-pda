@@ -96,6 +96,7 @@ manualReceivingRoute.post("/sessions/:id/items", async (c) => {
       coo: str(body.coo),
       cow: str(body.cow),
       raw: str(body.raw),
+      serialNo: str(body.serialNo),
     },
     actor: { id: actorFrom(c).id },
     expectedRevision: optRevision(body.expectedRevision),

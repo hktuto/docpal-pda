@@ -771,13 +771,13 @@ Contents of a shelf box.
 | wcl_item_no | text | WCL Part No |
 | qty | integer NOT NULL | Quantity in the box |
 | serial_no | text | Supplier-label serial — fallback dedup key (part-scoped, raw-less rows only) |
-| raw | text UNIQUE (nullable) | Full scanned QR string — primary put-away dedup key (spec migration 0061; only the first FIFO-split portion of a label carries it; a repeat → 409 `label_already_scanned`) |
+| raw | text UNIQUE (nullable, serial-conditional) | Full scanned QR string — primary put-away dedup key (spec migration 0061; owner rule 2026-12-13: the unique guard applies only to rows with a decoded serial — serial-less labels (OKAYA) share byte-identical raws across different reels and are exempt; only the first FIFO-split portion of a label carries it; a repeat serial-bearing raw → 409 `label_already_scanned`) |
 | verified | boolean DEFAULT false | Item verified (goods verify) |
 | verified_at | timestamp | Verification time |
 | created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
 | last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
 
-Note: index on `shelf_box_id`; unique index on `raw` (NULL rows are never deduped).
+Note: index on `shelf_box_id`; unique index on `raw` WHERE raw IS NOT NULL AND serial_no IS NOT NULL (owner rule 2026-12-13 — serial-less raws are never deduped; the remaining-qty cap is the over-receipt protection).
 
 ## put_away_tasks
 

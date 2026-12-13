@@ -183,7 +183,7 @@ export const putAwayCnScanEvents = pgTable(
     // whether the label decoded a serial.
     orderRawUq: uniqueIndex("idx_put_away_cn_scan_events_order_raw")
       .on(t.receivingOrderCnId, t.raw)
-      .where(sql`${t.raw} IS NOT NULL`),
+      .where(sql`${t.raw} IS NOT NULL AND ${t.serialNo} IS NOT NULL`),
     // KOA caveat (serial segment values repeat across parts/lots of one
     // delivery): the serial fallback is scoped to the same part and only
     // applies to raw-less labels — same rule as the standard put-away.

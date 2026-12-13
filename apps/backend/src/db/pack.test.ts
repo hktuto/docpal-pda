@@ -227,9 +227,11 @@ test("scan: one label spanning two packages credits both (one scan row per porti
   assert.equal((await pkgOf(idsB[0])).rescannedQty, 200);
   const detail = await getPackOrderDetail(client.db, orderId);
   assert.equal(detail.scans.filter((r) => r.raw === "RAW-SPLIT-1").length, 2);
-  // the order-level dup rule still rejects a re-scan of that raw
+  // the order-level dup rule still rejects a re-scan of that raw (owner rule
+  // 2026-12-13: the guard is serial-conditional — the re-scan carries the
+  // label's serial)
   const dup = await catchHttp(
-    scanPack(client.db, { orderId, raw: "RAW-SPLIT-1", boxId, identity: identity("RK73H1JTTD1002F", 100), actorId })
+    scanPack(client.db, { orderId, raw: "RAW-SPLIT-1", boxId, identity: identity("RK73H1JTTD1002F", 100, { serialNo: "SN-1" }), actorId })
   );
   assert.equal(dup.status, 409);
   assert.equal(dup.message, "pack_scan_duplicate");
@@ -269,13 +271,27 @@ test("scan: duplicate raw rejects (pack_scan_duplicate); scan rows move between 
   const p0 = await queryGet<{ partNo: string; qty: number }>(
     client.db, sql`SELECT COALESCE(scanned_part_no, picking_part_no) AS "partNo", qty FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
 
-  const first = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-1", boxId: fx.boxId, identity: identity(p0!.partNo, 100), actorId });
+  // serial-bearing labels dedup by raw (owner rule 2026-12-13)
+  const first = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-1", boxId: fx.boxId, identity: identity(p0!.partNo, 100, { serialNo: "SN-9" }), actorId });
   assert.equal(first.credited[0].qty, 100);
   const dup = await catchHttp(
-    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-1", boxId: fx.boxId, identity: identity(p0!.partNo, 100), actorId })
+    scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-1", boxId: fx.boxId, identity: identity(p0!.partNo, 100, { serialNo: "SN-9" }), actorId })
   );
   assert.equal(dup.status, 409);
   assert.equal(dup.message, "pack_scan_duplicate");
+
+  // owner rule regression: a serial-less label (OKAYA) with the same raw is
+  // a different physical reel — it scans on (aggregate matcher + remaining
+  // qty protect against over-credit)
+  const serialless = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-SERIALLESS", boxId: fx.boxId, identity: identity(p0!.partNo, 100), actorId });
+  assert.equal(serialless.credited[0].qty, 100);
+  const serialless2 = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-SERIALLESS", boxId: fx.boxId, identity: identity(p0!.partNo, 100), actorId });
+  assert.ok(serialless2.credited.length >= 1);
+  // clean the regression rows + their credits so the move/remove flow below
+  // operates on the original state
+  for (const row of (await getPackOrderDetail(client.db, fx.orderId)).scans.filter((r) => r.raw === "RAW-DUP-SERIALLESS")) {
+    await removePackScan(client.db, { scanId: row.id, actorId });
+  }
 
   // move the scan row to a second box (package box follows)
   const { id: box2 } = await createPackBox(client.db, { orderId: fx.orderId, actorId });
@@ -293,7 +309,7 @@ test("scan: duplicate raw rejects (pack_scan_duplicate); scan rows move between 
     client.db, sql`SELECT rescanned_qty AS "rescannedQty", shipping_box_id AS "boxId" FROM picking_packages WHERE id = ${fx.packageIds[0]}`);
   assert.equal(pkg!.rescannedQty, 0);
   assert.equal(pkg!.boxId, null);
-  const again = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-1", boxId: fx.boxId, identity: identity(p0!.partNo, 100), actorId });
+  const again = await scanPack(client.db, { orderId: fx.orderId, raw: "RAW-DUP-1", boxId: fx.boxId, identity: identity(p0!.partNo, 100, { serialNo: "SN-9" }), actorId });
   assert.equal(again.credited[0].qty, 100);
 });
 

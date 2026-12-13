@@ -661,11 +661,12 @@ function addItem(item: AdHocPutAwayItem, rawScan?: string): boolean {
   // (part|LOT|SERIAL|qty, with the date code standing in as lot when the
   // brand decodes no lot code — see seenScanKeys above) blocks the same
   // physical label whatever raw string it scanned through; a different qty
-  // is a different identity (owner decision 2026-12), never blocked. Without
-  // a full identity the whole raw string decides (same reel scanned twice
-  // has an identical raw; different reels only collide when every label
-  // field incl. serial is identical — indistinguishable by any label
-  // content). Returns whether the item was added — the caller owns the beep.
+  // is a different identity (owner decision 2026-12), never blocked.
+  // Owner rule (2026-12-13): the raw/serial fallback keys apply ONLY when
+  // the label decoded a serial — serial-less labels (OKAYA) share byte-
+  // identical raws across different reels; the backend remaining-qty cap
+  // is the protection. Returns whether the item was added — the caller owns
+  // the beep.
   const identity = buildReelIdentity({
     partNo: item.partNo,
     lotCode: item.lotCode,
@@ -676,7 +677,7 @@ function addItem(item: AdHocPutAwayItem, rawScan?: string): boolean {
   const trimmed = rawScan?.trim();
   const key = identity
     ? `id:${identity}`
-    : trimmed
+    : item.serialNo && trimmed
       ? `raw:${trimmed}`
       : item.serialNo
         ? `serial:${item.serialNo}`

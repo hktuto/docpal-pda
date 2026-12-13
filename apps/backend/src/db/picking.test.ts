@@ -1016,6 +1016,7 @@ test("scan-reel: one scan = one unbound package row, per-part room check, finish
     qty: 750,
     partNo: "RK73H1JTTD1002F",
     barcode: "2811225000000000000000750123",
+    serialNo: "S-750", // serial-bearing so the raw guard applies (owner rule 2026-12-13)
     scannedDateCode: "2551",
     scannedDrawingNo: "624500",
   });
@@ -1052,17 +1053,26 @@ test("scan-reel: one scan = one unbound package row, per-part room check, finish
 
   // Duplicate reel guard: the same label barcode commits only once — a QR
   // re-scan double-counts the reel (the client queue de-dupes per session
-  // only; the backend is the authority).
+  // only; the backend is the authority). Serial-bearing (owner rule
+  // 2026-12-13): the raw barcode guard applies only to serial-bearing scans.
   const dup = await catchHttp(scanPickingOrderReel(client.db, orderId, {
     actorId, qty: 750, partNo: "RK73H1JTTD1002F",
-    barcode: "2811225000000000000000750123",
+    barcode: "2811225000000000000000750123", serialNo: "S-750",
   }));
   assert.equal(dup.status, 409);
   assert.ok((await dup.res!.text()).includes("duplicate_reel_scan"));
 
-  // Second scan of 250 → part fully covered → finish succeeds with the
+  // Owner-rule regression: a serial-less label (OKAYA) with the same raw is
+  // a different physical reel — allowed (per-part room cap protects).
+  await scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 50, partNo: "RK73H1JTTD1002F",
+    barcode: "2811225000000000000000750123",
+  });
+  // 750 + 50 = 800 of 1000 — the finish scan below covers the remaining 200.
+
+  // Second scan of 200 → part fully covered → finish succeeds with the
   // order-level packages (unbound) counted by part totals.
-  await scanPickingOrderReel(client.db, orderId, { actorId, qty: 250, partNo: "RK73H1JTTD1002F" });
+  await scanPickingOrderReel(client.db, orderId, { actorId, qty: 200, partNo: "RK73H1JTTD1002F" });
   await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
   const order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM picking_orders WHERE id = ${orderId}`);
   assert.equal(order!.status, "picking_finished");
@@ -1109,15 +1119,23 @@ test("scan-reel: reel-identity duplicate guard (part+lot+serial+qty, 2026-12 KOA
     barcode: "RK73H1JTTD1002F,100,1223,S606",
   });
 
-  // No serial decoded → identity NULL → no reel-identity guard; the legacy
-  // raw guard alone decides (same raw → blocked, different raw → allowed).
-  const dupRaw = await catchHttp(scanPickingOrderReel(client.db, orderId, {
+  // No serial decoded → identity NULL → no reel-identity guard, and the raw
+  // barcode guard is exempt too (owner rule 2026-12-13): the same raw
+  // re-scan applies while the per-part room allows it.
+  await scanPickingOrderReel(client.db, orderId, {
     actorId, qty: 50, partNo: "RK73H1JTTD1002F",
     lotCode: "1223",
     barcode: ":RK73H1JTTD1002F::303:X:1223:S606:KOA+RK73H1JTTD1002F", // scan1's raw verbatim
+  });
+  // A serial-bearing scan of the SAME raw is still the raw guard's case →
+  // duplicate_reel_scan.
+  const dupSerialRaw = await catchHttp(scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 50, partNo: "RK73H1JTTD1002F",
+    lotCode: "1223", serialNo: "S606",
+    barcode: ":RK73H1JTTD1002F::303:X:1223:S606:KOA+RK73H1JTTD1002F", // scan1's raw verbatim
   }));
-  assert.equal(dupRaw.status, 409);
-  assert.ok((await dupRaw.res!.text()).includes("duplicate_reel_scan"));
+  assert.equal(dupSerialRaw.status, 409);
+  assert.ok((await dupSerialRaw.res!.text()).includes("duplicate_reel_scan"));
   await scanPickingOrderReel(client.db, orderId, {
     actorId, qty: 50, partNo: "RK73H1JTTD1002F",
     lotCode: "1223",
