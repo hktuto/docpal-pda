@@ -1,0 +1,14 @@
+{
+  "id": "CR-097",
+  "dateRaised": "2026-12-13",
+  "raisedBy": "Sean",
+  "app": "Both",
+  "functionId": "PDA-014",
+  "feature": "Serial-less raw dedup exemption (owner rule 2026-12-13): every decoded QR WITHOUT a serial is exempt from raw dedup — the raw unique guards (receiving labels, shelf_box_items, pack_scans, put_away_cn_scan_events, manual_receiving_session_items) and the code pre-checks apply only to serial-bearing scans. Fixes OKAYA false「已掃」: two different reels of the same part/lot/qty print byte-identical raw strings, so the raw guard rejected the second physical reel. Over-receipt/over-pick protection on serial-less scans stays with the per-line remaining-qty cap.",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner decision 2026-12-13 after an OKAYA scan was blocked as already-scanned: reel identity (part+lot+serial+qty) is NULL for serial-less brands, falling back to the raw guard which cannot distinguish two identical-content reels.",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Spec docs/superpowers/specs/2026-12-13-serial-raw-dedup-exemption-design.md. Migration 0104 (idempotent DROP IF EXISTS + re-CREATE of the 5 raw indexes with serial_no IS NOT NULL predicates; pack_scans + manual_receiving_session_items gain serial_no columns; 0088's index already matched and is untouched). Backend pre-checks serial-conditional in receiving/putaway/pack/putawayCn/picking/manualReceivingSession; PDA seen-raw sets only track serial-bearing raws (put-away CN, picking queue, ad-hoc put-away, manual receiving sends serialNo). Remote index definitions verified on HK/SZ/SH before writing the migration. Verification: backend full suite 1186/1186, PDA vitest 600/600, backend tsc + pda nuxt prepare clean."
+}

@@ -177,6 +177,7 @@ interface ItemDraft {
   coo: string;
   cow: string;
   raw: string;
+  serialNo: string;
 }
 const editItemDraft = ref<ItemDraft | null>(null);
 // Set when the operator typed a complete 8-digit "date" that is not a real
@@ -210,6 +211,7 @@ function openEditItem(item: ManualReceivingSessionItem) {
     coo: item.coo ?? "",
     cow: item.cow ?? "",
     raw: item.raw ?? "",
+    serialNo: item.serialNo ?? "",
   };
   editDateCodeError.value = false;
   editItemIsNew.value = false;
@@ -247,6 +249,7 @@ async function saveEditItem() {
         coo: draft.coo.trim() || null,
         cow: draft.cow.trim() || null,
         raw: draft.raw.trim() || null,
+        serialNo: draft.serialNo.trim() || null,
       }, rev)
     );
     if (updated) editItemOpen.value = false;
@@ -313,6 +316,7 @@ async function handleRawScan(raw: string): Promise<boolean | void> {
       coo: parsed.coo ?? "",
       cow: parsed.cow ?? "",
       raw: value,
+      serialNo: parsed.serialNo ?? "",
     };
     // The label gave no qty → the operator must confirm the row by hand.
     if (draft.qty > 0) {
@@ -329,6 +333,7 @@ async function handleRawScan(raw: string): Promise<boolean | void> {
           coo: draft.coo || null,
           cow: draft.cow || null,
           raw: draft.raw || null,
+          serialNo: draft.serialNo || null,
         }, rev)
       );
     } else {

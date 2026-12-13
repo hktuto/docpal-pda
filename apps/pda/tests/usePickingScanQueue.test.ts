@@ -43,8 +43,8 @@ function makeItems(): Items {
   ] as unknown as Items;
 }
 
-const qr = (partNo: string, qty: number) =>
-  ({ partNo, qty, dateCode: '', lotCode: 'L2607', coo: '', cow: '' });
+const qr = (partNo: string, qty: number, serialNo = 'S1') =>
+  ({ partNo, qty, dateCode: '', lotCode: 'L2607', coo: '', cow: '', serialNo });
 
 describe('usePickingScanQueue', () => {
   it('queues a scan against the first fitting allocation', () => {
@@ -164,10 +164,15 @@ describe('usePickingScanQueue', () => {
     expect(q.addScan(qr('RK73H1JTTD1002F', 500), ':A::53:X:L:S3:F', 'qr')).toEqual({ ok: false, message: 'no_match' });
   });
 
-  it('rejects duplicate raw values', () => {
+  it('rejects duplicate raw values (serial-bearing labels only — owner rule 2026-12-13)', () => {
     const q = usePickingScanQueue(ref(makeItems()));
     expect(q.addScan(qr('RK73H1JTTD1002F', 1000), ':A::101:X:L:S:F', 'qr')).toEqual({ ok: true });
     expect(q.addScan(qr('RK73H1JTTD1002F', 1000), ':A::101:X:L:S:F', 'qr')).toEqual({ ok: false, message: 'duplicate' });
+    // serial-less labels (OKAYA) share byte-identical raws across different
+    // reels — exempt from the raw guard, the room cap protects
+    const q2 = usePickingScanQueue(ref(makeItems()));
+    expect(q2.addScan(qr('RK73H1JTTD1002F', 1000, null), ':A::101:X:L:S:F', 'qr')).toEqual({ ok: true });
+    expect(q2.addScan(qr('RK73H1JTTD1002F', 1000, null), ':A::101:X:L:S:F', 'qr')).toEqual({ ok: true });
   });
 
   it('rejects unknown parts and bad qty', () => {
@@ -234,7 +239,7 @@ describe('usePickingScanQueue', () => {
   it('queuedQtyByItem sums queued rows per item', () => {
     const q = usePickingScanQueue(ref(makeItems()));
     q.addScan(qr('RK73H1JTTD1002F', 1000), ':A::101:X:L:S1:F', 'qr');
-    q.addScan(qr('RK73H1JTTD1002F', 1000), ':A::101:X:L:S2:F', 'qr');
+    q.addScan(qr('RK73H1JTTD1002F', 1000, 'S2'), ':A::101:X:L:S2:F', 'qr');
     q.addScan(qr('RK73H1JTTD2202F', 500), ':B::51:X:L:S3:F', 'qr');
     expect(q.queuedQtyByItem.value).toEqual({ 'item-1': 2000, 'item-2': 500 });
   });

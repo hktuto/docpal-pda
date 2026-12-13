@@ -107,7 +107,12 @@ export const shelfBoxItems = pgTable(
     // Raw = full label string, globally one row (only the first split
     // portion of a label carries it). NULL raw rows (serial-only / manual
     // scans) are never deduped here — pre-check only, as before.
-    rawUq: uniqueIndex("idx_shelf_box_items_raw").on(t.raw),
+    // Owner rule (2026-12-13): raw dedup applies ONLY to scans that decoded
+    // a serial (OKAYA serial-less labels share byte-identical raws across
+    // different reels); the remaining-qty cap is the over-receipt protection.
+    rawUq: uniqueIndex("idx_shelf_box_items_raw")
+      .on(t.raw)
+      .where(sql`${t.raw} IS NOT NULL AND ${t.serialNo} IS NOT NULL`),
   })
 );
 

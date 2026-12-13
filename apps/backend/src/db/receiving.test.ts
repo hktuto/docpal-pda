@@ -916,18 +916,34 @@ test("scan: same part + serial but a different raw is a different label (KOA ree
   }
 });
 
-test("scan: raw without a serial still dedups (templates with no serialNo group)", async () => {
+test("scan: raw WITHOUT a serial is exempt from dedup (owner rule 2026-12-13, OKAYA)", async () => {
   await reseed(client);
   const actorId = await actorIdOf("operator");
-  const orderId = await orderIdOf("100002"); // no supplier QR template
+  const orderId = await orderIdOf("100002"); // no supplier QR template → no serial decode
 
-  const raw = "FREE-TEXT-QR-1";
-  await scanReceivingOrder(client.db, orderId, { actorId, raw, partNo: "RK73H1JTTD4702F", qty: 100 });
-  const dup = await catchHttp(
-    scanReceivingOrder(client.db, orderId, { actorId, raw, partNo: "RK73H1JTTD4702F", qty: 100 })
+  // Two DIFFERENT reels of the same part/lot/qty print byte-identical raw
+  // strings (OKAYA labels carry no serial) — the raw guard must not
+  // false-reject the second reel; the remaining-qty cap is the protection.
+  const raw = "OKAYA-SAME-CONTENT-RAW";
+  const first = await scanReceivingOrder(client.db, orderId, { actorId, raw, partNo: "RK73H1JTTD4702F", qty: 100 });
+  assert.equal(first.receivedQty, 100);
+  assert.equal(first.serialNo, null);
+  const second = await scanReceivingOrder(client.db, orderId, { actorId, raw, partNo: "RK73H1JTTD4702F", qty: 100 });
+  assert.equal(second.receivedQty, 200);
+
+  // both rows recorded (serial-less, raw-bearing)
+  const count = await queryGet<{ c: number }>(
+    client.db,
+    sql`SELECT COUNT(*)::int AS c FROM receiving_scan_labels WHERE receiving_order_id = ${orderId} AND raw = ${raw}`
   );
-  assert.equal(dup.status, 409);
-  assert.equal(dup.message, "label_already_scanned");
+  assert.equal(count!.c, 2);
+
+  // over-receipt still capped at the line's remaining qty (line 1200 − 200)
+  const over = await catchHttp(
+    scanReceivingOrder(client.db, orderId, { actorId, raw, partNo: "RK73H1JTTD4702F", qty: 1100 })
+  );
+  assert.equal(over.status, 409);
+  assert.equal(over.message, "scanned_qty_exceeds_remaining");
 });
 
 test("scan: same serial on a DIFFERENT part of the same order is allowed", async () => {

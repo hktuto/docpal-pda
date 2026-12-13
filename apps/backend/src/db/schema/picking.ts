@@ -274,6 +274,10 @@ export const packScans = pgTable(
     lotCode: text("lot_code"),
     coo: text("coo"),
     cow: text("cow"),
+    // The label's decoded supplier serial (owner rule 2026-12-13): raw dedup
+    // applies only to serial-bearing scans — the pack_scans dup guard and
+    // the (order, package, raw) unique index are both serial-conditional.
+    serialNo: text("serial_no"),
     qty: integer("qty").notNull(),
     actorId: text("actor_id"),
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
@@ -286,8 +290,12 @@ export const packScans = pgTable(
     // per credited portion, all carrying the same raw. The order-level "one
     // barcode credits once" rule lives in scanPack's dup guard; this index
     // only backs the per-package half of it (same label can't credit the
-    // same package twice).
-    orderRawUq: uniqueIndex("idx_pack_scans_order_raw").on(t.pickingOrderId, t.pickingPackageId, t.raw),
+    // same package twice). Owner rule (2026-12-13): serial-bearing scans
+    // only — serial-less labels (OKAYA) share byte-identical raws across
+    // different reels and are exempt (remaining-qty cap protects).
+    orderRawUq: uniqueIndex("idx_pack_scans_order_raw")
+      .on(t.pickingOrderId, t.pickingPackageId, t.raw)
+      .where(sql`${t.serialNo} IS NOT NULL`),
   })
 );
 

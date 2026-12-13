@@ -318,7 +318,11 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
       serialNo: parsed.serialNo ?? null,
       qty,
     });
-    if (appliedRaws.has(raw) || rows.value.some((r) => r.status === "queued" && r.raw === raw)) {
+    // Owner rule (2026-12-13): raw dedup applies ONLY when the scan decoded a
+    // serial — serial-less labels (OKAYA) share byte-identical raws across
+    // different reels; the per-part room cap is the protection.
+    if ((parsed.serialNo && appliedRaws.has(raw)) ||
+        (parsed.serialNo && rows.value.some((r) => r.status === "queued" && r.raw === raw))) {
       return { ok: false, message: "duplicate" };
     }
     if (identity && (appliedIdentities.has(identity) || rows.value.some((r) => r.status === "queued" && r.reelIdentity === identity))) {
@@ -403,7 +407,11 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
       serialNo: parsed.serialNo ?? null,
       qty,
     });
-    if (appliedRaws.has(raw) || rows.value.some((r) => r.status === "queued" && r.raw === raw)) {
+    // Owner rule (2026-12-13): raw dedup applies ONLY when the scan decoded a
+    // serial — serial-less labels (OKAYA) share byte-identical raws across
+    // different reels; the per-part room cap is the protection.
+    if ((parsed.serialNo && appliedRaws.has(raw)) ||
+        (parsed.serialNo && rows.value.some((r) => r.status === "queued" && r.raw === raw))) {
       return { ok: false, message: "duplicate" };
     }
     if (identity && (appliedIdentities.has(identity) || rows.value.some((r) => r.status === "queued" && r.reelIdentity === identity))) {
@@ -557,7 +565,11 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
       serialNo: parsed.serialNo ?? null,
       qty,
     });
-    if (appliedRaws.has(raw) || rows.value.some((r) => r.status === "queued" && r.raw === raw)) {
+    // Owner rule (2026-12-13): raw dedup applies ONLY when the scan decoded a
+    // serial — serial-less labels (OKAYA) share byte-identical raws across
+    // different reels; the per-part room cap is the protection.
+    if ((parsed.serialNo && appliedRaws.has(raw)) ||
+        (parsed.serialNo && rows.value.some((r) => r.status === "queued" && r.raw === raw))) {
       return { ok: false, message: "duplicate" };
     }
     if (identity && (appliedIdentities.has(identity) || rows.value.some((r) => r.status === "queued" && r.reelIdentity === identity))) {
@@ -789,7 +801,9 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
         try {
           await scanFn(row);
           row.status = "applied";
-          appliedRaws.add(row.raw);
+          // Owner rule (2026-12-13): only serial-bearing rows enter the raw
+          // guard — serial-less labels are exempt (room cap protects).
+          if (row.serialNo) appliedRaws.add(row.raw);
           if (row.reelIdentity) {
             appliedIdentities.add(row.reelIdentity);
             const ids = appliedIdentitiesByRaw.get(row.raw) ?? new Set<string>();

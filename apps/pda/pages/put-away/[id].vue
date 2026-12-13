@@ -1371,7 +1371,9 @@ function addCnPieces(
       boxId: opts.boxId ?? null,
     });
     if (batch.serialNo) cnSeenSerials.value.add(batch.serialNo);
-    if (batch.raw) cnSeenRaws.value.add(batch.raw);
+    // Owner rule (2026-12-13): raw dedup applies only to serial-bearing
+    // labels — a serial-less raw is never added to the guard set.
+    if (batch.raw && batch.serialNo) cnSeenRaws.value.add(batch.raw);
   }
 }
 
@@ -1694,7 +1696,9 @@ async function load() {
       // guard across reloads.
       for (const l of detail.cnScannedLabels ?? []) {
         if (l.serialNo) cnSeenSerials.value.add(l.serialNo);
-        if (l.raw) cnSeenRaws.value.add(l.raw);
+        // Owner rule (2026-12-13): only serial-bearing committed raws seed
+        // the guard — serial-less raws (OKAYA / carton labels) are exempt.
+        if (l.raw && l.serialNo) cnSeenRaws.value.add(l.raw);
       }
     } else {
       const [orderData, detail, shelvesData] = await Promise.all([

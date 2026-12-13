@@ -1477,6 +1477,7 @@ export interface ManualReceivingSessionItem {
   coo: string | null;
   cow: string | null;
   raw: string | null;
+  serialNo: string | null;
   scannedBy: string;
   scannedByName: string | null;
   createdDate: string;
@@ -1513,6 +1514,9 @@ export interface ManualReceivingSessionItemInput {
   coo?: string | null;
   cow?: string | null;
   raw?: string | null;
+  /** Decoded supplier serial — gates the backend's session-wide raw dedup
+   *  (owner rule 2026-12-13: serial-less labels are exempt). */
+  serialNo?: string | null;
 }
 
 export interface CnManualReceiptOrder {

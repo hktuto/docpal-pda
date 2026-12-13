@@ -898,18 +898,29 @@ export async function recordPutAwayScan(
     // serial-only key false-rejects different physical labels. Reject before
     // the qty guard so the operator gets the specific error. Deleting the
     // scan frees the key again.
+    // Owner rule (2026-12-13): the raw key applies ONLY when the scan decoded
+    // a serial — serial-less labels (OKAYA) share byte-identical raws across
+    // different reels; the remaining-qty guard below is the protection.
     const raw = input.raw?.trim() || null;
     const serialNo = input.serialNo?.trim() || null;
-    if (raw || serialNo) {
+    if (raw && serialNo) {
       const dup = await queryGet<{ id: string }>(
         tx,
         sql`SELECT sbi.id FROM shelf_box_items sbi
             JOIN receiving_invoice_items rii ON rii.id = sbi.receiving_invoice_item_id
             JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
-            WHERE ri.receiving_order_id = ${orderId} AND
-              ${raw
-                ? sql`sbi.raw = ${raw}`
-                : sql`sbi.raw IS NULL AND sbi.part_no = ${item.partNo} AND sbi.serial_no = ${serialNo}`}
+            WHERE ri.receiving_order_id = ${orderId} AND sbi.raw = ${raw}
+            LIMIT 1`
+      );
+      if (dup) throw new HTTPException(409, { message: "label_already_scanned" });
+    } else if (!raw && serialNo) {
+      const dup = await queryGet<{ id: string }>(
+        tx,
+        sql`SELECT sbi.id FROM shelf_box_items sbi
+            JOIN receiving_invoice_items rii ON rii.id = sbi.receiving_invoice_item_id
+            JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+            WHERE ri.receiving_order_id = ${orderId} AND sbi.raw IS NULL
+              AND sbi.part_no = ${item.partNo} AND sbi.serial_no = ${serialNo}
             LIMIT 1`
       );
       if (dup) throw new HTTPException(409, { message: "label_already_scanned" });
