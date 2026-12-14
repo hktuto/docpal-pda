@@ -38,6 +38,7 @@ export default {
       shippingOrders: "出货",
       packaging: "打包",
       stockSearch: "库存查询",
+      goodsVerify: "盘点",
       itemLedger: "物料流水",
       appDownload: "应用下载",
       latencyTest: "延迟测试",
@@ -496,6 +497,43 @@ export default {
         qtyTypes: {
           dock: "码头",
           on_hand: "现货"
+        }
+      },
+      goodsVerify: {
+        title: "盘点",
+        mode: {
+          confirm: "确认模式",
+          count: "点数模式"
+        },
+        taskDate: "任务日期",
+        shelfCode: "架位",
+        status: "状态",
+        statusFilter: "全部状态",
+        progress: "点数进度",
+        lines: "行数",
+        verifiedBy: "盘点人",
+        verifiedAt: "盘点时间",
+        shelfFilter: "架位编号…",
+        applyFilters: "应用",
+        none: "没有盘点任务。",
+        confirm: "确认对数",
+        reject: "退回重点",
+        notCounted: "未点数",
+        mismatchShort: "≠ 现货",
+        partNo: "物料编号",
+        wclItemNo: "WCL 货品编号",
+        description: "品名",
+        qtyChange: "数量变动",
+        liveTotal: "架位现货",
+        countedQty: "点得数量",
+        countedBy: "点数人",
+        noLines: "无异动行。",
+        updatedElsewhere: "这个任务在其他地方有更新（例如操作员已入新点数）",
+        error: {
+          goods_verify_task_incomplete: "有行未点数 — 可以退回给操作员重点，或等其余点数。",
+          goods_verify_task_mismatch: "点数与架位现货不符 — 比对红色行后退回给操作员重点。",
+          goods_verify_count_mode_disabled: "后端当前为确认模式 — 点数模式的确认／退回不适用。",
+          goods_verify_task_not_counted: "任务已不是点数完成状态（可能已在其他地方确认或退回）。"
         }
       },
       adHocPutAways: {

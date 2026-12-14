@@ -38,6 +38,7 @@ export default {
       shippingOrders: "出貨",
       packaging: "打包",
       stockSearch: "庫存查詢",
+      goodsVerify: "查貨",
       itemLedger: "物料流水",
       appDownload: "App 下載",
       latencyTest: "延遲測試",
@@ -496,6 +497,43 @@ export default {
         qtyTypes: {
           dock: "碼頭",
           on_hand: "現貨"
+        }
+      },
+      goodsVerify: {
+        title: "查貨",
+        mode: {
+          confirm: "確認模式",
+          count: "點數模式"
+        },
+        taskDate: "任務日期",
+        shelfCode: "架位",
+        status: "狀態",
+        statusFilter: "全部狀態",
+        progress: "點數進度",
+        lines: "行數",
+        verifiedBy: "查貨人",
+        verifiedAt: "查貨時間",
+        shelfFilter: "架位編號…",
+        applyFilters: "套用",
+        none: "冇查貨任務。",
+        confirm: "確認對數",
+        reject: "退回重點",
+        notCounted: "未點數",
+        mismatchShort: "≠ 現貨",
+        partNo: "物料編號",
+        wclItemNo: "WCL 貨品編號",
+        description: "品名",
+        qtyChange: "數量變動",
+        liveTotal: "架位現貨",
+        countedQty: "點得數量",
+        countedBy: "點數人",
+        noLines: "冇異動行。",
+        updatedElsewhere: "呢個任務喺其他地方有更新（例如 operator 已入新點數）",
+        error: {
+          goods_verify_task_incomplete: "有行未點數 — 可以退返俾 operator 重點，或等埋其餘點數。",
+          goods_verify_task_mismatch: "點數同架位現貨唔符 — 比對紅色行後退返俾 operator 重點。",
+          goods_verify_count_mode_disabled: "後端而家行確認模式 — 點數模式嘅確認／退回唔適用。",
+          goods_verify_task_not_counted: "任務已唔係點數完成狀態（可能已喺其他地方確認或退回）。"
         }
       },
       adHocPutAways: {

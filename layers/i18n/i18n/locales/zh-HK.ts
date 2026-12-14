@@ -297,6 +297,7 @@ export default {
     },
     goodsVerify: {
       pending: "待處理",
+      counted: "已點數",
       verified: "已查貨",
       skipped: "已略過"
     }
