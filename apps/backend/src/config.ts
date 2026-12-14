@@ -469,6 +469,16 @@ export interface GoodsVerifyConfig {
   mode: GoodsVerifyMode;
 }
 
+/** CN receiving extras (owner decision 2026-12-14): the truck-manifest-style
+ *  direct put-away can extend to the ordinary per-invoice excel uploads. */
+export interface ReceivingCnConfig {
+  /** true = a locally decoded ordinary excel upload (single-invoice files,
+   *  mode-less) skips the admin confirm → PDA scan chain like a manifest:
+   *  the order is created in_hand (received_qty = line_qty) with the CN
+   *  put-away task in the same tx. Default false — the scan chain runs. */
+  directPutAway: boolean;
+}
+
 export interface FlowConfig {
   steps: Record<FlowStep, { enabled: boolean }>;
   pickingAllocation: PickingAllocationConfig;
@@ -527,6 +537,8 @@ export interface FlowConfig {
    *  Jan 1 always week 1. Render-only — storage stays ISO (spec
    *  2026-12-02-datecode-week-convention-design.md). */
   dateCodeWeekConvention: WeekConvention;
+  /** CN receiving extras; default { directPutAway: false }. */
+  receivingCn: ReceivingCnConfig;
 }
 
 /** Built-in defaults — reproduce the PDA's hardcoded list rows. */
@@ -737,6 +749,7 @@ function defaultFlowConfig(): FlowConfig {
     pickingList: { itemOrder: "line", dateCodeLayoutOption: false },
     dateCodeFormat: "wwyy",
     dateCodeWeekConvention: "iso",
+    receivingCn: { directPutAway: false },
   };
 }
 
@@ -1147,6 +1160,21 @@ export function mergeFlowConfigJson(parsed: unknown): FlowConfig {
       cfg.pdaViewConfig = validatePdaViewConfig(value);
       continue;
     }
+    if (key === "receivingCn") {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) {
+        throw new Error("[config] flow config.receivingCn must be an object");
+      }
+      for (const [slot, slotValue] of Object.entries(value as Record<string, unknown>)) {
+        if (slot !== "directPutAway") {
+          throw new Error(`[config] flow config.receivingCn: unknown key "${slot}"`);
+        }
+        if (typeof slotValue !== "boolean") {
+          throw new Error("[config] flow config.receivingCn.directPutAway must be a boolean");
+        }
+        cfg.receivingCn.directPutAway = slotValue;
+      }
+      continue;
+    }
     if (key !== "steps") throw new Error(`[config] flow config: unknown key "${key}"`);
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
       throw new Error("[config] flow config.steps must be an object");
@@ -1415,6 +1443,14 @@ export function cnReceiving(): boolean {
   return flowConfig.steps["receiving-cn"].enabled;
 }
 
+/** CN excel direct put-away switch (owner decision 2026-12-14): ordinary
+ *  per-invoice excel uploads create the order in_hand + the CN put-away task
+ *  in the same tx (truck-manifest semantics) instead of the admin confirm →
+ *  PDA scan chain. Default false. Exposed on GET /config. */
+export function receivingCnDirectPutAway(): boolean {
+  return flowConfig.receivingCn.directPutAway;
+}
+
 /** Confirm-arrival sub-inventory defaulting rule groups; [] = feature off. */
 export function receivingSubInventoryRules(): SubInventoryRuleGroup[] {
   return flowConfig.receivingSubInventoryRules;
@@ -1462,6 +1498,11 @@ export function _setPickingAllocationForTests(allocation: Partial<PickingAllocat
 /** Test-only override for the put-away config. */
 export function _setPutAwayConfigForTests(putAway: Partial<PutAwayConfig>): void {
   flowConfig.putAway = { ...flowConfig.putAway, ...putAway };
+}
+
+/** Test-only override for the CN receiving extras (directPutAway switch). */
+export function _setReceivingCnForTests(partial: Partial<ReceivingCnConfig>): void {
+  flowConfig.receivingCn = { ...flowConfig.receivingCn, ...partial };
 }
 
 /** Test-only override for the goods-verify mode. */

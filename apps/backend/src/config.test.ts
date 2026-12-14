@@ -544,3 +544,13 @@ test("parseFlowConfig: dateCodeWeekConvention validation", () => {
   assert.throws(() => parseFlowConfig('{"dateCodeWeekConvention":"monday"}'), /dateCodeWeekConvention must be one of iso \| sunday/);
   assert.throws(() => parseFlowConfig('{"dateCodeWeekConvention":true}'), /dateCodeWeekConvention must be one of iso \| sunday/);
 });
+
+test("parseFlowConfig: receivingCn.directPutAway defaults false and validates (owner decision 2026-12-14)", () => {
+  assert.equal(parseFlowConfig(undefined).receivingCn.directPutAway, false);
+  assert.equal(parseFlowConfig("{}").receivingCn.directPutAway, false);
+  assert.equal(parseFlowConfig('{"receivingCn":{"directPutAway":true}}').receivingCn.directPutAway, true);
+  assert.equal(mergeFlowConfigJson({ receivingCn: {} }).receivingCn.directPutAway, false);
+  assert.throws(() => parseFlowConfig('{"receivingCn":{"directPutAway":"yes"}}'), /receivingCn\.directPutAway must be a boolean/);
+  assert.throws(() => parseFlowConfig('{"receivingCn":{"other":1}}'), /receivingCn: unknown key "other"/);
+  assert.throws(() => parseFlowConfig('{"receivingCn":true}'), /receivingCn must be an object/);
+});

@@ -280,6 +280,40 @@ test("cron: receiving-cn step disabled → no DocPal poll, workflow stays workfl
   }
 });
 
+test("cron: completed process + order already directly put away (in_hand + task) → workflow completes, order untouched", async () => {
+  await reseed(client);
+  // Simulate the direct-put-away world (manifest upload or the
+  // receivingCn.directPutAway excel switch): order in_hand + items received
+  // as-declared + the single CN put-away task.
+  await client.db.execute(sql`INSERT INTO receiving_orders_cn (id, batch_no, status, org_id, arrived_at)
+      VALUES ('cn-order-direct', 'CN-DIRECT-1', 'in_hand', 2, now())`);
+  await client.db.execute(sql`INSERT INTO receiving_invoices_cn (id, receiving_order_id, invoice_no, org_id)
+      VALUES ('cn-inv-direct', 'cn-order-direct', 'INV-DIRECT', 2)`);
+  await client.db.execute(
+    sql`INSERT INTO receiving_invoice_items_cn (id, receiving_invoice_id, part_no, line_qty, received_qty, org_id, sub_inventory_code)
+        VALUES ('cn-item-direct-1', 'cn-inv-direct', 'PART-A', 100, 100, 2, 'STORE1')`
+  );
+  await client.db.execute(sql`INSERT INTO put_away_tasks_cn (id, receiving_order_cn_id, org_id, sub_inventory_code, status)
+      VALUES ('cn-task-direct', 'cn-order-direct', 2, 'STORE1', 'pending')`);
+  await seedWorkflow("wf-direct", "TE-DIRECT-1", "proc-direct", "CN-DIRECT-1");
+  processStates = { "proc-direct": "completed" };
+
+  await withFake(async () => {
+    await runReceivingCnSyncOnce(client.db);
+    // The workflow completes instead of parking in verify…
+    const wf = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_cn_workflows WHERE id = 'wf-direct'`);
+    assert.equal(wf!.status, "completed");
+    // …and the order is untouched: still in_hand, received_qty stays, the
+    // single task is not duplicated.
+    const order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders_cn WHERE id = 'cn-order-direct'`);
+    assert.equal(order!.status, "in_hand");
+    const item = await queryGet<{ receivedQty: number }>(client.db, sql`SELECT received_qty AS "receivedQty" FROM receiving_invoice_items_cn WHERE id = 'cn-item-direct-1'`);
+    assert.equal(item!.receivedQty, 100);
+    const tasks = await queryAll<{ id: string }>(client.db, sql`SELECT id FROM put_away_tasks_cn WHERE receiving_order_cn_id = 'cn-order-direct'`);
+    assert.equal(tasks.length, 1);
+  });
+});
+
 test("cron: legacy workflow without batch_no parks in verify via invoice_no fallback", async () => {
   await reseed(client);
   const orderId = await seedCnOrder("TE-LEGACY-FALLBACK");

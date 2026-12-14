@@ -20,7 +20,7 @@ import {
   startProcess,
   uploadWorkflowFile,
 } from "../docpalWorkflow.js";
-import { docpalCnExcelWorkflowId, docpalCnPdfWorkflowId, putAwayConfig } from "../config.js";
+import { docpalCnExcelWorkflowId, docpalCnPdfWorkflowId, putAwayConfig, receivingCnDirectPutAway } from "../config.js";
 import { computeItemShelfSuggestions } from "./putaway.js";
 import { bumpCnScanRevision, lockCnOrderRow } from "./cnScanConcurrency.js";
 import { businessDateText } from "./dates.js";
@@ -1016,11 +1016,19 @@ async function insertCnPacklistOrderTx(
 }
 
 /** Insert one file's order + invoice + items into tx — the pending twin of
- *  createCnManualReceipt (shares its numbering/org-derivation helpers). */
+ *  createCnManualReceipt (shares its numbering/org-derivation helpers).
+ *  `direct: true` (flow config receivingCn.directPutAway, owner decision
+ *  2026-12-14) switches the file to the manifest semantics
+ *  (insertCnManifestOrderTx): the order lands in_hand + arrived and every
+ *  item is received as-declared (received_qty = line_qty) with the CN
+ *  put-away task in the same tx — the admin confirm → PDA scan chain is
+ *  skipped. The admin verify screen only sends verified rows, so there is
+ *  no per-row gate to honor. */
 async function insertCnExcelOrderTx(
   tx: DbOrTx,
   file: { filename: string; brand?: string; payload: CnUploadPayload },
-  actor: { id: string; username: string }
+  actor: { id: string; username: string },
+  direct: boolean
 ): Promise<{ orderId: string; batchNo: string }> {
   const at = now();
   const payload = file.payload;
@@ -1056,12 +1064,16 @@ async function insertCnExcelOrderTx(
   const batchNo = await nextCnBrandedNo(tx, brand, at);
   const orderId = newId();
   const invoiceId = newId();
+  const orderOrgId = deriveCnManualOrgSub(orderNos[0]).orgId;
   await tx.insert(receivingOrdersCn).values({
     id: orderId,
     batchNo,
     deliveryDate,
-    status: "pending",
-    orgId: deriveCnManualOrgSub(orderNos[0]).orgId,
+    status: direct ? "in_hand" : "pending",
+    // direct put-away: the sheet is the verification (manifest semantics) —
+    // stamp the arrival right away (same shape as the manifest/manual paths).
+    ...(direct ? { arrivedAt: at, arrivedBy: actor.id } : {}),
+    orgId: orderOrgId,
     createdDate: at,
     lastUpdateDate: at,
   });
@@ -1073,7 +1085,7 @@ async function insertCnExcelOrderTx(
     totalQty: payload.items.reduce((s, i) => s + i.qty, 0),
     // shortcut: total_ctn left NULL — the merge-aware carton sum exists only
     // client-side before submit; fill it if a consumer needs the count.
-    orgId: deriveCnManualOrgSub(orderNos[0]).orgId,
+    orgId: orderOrgId,
     createdDate: at,
     lastUpdateDate: at,
   });
@@ -1089,7 +1101,7 @@ async function insertCnExcelOrderTx(
         poNo: orderNo,
         poLine: String(item.index ?? 0),
         lineQty: item.qty,
-        receivedQty: 0,
+        receivedQty: direct ? item.qty : 0,
         dateCode: item.dateCode ?? null,
         ctnNo: item.ctnNo ?? null,
         // shortcut: 发货項/箱数/重量/辦事處/備註 are not item columns — they
@@ -1111,11 +1123,37 @@ async function insertCnExcelOrderTx(
     entityType: "receiving_order_cn",
     entityId: orderId,
     fromState: null,
-    toState: "pending",
+    toState: direct ? "in_hand" : "pending",
     actorId: actor.id,
-    metadata: { source: "excel", filename: file.filename, orderNos },
+    metadata: { source: "excel", filename: file.filename, orderNos, ...(direct ? { directPutAway: true } : {}) },
     createdDate: at,
   });
+  if (direct) {
+    // Manifest semantics: the CN put-away task rides the same tx, with the
+    // same pair rule as the scan finalize / manual receipt (uniform item
+    // pair wins, else the order's org with a NULL sub-inventory).
+    const derived = await cnOrderPair(tx, orderId);
+    const taskId = newId();
+    await tx.insert(putAwayTasksCn).values({
+      id: taskId,
+      receivingOrderCnId: orderId,
+      orgId: derived.orgId ?? orderOrgId,
+      subInventoryCode: derived.subInventoryCode,
+      status: "pending",
+      createdDate: at,
+      lastUpdateDate: at,
+    });
+    await tx.insert(transactionLogs).values({
+      id: newId(),
+      entityType: "put_away_task_cn",
+      entityId: taskId,
+      fromState: null,
+      toState: "pending",
+      actorId: actor.id,
+      metadata: { receivingOrderCnId: orderId },
+      createdDate: at,
+    });
+  }
   return { orderId, batchNo };
 }
 
@@ -1239,6 +1277,11 @@ export async function createCnExcelUploads(
 ): Promise<{ orders: { id: string; batchNo: string }[] }> {
   const { files, actor } = input;
   const out: { orders: { id: string; batchNo: string }[] } = { orders: [] };
+  // Direct put-away switch (flow config receivingCn.directPutAway, owner
+  // decision 2026-12-14): ordinary mode-less excel files skip the confirm →
+  // PDA scan chain like a manifest. Manifest files are already direct;
+  // packlist keeps its own pending flow untouched.
+  const anyDirect = files.some((f) => f.mode === undefined && receivingCnDirectPutAway());
   await db.transaction(async (tx) => {
     const at = now();
     for (const file of files) {
@@ -1247,7 +1290,7 @@ export async function createCnExcelUploads(
           ? await insertCnManifestOrderTx(tx, file, actor)
           : file.mode === "packlist"
             ? await insertCnPacklistOrderTx(tx, file, actor)
-            : await insertCnExcelOrderTx(tx, file, actor);
+            : await insertCnExcelOrderTx(tx, file, actor, receivingCnDirectPutAway());
       out.orders.push({ id: orderId, batchNo });
       const wfId = newId();
       await tx.insert(receivingCnWorkflows).values({
@@ -1280,12 +1323,13 @@ export async function createCnExcelUploads(
         createdDate: at,
       });
     }
-    // A manifest file creates its put-away task in the same tx — the PDA
-    // put-away list reloads on /put-away-tasks, so the topic rides along.
+    // A manifest file (or a direct-put-away excel file) creates its put-away
+    // task in the same tx — the PDA put-away list reloads on /put-away-tasks,
+    // so the topic rides along.
     const anyManifest = files.some((f) => f.mode === "manifest");
     await emitEvent(tx, {
       type: "receiving_cn.updated",
-      topics: ["/admin/receiving-cn", ...(anyManifest ? ["/put-away-tasks" as const] : [])],
+      topics: ["/admin/receiving-cn", ...(anyManifest || anyDirect ? ["/put-away-tasks" as const] : [])],
       data: { source: "excel", batchNos: out.orders.map((o) => o.batchNo) },
     });
   });
@@ -2216,6 +2260,10 @@ async function startCnReceivingScanTx(
  * Workflows predating the batch_no column (NULL) fall back to the legacy
  * invoice_no match. One tx: order → scanning (+arrived stamp), audit logs,
  * workflow → completed, SSE. The PDA receiving-scan step takes it from there.
+ * Idempotency guard (direct put-away switch, owner decision 2026-12-14): an
+ * order already past pending (in_hand via the manifest / directPutAway excel
+ * upload, clear, scanning) is NOT flipped to scanning — the workflow just
+ * completes, so received_qty / the existing put-away task stay untouched.
  */
 export async function finalizeCnOrder(db: AppDb, workflowRow: CnWorkflowRow, actorId: string | null): Promise<boolean> {
   const matchKey = workflowRow.batchNo ?? workflowRow.invoiceNo;
@@ -2230,7 +2278,9 @@ export async function finalizeCnOrder(db: AppDb, workflowRow: CnWorkflowRow, act
 
   await db.transaction(async (tx) => {
     const at = now();
-    await startCnReceivingScanTx(tx, order, actorId, at, { workflowId: workflowRow.id });
+    if (order.status === "pending") {
+      await startCnReceivingScanTx(tx, order, actorId, at, { workflowId: workflowRow.id });
+    }
     await tx.insert(transactionLogs).values({
       id: newId(),
       entityType: "receiving_cn_workflow",
@@ -2310,6 +2360,53 @@ export async function markCnWorkflowVerify(db: AppDb, workflowId: string): Promi
       type: "receiving_cn.verify",
       topics: ["/admin/receiving-cn"],
       data: { workflowId },
+    });
+  });
+}
+
+/** True when the CN order matched by batch_no is already in_hand WITH its
+ *  put-away task — the direct put-away path (truck-manifest upload or the
+ *  receivingCn.directPutAway excel switch, owner decision 2026-12-14) has
+ *  already done all the receiving work. The status cron treats such an order
+ *  as terminal: the workflow completes instead of parking in verify (no
+ *  double task — idx_put_away_tasks_cn_order is UNIQUE — and no scan-state
+ *  flip / received_qty reset). */
+export async function cnOrderDirectlyPutAway(db: AppDb, batchNo: string): Promise<boolean> {
+  const row = await queryGet<{ status: string; task: string | null }>(
+    db,
+    sql`SELECT ro.status, t.id AS task FROM receiving_orders_cn ro
+        LEFT JOIN put_away_tasks_cn t ON t.receiving_order_cn_id = ro.id
+        WHERE ro.batch_no = ${batchNo}
+        ORDER BY ro.created_date DESC LIMIT 1`
+  );
+  return row?.status === "in_hand" && Boolean(row?.task);
+}
+
+/** Cron path: a completed workflow's CN order is already directly put away —
+ *  complete the workflow WITHOUT parking it in verify and WITHOUT touching
+ *  the order (no scan-start flip, no received_qty change, no double task).
+ *  Audit log + SSE so the tracking list reloads. */
+export async function completeCnWorkflowForDirectOrder(db: AppDb, workflowRow: CnWorkflowRow): Promise<void> {
+  const at = now();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(receivingCnWorkflows)
+      .set({ status: "completed", error: null, lastUpdateDate: at })
+      .where(sql`id = ${workflowRow.id} AND status = 'workflow_running'`);
+    await tx.insert(transactionLogs).values({
+      id: newId(),
+      entityType: "receiving_cn_workflow",
+      entityId: workflowRow.id,
+      fromState: workflowRow.status,
+      toState: "completed",
+      actorId: null,
+      metadata: { directPutAway: true },
+      createdDate: at,
+    });
+    await emitEvent(tx, {
+      type: "receiving_cn.completed",
+      topics: ["/admin/receiving-cn"],
+      data: { workflowId: workflowRow.id, directPutAway: true },
     });
   });
 }

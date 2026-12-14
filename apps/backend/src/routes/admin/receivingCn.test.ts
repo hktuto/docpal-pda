@@ -12,7 +12,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setupTestDb, reseed, TEST_DATABASE_URL, FAKE_DOCPAL_URL, type TestDb } from "../../db/test-helper.js";
 import postgres from "postgres";
-import { _setCnReceivingForTests, _resetFlowConfigForTests } from "../../config.js";
+import { _setCnReceivingForTests, _resetFlowConfigForTests, _setReceivingCnForTests } from "../../config.js";
 import { cnNumberPrefix } from "../../db/receivingCn.js";
 import { queryAll, queryGet } from "../../db/query.js";
 import { transactionLogs } from "../../db/schema/index.js";
@@ -550,6 +550,119 @@ test("manifest upload: mixed submit stays all-or-nothing — TE file failure rol
   assert.match(await res.text(), /invalid_payload/);
   const n = await queryGet<{ c: number }>(client.db, sql`SELECT COUNT(*)::int AS c FROM receiving_orders_cn`);
   assert.equal(n!.c, 0); // the manifest order was rolled back with it
+});
+
+// --- direct put-away switch (flow config receivingCn.directPutAway, owner
+// decision 2026-12-14): ordinary mode-less excel files skip the admin confirm
+// → PDA scan chain like a manifest (order in_hand + received_qty = line_qty
+// + the CN put-away task in the same tx). Manifest files are already direct;
+// packlist keeps its pending flow regardless of the switch.
+
+test("direct put-away ON: ordinary excel upload → in_hand order + received as-declared + put-away task, one tx", async () => {
+  await reseed(client);
+  _setReceivingCnForTests({ directPutAway: true });
+  try {
+    const token = await login("admin", "DocPalAdmin2026!");
+    const res = await postExcel(token, [excelFile()]);
+    assert.equal(res.status, 201);
+    const { orders } = (await res.json()) as { orders: { id: string; batchNo: string }[] };
+    const orderId = orders[0].id;
+
+    const order = await queryGet<{ status: string; arrivedAt: Date | null; arrivedBy: string | null }>(
+      client.db,
+      sql`SELECT status, arrived_at AS "arrivedAt", arrived_by AS "arrivedBy" FROM receiving_orders_cn WHERE id = ${orderId}`
+    );
+    assert.equal(order!.status, "in_hand"); // the sheet is the verification
+    assert.ok(order!.arrivedAt);
+    assert.ok(order!.arrivedBy);
+
+    const item = await queryGet<{ lineQty: number; receivedQty: number }>(
+      client.db,
+      sql`SELECT line_qty AS "lineQty", received_qty AS "receivedQty" FROM receiving_invoice_items_cn
+          WHERE receiving_invoice_id = (SELECT id FROM receiving_invoices_cn WHERE receiving_order_id = ${orderId})`
+    );
+    assert.equal(item!.receivedQty, item!.lineQty); // received as-declared
+
+    const task = await queryGet<{ status: string; orgId: number | null; sub: string | null }>(
+      client.db,
+      sql`SELECT status, org_id AS "orgId", sub_inventory_code AS sub
+          FROM put_away_tasks_cn WHERE receiving_order_cn_id = ${orderId}`
+    );
+    assert.equal(task!.status, "pending");
+    assert.deepEqual([task!.orgId, task!.sub], [14, "GZSZ"]); // uniform item pair
+
+    const logs = await queryAll<{ entity: string; toState: string }>(
+      client.db,
+      sql`SELECT entity_type AS entity, to_state AS "toState" FROM transaction_logs
+          WHERE entity_id = ${orderId} OR entity_id IN
+            (SELECT id FROM put_away_tasks_cn WHERE receiving_order_cn_id = ${orderId})`
+    );
+    assert.deepEqual(logs.map((l) => `${l.entity}:${l.toState}`).sort(), [
+      "put_away_task_cn:pending",
+      "receiving_order_cn:in_hand",
+    ]);
+
+    // Tracking row unchanged: completed, no DocPal process — the status cron
+    // never sees this order (no workflow_running row), so there is no
+    // finalize/verify interaction at all.
+    const wf = await queryGet<{ status: string; docpalProcessId: string | null }>(
+      client.db,
+      sql`SELECT status, docpal_process_id AS "docpalProcessId" FROM receiving_cn_workflows WHERE batch_no = ${orders[0].batchNo}`
+    );
+    assert.equal(wf!.status, "completed");
+    assert.equal(wf!.docpalProcessId, null);
+  } finally {
+    _setReceivingCnForTests({ directPutAway: false });
+  }
+});
+
+test("direct put-away ON: mixed po groups → put-away task keeps the order org with NULL sub", async () => {
+  await reseed(client);
+  _setReceivingCnForTests({ directPutAway: true });
+  try {
+    const token = await login("admin", "DocPalAdmin2026!");
+    const payload = {
+      ...VALID_PAYLOAD,
+      items: [
+        { ...VALID_PAYLOAD.items[0], poNo: "329062100T3" }, // → 14/GZSZ
+        { ...VALID_PAYLOAD.items[0], poNo: "339062100T3", index: 2 }, // → 5/SHSZ
+      ],
+    };
+    const res = await postExcel(token, [excelFile({ payload })]);
+    assert.equal(res.status, 201);
+    const { orders } = (await res.json()) as { orders: { id: string }[] };
+    const task = await queryGet<{ orgId: number | null; sub: string | null }>(
+      client.db,
+      sql`SELECT org_id AS "orgId", sub_inventory_code AS sub
+          FROM put_away_tasks_cn WHERE receiving_order_cn_id = ${orders[0].id}`
+    );
+    assert.deepEqual([task!.orgId, task!.sub], [14, null]); // mixed pair → order org, NULL sub
+  } finally {
+    _setReceivingCnForTests({ directPutAway: false });
+  }
+});
+
+test("direct put-away ON: packlist upload keeps its pending flow (switch only touches ordinary files)", async () => {
+  await reseed(client);
+  _setReceivingCnForTests({ directPutAway: true });
+  try {
+    const token = await login("admin", "DocPalAdmin2026!");
+    const res = await postExcel(token, [packlistFile()]);
+    assert.equal(res.status, 201);
+    const { orders } = (await res.json()) as { orders: { id: string }[] };
+    const order = await queryGet<{ status: string }>(
+      client.db,
+      sql`SELECT status FROM receiving_orders_cn WHERE id = ${orders[0].id}`
+    );
+    assert.equal(order!.status, "pending");
+    const task = await queryGet<{ c: number }>(
+      client.db,
+      sql`SELECT COUNT(*)::int AS c FROM put_away_tasks_cn WHERE receiving_order_cn_id = ${orders[0].id}`
+    );
+    assert.equal(task!.c, 0);
+  } finally {
+    _setReceivingCnForTests({ directPutAway: false });
+  }
 });
 
 test("manifest upload: payload shape errors → 400 invalid_payload", async () => {

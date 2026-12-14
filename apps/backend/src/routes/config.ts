@@ -17,6 +17,7 @@ import {
   packagingBoxEntries,
   pickingShelfScan,
   putAwayConfig,
+  receivingCnDirectPutAway,
   type FlowStep,
 } from "../config.js";
 
@@ -59,6 +60,7 @@ configRoute.get("/config", async (c) => {
       dateCodeBrandFormats: dateCodeBrandFormats(),
       dateCodeWeekConvention: dateCodeWeekConvention(),
       cnReceiving: cnReceiving(),
+      receivingCn: { directPutAway: receivingCnDirectPutAway() },
       warehouseCode: (process.env.WAREHOUSE_CODE ?? "").toLowerCase(),
     },
     200
