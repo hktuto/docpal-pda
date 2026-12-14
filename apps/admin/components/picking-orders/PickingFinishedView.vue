@@ -2,17 +2,21 @@
 // picking_finished view (staged-views refactor, spec
 // docs/superpowers/specs/2026-11-12-picking-order-detail-staged-views-design.md):
 // a summary of what was actually picked — per-package REAL scan data (the
-// scanned batch fields, re-scan credit, source label barcode) and which
-// shipping box each package went into.
-// Allocation columns are intentionally absent here — see AllocationView.
+// scanned batch fields, re-scan credit, source label barcode), which
+// shipping box each package went into, and the read-only flat items +
+// allocation table (owner request 2026-12-13: the picking_finished status
+// previously lost the detail/allocation view entirely).
 import type { AdminColumnDef } from "~/composables/useAdminTable";
 import type {
   CountryRow,
   OrderLogsParams,
   OrderLogsPage,
+  PickingItemRow,
   PickingOrderDetail,
+  PickingItemTransferRow,
   SubInventoryRow,
 } from "~/utils/flowApi";
+import { attachOrderScanRecord, orderScanPartNo } from "~/utils/pickingItemsDisplay";
 import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 // Edit modal is auto-imported as ReceivingItemEditModal (receiving's shared
@@ -341,7 +345,7 @@ const scanRows = computed<ScanRow[]>(() => [
     const cow = overrideMark(p.scannedCow, p.cow);
     return {
       id: p.id,
-      partNo: p.scannedWclItemNo ?? p.scannedPartNo ?? props.order.orderNo ?? "",
+      partNo: orderScanPartNo(p),
       wclItemNo: p.scannedWclItemNo ?? null,
       poNo: p.itemOrderNo ?? null,
       line: "—",
@@ -465,6 +469,77 @@ async function saveScanEdit(fields: Partial<Record<"dateCode" | "lotCode" | "coo
   editTargets.value = null;
   if (failed.length > 0) editError.value = failed.join("; ");
   await props.refresh();
+}
+
+// ---------------------------------------------------------------------------
+// Items detail (owner request 2026-12-13): picking_finished previously lost
+// the flat items + allocation table entirely. The order detail payload
+// carries items[].allocations in every status, so render the same flat
+// table here (below the scan data) — READ-ONLY: no availability search, no
+// allocation remove, no grouped toggle; those actions stay in the
+// pending/allocated views (head area + OrderDetailView).
+// ---------------------------------------------------------------------------
+
+const detailItems = computed<PickingItemRow[]>(() =>
+  attachOrderScanRecord(props.order.items ?? [], props.order.orderScanRecord)
+);
+
+// Cancelled lines (cancel-invoice cron) strike through, same as the detail view.
+const detailRowClass = (row: PickingItemRow) => (row.status === "cancelled" ? "row-cancelled" : "");
+
+// Cancel line transfer links (same as OrderDetailView's flat rows).
+const transferByItemId = computed(() => {
+  const map = new Map<string, PickingItemTransferRow[]>();
+  for (const tr of props.order.itemTransfers ?? []) {
+    for (const itemId of [tr.sourceItemId, tr.targetItemId]) {
+      const list = map.get(itemId) ?? [];
+      list.push(tr);
+      map.set(itemId, list);
+    }
+  }
+  return map;
+});
+
+function transferLabel(item: PickingItemRow): string | null {
+  const list = transferByItemId.value.get(item.id);
+  if (!list?.length) return null;
+  return list.map((tr) => (tr.sourceItemId === item.id ? tr.targetOrderNo : tr.sourceOrderNo)).join(", ");
+}
+
+const detailColumnDefs = computed<AdminColumnDef<PickingItemRow>[]>(() => [
+  { key: "partNo", label: t("admin.fields.partNo"), accessor: (i) => i.wclItemNo ?? i.partNo, size: 150 },
+  { key: "custPartNo", label: t("admin.pages.pickingOrders.custPartNo"), accessor: (i) => i.custPartNo ?? "", size: 110 },
+  { key: "line", label: t("admin.pages.pickingOrders.line"), accessor: (i) => `${i.lineNumber ?? "—"} / ${i.shipmentNumber ?? "—"}`, size: 110 },
+  { key: "qty", label: t("admin.pages.pickingOrders.required"), size: 90 },
+  { key: "status", label: t("admin.pages.pickingOrders.status"), accessor: (i) => t(`admin.pages.pickingOrders.itemStatus.${i.status ?? ""}`), size: 90 },
+  { key: "allocatedQty", label: t("admin.pages.pickingOrders.allocated"), size: 90 },
+  { key: "pickedQty", label: t("admin.pages.pickingOrders.picked"), size: 80 },
+  { key: "allocations", label: t("admin.pages.pickingOrders.allocations"), accessor: (i) => i.allocations.length, size: 240 },
+  { key: "packages", label: t("admin.pages.pickingOrders.packages"), accessor: (i) => i.packages.length, size: 240 },
+  { key: "transfer", label: t("admin.pages.pickingOrders.transferCol"), accessor: (i) => transferLabel(i) ?? "", size: 160 },
+]);
+
+const { table: detailTable, resetColumnState: resetDetailColumns } = useAdminTable({
+  tableId: "picking-detail-finished-items",
+  columns: detailColumnDefs,
+  rows: detailItems,
+  getRowId: (i) => i.id,
+  defaultPageSize: 100,
+});
+
+function detailAllocationSource(a: PickingItemRow["allocations"][number]): string {
+  if (a.lot)
+    return t("admin.pages.pickingOrders.allocLot", {
+      shelf: a.lot.shelfCode ?? "",
+      box: a.lot.boxId ? ` / ${a.lot.boxId}` : "",
+      dc: formatDcLabel(a.lot, a.lot.brand) || "—",
+    });
+  if (a.receivingInvoiceItemId) return t("admin.pages.pickingOrders.allocReceivingBox", { box: a.boxId ?? "" });
+  if (a.receivingOrderId) return t("admin.pages.pickingOrders.allocReceivingOrder");
+  if (a.transfer)
+    return t("admin.pages.pickingOrders.allocTransfer", { orderNo: a.transfer.orderNo })
+      + (a.transfer.shelves.length ? ` · ${a.transfer.shelves.join(", ")}` : "");
+  return "—";
 }
 
 // ---------------------------------------------------------------------------
@@ -638,6 +713,50 @@ defineExpose({
       </template>
     </DataTable>
 
+    <!-- Items detail (read-only): the flat per-line table with its
+         allocation rows, visible at picking_finished too (owner request
+         2026-12-13). No actions — availability search / allocation remove
+         stay in the pending/allocated views. -->
+    <h2 class="section-title">{{ $t("admin.pages.pickingOrders.items") }}</h2>
+    <DataTable :table="detailTable" :on-reset-columns="resetDetailColumns" :row-class="detailRowClass">
+      <template #cell-partNo="{ row }">
+        <span class="partno-text" :title="row.wclItemNo ?? row.partNo">{{ row.wclItemNo ?? row.partNo }}</span>
+      </template>
+      <template #cell-allocations="{ row }">
+        <AllocationsTooltip v-for="a in row.allocations" :key="a.id">
+          <div class="alloc-readonly">
+            <AllocationsDot :source="a.lot ? 'stock' : a.transfer ? 'transfer' : 'receiving'" />
+            <span>{{ detailAllocationSource(a) }} x {{ formatCompactQty(a.qty) }}</span>
+            <span v-if="a.lot?.shelfWarning" class="shelf-warning" :title="a.lot.shelfWarning">⚠️</span>
+            <span v-if="a.outdated" class="shelf-warning" :title="$t('stockAgeWarning.tooltip')">⚠️</span>
+          </div>
+          <template v-if="a.lot || a.receiving || a.transfer" #popup>
+            <AllocationsAllocationDetail :a="a" />
+          </template>
+        </AllocationsTooltip>
+        <span v-if="row.allocations.length === 0" class="muted">—</span>
+      </template>
+      <template #cell-packages="{ row }">
+        <div v-for="p in row.packages" :key="p.id">
+          {{ p.qty }} (dc {{ formatDcLabel(p, p.brand) || "—"
+          }}{{ p.shippingBoxId ? `, ${$t("admin.pages.pickingOrders.boxed")}` : `, ${$t("admin.pages.pickingOrders.unboxed")}`
+          }}{{ p.verified ? `, ${$t("admin.pages.pickingOrders.verified")}` : "" }})
+        </div>
+        <span v-if="row.packages.length === 0" class="muted">—</span>
+      </template>
+      <template #cell-transfer="{ row }">
+        <NuxtLink
+          v-for="tr in transferByItemId.get(row.id) ?? []"
+          :key="tr.id"
+          :to="`/picking-orders/${tr.sourceItemId === row.id ? tr.targetOrderId : tr.sourceOrderId}`"
+          class="transfer-link"
+        >
+          {{ tr.sourceItemId === row.id ? $t('admin.pages.pickingOrders.transferredTo') : $t('admin.pages.pickingOrders.receivedFrom') }}
+          {{ tr.sourceItemId === row.id ? tr.targetOrderNo : tr.sourceOrderNo }}
+        </NuxtLink>
+      </template>
+    </DataTable>
+
     <!-- Boxes: which packages went into which box -->
     <h2 class="section-title">{{ $t("admin.pages.pickingOrders.shippingBoxes") }}</h2>
     <DataTable
@@ -738,6 +857,29 @@ defineExpose({
 }
 .edit-btn {
   padding: 0 0.375rem;
+}
+/* Items-detail table (read-only) */
+:deep(.row-cancelled) {
+  text-decoration: line-through;
+  color: var(--muted);
+  opacity: 0.75;
+}
+.transfer-link {
+  display: inline-block;
+  margin-right: 0.5rem;
+  text-decoration: none;
+  text-decoration-line: none;
+  color: var(--primary, #2563eb);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.alloc-readonly {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.shelf-warning {
+  cursor: help;
 }
 /* Order-info grid (copied from OrderDetailView — same block, keep in sync) */
 .date-edit {
