@@ -92,6 +92,57 @@ test("name matching a part stored under several wcl keys records every key", asy
   assert.equal(await drawnoRowCount("424310"), 2);
 });
 
+test("NCC +suffix barcode → strip the + tail, unique hit learns (owner fix 2026-12-14)", async () => {
+  // The NCC name barcode appends "+xxx" after the part no — e.g.
+  // "RK73H1EKTTP 1202F+ABC" with master part_no "RK73H1EKTTP 1202F". The
+  // first pass misses (the stripped needle even differs in spaces vs the
+  // column), so drawnoLearn strips "+" and everything after and retries;
+  // the stored association must be the MASTER keys, not the raw scan.
+  await insertPart("RK73H1EKTTP 1202F", "KOA-RK73H1EKTTP1202F");
+  const result = await learnDrawnoPart(client.db, {
+    drawno: "424314",
+    partName: "RK73H1EKTTP 1202F+ABC",
+  });
+  assert.equal(result.learned, true);
+  if (!result.learned) return;
+  assert.equal(result.partNo, "RK73H1EKTTP 1202F");
+  assert.equal(result.wclItemNo, "KOA-RK73H1EKTTP1202F");
+  assert.equal(await drawnoRowCount("424314"), 1);
+
+  // Stripping alone must not invent a match: no candidate for the stripped
+  // value stays part_not_found.
+  const miss = await learnDrawnoPart(client.db, {
+    drawno: "424315",
+    partName: "NOSUCHPART+TAIL",
+  });
+  assert.deepEqual(miss, { learned: false, reason: "part_not_found" });
+  assert.equal(await drawnoRowCount("424315"), 0);
+});
+
+test("stripped +suffix tail that still matches several parts → ambiguous_part_name", async () => {
+  await insertPart("1-1571983-1", "AMP(1-1571983-1)");
+  await insertPart("1-1571983-11", "AMP(1-1571983-11)");
+  // "1571983-1+TAIL" strips to "1571983-1" — substring siblings stay
+  // ambiguous exactly as a plain scan would.
+  const result = await learnDrawnoPart(client.db, {
+    drawno: "424316",
+    partName: "1571983-1+TAIL",
+  });
+  assert.deepEqual(result, { learned: false, reason: "ambiguous_part_name" });
+  assert.equal(await drawnoRowCount("424316"), 0);
+
+  // Targets disambiguate through the strip retry too.
+  const resolved = await learnDrawnoPart(client.db, {
+    drawno: "424316",
+    partName: "1571983-1+TAIL",
+    targets: ["AMP(1-1571983-11)"],
+  });
+  assert.equal(resolved.learned, true);
+  if (!resolved.learned) return;
+  assert.equal(resolved.wclItemNo, "AMP(1-1571983-11)");
+  assert.equal(await drawnoRowCount("424316"), 1);
+});
+
 test("part not in the parts master → part_not_found, nothing recorded", async () => {
   const result = await learnDrawnoPart(client.db, { drawno: "424311", partName: "NOSUCHPART999" });
   assert.deepEqual(result, { learned: false, reason: "part_not_found" });

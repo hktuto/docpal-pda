@@ -94,7 +94,22 @@ export async function learnDrawnoPart(
   const partName = input.partName.trim();
   if (!drawno || !partName) return { learned: false, reason: "part_not_found" };
 
-  const cands = await lookupPartKeyCandidates(db, partName);
+  let cands = await lookupPartKeyCandidates(db, partName);
+  if (cands.length === 0 && partName.includes("+")) {
+    // NCC parts-name barcodes carry a trailing segment after a "+" — e.g.
+    // "RK73H1EKTTP 1202F+ABC" whose master part_no is the bare
+    // "RK73H1EKTTP 1202F" — so the first pass misses both the normalized
+    // equality and the substring ILIKE (the stripped needle no longer has
+    // the spaces the column keeps). Strip the "+" and everything AFTER it
+    // (owner correction 2026-12-14: the "+xxx" is a suffix, not a prefix)
+    // and retry through the same exact→substring rules. Only a fix of the
+    // scanned value here — normalizePartNo / lookupPartKeyCandidates
+    // themselves are untouched (TE and other consumers share them), and
+    // the audit (scan_events) still records the original scanned partName
+    // verbatim.
+    const stripped = partName.slice(0, partName.indexOf("+")).trim();
+    if (stripped) cands = await lookupPartKeyCandidates(db, stripped);
+  }
   if (cands.length === 0) return { learned: false, reason: "part_not_found" };
 
   let picked = cands;

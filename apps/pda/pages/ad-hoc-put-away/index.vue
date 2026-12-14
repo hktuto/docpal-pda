@@ -355,7 +355,8 @@ useHardwareScanner({
 // NCC drawno fallback (picking unified parity, owner 2026-12-14): an NCC
 // label whose drawing code has no wcl_part_drawno row hard-fails decode
 // with drawno_not_found — instead of a dead-end error the page activates
-// the fallback mode (請掃描零件名稱條碼 banner): the next scan is the
+// the fallback mode (請掃描零件名稱條碼 — blocking ScanBlockDialog prompt
+// + persistent amber banner): the next scan is the
 // reel's parts-name barcode → POST /scan/drawno-learn, then the ORIGINAL
 // label replays through the normal flow. No order targets on this blind
 // page — empty targets let the server resolve a unique parts master.
@@ -613,11 +614,17 @@ async function acceptScanValue(rawValue: string): Promise<boolean> {
     // hard error becomes the actionable parts-name prompt — the scan is
     // handled (no scanner error-bubble/beep); other errors rethrow.
     if (!drawnoFallback.start(e, rawValue)) throw e;
-    showToast(
-      t("adHocPutAway.drawnoFallbackPrompt", {
+    // Owner feedback 2026-12-14 (post PR #68): a toast vanishes mid
+    // burst-scan — the prompt uses the same blocking ScanBlockDialog as
+    // every other failed scan (picking unified parity, which already shows
+    // it as a dialog). Confirm just closes the dialog; the fallback stays
+    // active (banner below) awaiting the parts-name scan.
+    scanBlock.value = {
+      raw: rawValue.trim(),
+      reason: t("adHocPutAway.drawnoFallbackPrompt", {
         drawingNo: drawnoFallback.fallback.value?.drawingNo ?? "",
-      })
-    );
+      }),
+    };
     return true;
   }
   if (!result.matched) {
