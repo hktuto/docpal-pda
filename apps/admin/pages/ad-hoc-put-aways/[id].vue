@@ -72,7 +72,7 @@ onMounted(load);
         </div>
         <div class="detail-item">
           <span class="dt">{{ $t("admin.pages.adHocPutAways.actor") }}</span>
-          <span class="dd">{{ batch.actorId?.slice(0, 8) }}</span>
+          <span class="dd">{{ batch.actorName || batch.actorId }}</span>
         </div>
         <div class="detail-item">
           <span class="dt">{{ $t("admin.pages.adHocPutAways.created") }}</span>

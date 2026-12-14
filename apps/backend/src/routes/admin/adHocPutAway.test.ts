@@ -15,6 +15,7 @@ let client: TestDb;
 let app: (typeof import("../../index.js"))["app"];
 let token: string;
 let adminUserId: string;
+let adminDisplayName: string;
 
 before(async () => {
   client = await setupTestDb();
@@ -25,8 +26,9 @@ before(async () => {
     body: JSON.stringify({ username: "admin", password: "DocPalAdmin2026!" }),
   });
   token = (await res.json()).token;
-  const users = await client.db.execute(sql`SELECT id FROM users WHERE username = 'admin'`);
+  const users = await client.db.execute(sql`SELECT id, display_name FROM users WHERE username = 'admin'`);
   adminUserId = (users[0] as { id: string }).id;
+  adminDisplayName = (users[0] as { display_name: string }).display_name;
 });
 
 async function getExport(query = "") {
@@ -100,6 +102,27 @@ test("export: all filtered rows, no pagination, columns mirror the DataTable", a
   assert.equal(koa[4], "STORE1");
   assert.equal(koa[5], 3);
   assert.equal(koa[6], 30);
+  // Actor column shows the users.display_name, not the raw actorId.
+  assert.equal(koa[7], adminDisplayName);
+});
+
+test("export: missing users row falls back to the raw actorId", async () => {
+  await reseed(client);
+  await seedScenario();
+  // No FK path to a dangling actor_id in prod, but a deleted user is
+  // possible (LEFT JOIN miss) — bypass the FK like a historical row would.
+  await client.db.execute(sql`ALTER TABLE ad_hoc_put_aways DISABLE TRIGGER ALL`);
+  try {
+    await client.db.execute(sql`
+      UPDATE ad_hoc_put_aways SET actor_id = 'ghost-user' WHERE id = 'AHP-2'
+    `);
+  } finally {
+    await client.db.execute(sql`ALTER TABLE ad_hoc_put_aways ENABLE TRIGGER ALL`);
+  }
+  const res = await getExport();
+  const { rows } = await readSheet(res);
+  const yageo = rows.find((r) => r[0] === "AHP-2") as unknown[];
+  assert.equal(yageo[7], "ghost-user");
 });
 
 test("export: filename carries today's date", async () => {
@@ -178,6 +201,21 @@ test("list route: supplierCode param now filters (BUG-049 filter half)", async (
   assert.equal(total, 1);
   assert.equal(rows[0].id, "AHP-2");
   assert.equal(rows[0].brand, "YAGEO");
+  // display_name via LEFT JOIN users, actorId kept for fallback.
+  assert.equal(rows[0].actorName, adminDisplayName);
+  assert.equal(rows[0].actorId, adminUserId);
+});
+
+test("detail route: actorName joins users.display_name", async () => {
+  await reseed(client);
+  await seedScenario();
+  const res = await app.request("/admin/ad-hoc-put-aways/AHP-1", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(res.status, 200);
+  const detail = await res.json();
+  assert.equal(detail.actorName, adminDisplayName);
+  assert.equal(detail.actorId, adminUserId);
 });
 
 test("export: /export is not swallowed by the /:id detail route", async () => {
