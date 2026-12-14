@@ -17,6 +17,7 @@ import type {
   TaskAssignmentFlow,
 } from "~/utils/flowApi";
 import type { AdminColumnDef } from "~/composables/useAdminTable";
+import { attachOrderScanRecord } from "~/utils/pickingItemsDisplay";
 import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 const props = defineProps<{
@@ -188,29 +189,13 @@ type ItemsViewRow = PickingItemRow & {
 
 const itemsView = ref<"flat" | "grouped">("flat");
 
-/** Unbound reel-scan packages (orderScanRecord — incl. diverted transfer
- *  promises, whose allocation rows are fully consumed) attach to the part's
- *  first open line so the items table shows them in the packages/picked
- *  columns. A row matches under ANY decoded identity: the bare part no and
- *  the wcl item no can normalize differently (KOA*…). */
-const partKey = (v: string) => v.toUpperCase().replace(/\s+/g, "");
-const displayItems = computed<PickingOrderDetail["items"]>(() => {
-  const items = props.order.items ?? [];
-  const record = props.order.orderScanRecord ?? [];
-  if (record.length === 0) return items;
-  const attached = items.map((i) => ({ ...i, packages: [...(i.packages ?? [])] }));
-  for (const r of record) {
-    const keys = [r.scannedPartNo, r.scannedWclItemNo]
-      .filter((k): k is string => !!k?.trim())
-      .map((k) => partKey(k));
-    const target = attached.find((i) => i.status !== "cancelled" && keys.includes(partKey(i.partNo)));
-    if (target) {
-      target.packages.push(r);
-      target.pickedQty += r.qty;
-    }
-  }
-  return attached;
-});
+/** Unbound reel-scan packages (orderScanRecord) attach to the part's first
+ *  open line so the items table shows them in the packages/picked columns —
+ *  shared logic in utils/pickingItemsDisplay.ts (also used by
+ *  PickingFinishedView's read-only detail table). */
+const displayItems = computed<PickingOrderDetail["items"]>(() =>
+  attachOrderScanRecord(props.order.items ?? [], props.order.orderScanRecord)
+);
 
 function allocationGroupKey(a: PickingItemRow["allocations"][number]): string {
   if (a.lot) {

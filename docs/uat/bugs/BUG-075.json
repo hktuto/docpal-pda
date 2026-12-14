@@ -1,0 +1,14 @@
+{
+  "id": "BUG-075",
+  "dateFound": "2026-12-13",
+  "functionId": "ADM-026",
+  "description": "Admin picking order detail：picking_finished 狀態只剩「實際揀貨掃描數據」＋boxes —— 原本嘅明細數 table（items 明細）＋分配 table（allocations）完全唔渲染（[id].vue 按狀態切 view，OrderDetailView 唔渲染）。已揀貨單無法核對需求/分配/已揀 qty 同每行 allocation 來源。",
+  "reproSteps": "1. Admin → 揀貨單詳情 → 一張 picking_finished 單。2. 頁面只顯示掃描數據＋boxes，冇明細數／分配 table。",
+  "severity": "Minor",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "owner",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fix：order detail payload 任何狀態都帶 items[].allocations —— PickingFinishedView 掃描數據之下加「明細數」read-only section，照 OrderDetailView flat mode 欄位（part/wcl item、客戶料號、行、需求/分配/已揀、status、allocations、packages、transfer links），allocation rows 用現有 AllocationsTooltip/Dot/AllocationDetail 唯讀渲染，cancelled 行照劃線；無 availability 搜尋／刪分配／grouped 切換等動作掣。attachOrderScanRecord（orderScanRecord 掛返 item）抽成共用 util 兩邊用，避免欄位/匹配邏輯漂移。順帶 flowApi allocations.lot 補上 brand 欄（backend 已送 lotBrand），消咗 AllocationDetail/OrderDetailView 兩個既有 vue-tsc error。"
+}

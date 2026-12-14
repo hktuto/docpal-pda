@@ -708,6 +708,31 @@ State machine in `composables/useDrawnoFallback.ts`; applies to both
 aggregate and per-line modes (both route through `deliverScan`). Other NCC
 scan surfaces (receiving / put-away) keep the old contact-admin message.
 
+### Admin picking_finished detail fixes (owner 2026-12-13)
+
+Two admin order-detail fixes on the `picking_finished` stage view
+(`apps/admin/components/picking-orders/PickingFinishedView.vue`):
+
+- **Part-no fallback in the 實際揀貨掃描數據 table:** order-level scan rows
+  (unbound reel-scan packages, `picking_item_id` NULL) used to fall back to
+  the ORDER NO when the legacy scans carry NULL `scanned_part_no` /
+  `scanned_wcl_item_no` — e.g. HK order 01M9A34DJP8NBMGNBX2PWQGSZ6 showed
+  SH-26120029 in the part column. The fallback is now
+  `scannedWclItemNo ?? scannedPartNo ?? partNo` (`orderScanPartNo` in
+  `apps/admin/utils/pickingItemsDisplay.ts`); `partNo` is the package's own
+  `picking_packages.picking_part_no` (backend orderScanRecord query carries
+  it as `partNo`; item-bound rows don't have it). No order-no fallback — an
+  unknown part stays blank.
+- **Read-only items + allocation table:** `picking_finished` previously
+  rendered only scan data + boxes. The view now also shows the flat
+  per-line detail table (same columns as OrderDetailView's flat mode) with
+  each line's allocation rows rendered read-only via the shared
+  `AllocationsTooltip`/`Dot`/`AllocationDetail` components (no availability
+  search / allocation remove / grouped toggle). The scan-record attachment
+  logic is shared with OrderDetailView through `attachOrderScanRecord` in
+  `apps/admin/utils/pickingItemsDisplay.ts` (vitest:
+  `apps/admin/tests/pickingItemsDisplay.test.ts`).
+
 ## Out of scope
 
 - Real camera barcode scanning (typed input / Android native rectangle detection only).

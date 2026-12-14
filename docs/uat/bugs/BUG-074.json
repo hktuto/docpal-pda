@@ -1,0 +1,14 @@
+{
+  "id": "BUG-074",
+  "dateFound": "2026-12-13",
+  "functionId": "ADM-026",
+  "description": "Admin picking order detail「實際揀貨掃描數據」：order 級掃描行（unbound reel-scan packages，picking_item_id NULL）嘅零件編號顯示咗單號。partNo fallback 鏈 scannedWclItemNo ?? scannedPartNo ?? orderNo —— 舊掃描（scanned 欄全 NULL，掃描時未寫 scanned_part_no/scanned_wcl_item_no）就跌落 orderNo。HK remote 例證 01M9A34DJP8NBMGNBX2PWQGSZ6（SH-26120029）：7 行掃描記錄全部 scanned 欄 NULL，picking_part_no 正確（SII+SSP-T7-F(20PPM/12.5PF) x5、SII+SSP-T7-F(20PPM/7PF) x2），但零件欄顯示 SH-26120029。",
+  "reproSteps": "1. Admin → 揀貨單詳情 → 一張有舊 reel 掃描（scanned 欄 NULL）嘅 picking_finished 單（例：01M9A34DJP8NBMGNBX2PWQGSZ6）。2. 「實際揀貨掃描數據」table 嘅 order 級掃描行零件編號顯示單號（SH-26120029）而唔係零件編號。",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "owner",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fix：fallback 改 scannedWclItemNo ?? scannedPartNo ?? partNo（partNo = picking_packages.picking_part_no，backend orderScanRecord 查詢已帶此欄），刪除 orderNo fallback —— 唔知 part 就空。orderScanPartNo helper 抽入 utils/pickingItemsDisplay.ts（含 vitest）。Verified read-only on HK remote: 01M9A34DJP8NBMGNBX2PWQGSZ6 rows resolve SII+SSP-T7-F(20PPM/12.5PF) / (20PPM/7PF)."
+}

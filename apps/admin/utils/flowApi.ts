@@ -99,6 +99,9 @@ export interface PickingItemRow {
       totalQty: number;
       allocatedQty: number;
       availableQty: number;
+      /** parts.brand of the lot's part — per-brand date-code display
+       *  (spec 2026-11-24). Optional — backends predating the field omit it. */
+      brand?: string | null;
     } | null;
     receiving: {
       orderId: string;
@@ -159,6 +162,9 @@ export interface PickingItemRow {
     scannedDrawingNo?: string | null;
     scannedPartNo?: string | null;
     scannedWclItemNo?: string | null;
+    /** orderScanRecord rows only: the package's own part no
+     *  (picking_packages.picking_part_no) — item-bound rows don't carry it. */
+    partNo?: string | null;
     /** Live source identity: shelf code (lot-sourced) / receiving batch no
      *  (receiving-sourced) + current source date code. */
     sourceShelfCode?: string | null;
