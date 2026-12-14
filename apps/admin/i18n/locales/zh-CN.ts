@@ -192,6 +192,7 @@ export default {
       filterPlaceholder: "筛选…",
       noRecords: "暂无记录。",
       confirmFilter: "确认",
+      clearSelection: "清空选择",
       deleteConfirm: "删除 {id}？",
       editTitle: "编辑{title}",
       newTitle: "新增{title}",
