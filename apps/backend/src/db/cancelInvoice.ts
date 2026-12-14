@@ -8,6 +8,7 @@ import { now } from "./now.js";
 import { emitEvent } from "./events.js";
 import { logTransition, recomputeLot, releaseAllocationsForItemsTx } from "./picking.js";
 import { allocateForPickingOrder, refreshAllocationStatus } from "./allocate.js";
+import { archiveAllocationDeletes } from "./allocationHistory.js";
 import { inventoryTransactions } from "./schema/index.js";
 
 // ---------------------------------------------------------------------------
@@ -464,6 +465,11 @@ async function applyTransferLineCancel(
           FROM allocations a JOIN picking_items pi ON pi.id = a.picking_item_id
           WHERE ${inArray(sql`a.internal_transfer_item_id`, itemIds)} AND a.qty > 0`
     );
+    await archiveAllocationDeletes(tx, {
+      where: sql`${inArray(sql`internal_transfer_item_id`, itemIds)}`,
+      reason: "released",
+      actorId: null, // cron — no actor
+    });
     await queryRun(tx, sql`DELETE FROM allocations WHERE ${inArray(sql`internal_transfer_item_id`, itemIds)}`);
     const downstreamItemIds = [...new Set(promises.map((p) => p.pickingItemId))];
     if (downstreamItemIds.length > 0) {

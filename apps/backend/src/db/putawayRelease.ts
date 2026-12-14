@@ -28,6 +28,7 @@ import { newId } from "./id.js";
 import { now } from "./now.js";
 import { emitEvent } from "./events.js";
 import { logTransition, recomputeLot, recomputePickingItem } from "./picking.js";
+import { archiveAllocationDeletes } from "./allocationHistory.js";
 import { workLockExpiry, refreshAllocationStatus } from "./allocate.js";
 
 export interface DockReleaseSummary {
@@ -122,6 +123,7 @@ export async function releaseUnconfirmedDockAllocations(
       skipped.add(r.orderNo);
       continue;
     }
+    await archiveAllocationDeletes(tx, { where: sql`id = ${r.id}`, reason: "auto-released", actorId });
     await queryRun(tx, sql`DELETE FROM allocations WHERE id = ${r.id}`);
     await tx.insert(inventoryTransactions).values({
       id: newId(),

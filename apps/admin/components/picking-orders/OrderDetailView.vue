@@ -248,6 +248,9 @@ const groupedItems = computed<ItemsViewRow[]>(() => {
     g.lines.add(`${item.lineNumber ?? "—"} / ${item.shipmentNumber ?? "—"}`);
     g.row.allocations.push(...item.allocations);
     g.row.groupAllocations!.push(...item.allocations);
+    if (item.archivedAllocations?.length) {
+      g.row.archivedAllocations = [...(g.row.archivedAllocations ?? []), ...item.archivedAllocations];
+    }
     g.row.packages.push(...item.packages);
   }
   for (const g of groups.values()) {
@@ -1010,6 +1013,11 @@ defineExpose({
           </AllocationsReceivingAllocationRow>
         </template>
         <span v-if="row.allocations.length === 0" class="muted">—</span>
+        <AllocationsArchivedAllocationRow
+          v-for="h in row.archivedAllocations ?? []"
+          :key="h.id"
+          :a="h"
+        />
         </template>
         <template v-else>
           <AllocationsTooltip v-for="a in row.allocations" :key="a.id">
@@ -1024,6 +1032,11 @@ defineExpose({
             </template>
           </AllocationsTooltip>
           <span v-if="row.allocations.length === 0" class="muted">—</span>
+          <AllocationsArchivedAllocationRow
+            v-for="h in row.archivedAllocations ?? []"
+            :key="h.id"
+            :a="h"
+          />
         </template>
       </template>
       <template #cell-packages="{ row }">

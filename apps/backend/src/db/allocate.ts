@@ -12,6 +12,7 @@ import { logTransition, recomputeLot, recomputePickingItem } from "./picking.js"
 import { locationMatches } from "./locationMatch.js";
 import { StepTimer } from "./stepTimer.js";
 import { syncTransferPutAwayTask, syncTransferPutAwayTasksForPickingItems } from "./internalTransferPutAway.js";
+import { archiveAllocationDeletes, archiveAllocationShrink } from "./allocationHistory.js";
 import { transferConsumedPackageQtySql, lockInternalTransferOrderForItem, lockInternalTransferOrderRow } from "./internalTransferAvailability.js";
 
 // ---------------------------------------------------------------------------
@@ -806,6 +807,11 @@ export async function allocateAll(db: AppDb): Promise<AllocateSummary> {
       });
     }
     await lockTransferOrdersForExistingAllocations(tx, existing);
+    await archiveAllocationDeletes(tx, {
+      where: sql`${inArray(sql`picking_item_id`, itemIds)} AND NOT manual`,
+      reason: "reallocated",
+      actorId: null,
+    });
     await tx.execute(
       sql`DELETE FROM allocations WHERE ${inArray(sql`picking_item_id`, itemIds)} AND NOT manual`
     );
@@ -1223,6 +1229,11 @@ export async function removePickingAllocation(
     if (existing.internalTransferItemId) {
       await lockInternalTransferOrderForItem(tx, existing.internalTransferItemId);
     }
+    await archiveAllocationDeletes(tx, {
+      where: sql`id = ${allocationId}`,
+      reason: "released",
+      actorId,
+    });
     await tx.execute(sql`DELETE FROM allocations WHERE id = ${allocationId}`);
 
     if (existing.inventoryLotId) {
@@ -1369,8 +1380,10 @@ export async function stealAllocationsOnSource(
       if (v.workingBy && v.workingAt && v.workingAt >= workLockExpiry()) continue;
       const take = Math.min(v.qty, shortfall);
       if (take === v.qty) {
+        await archiveAllocationDeletes(tx, { where: sql`id = ${v.id}`, reason: "stolen", actorId });
         await tx.execute(sql`DELETE FROM allocations WHERE id = ${v.id}`);
       } else {
+        await archiveAllocationShrink(tx, { allocationId: v.id, qty: take, reason: "stolen", actorId });
         await tx.execute(sql`UPDATE allocations SET qty = qty - ${take} WHERE id = ${v.id}`);
       }
       shortfall -= take;
@@ -1910,8 +1923,10 @@ export async function transferPickingAllocation(
 
     // --- source side: shrink-or-delete + release ledger + audit -----------
     if (qty === source.qty) {
+      await archiveAllocationDeletes(tx, { where: sql`id = ${source.id}`, reason: "reallocated", actorId });
       await tx.execute(sql`DELETE FROM allocations WHERE id = ${source.id}`);
     } else {
+      await archiveAllocationShrink(tx, { allocationId: source.id, qty, reason: "reallocated", actorId });
       await tx.execute(
         sql`UPDATE allocations SET qty = qty - ${qty}, last_update_date = ${now()} WHERE id = ${source.id}`
       );
@@ -2198,7 +2213,14 @@ async function runScopedAllocation(
       });
     }
     await lockTransferOrdersForExistingAllocations(tx, existing);
-    await timer.measure("wipeDelete", () => tx.execute(sql`DELETE FROM allocations WHERE ${inArray(sql`picking_item_id`, itemIds)} AND NOT manual`));
+    await timer.measure("wipeDelete", async () => {
+      await archiveAllocationDeletes(tx, {
+        where: sql`${inArray(sql`picking_item_id`, itemIds)} AND NOT manual`,
+        reason: "reallocated",
+        actorId: null,
+      });
+      await tx.execute(sql`DELETE FROM allocations WHERE ${inArray(sql`picking_item_id`, itemIds)} AND NOT manual`);
+    });
     // Apply the wipe to lot allocated_qty up front so the per-demand source
     // queries see availability net of the removed reservations.
     await timer.measure("wipeLotDeltas", async () => {

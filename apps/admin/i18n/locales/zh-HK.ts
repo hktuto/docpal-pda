@@ -784,6 +784,16 @@ export default {
         allocReceivingBox: "收貨箱 {box}",
         allocReceivingOrder: "收貨單",
         allocTransfer: "內部轉貨 {orderNo}",
+        // Allocation-history archive reasons (2026-12-13): why the allocation
+        // row left the live table (released/picked/stolen/…).
+        allocReason: {
+          released: "已釋放",
+          picked: "揀貨扣減",
+          stolen: "被搶走分配",
+          reallocated: "重新分配",
+          autoReleased: "上架時自動釋放",
+          wipe: "庫存清空",
+        },
         boxed: "已裝箱",
         unboxed: "未裝箱",
         verified: "已核對",

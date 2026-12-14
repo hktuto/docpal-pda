@@ -95,6 +95,9 @@ export const ALL_TABLES = [
   "picking_items",
   "picking_orders",
   "allocations",
+  // Allocation history archive (2026-12-13): no inbound FK — list explicitly
+  // or archived rows leak across re-seeds and pollute history assertions.
+  "allocation_history",
   // label_print_rules has no inbound FK so TRUNCATE ... CASCADE never picks it
   // up — list it explicitly or active rules leak across re-seeds (they are
   // matched by order_no glob regardless of which test created them).

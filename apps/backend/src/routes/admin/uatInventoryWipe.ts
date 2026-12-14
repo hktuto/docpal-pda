@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { db } from "../../db.js";
 import { actorFrom } from "../../auth/middleware.js";
 import { newId } from "../../db/id.js";
+import { archiveAllocationDeletes } from "../../db/allocationHistory.js";
 import { transactionLogs } from "../../db/schema/index.js";
 
 /**
@@ -27,6 +28,9 @@ uatInventoryWipeRoute.post("/", async (c) => {
   const actorId = actorFrom(c).id;
   const result = await db.transaction(async (tx) => {
     await tx.execute(sql`SET LOCAL app.sync_events_off = 1`);
+    // Archive before the wipe (history survives the UAT reset; the history
+    // rows themselves stay — allocation_history has no FKs).
+    await archiveAllocationDeletes(tx, { where: sql`true`, reason: "wipe", actorId });
     await tx.execute(sql`DELETE FROM allocations`);
     await tx.execute(sql`DELETE FROM inventory_lot_sources`);
     await tx.execute(

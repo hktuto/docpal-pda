@@ -1,0 +1,14 @@
+{
+  "id": "CR-098",
+  "dateRaised": "2026-12-16",
+  "raisedBy": "Sean",
+  "app": "Admin",
+  "functionId": "ADM-026",
+  "feature": "Allocation history archive (owner plan A, 2026-12-13): every site that deletes a picking allocation — or shrinks its qty (scan consumption) — writes the removed portion into a new allocation_history table inside the same transaction, denormalizing part/shelf/lot/date-code/COO/COW so released and picked allocation lines stay visible in the admin picking detail「明細數」table (PickingFinishedView + OrderDetailView) even after the live allocations rows are gone. Archived rows render muted below the live rows with the archive reason in human words + archived-at time. Covers recompute wipes, override steals, scan consumption, admin remove/release/transfer, snapshot-restore releases, the put-away dock auto-release (the 01M9A34DJP8NBMGNBX2PWQGSZ6 incident), transfer promise cleanup and the UAT inventory wipe.",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "The allocations table physically deletes rows on release, so the RESERVE ledger's allocation reference broke (dangling) and the picking detail lost all released/picked allocation history — HK order 01M9A34DJP8NBMGNBX2PWQGSZ6 showed an empty allocation table with allocations 0 rows.",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Migration 0105 (idempotent CREATE TABLE IF NOT EXISTS allocation_history + 2 indexes). Backend archive reasons: released (admin remove/status override/cancel cron/allocate form/transfer promise cleanup), picked (scan consumption reduceAllocation), stolen (override steal), reallocated (recompute wipe, confirm-arrival re-allocate, admin transfer, snapshot restore), auto-released (put-away dock release), wipe (UAT inventory wipe). Detail payload PickingItemDetail.archivedAllocations. Verification: new allocationHistory.test.ts (6 tests — one per reason + detail payload), targeted suites allocate/picking/allocationSnapshot/putaway/cancelInvoice/internalTransferPicking/internalTransferAllocate/cancelTransfer/receiving/admin-allocation/pickingStatusOverride/receivingReallocate/reconcileWipeRestore/uatInventoryTools all green, backend tsc clean, admin vitest 141 pass, admin typecheck zero new errors. Remote schema drift check done on HK/SZ/SH (all at 0104, no allocation_history) before the migration."
+}
