@@ -102,21 +102,35 @@ export async function learnDrawnoPart(
   const partName = input.partName.trim();
   if (!drawno || !partName) return { learned: false, reason: "part_not_found" };
 
-  let cands = await lookupPartKeyCandidates(db, partName);
-  if (cands.length === 0 && partName.includes("+")) {
-    // NCC parts-name barcodes carry a trailing segment after a "+" — e.g.
-    // "RK73H1EKTTP 1202F+ABC" whose master part_no is the bare
-    // "RK73H1EKTTP 1202F" — so the first pass misses both the normalized
-    // equality and the substring ILIKE (the stripped needle no longer has
-    // the spaces the column keeps). Strip the "+" and everything AFTER it
-    // (owner correction 2026-12-14: the "+xxx" is a suffix, not a prefix)
-    // and retry through the same exact→substring rules. Only a fix of the
-    // scanned value here — normalizePartNo / lookupPartKeyCandidates
-    // themselves are untouched (TE and other consumers share them), and
-    // the audit (scan_events) still records the original scanned partName
-    // verbatim.
-    const stripped = partName.slice(0, partName.indexOf("+")).trim();
-    if (stripped) cands = await lookupPartKeyCandidates(db, stripped);
+  // NCC parts-name barcodes can carry a trailing suffix the master part_no
+  // doesn't have, so the first lookup pass can miss both the normalized
+  // equality and the substring ILIKE (the stripped needle no longer has the
+  // spaces the column keeps). Try a candidate list of repaired scans in
+  // order and use the first non-empty candidate set:
+  //   1. the original scanned value;
+  //   2. (contains "+") strip the "+" and everything AFTER it — e.g.
+  //      "RK73H1EKTTP 1202F+ABC" whose master part_no is the bare
+  //      "RK73H1EKTTP 1202F" (owner correction 2026-12-14: the "+xxx" is a
+  //      suffix, not a prefix);
+  //   3. (contains lowercase) cut at the FIRST lowercase character — NCC
+  //      part numbers are all-uppercase, so the first lowercase char marks
+  //      the suffix start, e.g. "HHXJ350ARA331MJA0Gq0M" → master
+  //      "HHXJ350ARA331MJA0G" (owner report 2026-12-14).
+  // Only fixes of the scanned value here — normalizePartNo /
+  // lookupPartKeyCandidates themselves are untouched (TE and other consumers
+  // share them), and the audit (scan_events) still records the original
+  // scanned partName verbatim.
+  const candidates = [partName];
+  const plusIdx = partName.indexOf("+");
+  if (plusIdx >= 0) candidates.push(partName.slice(0, plusIdx).trim());
+  const lowerIdx = partName.search(/[a-z]/);
+  if (lowerIdx >= 0) candidates.push(partName.slice(0, lowerIdx).trim());
+
+  let cands: Awaited<ReturnType<typeof lookupPartKeyCandidates>> = [];
+  for (const cand of [...new Set(candidates)]) {
+    if (!cand) continue;
+    cands = await lookupPartKeyCandidates(db, cand);
+    if (cands.length > 0) break;
   }
   if (cands.length === 0) return { learned: false, reason: "part_not_found" };
 
