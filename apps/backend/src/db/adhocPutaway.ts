@@ -472,10 +472,28 @@ export async function listAdHocPutAways(
   };
 }
 
+/** One Excel row of the admin ad-hoc put-away export — item granularity
+ *  (inventory import template, owner decision 2026-12-13). Drawing No and
+ *  To Sub Inventory are intentionally blank (filled by hand later). */
+export interface AdHocPutAwayExportRow {
+  shelfCode: string;
+  wclItemNo: string | null;
+  qty: number;
+  lotCode: string | null;
+  dateCode: string | null;
+  coo: string | null;
+  cow: string | null;
+  actorName: string | null;
+  subInventoryCode: string;
+}
+
 /**
- * All ad-hoc put-away batches matching the same filters as
- * listAdHocPutAways — no pagination (the admin Excel export). Same default
- * sort (createdDate desc).
+ * All ad-hoc put-away items matching the same filters as listAdHocPutAways —
+ * no pagination (the admin Excel export). One row per item (the batch's
+ * items jsonb is expanded; a multi-item batch yields multiple rows). Same
+ * default sort as the batch list (createdDate desc, batches), items within a
+ * batch keep their stored array order. Operator comes from the same
+ * LEFT JOIN users actorName as the list.
  */
 export async function exportAdHocPutAways(
   db: AppDb,
@@ -485,18 +503,13 @@ export async function exportAdHocPutAways(
     from?: string;
     to?: string;
   } = {}
-): Promise<AdHocPutAwayListRow[]> {
+): Promise<AdHocPutAwayExportRow[]> {
   const where = adHocPutAwayFilter(opts);
   const rows = await db
     .select({
-      id: adHocPutAways.id,
-      brand: adHocPutAways.brand,
       shelfCode: adHocPutAways.shelfCode,
-      orgId: adHocPutAways.orgId,
       subInventoryCode: adHocPutAways.subInventoryCode,
-      totalQty: adHocPutAways.totalQty,
-      itemCount: adHocPutAways.itemCount,
-      actorId: adHocPutAways.actorId,
+      items: adHocPutAways.items,
       actorName: users.displayName,
       createdDate: adHocPutAways.createdDate,
     })
@@ -504,7 +517,24 @@ export async function exportAdHocPutAways(
     .leftJoin(users, eq(users.id, adHocPutAways.actorId))
     .where(where)
     .orderBy(desc(adHocPutAways.createdDate));
-  return rows.map((r) => ({ ...r, createdDate: r.createdDate.toISOString() }));
+  const out: AdHocPutAwayExportRow[] = [];
+  for (const row of rows) {
+    const items = row.items as AdHocPutAwayDetail["items"];
+    for (const item of items) {
+      out.push({
+        shelfCode: row.shelfCode,
+        wclItemNo: item.wclItemNo,
+        qty: item.qty,
+        lotCode: item.lotCode,
+        dateCode: item.dateCode,
+        coo: item.coo,
+        cow: item.cow,
+        actorName: row.actorName,
+        subInventoryCode: row.subInventoryCode,
+      });
+    }
+  }
+  return out;
 }
 
 /**

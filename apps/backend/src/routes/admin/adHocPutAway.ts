@@ -6,8 +6,9 @@ import {
   listAdHocPutAways,
   exportAdHocPutAways,
   getAdHocPutAwayDetail,
-  type AdHocPutAwayListRow,
 } from "../../db/adhocPutaway.js";
+
+import type { AdHocPutAwayExportRow } from "../../db/adhocPutaway.js";
 
 export const adHocPutAwayRoute = new Hono();
 
@@ -26,17 +27,23 @@ function filterParams(c: {
   };
 }
 
-/** Excel columns mirror the admin DataTable columnDefs (ad-hoc-put-aways list). */
-const EXPORT_COLUMNS: { header: string; key: keyof AdHocPutAwayListRow; width: number }[] = [
-  { header: "ID", key: "id", width: 40 },
-  { header: "Supplier", key: "brand", width: 16 },
+/** Excel columns follow the owner-provided inventory import template
+ *  (inventory_import.xlsx, single sheet, header row 1 — owner decision
+ *  2026-12-13). One row per item. Drawing No and To Sub Inventory stay
+ *  blank on purpose (Drawing No dropped by owner decision; To Sub
+ *  Inventory is filled by hand later). */
+const EXPORT_COLUMNS: { header: string; key: keyof AdHocPutAwayExportRow | "drawingNo" | "toSubInventory"; width: number }[] = [
   { header: "Shelf", key: "shelfCode", width: 14 },
-  { header: "Org", key: "orgId", width: 8 },
-  { header: "Sub Inventory", key: "subInventoryCode", width: 16 },
-  { header: "Item Count", key: "itemCount", width: 12 },
-  { header: "Total Qty", key: "totalQty", width: 12 },
-  { header: "Actor", key: "actorName", width: 20 },
-  { header: "Created Date", key: "createdDate", width: 24 },
+  { header: "WCL Item No", key: "wclItemNo", width: 28 },
+  { header: "QTY", key: "qty", width: 10 },
+  { header: "LotNo", key: "lotCode", width: 16 },
+  { header: "Date Code", key: "dateCode", width: 12 },
+  { header: "COO", key: "coo", width: 10 },
+  { header: "COW", key: "cow", width: 10 },
+  { header: "Drawing No", key: "drawingNo", width: 14 },
+  { header: "Operator", key: "actorName", width: 20 },
+  { header: "From Sub Inventory", key: "subInventoryCode", width: 18 },
+  { header: "To Sub Inventory", key: "toSubInventory", width: 18 },
 ];
 
 // List ad-hoc put-away batches with optional filters.
@@ -52,18 +59,19 @@ adHocPutAwayRoute.get("/", async (c) => {
   return c.json(result);
 });
 
-// Excel export of ALL batches matching the filters (no pagination) — the
-// admin list page's "Export to Excel". Columns mirror the DataTable.
+// Excel export of ALL matching items (no pagination) — the admin list
+// page's "Export to Excel", item-granularity inventory import template
+// (owner decision 2026-12-13, replaces the old batch summary).
 // Registered before /:id so "export" is not swallowed as an id.
 adHocPutAwayRoute.get("/export", async (c) => {
   const rows = await exportAdHocPutAways(db, filterParams(c));
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet("Ad-Hoc Put-Aways");
+  const ws = wb.addWorksheet("Inventory Import");
   ws.columns = EXPORT_COLUMNS.map(({ header, key, width }) => ({ header, key, width }));
   for (const row of rows)
-    ws.addRow({ ...row, actorName: row.actorName || row.actorId });
+    ws.addRow({ ...row, drawingNo: null, toSubInventory: null });
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
-  const fileName = `ad-hoc-put-aways-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const fileName = `inventory-import-${new Date().toISOString().slice(0, 10)}.xlsx`;
   return new Response(new Uint8Array(buffer), {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
