@@ -1,0 +1,14 @@
+{
+  "id": "BUG-076",
+  "dateFound": "2026-12-14",
+  "functionId": "ADM-040",
+  "description": "Transfer order 明確設定 to_sub_inventory_code 後仍然被 receivingSubInventoryRules rule 轉換蓋過：resolveTransferSupplyPair 用 rule ?? to_sub，但 matchSubInventoryRule 喺 to_org 有 rule group 時永遠有值（pattern 命中→pattern 值，唔命中→group default），fallback 係死 code。HK transfer 23679144 改 to_sub='HUAWEI-CAR' 後，揀貨單 ME2612-0183/0172 part search 仍然搵唔到 transfer supply（item po_no '317A52712#NCI' 撞 org-140 rule 317*→SZHK1，demand HUAWEI-CAR matched=false）。",
+  "reproSteps": "1. Transfer order（to_org 有 receiving rule group）明確設定 to_sub。2. Item po_no 命中（或 group default 覆蓋）rule。3. 開 linked picking order 嘅 part-availability：transferSupply 因 pair 唔一致被隱藏，part search 搵唔到 supply。",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "owner",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fix：resolveTransferSupplyPair precedence 反轉（PR #66, commit deb86ac4）——to_sub 非空 → supply pair = to_sub（同 put-away destination 一致）；to_sub 空 → 照舊 TN-style rule 轉換。四個 consumer（loadTransferSupplySources、stocksearch internalTransfers、partAvailability transferSupply、listPickablePickingOrders）共用同一 resolver，一次修齊。regression tests 兩條加喺 internalTransferAllocate.test.ts；無既有測試依賴舊語義。"
+}
