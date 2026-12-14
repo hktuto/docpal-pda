@@ -192,6 +192,7 @@ export default {
       filterPlaceholder: "Filter…",
       noRecords: "No records.",
       confirmFilter: "Confirm",
+      clearSelection: "Clear selection",
       deleteConfirm: "Delete {id}?",
       editTitle: "Edit {title}",
       newTitle: "New {title}",

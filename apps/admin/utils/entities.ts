@@ -23,6 +23,13 @@ export interface EntityField {
   hint?: string;
   /** Optional table-cell formatter (overrides the default formatCell). */
   format?: (value: unknown) => string;
+  /**
+   * select only: show an explicit clear affordance (✕ beside the toggle + a
+   * clear row at the top of the panel) so an optional choice can be reset to
+   * empty — the payload then sends null ("clear this optional field").
+   * Ignored for required fields (see selectClearable).
+   */
+  clearable?: boolean;
   required?: boolean;
   /** Disabled in the edit form (used for primary keys, which are immutable). */
   readonlyOnEdit?: boolean;
@@ -32,6 +39,14 @@ export interface EntityField {
    * so leaving it blank keeps the current server-side value.
    */
   omitWhenEmpty?: boolean;
+}
+
+/**
+ * CrudForm rule: only non-required single-selects may offer clearing —
+ * required selects must always carry a value.
+ */
+export function selectClearable(f: EntityField): boolean {
+  return f.type === "select" && f.clearable === true && !f.required;
 }
 
 export interface EntityConfig {
@@ -289,6 +304,7 @@ export const entities: Record<string, EntityConfig> = {
         key: "dateCodeFormat",
         label: "admin.fields.dateCodeFormat",
         type: "select",
+        clearable: true,
         options: [
           { value: "wwyy", label: "wwyy" },
           { value: "yyww", label: "yyww" },

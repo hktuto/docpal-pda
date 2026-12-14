@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { EntityField } from "~/utils/entities";
+import { selectClearable } from "~/utils/entities";
 import type { SubInventoryScope } from "~/utils/userScope";
 import type { RuleConditions } from "~/components/RuleConditionsEditor.vue";
 
@@ -257,6 +258,7 @@ function submit() {
             :aria-label="$t(f.label)"
             :multiple="false"
             :show-all="false"
+            :clearable="selectClearable(f)"
             :disabled="disabled(f)"
           />
           <RuleConditionsEditor

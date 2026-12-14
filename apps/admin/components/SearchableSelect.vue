@@ -28,8 +28,12 @@ const props = withDefaults(
     /** false → no "all" reset row in the panel. Default true. */
     showAll?: boolean;
     disabled?: boolean;
+    /** Show an explicit clear affordance (✕ beside the toggle + a clear row
+     *  at the top of the panel) for selections that have no "all" row
+     *  (showAll = false). Default false. */
+    clearable?: boolean;
   }>(),
-  { multiple: true, showAll: true, disabled: false }
+  { multiple: true, showAll: true, disabled: false, clearable: false }
 );
 const model = defineModel<string[] | string>({ default: () => [] });
 const { t } = useI18n();
@@ -113,6 +117,16 @@ function clearAll() {
   if (!props.multiple) open.value = false;
 }
 
+/** The ✕ beside the toggle: clear without opening the panel. */
+function clearFromToggle(event: MouseEvent) {
+  event.stopPropagation();
+  clearAll();
+}
+
+const showClearButton = computed(
+  () => props.clearable && !props.disabled && !isAll.value
+);
+
 function onDocumentClick(event: MouseEvent) {
   const target = event.target as Node;
   // The panel is teleported to <body> — a click inside it (e.g. its search
@@ -129,18 +143,30 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
 
 <template>
   <div ref="rootRef" class="ssel">
-    <button
-      type="button"
-      class="ssel-toggle"
-      :class="{ 'ssel-placeholder': isAll }"
-      :aria-label="ariaLabel ?? allLabel"
-      :aria-expanded="open"
-      :disabled="disabled"
-      @click="toggle"
-    >
-      <span class="ssel-label">{{ buttonLabel }}</span>
-      <span class="ssel-caret">▾</span>
-    </button>
+    <div class="ssel-row">
+      <button
+        type="button"
+        class="ssel-toggle"
+        :class="{ 'ssel-placeholder': isAll }"
+        :aria-label="ariaLabel ?? allLabel"
+        :aria-expanded="open"
+        :disabled="disabled"
+        @click="toggle"
+      >
+        <span class="ssel-label">{{ buttonLabel }}</span>
+        <span class="ssel-caret">▾</span>
+      </button>
+      <button
+        v-if="showClearButton"
+        type="button"
+        class="ssel-clear"
+        :aria-label="t('admin.common.clearSelection')"
+        :title="t('admin.common.clearSelection')"
+        @click="clearFromToggle"
+      >
+        ✕
+      </button>
+    </div>
     <Teleport to="body">
       <div v-if="open" ref="panelRef" :style="panelStyle" class="ssel-panel" @keydown.escape="open = false">
         <input
@@ -150,6 +176,9 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
           :placeholder="t('admin.common.filterPlaceholder')"
         />
         <div class="ssel-list">
+          <div v-if="clearable" class="ssel-item ssel-clear-item" @click="clearAll">
+            （{{ t("admin.common.clearSelection") }}）
+          </div>
           <div v-if="showAll" class="ssel-item" :class="{ selected: isAll }" @click="clearAll">
             {{ allLabel }}
             <span v-if="isAll" class="ssel-check">✓</span>
@@ -189,12 +218,18 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
 .ssel {
   position: relative;
 }
+.ssel-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.25rem;
+}
 .ssel-toggle {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.375rem;
-  width: 100%;
   padding: 0.4375rem 0.5625rem;
   border: 1px solid #b6c2cd;
   border-radius: 0.25rem;
@@ -220,6 +255,23 @@ onBeforeUnmount(() => document.removeEventListener("click", onDocumentClick));
 }
 .ssel-caret {
   font-size: 0.625rem;
+  color: #52606d;
+}
+.ssel-clear {
+  flex: 0 0 auto;
+  padding: 0 0.5rem;
+  border: 1px solid #b6c2cd;
+  border-radius: 0.25rem;
+  background: #fff;
+  color: #52606d;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.ssel-clear:hover {
+  border-color: #c0392b;
+  color: #c0392b;
+}
+.ssel-clear-item {
   color: #52606d;
 }
 .ssel-panel {
