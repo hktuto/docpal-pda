@@ -1360,6 +1360,9 @@ export interface FlowConfigState {
      *  whether the 同行/分行 date-code picker shows at download. Optional —
      *  backends predating the key omit it (= defaults). */
     pickingList?: { itemOrder?: "line" | "partNo"; dateCodeLayoutOption?: boolean };
+    /** CN receiving extras. Optional — backends predating the key omit it
+     *  (= default off). */
+    receivingCn?: { directPutAway?: boolean };
   };
   /** Raw warehouse_config row value (partial JSON as stored). */
   stored: Record<string, unknown>;

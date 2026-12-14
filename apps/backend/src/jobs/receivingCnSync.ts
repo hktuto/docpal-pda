@@ -2,6 +2,8 @@ import { sql } from "drizzle-orm";
 import type { AppDb } from "../db.js";
 import { queryAll } from "../db/query.js";
 import {
+  completeCnWorkflowForDirectOrder,
+  cnOrderDirectlyPutAway,
   finalizeCnOrder,
   markCnWorkflowTerminal,
   type CnWorkflowRow,
@@ -105,7 +107,16 @@ export async function runReceivingCnSyncOnce(db: AppDb): Promise<void> {
             )).length > 0
           : false;
         if (ready) {
-          await markCnWorkflowVerify(db, row.id);
+          // Idempotency guard (direct put-away switch, owner decision
+          // 2026-12-14): an order already in_hand with its put-away task
+          // (manifest upload or the receivingCn.directPutAway excel switch)
+          // never parks in verify — the workflow just completes, leaving
+          // received_qty and the single task untouched.
+          if (await cnOrderDirectlyPutAway(db, matchKey!)) {
+            await completeCnWorkflowForDirectOrder(db, row);
+          } else {
+            await markCnWorkflowVerify(db, row.id);
+          }
         } else if (pull.reason === "not_found") {
           const error = `cn order (batch_no ${matchKey}) not found in remote DB — workflow completed but upstream wrote no matching wms_receiving_orders_cn row`;
           console.warn(`receiving-cn sync: workflow ${row.id} ${error}`);

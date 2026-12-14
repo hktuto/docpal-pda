@@ -53,6 +53,11 @@ const packagingBoxEntries = ref(false);
 // "labeling" = apply at the labeling stage; "inline" = scan-while-printing
 // at the label-PRINTING stage (print one per reel scan).
 const labelingApplyMode = ref<"labeling" | "inline">("labeling");
+// CN excel direct put-away switch (owner decision 2026-12-14): when on,
+// ordinary per-invoice excel uploads create the order in_hand + the CN
+// put-away task immediately (truck-manifest semantics) — no confirm/scan
+// step. Default off = the existing DocPal-free scan chain.
+const cnDirectPutAway = ref(false);
 
 const pickingShelfScanOptions = computed<SearchableSelectOption[]>(() => [
   { value: "off", label: t("admin.pages.flowConfig.pickingShelfScanModes.off") },
@@ -127,6 +132,7 @@ async function load() {
     pickingListItemOrder.value = state.value.config.pickingList?.itemOrder ?? "line";
     pickingListDateCodeOption.value = state.value.config.pickingList?.dateCodeLayoutOption ?? false;
     goodsVerifyMode.value = state.value.config.goodsVerify?.mode ?? "confirm";
+    cnDirectPutAway.value = state.value.config.receivingCn?.directPutAway ?? false;
     packagingBoxEntries.value = !!state.value.config.steps.packaging?.boxEntries;
     labelingApplyMode.value = (state.value.config.steps as any).labeling?.applyMode ?? "labeling";
     allowedOrgIdsText.value = state.value.config.allowedOrgIds.join(", ");
@@ -251,6 +257,7 @@ async function save() {
         itemOrder: pickingListItemOrder.value,
         dateCodeLayoutOption: pickingListDateCodeOption.value,
       },
+      receivingCn: { directPutAway: cnDirectPutAway.value },
     });
     saved.value = true;
     // Nav visibility (e.g. the CN receiving link) follows the saved steps.
@@ -350,6 +357,15 @@ onMounted(load);
             :show-all="false"
           />
         </div>
+      </div>
+
+      <div class="card form-card">
+        <h2>{{ $t("admin.pages.flowConfig.receivingCnSection") }}</h2>
+        <label class="check-row">
+          <input v-model="cnDirectPutAway" type="checkbox" />
+          {{ $t("admin.pages.flowConfig.cnDirectPutAway") }}
+        </label>
+        <p class="hint-text">{{ $t("admin.pages.flowConfig.cnDirectPutAwayHint") }}</p>
       </div>
 
       <div class="card form-card">

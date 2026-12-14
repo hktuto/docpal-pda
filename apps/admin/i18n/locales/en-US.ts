@@ -1407,6 +1407,9 @@ export default {
           "internal-transfer": "Internal Transfer"
         },
         receivingCnStepHint: "Customer Receiving (CN) replaces the standard receiving flow. When on, the PDA put-away reads CN tasks; warehouses using CN receiving should also disable the standard Receiving step.",
+        receivingCnSection: "Customer Receiving (CN)",
+        cnDirectPutAway: "Excel uploads create the order directly received + put-away task (no scan step)",
+        cnDirectPutAwayHint: "When on, ordinary per-invoice excel uploads behave like a truck manifest: the order is created already received (qty as declared) with its CN put-away task, skipping the confirm + PDA receiving-scan steps. When off (default), the uploads follow the existing confirm → scan chain.",
         pickingSection: "Picking allocation",
         allowDockStock: "Allow allocation from receiving dock stock (before put-away)",
         pickingListSection: "Picking-list download",
