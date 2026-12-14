@@ -6,7 +6,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { setupTestDb, TEST_DATABASE_URL, type TestDb } from "../db/test-helper.js";
+import { setupTestDb, TEST_DATABASE_URL, ensureWclPartDrawnoTable, type TestDb } from "../db/test-helper.js";
 import { queryGet } from "../db/query.js";
 import { builtinSupplierProfiles } from "../db/seed-supplier-profiles.js";
 import { buildKoaLabelRaw } from "./codecs.js";
@@ -26,18 +26,12 @@ before(async () => {
   ({ app } = await import("../index.js"));
   // NCC drawno fixtures — wcl_part_drawno is externally managed (not in the
   // schema/migrations) and reseed() never truncates it, so the test creates
-  // and populates it itself.
-  await client.db.execute(sql`CREATE TABLE IF NOT EXISTS wcl_part_drawno (
-    id varchar(100) PRIMARY KEY,
-    wcl_part_no varchar(255) NOT NULL,
-    drawno varchar(2000) NOT NULL
-  )`);
-  // real table carries the upstream org id and the lookup is org-scoped
-  // (DRAWNO_ORG_ID) — add it idempotently for pre-existing test-db tables.
-  await client.db.execute(sql`ALTER TABLE wcl_part_drawno ADD COLUMN IF NOT EXISTS organization_id bigint`);
+  // and populates it itself. Remote-shaped fixture (NOT NULL
+  // inventory_item_id) — test-helper.ensureWclPartDrawnoTable.
+  await ensureWclPartDrawnoTable(client);
   await client.db.execute(sql`DELETE FROM wcl_part_drawno`);
   await client.db.execute(
-    sql`INSERT INTO wcl_part_drawno (id, wcl_part_no, drawno, organization_id) VALUES (${randomUUID()}, ${NCC_WCL_ITEM_NO}, '424307', 160)`
+    sql`INSERT INTO wcl_part_drawno (id, wcl_part_no, inventory_item_id, drawno, organization_id) VALUES (${randomUUID()}, ${NCC_WCL_ITEM_NO}, 116630, '424307', 160)`
   );
   const nccProfile = builtinSupplierProfiles.find((p) => p.supplierCode === "23")!;
   await client.db.execute(

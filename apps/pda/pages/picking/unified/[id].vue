@@ -19,7 +19,7 @@
         <span>
           {{ $t('picking.scanSession.drawnoFallbackBanner', { drawingNo: drawnoFallback.fallback.value?.drawingNo ?? '' }) }}
         </span>
-        <button class="btn btn--small btn--secondary" @click="drawnoFallback.cancel()">
+        <button class="btn btn--small btn--secondary" @click="cancelFallback">
           {{ $t('common.cancel') }}
         </button>
       </div>
@@ -105,7 +105,7 @@
         >
           {{ $t('manualEntry.title') }}
         </button>
-        <button v-if="!allItemsPicked" class="btn btn--small" :disabled="applying || ocrCapturing || !!heldByOther || !!scanBlock" @click="captureOcr">
+        <button v-if="!allItemsPicked" class="btn btn--small" :disabled="applying || ocrCapturing || !!heldByOther || (!!scanBlock && !drawnoPrompt)" @click="captureOcr">
           <template v-if="ocrCapturing"><InlineSpinner /> {{ $t('picking.scanSession.ocrCapture') }}</template>
           <template v-else>{{ $t('picking.scanSession.ocrCapture') }}</template>
         </button>
@@ -153,13 +153,15 @@
         @close="closeCartonPicker"
       />
 
-      <!-- Blocking scan-failure dialog: a failed scan must be acknowledged
-           manually (manual OK only — no auto-dismiss on a new scan). -->
+      <!-- NCC drawno fallback prompt (owner 2026-12-16 fix): same dialog
+           look, but it does NOT pause hardware intake — the next scan
+           dismisses it and is routed straight to the parts-name learning
+           (deliverScan's fallback branch). -->
       <ScanBlockDialog
-        :open="!!scanBlock"
-        :raw="scanBlock?.raw ?? ''"
-        :reason="scanBlock?.reason ?? ''"
-        @confirm="scanBlock = null"
+        :open="!!drawnoPrompt"
+        :raw="drawnoPrompt?.raw ?? ''"
+        :reason="drawnoPrompt?.reason ?? ''"
+        @confirm="drawnoPrompt = null"
       />
 
       <LabelPrintPrompt
@@ -271,6 +273,10 @@ const guidedMode = ref(false);
 // Blocking scan-failure dialog: every failed scan requires a manual OK
 // before scanning resumes (hardware intake pauses while open).
 const scanBlock = ref<{ raw: string; reason: string } | null>(null);
+// NCC drawno fallback prompt (owner 2026-12-16 fix): separate state from
+// scanBlock — while it is open the hardware scanner STAYS enabled and the
+// next scan dismisses the prompt and is routed to the parts-name learning.
+const drawnoPrompt = ref<{ raw: string; reason: string } | null>(null);
 // Aggregate scan-record mode (flow config pickingScanRecord=aggregate): label
 // scans queue against the ORDER and confirm posts to scan-reel — one package
 // row per scan, per-part room checks (2026-11-19 spec).
@@ -351,6 +357,13 @@ watch(printPromptOpen, (open) => {
 // scan hard-fails with drawno_not_found; targets scope the learned part to
 // this order.
 const drawnoFallback = useDrawnoFallback(warehouse, () => session.orderTargets.value);
+
+// Banner cancel exit: cancel the fallback mode AND close the prompt dialog
+// if it is still up (otherwise the dialog would linger with no banner).
+function cancelFallback() {
+  drawnoFallback.cancel();
+  drawnoPrompt.value = null;
+}
 
 const session = usePickingScanSession({
   orderItems: computed(() => order.value?.items ?? []),
@@ -461,6 +474,10 @@ const collapsedStyle = computed(() => viewConfig.value.pickingDetail.collapsedSt
 // composable owns logic.
 async function deliverScan(rawValue: string): Promise<boolean> {
   if (!order.value) return false;
+  // The fallback prompt dialog (if open) is dismissed by this scan —
+  // whatever the scanned value, it is the parts-name attempt (gun +
+  // camera paths share deliverScan).
+  drawnoPrompt.value = null;
   // NCC drawno fallback (owner 2026-12-11): while active, the next scan is
   // the reel's parts-name barcode — learn the drawing-code association, then
   // replay the ORIGINAL failed label through the normal flow (targets gate
@@ -568,7 +585,10 @@ async function deliverScan(rawValue: string): Promise<boolean> {
     // NCC drawno fallback (owner 2026-12-11): the drawno_not_found hard
     // error becomes the actionable parts-name prompt instead of a dead end.
     if (drawnoFallback.start(e, rawValue)) {
-      scanBlock.value = {
+      // Prompt dialog instead of the blocking scanBlock (owner 2026-12-16
+      // fix): the prompt must not pause hardware intake — the next scan
+      // dismisses it and runs the parts-name learning directly.
+      drawnoPrompt.value = {
         raw: rawValue.trim(),
         reason: t("picking.scanSession.drawnoFallbackPrompt", {
           drawingNo: drawnoFallback.fallback.value?.drawingNo ?? "",
@@ -586,11 +606,13 @@ async function deliverScan(rawValue: string): Promise<boolean> {
 useHardwareScanner({
   // No `!applying` gate: scans arriving while a drain is running still queue
   // (the drain loop picks them up) — dropping them would lose operator scans.
+  // The drawno fallback prompt does NOT pause intake: the next scan dismisses
+  // it and runs the parts-name learning (owner 2026-12-16).
   enabled: () =>
     !ocrCapturing.value &&
     !completed.value &&
     !reviewOpen.value &&
-    !scanBlock.value &&
+    (!scanBlock.value || !!drawnoPrompt.value) &&
     !heldByOther.value &&
     !manualEntryOpen.value &&
     !!order.value,

@@ -92,7 +92,7 @@
             class="shelf-banner__clear"
             :disabled="committing"
             :aria-label="$t('adHocPutAway.drawnoFallbackCancel')"
-            @click="drawnoFallback.cancel()"
+            @click="cancelFallback"
           >
             ✕
           </button>
@@ -256,6 +256,19 @@
       :reason="scanBlock?.reason ?? ''"
       @confirm="scanBlock = null"
     />
+
+    <!-- NCC drawno fallback prompt (owner 2026-12-16 fix): the same
+         ScanBlockDialog look, but it does NOT pause hardware intake —
+         while it is open the next scan (gun or camera) dismisses the
+         prompt and is routed straight to the parts-name learning
+         (handleFallbackScan), so the parts-name barcode can be
+         burst-scanned without tapping 確認 first. -->
+    <ScanBlockDialog
+      :open="!!drawnoPrompt"
+      :raw="drawnoPrompt?.raw ?? ''"
+      :reason="drawnoPrompt?.reason ?? ''"
+      @confirm="drawnoPrompt = null"
+    />
   </div>
 </template>
 
@@ -321,6 +334,11 @@ const committing = ref(false);
 // (duplicate, camera-path symbology mismatch) opens the blocking modal +
 // red flash and pauses hardware intake until the operator acknowledges it.
 const scanBlock = ref<{ raw: string; reason: string } | null>(null);
+// NCC drawno fallback prompt (owner 2026-12-16 fix): a separate state from
+// scanBlock — while it is open the hardware scanner STAYS enabled and the
+// next scan dismisses the prompt and is routed to the parts-name learning
+// (handleFallbackScan). Only a real failed scan (scanBlock) pauses intake.
+const drawnoPrompt = ref<{ raw: string; reason: string } | null>(null);
 
 // Shelf-scan mode (BUG-072): while active, the decoder whitelist
 // temporarily re-includes the shelf-code symbologies and the scan handler
@@ -348,7 +366,9 @@ const itemScanKeys = new Map<AdHocPutAwayItem, string>();
 
 // Scanner setup — useHardwareScanner manages its own lifecycle
 useHardwareScanner({
-  enabled: () => !manualEntryOpen.value && !scanBlock.value,
+  // The drawno fallback prompt does NOT pause intake: the next scan
+  // dismisses it and runs the parts-name learning (owner 2026-12-16).
+  enabled: () => !manualEntryOpen.value && (!scanBlock.value || !!drawnoPrompt.value),
   onScan: handleHardwareScan,
 });
 
@@ -361,6 +381,13 @@ useHardwareScanner({
 // label replays through the normal flow. No order targets on this blind
 // page — empty targets let the server resolve a unique parts master.
 const drawnoFallback = useDrawnoFallback(warehouse, () => []);
+
+// Banner ✕ exit: cancel the fallback mode AND close the prompt dialog if
+// it is still up (otherwise the dialog would linger with no banner).
+function cancelFallback() {
+  drawnoFallback.cancel();
+  drawnoPrompt.value = null;
+}
 
 // Manual entry (spec 2026-11-25-manual-entry-receiving-design): free part
 // entry through the shared modal, master-resolved, staged like a scan.
@@ -476,6 +503,11 @@ const expectedSymbologies = computed(() =>
 // passes. Known shelf codes are exempt — legitimately QR whatever the
 // locked brand expects.
 function blockUnexpectedSymbology(symbology: string | null | undefined, raw: string): boolean {
+  // NCC drawno fallback: the capture is the reel's parts-name barcode —
+  // its symbology (usually Code128) is outside the locked brand's
+  // whitelist, so the camera gate must not block it (gun-path parity: the
+  // hardware whitelist is widened while the fallback is active).
+  if (drawnoFallback.active.value) return false;
   if (shelves.value.some((s) => s.code === raw)) return false;
   if (!isUnexpectedSymbology(symbology, expectedSymbologies.value)) return false;
   scanBlock.value = {
@@ -615,11 +647,13 @@ async function acceptScanValue(rawValue: string): Promise<boolean> {
     // handled (no scanner error-bubble/beep); other errors rethrow.
     if (!drawnoFallback.start(e, rawValue)) throw e;
     // Owner feedback 2026-12-14 (post PR #68): a toast vanishes mid
-    // burst-scan — the prompt uses the same blocking ScanBlockDialog as
-    // every other failed scan (picking unified parity, which already shows
-    // it as a dialog). Confirm just closes the dialog; the fallback stays
-    // active (banner below) awaiting the parts-name scan.
-    scanBlock.value = {
+    // burst-scan — the prompt uses the same ScanBlockDialog look as every
+    // other failed scan (picking unified parity, which already shows it
+    // as a dialog). Unlike a failed scan the prompt does NOT pause intake:
+    // the next scan (gun or camera) dismisses it and is routed to the
+    // fallback learning (handleFallbackScan); 確認 just closes the dialog
+    // and the fallback stays active (banner below) awaiting the scan.
+    drawnoPrompt.value = {
       raw: rawValue.trim(),
       reason: t("adHocPutAway.drawnoFallbackPrompt", {
         drawingNo: drawnoFallback.fallback.value?.drawingNo ?? "",
@@ -644,6 +678,9 @@ async function acceptScanValue(rawValue: string): Promise<boolean> {
 // the replayed NCC label decodes through the locked brand's template);
 // on failure keep the fallback active and surface the server reason.
 async function handleFallbackScan(rawValue: string): Promise<boolean> {
+  // The prompt dialog (if open) is dismissed by this scan — whatever the
+  // scanned value, it is the parts-name attempt (gun + camera paths).
+  drawnoPrompt.value = null;
   const drawingNo = drawnoFallback.fallback.value?.drawingNo ?? "";
   try {
     const outcome = await drawnoFallback.scanPartName(rawValue);
