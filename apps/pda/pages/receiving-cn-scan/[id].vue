@@ -963,6 +963,7 @@ const flagReasons: CnFlagItemInput["reason"][] = [
       :entries="scanBoxEntries"
       :multi-invoice="boxMultiInvoice"
       @select="(entry) => selectBoxEntry(entry)"
+      @scan="(value) => handleBoxScan(value)"
       @close="closeBoxScan"
     />
 

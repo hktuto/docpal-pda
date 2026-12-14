@@ -22,6 +22,7 @@
           class="box-scan__search"
           :placeholder="$t('receivingScan.box.searchPlaceholder')"
           :aria-label="$t('receivingScan.box.searchPlaceholder')"
+          @keydown.enter.prevent="onSearchEnter"
         />
 
         <ul class="box-scan__list">
@@ -67,6 +68,7 @@
 
 <script setup lang="ts">
 import type { CnScanBoxEntry } from "~/utils/cnScanBox";
+import { parseCnBoxQr, parseCnKoaCartonCheck } from "~/utils/cnBoxQr";
 
 // Box-scan picker for the CN receiving scan page (掃箱). Same pattern as the
 // CN put-away box picker: the task's box list doubles as the scan target —
@@ -74,6 +76,13 @@ import type { CnScanBoxEntry } from "~/utils/cnScanBox";
 // routed by the page to the confirm step; rows are tappable, covering boxes
 // without a printed QR. Selecting a box asks for a confirm (the box's live
 // item count + total qty) BEFORE one aggregate takes event credits it all.
+//
+// Scanner-aware search (2026-12-11 fix): the wedge types into this input —
+// a carton QR landing in boxFilter would otherwise just filter the list to
+// nothing (the "選不了箱" report). So: a value that parses as a carton QR
+// (printed or KOA carton-check) is emitted to the page's box handler
+// immediately; an exact single ctnNo match is emitted as a direct select;
+// anything else stays a filter.
 
 const props = defineProps<{
   entries: CnScanBoxEntry[];
@@ -93,8 +102,41 @@ const filteredEntries = computed(() => {
 
 const emit = defineEmits<{
   (e: "select", entry: CnScanBoxEntry): void;
+  (e: "scan", value: string): void;
   (e: "close"): void;
 }>();
+
+/** Route a scan-shaped value to the page's box handler: printed carton QR,
+ *  KOA carton-check QR, or an exact single ctnNo. Returns true when it took
+ *  the value (the caller should clear the filter); false = keep filtering. */
+function resolveScan(value: string): boolean {
+  const v = value.trim();
+  if (!v) return false;
+  if (parseCnBoxQr(v) || parseCnKoaCartonCheck(v)) {
+    emit("scan", v);
+    return true;
+  }
+  const exact = props.entries.filter((e) => e.ctnNo === v);
+  if (exact.length === 1) {
+    emit("select", exact[0]!);
+    return true;
+  }
+  return false;
+}
+
+function onSearchEnter(): void {
+  if (resolveScan(boxFilter.value)) boxFilter.value = "";
+}
+
+// Broadcast scans fill the focused input without an Enter — watch the filter
+// and emit immediately when the value is scan-shaped.
+watch(boxFilter, (v) => {
+  const t = v.trim();
+  if (t && (parseCnBoxQr(t) || parseCnKoaCartonCheck(t))) {
+    boxFilter.value = "";
+    emit("scan", t);
+  }
+});
 </script>
 
 <style scoped>
