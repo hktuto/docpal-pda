@@ -78,6 +78,27 @@
         </div>
       </section>
 
+      <!-- NCC drawno fallback (picking unified parity, owner 2026-12-14):
+           after a drawno_not_found decode error the operator is prompted
+           to scan the reel's parts-name barcode; on success the ORIGINAL
+           label replays through the normal flow automatically. -->
+      <section v-if="drawnoFallback.active.value" class="section">
+        <div class="shelf-banner drawno-fallback-banner">
+          <span class="shelf-banner__label">
+            {{ $t('adHocPutAway.drawnoFallbackBanner', { drawingNo: drawnoFallback.fallback.value?.drawingNo ?? '' }) }}
+          </span>
+          <button
+            type="button"
+            class="shelf-banner__clear"
+            :disabled="committing"
+            :aria-label="$t('adHocPutAway.drawnoFallbackCancel')"
+            @click="drawnoFallback.cancel()"
+          >
+            ✕
+          </button>
+        </div>
+      </section>
+
       <!-- Scan FAB -->
       <ScanFab
         :disabled="committing"
@@ -243,6 +264,7 @@ import { computed, ref, toRaw } from "vue";
 import { useWarehouse } from "~/composables/useWarehouse";
 import { useToast } from "~/composables/useToast";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
+import { useDrawnoFallback } from "~/composables/useDrawnoFallback";
 import { useBrandSymbologyScope, brandWhitelistUnion } from "~/composables/useScannerConfig";
 import { I18nError } from "~/composables/i18nError";
 import { parseAndIdentify, type OcrParseResult } from "~/utils/parseOcrScan";
@@ -329,6 +351,15 @@ useHardwareScanner({
   enabled: () => !manualEntryOpen.value && !scanBlock.value,
   onScan: handleHardwareScan,
 });
+
+// NCC drawno fallback (picking unified parity, owner 2026-12-14): an NCC
+// label whose drawing code has no wcl_part_drawno row hard-fails decode
+// with drawno_not_found — instead of a dead-end error the page activates
+// the fallback mode (請掃描零件名稱條碼 banner): the next scan is the
+// reel's parts-name barcode → POST /scan/drawno-learn, then the ORIGINAL
+// label replays through the normal flow. No order targets on this blind
+// page — empty targets let the server resolve a unique parts master.
+const drawnoFallback = useDrawnoFallback(warehouse, () => []);
 
 // Manual entry (spec 2026-11-25-manual-entry-receiving-design): free part
 // entry through the shared modal, master-resolved, staged like a scan.
@@ -418,7 +449,12 @@ async function commitManualEntry(payload: {
 // The shelf-code symbologies only join the whitelist in shelf-scan mode
 // (BUG-072): during item scanning they are hardware-ignored, so a QR label
 // in a PDF417-only KOA batch cannot decode at all.
-const brandList = computed(() => (selectedBrand.value ? [selectedBrand.value] : []));
+// Widened to no restriction while the NCC drawno fallback is active — the
+// parts-name barcode's symbology (usually Code128) is outside the locked
+// brand's whitelist (picking unified parity).
+const brandList = computed(() =>
+  drawnoFallback.active.value ? [] : selectedBrand.value ? [selectedBrand.value] : []
+);
 useBrandSymbologyScope(brandList, { withShelfCodes: shelfScanMode });
 
 // Expected scanner symbologies of the locked brand (BUG-072) — the same
@@ -569,7 +605,21 @@ async function addParsedItem(result: OcrParseResult, rawScan?: string): Promise<
 // Returns whether the item was accepted — callers own the beep.
 async function acceptScanValue(rawValue: string): Promise<boolean> {
   // Parse as item label via the backend decode authority (POST /scan/decode)
-  const result = await decodeLabel(warehouse, rawValue, decodeOptions());
+  let result: OcrParseResult;
+  try {
+    result = await decodeLabel(warehouse, rawValue, decodeOptions());
+  } catch (e) {
+    // NCC drawno fallback (picking unified parity): the drawno_not_found
+    // hard error becomes the actionable parts-name prompt — the scan is
+    // handled (no scanner error-bubble/beep); other errors rethrow.
+    if (!drawnoFallback.start(e, rawValue)) throw e;
+    showToast(
+      t("adHocPutAway.drawnoFallbackPrompt", {
+        drawingNo: drawnoFallback.fallback.value?.drawingNo ?? "",
+      })
+    );
+    return true;
+  }
   if (!result.matched) {
     showToast(t("adHocPutAway.scanError"));
     return false;
@@ -581,10 +631,41 @@ async function acceptScanValue(rawValue: string): Promise<boolean> {
   return addParsedItem(result, rawValue);
 }
 
+// Parts-name scan while the NCC drawno fallback is active (gun + camera
+// share it): learn the drawing-code association; on success replay the
+// ORIGINAL failed label through the normal flow (brand gate included —
+// the replayed NCC label decodes through the locked brand's template);
+// on failure keep the fallback active and surface the server reason.
+async function handleFallbackScan(rawValue: string): Promise<boolean> {
+  const drawingNo = drawnoFallback.fallback.value?.drawingNo ?? "";
+  try {
+    const outcome = await drawnoFallback.scanPartName(rawValue);
+    if (!outcome.ok || !outcome.replay) {
+      scanBlock.value = {
+        raw: rawValue.trim(),
+        reason: t(`errors.${outcome.message ?? "part_not_found"}`),
+      };
+      return false;
+    }
+    showToast(t("adHocPutAway.drawnoLearned", { drawingNo }));
+    return await handleHardwareScan(outcome.replay);
+  } catch (e) {
+    // Network/request failure: the fallback stays active, report like any
+    // other failed request.
+    scanBlock.value = { raw: rawValue.trim(), reason: errorMessage(e) };
+    return false;
+  }
+}
+
 // Hardware scan handler. useHardwareScanner owns the beep and drives it off
 // the return value (audit 2026-11-03 #13) — no beeps in here; the old void
 // return read as "success" to the composable even right after the error buzz.
 async function handleHardwareScan(code: string): Promise<boolean> {
+  // NCC drawno fallback active: the scan is the reel's parts-name barcode —
+  // learn it, then replay the original label. Takes priority over shelf
+  // mode and shelf codes; the symbology scope is widened while the mode is
+  // on so the usually-Code128 name barcode can decode.
+  if (drawnoFallback.active.value) return handleFallbackScan(code);
   const shelf = shelves.value.find((s) => s.code === code);
   // Shelf-scan mode (BUG-072): ONLY shelf codes are accepted — an item label
   // scanned here is rejected so the mode can't re-open the symbology hole.
@@ -630,6 +711,14 @@ async function openScan() {
     return;
   }
   if (single) {
+    // NCC drawno fallback active: the capture is the reel's parts-name
+    // barcode — learn + replay; the brand-locked software symbology gate
+    // must not block the usually-Code128 name barcode (BUG-072 parity).
+    if (drawnoFallback.active.value) {
+      if (await handleFallbackScan(single.value)) playScanSuccess();
+      else playScanError();
+      return;
+    }
     if (await acceptScanValue(single.value)) playScanSuccess();
     else playScanError();
     return;
@@ -970,6 +1059,11 @@ async function confirmCommit() {
 .shelf-banner__clear:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.drawno-fallback-banner {
+  background: #fef3c7;
+  color: #92400e;
 }
 
 .section__header {

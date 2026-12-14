@@ -988,6 +988,10 @@ export default {
     shelfSelected: "已选择货架 {shelf}",
     locationRequired: "请为所有明细选择位置",
     dateCodeError: "无效日期，请输入真实存在的日期（YYYYMMDD）",
+    drawnoFallbackPrompt: "图纸编号 {drawingNo} 不在物料主档——请扫描同一卷料的零件名称条码",
+    drawnoFallbackBanner: "请扫描零件名称条码（图纸编号 {drawingNo}）",
+    drawnoLearned: "已记录图纸编号 {drawingNo} 的零件对应",
+    drawnoFallbackCancel: "退出零件名称扫描模式",
   },
   shelfExchange: {
     stepSource: "扫描源货架二维码",
