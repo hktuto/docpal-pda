@@ -28,7 +28,9 @@ export interface CnKoaCartonCheckQr {
 }
 
 export function parseCnKoaCartonCheck(raw: string): CnKoaCartonCheckQr | null {
-  const m = /^KOACartonCheck:I([A-Za-z0-9-]+):C([A-Za-z0-9]+):Q(\d+)$/.exec(raw.trim());
+  // KOA labels open with a colon (their part labels are ":PART::53:...") —
+  // the carton-check QR does too: ":KOACartonCheck:I...:C...:Q..."
+  const m = /^:*KOACartonCheck:I([A-Za-z0-9-]+):C([A-Za-z0-9]+):Q(\d+)$/.exec(raw.trim());
   if (!m) return null;
   const [, invoiceNo, ctnNoRaw, qtyRaw] = m;
   const qty = Number(qtyRaw);

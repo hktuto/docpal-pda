@@ -15,6 +15,19 @@ describe("parseCnKoaCartonCheck", () => {
     });
   });
 
+  it("tolerates KOA's leading colon (real labels open with ':')", () => {
+    expect(parseCnKoaCartonCheck(":KOACartonCheck:I2026036763:C5660:Q68000")).toEqual({
+      invoiceNo: "2026036763",
+      ctnNo: "5660",
+      qty: 68000,
+    });
+    expect(parseCnKoaCartonCheck("::KOACartonCheck:I2026036763:C5660:Q68000")).toEqual({
+      invoiceNo: "2026036763",
+      ctnNo: "5660",
+      qty: 68000,
+    });
+  });
+
   it("tolerates surrounding whitespace", () => {
     expect(parseCnKoaCartonCheck("  KOACartonCheck:I2026036763:C5660:Q68000  ")).toEqual({
       invoiceNo: "2026036763",
