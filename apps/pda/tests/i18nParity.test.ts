@@ -39,3 +39,21 @@ describe('labeling verify i18n parity', () => {
     expect(missing).toEqual([]);
   });
 });
+
+// NCC drawno fallback on ad-hoc put-away (picking unified parity, owner
+// 2026-12-14): the page surfaces the parts-name prompt through these keys —
+// a missing key renders the raw key path on the PDA.
+describe('adHocPutAway drawno fallback i18n parity', () => {
+  const REQUIRED_ADHOC_DRAWNO_KEYS = [
+    'adHocPutAway.drawnoFallbackPrompt',
+    'adHocPutAway.drawnoFallbackBanner',
+    'adHocPutAway.drawnoLearned',
+    'adHocPutAway.drawnoFallbackCancel',
+  ];
+
+  it.each(LOCALES)('%s defines all adHocPutAway drawno fallback keys', (_name, locale) => {
+    const keys = new Set(flatten(locale));
+    const missing = REQUIRED_ADHOC_DRAWNO_KEYS.filter((k) => !keys.has(k));
+    expect(missing).toEqual([]);
+  });
+});

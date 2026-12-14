@@ -989,6 +989,10 @@ export default {
     shelfSelected: "Shelf {shelf} selected",
     locationRequired: "Please select a location for all items",
     dateCodeError: "Invalid date — enter a real calendar date (YYYYMMDD)",
+    drawnoFallbackPrompt: "Drawing no {drawingNo} is not in the parts master — scan the reel's PART NAME barcode",
+    drawnoFallbackBanner: "Scan the part name barcode (drawing no {drawingNo})",
+    drawnoLearned: "Recorded the part mapping for drawing no {drawingNo}",
+    drawnoFallbackCancel: "Exit the part name scan mode",
   },
   shelfExchange: {
     stepSource: "Scan the source shelf QR code",

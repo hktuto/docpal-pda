@@ -988,6 +988,10 @@ export default {
     shelfSelected: "已選擇貨架 {shelf}",
     locationRequired: "請為所有項目選擇位置",
     dateCodeError: "無效日期，請輸入真實存在的日期（YYYYMMDD）",
+    drawnoFallbackPrompt: "圖紙編號 {drawingNo} 不在物料主檔——請掃描同一卷料嘅零件名稱條碼",
+    drawnoFallbackBanner: "請掃描零件名稱條碼（圖紙編號 {drawingNo}）",
+    drawnoLearned: "已記錄圖紙編號 {drawingNo} 嘅零件對應",
+    drawnoFallbackCancel: "退出零件名稱掃描模式",
   },
   shelfExchange: {
     stepSource: "掃描源貨架二維碼",
