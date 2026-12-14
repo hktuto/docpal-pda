@@ -34,6 +34,15 @@
         <button type="button" class="shelf-banner__clear" :aria-label="$t('putAway.shelfBannerClear')" @click="selectedShelf = null">×</button>
       </div>
 
+      <!-- NCC drawno fallback (owner 2026-12-14, ad-hoc put-away / picking
+           unified parity): after a drawno_not_found decode error the
+           operator is prompted to scan the reel's parts-name barcode; on
+           success the ORIGINAL label replays through the normal flow. -->
+      <div v-if="drawnoFallback.active.value" class="shelf-banner drawno-fallback-banner">
+        <span>{{ $t('picking.scanSession.drawnoFallbackBanner', { drawingNo: drawnoFallback.fallback.value?.drawingNo ?? '' }) }}</span>
+        <button type="button" class="shelf-banner__clear" :aria-label="$t('picking.scanSession.drawnoFallbackCancel')" @click="cancelFallback">✕</button>
+      </div>
+
       <PutAwayLotsPanel
         v-model:expanded-items="expandedItems"
         :groups="searchGroups"
@@ -142,6 +151,16 @@
         @remove="removeCnPendingScan"
         @close="pendingScanDialogOpen = false"
       />
+
+    <!-- NCC drawno fallback prompt: the same ScanBlockDialog look, but it
+         does NOT pause hardware intake — the next scan dismisses it and
+         runs the parts-name learning (owner 2026-12-16 rule). -->
+    <ScanBlockDialog
+      :open="!!drawnoPrompt"
+      :raw="drawnoPrompt?.raw ?? ''"
+      :reason="drawnoPrompt?.reason ?? ''"
+      @confirm="drawnoPrompt = null"
+    />
   </div>
 </template>
 
@@ -155,6 +174,7 @@ import { I18nError } from "~/composables/i18nError";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import {
   captureLabel,
+  captureRawLabelValue,
   ocrResultToInput,
   useLabelScan,
   type LabelScanResult,
@@ -185,6 +205,8 @@ import CnBoxDialog from "~/components/put-away/CnBoxDialog.vue";
 import CnBoxScanReviewModal, { type CnBoxReviewRow } from "~/components/put-away/CnBoxScanReviewModal.vue";
 import CnBoxPickerDialog, { type CnBoxPickerEntry } from "~/components/put-away/CnBoxPickerDialog.vue";
 import CnPendingScanDialog from "~/components/put-away/CnPendingScanDialog.vue";
+import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
+import { useDrawnoFallback } from "~/composables/useDrawnoFallback";
 import { viewListRow } from "~/utils/viewConfig";
 import type {
   CnPutAwayCompleteItem,
@@ -324,10 +346,77 @@ const addingScan = ref<Record<string, boolean>>({});
 const removingScan = ref<Record<string, boolean>>({});
 const committingAll = ref(false);
 
+// NCC drawno fallback (owner 2026-12-14, ad-hoc put-away / picking unified
+// parity): a drawing-code label hard-fails decode with drawno_not_found —
+// the fallback prompts for the reel's parts-name barcode, learns it via
+// POST /scan/drawno-learn (targets scope the learning to this order's
+// parts), then the ORIGINAL label replays through the normal flow.
+const drawnoFallback = useDrawnoFallback(warehouse, () =>
+  matchItems.value.flatMap((i) => [i.partNo, i.wclItemNo].filter((v): v is string => !!v))
+);
+// Separate state from scanBlock (owner 2026-12-16 rule): the prompt dialog
+// never pauses hardware intake — the next scan dismisses it and runs the
+// parts-name learning.
+const drawnoPrompt = ref<{ raw: string; reason: string } | null>(null);
+
+/** Activate the fallback on a drawno_not_found decode error (returns false
+ *  for any other error — the caller keeps its normal handling). */
+function activateDrawnoFallback(e: unknown, raw: string): boolean {
+  if (!drawnoFallback.start(e, raw)) return false;
+  drawnoPrompt.value = {
+    raw: raw.trim(),
+    reason: t("picking.scanSession.drawnoFallbackPrompt", {
+      drawingNo: drawnoFallback.fallback.value?.drawingNo ?? "",
+    }),
+  };
+  return true;
+}
+
+/** Parts-name scan while the fallback is active (gun + camera share it):
+ *  learn the drawing-code association; on success replay the ORIGINAL
+ *  label through the normal flow; on failure keep the fallback active and
+ *  surface the server reason in the prompt. */
+async function handleFallbackScan(rawValue: string): Promise<boolean> {
+  drawnoPrompt.value = null;
+  const drawingNo = drawnoFallback.fallback.value?.drawingNo ?? "";
+  try {
+    const outcome = await drawnoFallback.scanPartName(rawValue);
+    if (!outcome.ok || !outcome.replay) {
+      drawnoPrompt.value = {
+        raw: rawValue.trim(),
+        reason: t(`errors.${outcome.message ?? "part_not_found"}`),
+      };
+      return false;
+    }
+    showToast(t("picking.scanSession.drawnoLearned", { drawingNo }));
+    return (await handleHardwareScan(outcome.replay)) === true;
+  } catch (e) {
+    // Network / request failure: the fallback stays active, report like
+    // any other failed request.
+    drawnoPrompt.value = { raw: rawValue.trim(), reason: errorMessage(e) };
+    return false;
+  }
+}
+
+// Banner ✕ exit: cancel the fallback mode AND close the prompt dialog if
+// it is still up (otherwise the dialog would linger with no banner).
+function cancelFallback() {
+  drawnoFallback.cancel();
+  drawnoPrompt.value = null;
+}
+
 // Restrict the hardware decoder to the supplier's barcode-type whitelist
 // while this order is open (no-op when the profile has none). Shelf/box QR
-// labels stay decodable — put-away requires shelf scans.
-useSupplierSymbologyScope(computed(() => order.value?.supplier?.code ?? undefined), { withShelfCodes: true });
+// labels stay decodable — put-away requires shelf scans. Widened to no
+// restriction while the NCC drawno fallback is active — the parts-name
+// barcode's symbology (usually Code128) is outside the whitelist
+// (ad-hoc put-away / picking unified parity).
+useSupplierSymbologyScope(
+  computed(() =>
+    drawnoFallback.active.value ? undefined : order.value?.supplier?.code ?? undefined
+  ),
+  { withShelfCodes: true }
+);
 
 const stagedQtyByItem = computed(() => {
   const map: Record<string, number> = {};
@@ -458,7 +547,19 @@ useHardwareScanner({
     !reviewOpen.value &&
     !boxReviewOpen.value &&
     !multiOpen.value,
-  onScan: async (rawValue: string) => {
+  onScan: handleHardwareScan,
+});
+
+// Hardware scan handler. While the NCC drawno fallback is active, the scan
+// is the reel's parts-name barcode — learn it, then replay the original
+// label (takes priority over shelf mode and the box dialogs, ad-hoc
+// put-away parity; the symbology scope is widened while the mode is on).
+async function handleHardwareScan(rawValue: string): Promise<boolean | void> {
+    if (drawnoFallback.active.value) return await handleFallbackScan(rawValue.trim());
+    return await onHardwareScan(rawValue);
+}
+
+async function onHardwareScan(rawValue: string): Promise<boolean | void> {
     if (!order.value) return false;
     const value = rawValue.trim();
 
@@ -624,13 +725,16 @@ useHardwareScanner({
       await load();
       return true;
     } catch (e) {
+      // NCC drawno fallback: the drawno_not_found hard error becomes the
+      // actionable parts-name prompt — the scan is handled (no error
+      // beep); other errors keep the generic toast.
+      if (activateDrawnoFallback(e, value)) return false;
       showToast(errorMessage(e));
       return false;
     } finally {
       scanning.value = false;
     }
-  },
-});
+}
 
 // Shelf scan: select the shelf (banner), then — when pieces are pending —
 // offer to commit them all onto it in one go. Only scans without a shelf
@@ -1169,6 +1273,10 @@ async function scanBoxItem(raw: string): Promise<boolean> {
     );
     return applyBoxScan(ocrResultToInput(parsedResult.parsed), raw);
   } catch (e) {
+    // NCC drawno fallback: the drawno_not_found hard error becomes the
+    // actionable parts-name prompt (owner 2026-12-14, secondary route);
+    // other errors keep the generic toast.
+    if (activateDrawnoFallback(e, raw)) return false;
     showToast(errorMessage(e));
     return false;
   } finally {
@@ -1232,9 +1340,21 @@ const boxReviewOptions = computed(() =>
  *  confirm applies it (owner 2026-12-09). */
 async function onBoxCameraScan() {
   if (!boxDialog.value || scanning.value) return;
+  // NCC drawno fallback active: the capture is the reel's parts-name
+  // barcode — learn it, then replay through the hardware-scan flow.
+  if (drawnoFallback.active.value) {
+    try {
+      const capture = await captureLabel();
+      if (capture) await handleFallbackScan(captureRawLabelValue(capture));
+    } finally {
+      scanning.value = false;
+    }
+    return;
+  }
   scanning.value = true;
+  let capture: NonNullable<Awaited<ReturnType<typeof captureLabel>>> | null = null;
   try {
-    const capture = await captureLabel();
+    capture = await captureLabel();
     if (!capture) return;
     const barcodes = JSON.parse(capture.barcodes || "[]");
     const isQrOnly =
@@ -1265,6 +1385,11 @@ async function onBoxCameraScan() {
     boxReviewOpen.value = true;
     playScanSuccess();
   } catch (e) {
+    // NCC drawno fallback: the drawno_not_found hard error becomes the
+    // actionable parts-name prompt (secondary route); other errors keep
+    // the generic toast. The replay raw is the OCR capture's text.
+    const raw = capture?.text.trim() || "";
+    if (raw && activateDrawnoFallback(e, raw)) return;
     playScanError();
     showToast(errorMessage(e));
   } finally {
@@ -1758,11 +1883,26 @@ async function load() {
 }
 
 async function openScan(group: PutAwayItemGroup) {
+  // NCC drawno fallback active: the capture is the reel's parts-name
+  // barcode — learn it, then replay the original label through the normal
+  // hardware-scan flow (gun-path parity).
+  if (drawnoFallback.active.value) {
+    try {
+      const capture = await captureLabel();
+      if (capture) await handleFallbackScan(captureRawLabelValue(capture));
+    } finally {
+      scanning.value = false;
+    }
+    return;
+  }
   error.value = null;
   scrollTargetGroupKey.value = group.key;
   scanItem.value = group.items[0];
   scanGroup.value = group;
   scanning.value = true;
+  // The scanned raw (QR value / OCR text) — the NCC drawno fallback catch
+  // keeps it as the replay raw when the decode hard-fails drawno_not_found.
+  let captureRaw = "";
   // CN: no per-scan server write and no OCR review modal — parse the label,
   // match it (part keys or carton number), and stage the piece locally,
   // exactly like a CN hardware scan (ad-hoc put-away camera pattern).
@@ -1781,6 +1921,7 @@ async function openScan(group: PutAwayItemGroup) {
       const barcodes = JSON.parse(capture.barcodes || "[]");
       const isQrOnly =
         barcodes.length === 1 && barcodes[0]?.format === "4" && !capture.imagePath;
+      captureRaw = isQrOnly ? barcodes[0].value : capture.text.trim();
       const result = isQrOnly
         ? await decodeLabel(warehouse, barcodes[0].value, { targets: [group.partNo] })
         : parseAndIdentify({ text: capture.text, barcodes }, [group.partNo]);
@@ -1816,6 +1957,10 @@ async function openScan(group: PutAwayItemGroup) {
       playScanSuccess();
     } catch (e) {
       scrollTargetGroupKey.value = null;
+      // NCC drawno fallback: the drawno_not_found hard error becomes the
+      // actionable parts-name prompt (secondary route); other errors keep
+      // the generic toast.
+      if (captureRaw && activateDrawnoFallback(e, captureRaw)) return;
       playScanError();
       showToast(errorMessage(e));
     } finally {
@@ -1829,6 +1974,7 @@ async function openScan(group: PutAwayItemGroup) {
       scrollTargetGroupKey.value = null;
       return;
     }
+    captureRaw = capture.text.trim();
     // A label whose items table lists several parts parses into 2+ rows
     // (matched against all visible items — carton labels mix parts): open the
     // multi-item table so the operator can edit every row.
@@ -1869,6 +2015,10 @@ async function openScan(group: PutAwayItemGroup) {
     }
   } catch (e) {
     scrollTargetGroupKey.value = null;
+    // NCC drawno fallback: the drawno_not_found hard error becomes the
+    // actionable parts-name prompt (secondary route); other errors keep
+    // the generic toast.
+    if (captureRaw && activateDrawnoFallback(e, captureRaw)) return;
     playScanError();
     showToast(errorMessage(e));
   } finally {
@@ -1987,6 +2137,14 @@ async function onRetake() {
   line-height: 1;
   color: var(--muted);
   cursor: pointer;
+}
+
+/* NCC drawno fallback: amber — an actionable mode, not an error state
+   (ad-hoc put-away / picking unified parity). */
+.drawno-fallback-banner {
+  background: #fef3c7;
+  border-color: #fcd34d;
+  color: #92400e;
 }
 
 .cn-toolbar {

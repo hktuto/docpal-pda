@@ -10,6 +10,8 @@ import type {
   ManualReceivingSessionState,
 } from "~/services/types";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
+import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
+import { useDrawnoFallback } from "~/composables/useDrawnoFallback";
 
 // 手動收貨 — SHARED session (owner 2026-12-08): the task lives on the server
 // (manual_receiving_sessions) so several operators scan into the SAME task at
@@ -84,9 +86,25 @@ async function mutate(
 
 const orders = computed<ManualReceivingSessionOrder[]>(() => session.value?.orders ?? []);
 const taskBrand = computed(() => session.value?.brand ?? null);
+
+// NCC drawno fallback (owner 2026-12-14, ad-hoc put-away / picking unified
+// parity): a drawing-code label hard-fails decode with drawno_not_found —
+// the fallback prompts for the reel's parts-name barcode, learns it via
+// POST /scan/drawno-learn, then the ORIGINAL label replays through the
+// normal flow. No order targets on a manual session — empty targets let the
+// server resolve a unique parts master.
+const drawnoFallback = useDrawnoFallback(warehouse, () => []);
+const drawnoPrompt = ref<{ raw: string; reason: string } | null>(null);
+
 // The session's supplier profile restricts the hardware decoder to its
-// barcode types (same scope as the old local lock).
-useSupplierSymbologyScope(computed(() => session.value?.supplierCode ?? undefined));
+// barcode types (same scope as the old local lock). Widened to no
+// restriction while the NCC drawno fallback is active — the parts-name
+// barcode's symbology (usually Code128) is outside the whitelist.
+useSupplierSymbologyScope(
+  computed(() =>
+    drawnoFallback.active.value ? undefined : session.value?.supplierCode ?? undefined
+  )
+);
 
 const view = ref<"task" | "scan">("task");
 const scanOrderId = ref<string | null>(null);
@@ -341,6 +359,18 @@ async function handleRawScan(raw: string): Promise<boolean | void> {
     }
     return true;
   } catch (e) {
+    // NCC drawno fallback (owner 2026-12-14): the drawno_not_found hard
+    // error becomes the actionable parts-name prompt — the scan is handled
+    // (no scanner error-bubble/beep); other errors rethrow to the toast.
+    if (drawnoFallback.start(e, value)) {
+      drawnoPrompt.value = {
+        raw: value,
+        reason: t("picking.scanSession.drawnoFallbackPrompt", {
+          drawingNo: drawnoFallback.fallback.value?.drawingNo ?? "",
+        }),
+      };
+      return true;
+    }
     showToast(e instanceof Error ? e.message : String(e));
     return false;
   } finally {
@@ -348,9 +378,50 @@ async function handleRawScan(raw: string): Promise<boolean | void> {
   }
 }
 
+// Parts-name scan while the NCC drawno fallback is active (gun + camera
+// share it): learn the drawing-code association; on success replay the
+// ORIGINAL label through the normal flow; on failure keep the fallback
+// active and surface the server reason in the prompt.
+async function handleFallbackScan(rawValue: string): Promise<boolean> {
+  drawnoPrompt.value = null;
+  const drawingNo = drawnoFallback.fallback.value?.drawingNo ?? "";
+  try {
+    const outcome = await drawnoFallback.scanPartName(rawValue);
+    if (!outcome.ok || !outcome.replay) {
+      drawnoPrompt.value = {
+        raw: rawValue.trim(),
+        reason: t(`errors.${outcome.message ?? "part_not_found"}`),
+      };
+      return false;
+    }
+    showToast(t("picking.scanSession.drawnoLearned", { drawingNo }));
+    return (await handleRawScan(outcome.replay)) === true;
+  } catch (e) {
+    // Network / request failure: the fallback stays active, report like
+    // any other failed request.
+    drawnoPrompt.value = { raw: rawValue.trim(), reason: errorMessage(e) };
+    return false;
+  }
+}
+
+// Banner ✕ exit: cancel the fallback mode AND close the prompt dialog if
+// it is still up (otherwise the dialog would linger with no banner).
+function cancelFallback() {
+  drawnoFallback.cancel();
+  drawnoPrompt.value = null;
+}
+
+// Hardware scan handler: while the NCC drawno fallback is active, the scan
+// is the reel's parts-name barcode — learn it, then replay the original
+// label (the symbology scope is widened while the mode is on).
+async function handleHardwareScan(rawValue: string): Promise<boolean | void> {
+  if (drawnoFallback.active.value) return await handleFallbackScan(rawValue);
+  return handleRawScan(rawValue);
+}
+
 useHardwareScanner({
   enabled: () => view.value === "scan" && !editItemOpen.value && !scanning.value && !manualEntryOpen.value,
-  onScan: handleRawScan,
+  onScan: handleHardwareScan,
 });
 
 // ---- manual entry (products without a QR code) ----
@@ -395,7 +466,7 @@ async function commitManualEntry(payload: {
 async function onCameraScan() {
   const capture = await captureLabel();
   if (!capture) return;
-  await handleRawScan(captureRawLabelValue(capture));
+  await handleHardwareScan(captureRawLabelValue(capture));
 }
 
 // ---- task footer: cancel / finish ----
@@ -526,6 +597,24 @@ function orderTotal(order: ManualReceivingSessionOrder): number {
     <template v-else>
       <p class="scan-banner">{{ $t("manualReceiving.scannedTo", { orderNo: scanOrder?.orderNo }) }}</p>
 
+      <!-- NCC drawno fallback (ad-hoc put-away / picking unified parity):
+           after a drawno_not_found decode error the operator is prompted to
+           scan the reel's parts-name barcode; on success the ORIGINAL label
+           replays through the normal flow automatically. -->
+      <div v-if="drawnoFallback.active.value" class="shelf-banner drawno-fallback-banner">
+        <span class="shelf-banner__label">
+          {{ $t('picking.scanSession.drawnoFallbackBanner', { drawingNo: drawnoFallback.fallback.value?.drawingNo ?? '' }) }}
+        </span>
+        <button
+          type="button"
+          class="shelf-banner__clear"
+          :aria-label="$t('picking.scanSession.drawnoFallbackCancel')"
+          @click="cancelFallback"
+        >
+          ✕
+        </button>
+      </div>
+
       <EmptyState v-if="!scanOrder || scanOrder.items.length === 0" :message="$t('manualReceiving.noScannedItems')" />
 
       <ul v-else class="scan-items">
@@ -565,6 +654,16 @@ function orderTotal(order: ManualReceivingSessionOrder): number {
       v-model="manualEntryOpen"
       :items="[]"
       :commit="commitManualEntry"
+    />
+
+    <!-- NCC drawno fallback prompt: the same ScanBlockDialog look, but it
+         does NOT pause hardware intake — the next scan dismisses it and
+         runs the parts-name learning (owner 2026-12-16 rule). -->
+    <ScanBlockDialog
+      :open="!!drawnoPrompt"
+      :raw="drawnoPrompt?.raw ?? ''"
+      :reason="drawnoPrompt?.reason ?? ''"
+      @confirm="drawnoPrompt = null"
     />
 
     <!-- Edit order no dialog -->
@@ -658,6 +757,36 @@ function orderTotal(order: ManualReceivingSessionOrder): number {
 <style scoped>
 .manual-receiving {
   padding-bottom: 4.5rem;
+}
+/* NCC drawno fallback banner (ad-hoc put-away / picking unified parity) */
+.shelf-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--primary);
+  color: white;
+  border-radius: var(--radius);
+  font-size: 0.9375rem;
+  margin-bottom: 0.75rem;
+}
+.shelf-banner__label {
+  font-weight: 600;
+  opacity: 0.9;
+}
+.shelf-banner__clear {
+  background: rgba(255, 255, 255, 0.2);
+  border: none;
+  color: white;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+.drawno-fallback-banner {
+  background: #fef3c7;
+  color: #92400e;
 }
 .shared-hint {
   margin: 0 0 0.75rem;
