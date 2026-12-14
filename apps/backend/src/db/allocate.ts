@@ -512,20 +512,26 @@ interface TransferSupplyRawRow {
 
 /**
  * Transfer-item supply pair (spec
- * 2026-11-17-internal-transfer-allocation-supply-design.md): the TN-style
- * conversion — receivingSubInventoryRules evaluated with the item's po_no
- * under to_org_id, falling back to the order's to_sub_inventory_code when no
- * rule matches. The pair (not the raw to_ columns) is what picking demand
- * matches on.
+ * 2026-11-17-internal-transfer-allocation-supply-design.md). Precedence
+ * (2026-12-16 owner report: transfer 23679144 set to_sub='HUAWEI-CAR' but the
+ * rule conversion still overrode it, hiding transferSupply for the linked
+ * picking orders): an operator-set to_sub_inventory_code IS the supply pair —
+ * it also matches the put-away destination, which is stamped from the raw
+ * to_ columns. Only when to_sub is empty do we fall back to the TN-style
+ * conversion (receivingSubInventoryRules evaluated with the item's po_no
+ * under to_org_id). The pair (not the raw to_ columns) is what picking
+ * demand matches on.
  */
 export function resolveTransferSupplyPair(
   r: Pick<TransferSupplyRawRow, "toOrgId" | "toSubInventoryCode" | "poNo">
 ): { orgId: number | null; subInventoryCode: string | null } {
   if (r.toOrgId === null) return { orgId: null, subInventoryCode: r.toSubInventoryCode };
+  if (r.toSubInventoryCode !== null && r.toSubInventoryCode !== "") {
+    return { orgId: r.toOrgId, subInventoryCode: r.toSubInventoryCode };
+  }
   return {
     orgId: r.toOrgId,
-    subInventoryCode:
-      matchSubInventoryRule(r.toOrgId, r.poNo, receivingSubInventoryRules()) ?? r.toSubInventoryCode,
+    subInventoryCode: matchSubInventoryRule(r.toOrgId, r.poNo, receivingSubInventoryRules()),
   };
 }
 
