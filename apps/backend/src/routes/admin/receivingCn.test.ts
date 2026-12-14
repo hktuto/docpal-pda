@@ -1204,7 +1204,7 @@ test("orders list: synced order row (kind order) + unmatched workflow in pending
   assert.notEqual(body.pending[0].batchNo, orderBatchNo);
 });
 
-test("orders list: ?status= any-of filter on order rows; hides pending placeholders", async () => {
+test("orders list: ?status= any-of filter on order rows; pending placeholders follow the active view", async () => {
   await reseed(client);
   const token = await login("admin", "DocPalAdmin2026!");
   await seedCnOrderByBatch("CN-20261010-AAAAAA");
@@ -1235,13 +1235,27 @@ test("orders list: ?status= any-of filter on order rows; hides pending placehold
   assert.deepEqual(inHandBody.rows.map((r) => r.batchNo).sort(), ["CN-20261010-AAAAAA", "CN-20261010-CCCCCC"]);
   assert.equal(inHandBody.pending.length, 0);
 
-  // Any-of (comma-joined): unknown statuses simply match nothing.
-  const none = await app.request("/admin/receiving-cn/orders?status=in_hand,pending", {
+  // Any-of (comma-joined): unknown statuses simply match nothing on the
+  // order rows, but the filter overlaps the in-flight set (pending) → the
+  // placeholder still lists (2026-12-16: placeholders are in-flight work,
+  // hidden only by an all-terminal filter).
+  const none = await app.request("/admin/receiving-cn/orders?status=in_hand&status=pending", {
     headers: { Authorization: `Bearer ${token}` },
   });
   const noneBody = (await none.json()) as { total: number; pending: unknown[] };
   assert.equal(noneBody.total, 0);
-  assert.equal(noneBody.pending.length, 0);
+  assert.equal(noneBody.pending.length, 1);
+
+  // Full in-flight view ([pending,scanning,in_hand]) → placeholder visible.
+  const inFlight = await app.request(
+    "/admin/receiving-cn/orders?status=pending&status=scanning&status=in_hand",
+    {
+      headers: { Authorization: `Bearer ${token}` },
+    }
+  );
+  const inFlightBody = (await inFlight.json()) as { total: number; pending: unknown[] };
+  assert.equal(inFlightBody.total, 0);
+  assert.equal(inFlightBody.pending.length, 1);
 });
 
 test("orders list: legacy workflow (no batch_no) matched to its order via invoice_no fallback", async () => {

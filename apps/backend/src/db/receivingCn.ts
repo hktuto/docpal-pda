@@ -1451,9 +1451,15 @@ export async function listCnOrders(
   const term = search?.trim();
   const like = term ? `%${term}%` : null;
   // Any-of order-status filter (repeated ?status= params). Only applies to
-  // the synced order rows — upload placeholders have no order status, so a
-  // status filter hides them entirely.
+  // the synced order rows.
   const statuses = status?.map((s) => s.trim()).filter(Boolean) ?? [];
+  // Upload placeholders have no order status — they are *in-flight* work and
+  // follow the active view. Show them when the filter is empty OR overlaps
+  // the in-flight status set (pending/scanning/in_hand); hide them only when
+  // the filter is entirely terminal/completed (e.g. completed-only [clear]).
+  const IN_FLIGHT_CN_STATUSES = new Set(["pending", "scanning", "in_hand"]);
+  const pendingVisible =
+    statuses.length === 0 || statuses.some((s) => IN_FLIGHT_CN_STATUSES.has(s));
   const rows = await queryAll<CnOrderListRow & { totalCount: number }>(
     db,
     sql`SELECT ro.batch_no AS "batchNo",
@@ -1481,10 +1487,8 @@ export async function listCnOrders(
         ORDER BY ro.created_date DESC, ro.id
         LIMIT ${safePageSize} OFFSET ${(safePage - 1) * safePageSize}`
   );
-  // Upload placeholders have no order status — a status filter hides them.
-  const pending = statuses.length
-    ? []
-    : await queryAll<Omit<CnPendingOrderRow, "kind" | "status"> & { status: string }>(
+  const pending = pendingVisible
+    ? await queryAll<Omit<CnPendingOrderRow, "kind" | "status"> & { status: string }>(
         db,
         sql`SELECT wf.id,
                COALESCE(batch_no, invoice_no) AS "batchNo",
@@ -1503,7 +1507,8 @@ export async function listCnOrders(
                       OR wf.filename ILIKE ${like}
                       OR wf.supplier ILIKE ${like})` : sql``}
         ORDER BY created_date DESC, id`
-      );
+      )
+    : [];
   return {
     rows: rows.map(({ totalCount: _t, ...row }) => ({ ...row, kind: "order" as const })),
     total: rows[0]?.totalCount ?? 0,

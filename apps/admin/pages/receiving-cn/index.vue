@@ -30,8 +30,10 @@ const status = ref<string[]>([]);
 // `clear` lives behind the "include completed" checkbox: unchecked, the
 // dropdown only offers the in-flight statuses and an empty filter means "not
 // completed yet" (sent as an explicit any-of list); checking it adds `clear`
-// to the dropdown and empty = everything. A status filter also hides the
-// upload placeholder rows (they have no order status).
+// to the dropdown and empty = everything. Upload placeholder rows (no order
+// status) follow the in-flight statuses server-side: visible whenever the
+// filter is empty or overlaps pending/scanning/in_hand, hidden only by an
+// all-terminal filter (e.g. completed-only [clear]).
 const STATUSES = ["pending", "scanning", "in_hand", "clear"];
 const COMPLETED_STATUSES = ["clear"];
 const ACTIVE_STATUSES = STATUSES.filter((s) => !COMPLETED_STATUSES.includes(s));
@@ -125,8 +127,8 @@ async function load(opts: { background?: boolean } = {}) {
       search: search.value.trim() || undefined,
       // Unchecked + empty selection still excludes completed statuses; the
       // completed-only alias page defaults empty to the completed statuses.
-      // A status filter also hides the upload placeholder rows server-side,
-      // so the completed view never shows them.
+      // Placeholders are in-flight work server-side: visible unless the
+      // filter is entirely terminal (the completed-only [clear] view).
       status: status.value.length
         ? status.value
         : completedOnly
