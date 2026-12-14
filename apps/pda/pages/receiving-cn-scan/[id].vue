@@ -5,7 +5,7 @@ import { buildCnScanGroups, cnScanGroupKey, type CnScanGroup } from "~/utils/cnS
 import { newClientRequestId } from "~/utils/clientRequestId";
 import { commitErrorCode, isUnknownCommitOutcome } from "~/utils/commitOutcome";
 import { cnDetailHasRequest, normalizePartKey, shouldApplyCnScanDetail } from "~/utils/cnReceivingScan";
-import { parseCnBoxQr, resolveCnBox } from "~/utils/cnBoxQr";
+import { parseCnBoxQr, parseCnKoaCartonCheck, resolveCnBox } from "~/utils/cnBoxQr";
 import { buildCnScanBoxEntries, findCnScanBoxEntry, type CnScanBoxEntry } from "~/utils/cnScanBox";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
@@ -360,6 +360,20 @@ async function handleBoxScan(value: string): Promise<boolean> {
     const entry = findCnScanBoxEntry(scanBoxEntries.value, qr.invoiceNo, resolved.ctnNo);
     if (!entry) {
       showToast(t("receivingScan.box.boxNotFound"));
+      return false;
+    }
+    selectBoxEntry(entry, value);
+    return true;
+  }
+  // KOA carton-check QR (KOA's own system, colon-delimited — 2026-12-11):
+  // "KOACartonCheck:I<invoice>:C<ctn>:Q<qty>" — the I/C prefixes don't match
+  // the bare invoice_no / numeric ctn_no stored on the task lines, so target
+  // by the stripped pair; Q<qty> is only a toast-level sanity hint.
+  const koa = parseCnKoaCartonCheck(value);
+  if (koa) {
+    const entry = findCnScanBoxEntry(scanBoxEntries.value, koa.invoiceNo, koa.ctnNo);
+    if (!entry) {
+      showToast(t("receivingScan.box.wrongOrder"));
       return false;
     }
     selectBoxEntry(entry, value);

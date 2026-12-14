@@ -14,6 +14,32 @@
 //
 // Chrome 101: string math only, no newer Web APIs.
 
+/** KOA carton-check QR (KOA's own system, colon-delimited):
+ *  KOACartonCheck:I<invoice>:C<ctn>:Q<qty> — e.g.
+ *  "KOACartonCheck:I2026036763:C5660:Q68000". The I/C prefixes are KOA's;
+ *  the DB carries the bare invoice no ("2026036763") and numeric ctn ("5660").
+ *  Q<qty> is the box quantity — validated against the matched line when the
+ *  caller has item data. Distinctive "KOACartonCheck:" prefix so this can
+ *  never swallow a real part label. */
+export interface CnKoaCartonCheckQr {
+  invoiceNo: string;
+  ctnNo: string;
+  qty: number;
+}
+
+export function parseCnKoaCartonCheck(raw: string): CnKoaCartonCheckQr | null {
+  const m = /^KOACartonCheck:I([A-Za-z0-9-]+):C([A-Za-z0-9]+):Q(\d+)$/.exec(raw.trim());
+  if (!m) return null;
+  const [, invoiceNo, ctnNoRaw, qtyRaw] = m;
+  const qty = Number(qtyRaw);
+  if (!invoiceNo || !/^[1-9]\d*$/.test(qtyRaw) || !Number.isSafeInteger(qty)) return null;
+  // Normalize the ctn the same way ctnKey does on the entries — leading
+  // zeros ("C05660") collapse to the bare value ("5660"); alphanumeric
+  // boxes ("CW9938") upper-case and keep their letters.
+  const ctnKeyed = ctnKey(ctnNoRaw);
+  return ctnKeyed ? { invoiceNo, ctnNo: ctnKeyed, qty } : null;
+}
+
 export interface CnBoxQr {
   invoiceNo: string;
   boxSeq: number;
@@ -39,11 +65,26 @@ function parsePositiveInt(value: string): number | null {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
-/** Numeric identity of a ctn_no — "038" and "38" are the same box. */
-function numericCtn(ctnNo: string | null | undefined): number | null {
-  const s = (ctnNo ?? "").trim();
-  if (!/^\d+$/.test(s)) return null;
-  return Number(s);
+/** Ctn identity for grouping/sorting: trimmed; pure digits collapse leading
+ *  zeros ("038" and "38" are the same box); letters are upper-cased
+ *  ("w9938" == "W9938"). Returns null for empty/absent values. */
+function ctnKey(ctnNo: string | null | undefined): string | null {
+  const s = (ctnNo ?? "").trim().toUpperCase();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) return String(Number(s));
+  return s;
+}
+
+/** Sort order for a set of ctn keys: pure digits first (numeric order),
+ *  then alphanumerics (lexicographic). Mixed invoices keep the printed-QR
+ *  numbering of their numeric boxes unchanged. */
+function sortCtnKeys(keys: string[]): string[] {
+  const nums: number[] = [];
+  const alphas: string[] = [];
+  for (const k of keys) ( /^\d+$/.test(k) ? nums : alphas ).push(k);
+  nums.sort((a, b) => Number(a) - Number(b));
+  alphas.sort();
+  return [...nums, ...alphas];
 }
 
 /**
@@ -110,19 +151,19 @@ export function listCnBoxes<Line extends CnBoxLine>(
   const entries: CnBoxEntry<Line>[] = [];
   for (const invoiceNo of invoiceOrder) {
     const invoiceItems = byInvoice.get(invoiceNo)!;
-    const ctnNos = new Set<number>();
+    const keys = new Set<string>();
     for (const it of invoiceItems) {
-      const n = numericCtn(it.ctnNo);
-      if (n !== null) ctnNos.add(n);
+      const k = ctnKey(it.ctnNo);
+      if (k !== null) keys.add(k);
     }
-    const sorted = [...ctnNos].sort((a, b) => a - b);
-    for (const [idx, n] of sorted.entries()) {
+    const sorted = sortCtnKeys([...keys]);
+    for (const [idx, k] of sorted.entries()) {
       entries.push({
         invoiceNo,
-        ctnNo: String(n),
+        ctnNo: k,
         boxSeq: idx + 1,
         totalBoxes: sorted.length,
-        lines: invoiceItems.filter((it) => numericCtn(it.ctnNo) === n),
+        lines: invoiceItems.filter((it) => ctnKey(it.ctnNo) === k),
       });
     }
   }
@@ -130,9 +171,9 @@ export function listCnBoxes<Line extends CnBoxLine>(
 }
 
 /**
- * Resolve a parsed QR to a concrete box: the invoice's items' distinct
- * numeric ctn_no values, sorted numerically (ctn_no is text — "10" must not
- * sort before "2"), 1-based index = boxSeq. Lines include fully-put-away
+ * Resolve a parsed QR to a concrete box: the invoice's items' distinct ctn
+ * values — pure digits sorted numerically first, then alphanumerics — with
+ * 1-based index = boxSeq. Lines include fully-put-away
  * rows so a box keeps resolving the same way after partial put-away.
  */
 export function resolveCnBox<Line extends CnBoxLine>(
@@ -141,17 +182,17 @@ export function resolveCnBox<Line extends CnBoxLine>(
 ): CnBoxTarget<Line> | { error: CnBoxResolveError } {
   const invoiceItems = items.filter((it) => (it.invoiceNo ?? null) === qr.invoiceNo);
   if (invoiceItems.length === 0) return { error: "wrong_order" };
-  const ctnNos = new Set<number>();
+  const keys = new Set<string>();
   for (const it of invoiceItems) {
-    const n = numericCtn(it.ctnNo);
-    if (n !== null) ctnNos.add(n);
+    const k = ctnKey(it.ctnNo);
+    if (k !== null) keys.add(k);
   }
-  if (ctnNos.size === 0) return { error: "no_numeric_ctn" };
-  const sorted = [...ctnNos].sort((a, b) => a - b);
+  if (keys.size === 0) return { error: "no_numeric_ctn" };
+  const sorted = sortCtnKeys([...keys]);
   const target = sorted[qr.boxSeq - 1];
   if (target === undefined) return { error: "not_found" };
   return {
     ctnNo: String(target),
-    lines: invoiceItems.filter((it) => numericCtn(it.ctnNo) === target),
+    lines: invoiceItems.filter((it) => ctnKey(it.ctnNo) === target),
   };
 }

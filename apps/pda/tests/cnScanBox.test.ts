@@ -49,20 +49,21 @@ describe('cnScanLineRemaining', () => {
 });
 
 describe('buildCnScanBoxEntries', () => {
-  it('groups lines per numeric ctn and builds one take per open line, capped at remaining', () => {
+  it('groups lines per ctn (digits numerically first, then alpha) and builds one take per open line, capped at remaining', () => {
     const entries = buildCnScanBoxEntries([
       item({ id: 'a', partNo: 'P-A', lineQty: 100, ctnNo: '1' }),
       item({ id: 'b', partNo: 'P-B', lineQty: 50, scanQty: 20, ctnNo: '1' }), // partial
       item({ id: 'c', partNo: 'P-C', lineQty: 10, ctnNo: '2' }),
-      item({ id: 'd', partNo: 'P-D', lineQty: 5, ctnNo: 'not-numeric' }), // not box-targetable
+      item({ id: 'd', partNo: 'P-D', lineQty: 5, ctnNo: 'NOT-NUMERIC' }), // supplier-style alpha ctn — boxable since W9938 support
     ]);
     expect(entries.map((e) => [e.invoiceNo, e.ctnNo])).toEqual([
       ['INV-1', '1'],
       ['INV-1', '2'],
+      ['INV-1', 'NOT-NUMERIC'],
     ]);
     const box1 = entries[0];
     expect(box1.boxSeq).toBe(1);
-    expect(box1.totalBoxes).toBe(2);
+    expect(box1.totalBoxes).toBe(3);
     expect(box1.takes).toEqual([
       { itemId: 'a', qty: 100 },
       { itemId: 'b', qty: 30 },
@@ -71,6 +72,9 @@ describe('buildCnScanBoxEntries', () => {
     expect(box1.doneCount).toBe(0);
     const box2 = entries[1];
     expect(box2.takes).toEqual([{ itemId: 'c', qty: 10 }]);
+    const box3 = entries[2];
+    expect(box3.boxSeq).toBe(3);
+    expect(box3.takes).toEqual([{ itemId: 'd', qty: 5 }]);
   });
 
   it('skips resolved lines and counts NULL-lineQty lines as unknown', () => {

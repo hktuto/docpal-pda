@@ -119,21 +119,30 @@ describe('resolveCnBox', () => {
     expect(
       resolveCnBox({ invoiceNo: 'GZ-26110068', boxSeq: 5, totalBoxes: 4 }, gzItems),
     ).toEqual({ error: 'not_found' });
+    // alphanumeric ctns are boxable now (W9938-style) — an invoice with no
+    // ctn_no at all is what triggers no_numeric_ctn these days
     expect(
       resolveCnBox({ invoiceNo: 'X-9', boxSeq: 1, totalBoxes: 1 }, [
         { invoiceNo: 'X-9', ctnNo: 'X273' },
       ]),
+    ).toEqual({ ctnNo: 'X273', lines: [{ invoiceNo: 'X-9', ctnNo: 'X273' }] });
+    expect(
+      resolveCnBox({ invoiceNo: 'X-9', boxSeq: 1, totalBoxes: 1 }, [{ invoiceNo: 'X-9' }]),
     ).toEqual({ error: 'no_numeric_ctn' });
   });
 
-  it('ignores non-numeric ctn rows when picking the target box', () => {
+  it('mixed numeric + supplier-style alpha ctns: digits take boxSeq order, alpha appended', () => {
     const items = [
-      { invoiceNo: 'X-2', ctnNo: 'X273' }, // supplier-style carton barcode, not a box no
+      { invoiceNo: 'X-2', ctnNo: 'X273' }, // supplier-style carton barcode — now boxable, sorted after digits
       { invoiceNo: 'X-2', ctnNo: '7' },
       { invoiceNo: 'X-2', ctnNo: '8' },
     ];
-    expect(resolveCnBox({ invoiceNo: 'X-2', boxSeq: 1, totalBoxes: 2 }, items)).toMatchObject({
+    expect(listCnBoxes(items).map((b) => b.ctnNo)).toEqual(['7', '8', 'X273']);
+    expect(resolveCnBox({ invoiceNo: 'X-2', boxSeq: 1, totalBoxes: 3 }, items)).toMatchObject({
       ctnNo: '7',
+    });
+    expect(resolveCnBox({ invoiceNo: 'X-2', boxSeq: 3, totalBoxes: 3 }, items)).toMatchObject({
+      ctnNo: 'X273',
     });
   });
 });
@@ -186,15 +195,60 @@ describe('listCnBoxes', () => {
     expect(listCnBoxes(items).map((b) => b.ctnNo)).toEqual(['1', '2', '10']);
   });
 
-  it('skips lines without an invoice no or a numeric ctn; done boxes stay listed', () => {
+  it('skips lines without an invoice no; done boxes stay listed; supplier-style alpha ctns are boxable now', () => {
     const items = [
-      { id: 'a', invoiceNo: 'X-1', ctnNo: 'X273' }, // supplier-style barcode — not boxable
-      { id: 'b', ctnNo: '3' }, // no invoiceNo
+      { id: 'a', invoiceNo: 'X-1', ctnNo: 'X273' }, // supplier-style barcode — boxable since W9938 support
+      { id: 'b', ctnNo: '3' }, // no invoiceNo — still skipped
       { id: 'c', invoiceNo: 'X-1', ctnNo: '7', remainingQty: 0 }, // fully put away
     ];
     const boxes = listCnBoxes(items);
-    expect(boxes).toHaveLength(1);
-    expect(boxes[0]).toMatchObject({ invoiceNo: 'X-1', ctnNo: '7', boxSeq: 1, totalBoxes: 1 });
+    expect(boxes.map((b) => b.ctnNo)).toEqual(['7', 'X273']); // digits first, then alpha
+    expect(boxes[0]).toMatchObject({ invoiceNo: 'X-1', ctnNo: '7', boxSeq: 1, totalBoxes: 2 });
     expect(boxes[0]!.lines.map((l) => l.id)).toEqual(['c']);
+    expect(boxes[1]!.lines.map((l) => l.id)).toEqual(['a']);
+  });
+});
+
+describe('alphanumeric ctn boxes (W9938-style)', () => {
+  const items = [
+    { invoiceNo: 'I2026036763', ctnNo: 'W9938', partNo: 'TLR3AWDTE 2L00F' },
+    { invoiceNo: 'I2026036763', ctnNo: 'W9922', partNo: 'TLR3AWDTE 2L00F' },
+  ];
+
+  it('lists alphanumeric boxes in lexicographic order with boxSeq', () => {
+    expect(listCnBoxes(items)).toEqual([
+      { invoiceNo: 'I2026036763', ctnNo: 'W9922', boxSeq: 1, totalBoxes: 2, lines: [items[1]] },
+      { invoiceNo: 'I2026036763', ctnNo: 'W9938', boxSeq: 2, totalBoxes: 2, lines: [items[0]] },
+    ]);
+  });
+
+  it('sorts pure digits numerically before alphanumerics in a mixed invoice', () => {
+    const mixed = [
+      { invoiceNo: 'INV-1', ctnNo: 'W8758' },
+      { invoiceNo: 'INV-1', ctnNo: '5660' },
+      { invoiceNo: 'INV-1', ctnNo: '38' },
+      { invoiceNo: 'INV-1', ctnNo: '5659' },
+    ];
+    expect(listCnBoxes(mixed).map((e) => e.ctnNo)).toEqual(['38', '5659', '5660', 'W8758']);
+  });
+
+  it('normalizes case and leading zeros in grouping', () => {
+    const mixed = [
+      { invoiceNo: 'INV-2', ctnNo: 'w9938' },
+      { invoiceNo: 'INV-2', ctnNo: 'W9938' },
+      { invoiceNo: 'INV-2', ctnNo: '038' },
+    ];
+    expect(listCnBoxes(mixed).map((e) => e.ctnNo)).toEqual(['38', 'W9938']);
+  });
+
+  it('resolves a printed QR boxSeq against mixed ordering', () => {
+    const mixed = [
+      { invoiceNo: 'INV-1', ctnNo: 'W8758' },
+      { invoiceNo: 'INV-1', ctnNo: '38' },
+    ];
+    expect(resolveCnBox({ invoiceNo: 'INV-1', boxSeq: 2, totalBoxes: 2 }, mixed)).toEqual({
+      ctnNo: 'W8758',
+      lines: [mixed[0]],
+    });
   });
 });
