@@ -30,6 +30,7 @@ import { now } from "./now.js";
 import { emitEvent } from "./events.js";
 import { logTransition, recomputeLot, recomputePickingItem } from "./picking.js";
 import { workLockExpiry, stealAllocationsOnSource, refreshAllocationStatus } from "./allocate.js";
+import { archiveAllocationDeletes, archiveAllocationShrink } from "./allocationHistory.js";
 import { allocations, inventoryTransactions } from "./schema/index.js";
 
 export interface AllocateFormRow {
@@ -295,8 +296,10 @@ async function releaseSourceQty(
     if (remaining <= 0) break;
     const take = Math.min(a.qty, remaining);
     if (take === a.qty) {
+      await archiveAllocationDeletes(tx, { where: sql`id = ${a.id}`, reason: "released", actorId });
       await tx.execute(sql`DELETE FROM allocations WHERE id = ${a.id}`);
     } else {
+      await archiveAllocationShrink(tx, { allocationId: a.id, qty: take, reason: "released", actorId });
       await tx.execute(
         sql`UPDATE allocations SET qty = qty - ${take}, last_update_date = ${now()} WHERE id = ${a.id}`
       );

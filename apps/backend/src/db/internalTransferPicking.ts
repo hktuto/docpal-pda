@@ -12,6 +12,7 @@ import { logTransition, recomputeLot } from "./picking.js";
 import { workLockExpiry, allocateForPickingOrder } from "./allocate.js";
 import { recomputeTransferItem, transferFromScope } from "./internalTransferAllocate.js";
 import { loadInternalTransferItemAvailability } from "./internalTransferAvailability.js";
+import { archiveAllocationDeletes } from "./allocationHistory.js";
 
 // ---------------------------------------------------------------------------
 // Internal transfer PDA flow (spec
@@ -1208,6 +1209,11 @@ export async function finishInternalTransferOrderTx(
           WHERE a.manual AND iti.transfer_order_id = ${order.id}`
     );
     if (manualPins.length > 0) {
+      await archiveAllocationDeletes(tx, {
+        where: sql`${inArray(sql`id`, manualPins.map((p) => p.id))}`,
+        reason: "released",
+        actorId,
+      });
       await queryRun(
         tx,
         sql`DELETE FROM allocations WHERE ${inArray(sql`id`, manualPins.map((p) => p.id))}`

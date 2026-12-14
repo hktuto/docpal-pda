@@ -12,6 +12,7 @@ import { workLockExpiry } from "./allocate.js";
 import { recomputeTransferItem } from "./internalTransferAllocate.js";
 import { autoFinishFullyPickedTransferByPackages } from "./internalTransferPicking.js";
 import { lockInternalTransferOrderRow } from "./internalTransferAvailability.js";
+import { archiveAllocationDeletes, archiveAllocationShrink } from "./allocationHistory.js";
 import { isStepEnabled, outdatedStockYears, pickingFromSubinventoryOrgs, pickingShelfScan, receivingSubInventoryRules, dateCodeFormat } from "../config.js";
 import { dateCodeRank, dateToDateCode, outdatedThresholdRank, swapDateCode, toCanonicalDateCode } from "./dateCode.js";
 import { lotExactDate } from "./lotExactDate.js";
@@ -238,6 +239,10 @@ async function resolveItemSourceScope(
 }
 
 export async function reduceAllocation(tx: DbOrTx, allocationId: string, qty: number): Promise<void> {
+  // Archive the consumed portion before the decrement (audit 2026-12-13:
+  // picking history — a picked allocation must stay visible after the row
+  // drains to 0 and is later wiped).
+  await archiveAllocationShrink(tx, { allocationId, qty, reason: "picked", actorId: null });
   // Conditional decrement — audit 2026-11-03 #2: two scans of one allocation
   // (each read the pre-decrement qty) must not drive it negative. 0 rows =
   // the allocation no longer covers this scan.
@@ -880,6 +885,30 @@ export interface PickingAllocationDetail {
   outdated: boolean;
 }
 
+export interface PickingArchivedAllocationDetail {
+  /** allocation_history row id. */
+  id: string;
+  /** The archived allocation row's original id (RESERVE ledger linkage). */
+  allocationId: string;
+  qty: number;
+  manual: boolean;
+  /** released | picked | stolen | reallocated | auto-released | wipe. */
+  reason: string;
+  actorId: string | null;
+  archivedAt: Date;
+  /** Denormalized display snapshot (allocation_history columns). */
+  partNo: string | null;
+  shelfCode: string | null;
+  lotCode: string | null;
+  dateCode: string | null;
+  coo: string | null;
+  cow: string | null;
+  inventoryLotId: string | null;
+  receivingInvoiceItemId: string | null;
+  receivingOrderId: string | null;
+  internalTransferItemId: string | null;
+}
+
 export interface PickingPackageDetail {
   id: string;
   qty: number;
@@ -956,6 +985,10 @@ export interface PickingItemDetail {
    *  (picking_orders.po_no) and from additional_data's own 'po_no' key. */
   itemOrderNo: string | null;
   allocations: PickingAllocationDetail[];
+  /** History of this item's removed/shrunk-away allocations (allocation
+   *  history archive, 2026-12-13) — released/picked/stolen/… rows stay
+   *  visible in the admin detail after the live rows are gone. */
+  archivedAllocations: PickingArchivedAllocationDetail[];
   packages: PickingPackageDetail[];
 }
 
@@ -1115,7 +1148,7 @@ export async function getPickingOrderDetail(
   );
   if (!order) throw new HTTPException(404, { message: "picking_order_not_found" });
 
-  const items = await queryAll<Omit<PickingItemDetail, "allocations" | "packages">>(
+  const items = await queryAll<Omit<PickingItemDetail, "allocations" | "archivedAllocations" | "packages">>(
     db,
     sql`
       SELECT
@@ -1176,6 +1209,29 @@ export async function getPickingOrderDetail(
           LEFT JOIN internal_transfer_orders ito ON ito.id = iti.transfer_order_id
           WHERE ${inArray(sql`a.picking_item_id`, itemIds)} AND a.qty > 0
           ORDER BY a.created_date, a.id
+        `
+      )
+    : [];
+
+  // Archived allocations (allocation history archive, 2026-12-13): released /
+  // picked / stolen / wiped rows of this order's items, so the admin detail
+  // still shows what happened after the live rows are gone.
+  const archivedAllocations = itemIds.length
+    ? await queryAll<PickingArchivedAllocationDetail & { pickingItemId: string }>(
+        db,
+        sql`
+          SELECT
+            ah.id, ah.allocation_id AS "allocationId", ah.picking_item_id AS "pickingItemId",
+            ah.qty, ah.manual, ah.reason, ah.actor_id AS "actorId", ah.archived_at AS "archivedAt",
+            ah.part_no AS "partNo", ah.shelf_code AS "shelfCode", ah.lot_code AS "lotCode",
+            ah.date_code AS "dateCode", ah.coo, ah.cow,
+            ah.inventory_lot_id AS "inventoryLotId",
+            ah.receiving_invoice_item_id AS "receivingInvoiceItemId",
+            ah.receiving_order_id AS "receivingOrderId",
+            ah.internal_transfer_item_id AS "internalTransferItemId"
+          FROM allocation_history ah
+          WHERE ${inArray(sql`ah.picking_item_id`, itemIds)}
+          ORDER BY ah.archived_at, ah.id
         `
       )
     : [];
@@ -1452,6 +1508,9 @@ export async function getPickingOrderDetail(
             : null,
           outdated: isOutdatedSource(a.lotDateCode ?? toCanonicalDateCode(a.recvDateCode, dateCodeFormat())),
         })),
+      archivedAllocations: archivedAllocations
+        .filter((h) => h.pickingItemId === i.id)
+        .map(({ pickingItemId: _pickingItemId, ...rest }) => rest),
       packages: packages
         .filter((p) => p.pickingItemId === i.id)
         .map(({ pickingItemId: _pickingItemId, ...rest }) => rest),
@@ -4019,6 +4078,11 @@ export async function releaseAllocationsForItemsTx(
         LEFT JOIN receiving_invoice_items rii ON rii.id = a.receiving_invoice_item_id
         WHERE ${inArray(sql`pi.id`, itemIds)} AND a.qty > 0`
   );
+  await archiveAllocationDeletes(tx, {
+    where: sql`${inArray(sql`picking_item_id`, itemIds)}`,
+    reason: "released",
+    actorId,
+  });
   await queryRun(
     tx,
     sql`DELETE FROM allocations WHERE ${inArray(sql`picking_item_id`, itemIds)}`

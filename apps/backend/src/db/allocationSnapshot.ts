@@ -6,6 +6,7 @@ import { emitEvent } from "./events.js";
 import { newId } from "./id.js";
 import { now } from "./now.js";
 import { logTransition } from "./picking.js";
+import { archiveAllocationDeletes, archiveAllocationShrink } from "./allocationHistory.js";
 import { queryAll, queryGet, type DbOrTx } from "./query.js";
 import {
   allocationSnapshotBatches,
@@ -376,8 +377,14 @@ async function releaseAutomatic(
   for (const victim of releasable) {
     if (remaining <= 0) break;
     const take = Math.min(remaining, victim.qty);
-    if (take === victim.qty) await tx.execute(sql`DELETE FROM allocations WHERE id = ${victim.id}`);
-    else await tx.execute(sql`UPDATE allocations SET qty = qty - ${take}, last_update_date = ${now()} WHERE id = ${victim.id}`);
+    if (take === victim.qty) {
+      await archiveAllocationDeletes(tx, { where: sql`id = ${victim.id}`, reason: "reallocated", actorId });
+      await tx.execute(sql`DELETE FROM allocations WHERE id = ${victim.id}`);
+    }
+    else {
+      await archiveAllocationShrink(tx, { allocationId: victim.id, qty: take, reason: "reallocated", actorId });
+      await tx.execute(sql`UPDATE allocations SET qty = qty - ${take}, last_update_date = ${now()} WHERE id = ${victim.id}`);
+    }
     await tx.insert(inventoryTransactions).values({
       id: newId(),
       inventoryLotId: victim.inventoryLotId,

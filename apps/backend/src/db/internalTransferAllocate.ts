@@ -20,6 +20,7 @@ import {
   type DemandRow,
 } from "./allocate.js";
 import { transferConsumedPackageQtySql } from "./internalTransferAvailability.js";
+import { archiveAllocationDeletes } from "./allocationHistory.js";
 
 // ---------------------------------------------------------------------------
 // Internal transfer allocation engine (spec
@@ -1317,6 +1318,7 @@ export async function removeManualTransferPromise(
     );
     if (!row) throw new HTTPException(404, { message: "promise_not_found" });
     if (!row.manual) throw new HTTPException(409, { message: "engine_promise" });
+    await archiveAllocationDeletes(tx, { where: sql`id = ${allocationId}`, reason: "released", actorId });
     await tx.execute(sql`DELETE FROM allocations WHERE id = ${allocationId}`);
     await tx.execute(
       sql`UPDATE picking_items SET allocated_qty = (SELECT COALESCE(SUM(a.qty), 0) FROM allocations a WHERE a.picking_item_id = ${row.pickingItemId}),

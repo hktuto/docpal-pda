@@ -129,6 +129,33 @@ export interface PickingItemRow {
      *  threshold (spec 2026-10-20). */
     outdated: boolean;
   }[];
+  /** History of this item's removed/shrunk-away allocations (allocation
+   *  history archive, 2026-12-13): released/picked/stolen/reallocated/…
+   *  rows stay visible after the live rows are gone. Optional — backends
+   *  predating the feature omit it. */
+  archivedAllocations?: {
+    /** allocation_history row id. */
+    id: string;
+    /** The archived allocation row's original id (RESERVE ledger linkage). */
+    allocationId: string;
+    qty: number;
+    manual: boolean;
+    /** released | picked | stolen | reallocated | auto-released | wipe. */
+    reason: string;
+    actorId: string | null;
+    archivedAt: string;
+    /** Denormalized display snapshot (allocation_history columns). */
+    partNo: string | null;
+    shelfCode: string | null;
+    lotCode: string | null;
+    dateCode: string | null;
+    coo: string | null;
+    cow: string | null;
+    inventoryLotId: string | null;
+    receivingInvoiceItemId: string | null;
+    receivingOrderId: string | null;
+    internalTransferItemId: string | null;
+  }[];
   packages: {
     id: string;
     qty: number;

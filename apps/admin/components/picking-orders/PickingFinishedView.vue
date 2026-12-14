@@ -735,6 +735,11 @@ defineExpose({
           </template>
         </AllocationsTooltip>
         <span v-if="row.allocations.length === 0" class="muted">—</span>
+        <AllocationsArchivedAllocationRow
+          v-for="h in row.archivedAllocations ?? []"
+          :key="h.id"
+          :a="h"
+        />
       </template>
       <template #cell-packages="{ row }">
         <div v-for="p in row.packages" :key="p.id">

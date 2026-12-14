@@ -5,6 +5,7 @@ export * from "./picking.js";
 export * from "./inventory.js";
 export * from "./internal-transfer.js";
 export * from "./allocation.js";
+export * from "./allocationHistory.js";
 export * from "./allocationSnapshot.js";
 export * from "./audit.js";
 export * from "./events.js";
