@@ -4,6 +4,26 @@
     <EmptyState v-else-if="error" error>{{ $t('common.errorPrefix', { message: error }) }}</EmptyState>
 
     <template v-else-if="order">
+      <!-- NCC drawno fallback (owner 2026-12-14, ad-hoc put-away / picking
+           unified parity): after a drawno_not_found 409 the operator is
+           prompted to scan the reel's parts-name barcode; on success the
+           ORIGINAL label replays through the normal scan flow. -->
+      <section v-if="receivingScan.drawnoFallback.active.value" class="section">
+        <div class="shelf-banner drawno-fallback-banner">
+          <span class="shelf-banner__label">
+            {{ $t('picking.scanSession.drawnoFallbackBanner', { drawingNo: receivingScan.drawnoFallback.fallback.value?.drawingNo ?? '' }) }}
+          </span>
+          <button
+            type="button"
+            class="shelf-banner__clear"
+            :aria-label="$t('picking.scanSession.drawnoFallbackCancel')"
+            @click="receivingScan.cancelFallback()"
+          >
+            ✕
+          </button>
+        </div>
+      </section>
+
       <ScanFab
         v-if="order.status === 'provisional_received'"
         :loading="scanning"
@@ -73,6 +93,16 @@
         :commit="commitManualEntry"
         @committed="onManualEntryCommitted"
       />
+
+      <!-- NCC drawno fallback prompt: the same ScanBlockDialog look, but it
+           does NOT pause hardware intake — the next scan dismisses it and
+           runs the parts-name learning (owner 2026-12-16 rule). -->
+      <ScanBlockDialog
+        :open="!!receivingScan.drawnoPrompt.value"
+        :raw="receivingScan.drawnoPrompt.value?.raw ?? ''"
+        :reason="receivingScan.drawnoPrompt.value?.reason ?? ''"
+        @confirm="receivingScan.drawnoPrompt.value = null"
+      />
     </template>
 
   </div>
@@ -96,6 +126,8 @@ import { useFlowSteps } from "~/composables/useFlowSteps";
 import { useToast } from "~/composables/useToast";
 import ReportIssueModal from "~/components/ReportIssueModal.vue";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
+import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
+import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
 import type { PageHeaderAction } from "~/composables/usePageHeader";
 import { DisplayReceivingItem, DisplayReceivingOrder } from "~/components/receiving/types";
 import type {
@@ -125,19 +157,7 @@ const order = ref<DisplayReceivingOrder | null>(null);
 const pickingOrders = ref<ReceivingPickingOrder[]>([]);
 const saving = ref<Record<string, boolean>>({});
 const confirming = ref(false);
-const {
-  scan,
-  submitRaw,
-  pickCandidate,
-  applyRows,
-  closeMulti,
-  scanning,
-  applying,
-  review,
-  reviewOpen,
-  multiReview,
-  multiOpen,
-} = useReceivingScan({
+const receivingScan = useReceivingScan({
   onApplied: async () => {
     await load();
     showToast(t("common.scanSuccess"));
@@ -153,22 +173,51 @@ const {
       }))
     ),
 });
+const {
+  scan,
+  submitRaw,
+  pickCandidate,
+  applyRows,
+  closeMulti,
+  scanning,
+  applying,
+  review,
+  reviewOpen,
+  multiReview,
+  multiOpen,
+} = receivingScan;
 
 const multiResults = ref<MultiApplyResult[] | null>(null);
 
 // Restrict the hardware decoder to the supplier's barcode-type whitelist
-// while this order is open (no-op when the profile has none).
-useSupplierSymbologyScope(computed(() => order.value?.supplier?.code ?? undefined));
+// while this order is open (no-op when the profile has none). Widened to no
+// restriction while the NCC drawno fallback is active — the parts-name
+// barcode's symbology (usually Code128) is outside the whitelist
+// (ad-hoc put-away / picking unified parity).
+useSupplierSymbologyScope(
+  computed(() =>
+    receivingScan.drawnoFallback.active.value
+      ? undefined
+      : order.value?.supplier?.code ?? undefined
+  )
+);
 
 useHardwareScanner({
   enabled: () => !reviewOpen.value && !multiOpen.value && !manualEntryOpen.value,
   onScan: async (rawValue: string) => {
+    // NCC drawno fallback active: the scan is the reel's parts-name barcode —
+    // learn it, then replay the original label (takes priority over the
+    // normal submit; the symbology scope above is widened while active).
+    if (receivingScan.drawnoFallback.active.value) {
+      return await receivingScan.submitFallbackScan(orderId, rawValue);
+    }
     const result = await submitRaw(orderId, rawValue, order.value?.supplier?.code ?? undefined);
     if (result.status === "error") {
       showToast(result.message);
       return false;
     }
-    // applied → onApplied reloaded + toasted; review → modal opened.
+    // applied → onApplied reloaded + toasted; review → modal opened;
+    // fallback → prompt dialog up (drawnoFallback activated).
   },
 });
 
@@ -335,6 +384,16 @@ async function load() {
 }
 
 async function openScan() {
+  // NCC drawno fallback active: the capture is the reel's parts-name
+  // barcode — learn it, then replay the original label.
+  if (receivingScan.drawnoFallback.active.value) {
+    const capture = await captureLabel();
+    if (!capture) return;
+    // submitFallbackScan surfaces failures in the prompt dialog itself
+    // (it stays up for the next scan).
+    await receivingScan.submitFallbackScan(orderId, captureRawLabelValue(capture));
+    return;
+  }
   const result = await scan(orderId, order.value?.supplier?.code ?? undefined);
   if (result.status === "error") {
     showToast(result.message);
@@ -476,6 +535,43 @@ useVisibleReload(load);
   margin-bottom: 1rem;
   overflow-x: auto;
   padding-bottom: 0.25rem;
+}
+
+/* NCC drawno fallback banner (ad-hoc put-away / picking unified parity) */
+.section {
+  margin-bottom: 1rem;
+}
+
+.shelf-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--primary);
+  color: white;
+  border-radius: var(--radius);
+  font-size: 0.9375rem;
+}
+
+.shelf-banner__label {
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.shelf-banner__clear {
+  background: rgba(255, 255, 255, 0.2);
+  border: none;
+  color: white;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.drawno-fallback-banner {
+  background: #fef3c7;
+  color: #92400e;
 }
 
 .tab-badge {

@@ -8,6 +8,24 @@
         {{ $t('pack.heldBy', { name: heldByOther }) }}
       </div>
 
+      <!-- NCC drawno fallback (owner 2026-12-14, ad-hoc put-away / picking
+           unified parity): after a drawno_not_found decode error the
+           operator is prompted to scan the reel's parts-name barcode; on
+           success the ORIGINAL label replays through the normal flow. -->
+      <div v-if="drawnoFallback.active.value" class="work-lock-banner drawno-fallback-banner">
+        <span class="drawno-fallback-banner__label">
+          {{ $t('picking.scanSession.drawnoFallbackBanner', { drawingNo: drawnoFallback.fallback.value?.drawingNo ?? '' }) }}
+        </span>
+        <button
+          type="button"
+          class="drawno-fallback-banner__clear"
+          :aria-label="$t('picking.scanSession.drawnoFallbackCancel')"
+          @click="cancelFallback"
+        >
+          ✕
+        </button>
+      </div>
+
       <div v-if="complete && !detail.order.packConfirmedAt" class="complete-banner">
         <p class="complete-banner__title">{{ $t('pack.readyToConfirm') }}</p>
         <p class="complete-banner__hint">{{ $t('pack.readyHint') }}</p>
@@ -386,6 +404,16 @@
         :aria-label="$t('pack.scan')"
         @click="captureScan"
       />
+
+      <!-- NCC drawno fallback prompt: the same ScanBlockDialog look, but it
+           does NOT pause hardware intake — the next scan dismisses it and
+           runs the parts-name learning (owner 2026-12-16 rule). -->
+      <ScanBlockDialog
+        :open="!!drawnoPrompt"
+        :raw="drawnoPrompt?.raw ?? ''"
+        :reason="drawnoPrompt?.reason ?? ''"
+        @confirm="drawnoPrompt = null"
+      />
     </template>
   </div>
 </template>
@@ -419,6 +447,8 @@ import {
 } from "~/utils/print";
 import { ApiError } from "~/services/apiClient";
 import { I18nError } from "~/composables/i18nError";
+import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
+import { useDrawnoFallback } from "~/composables/useDrawnoFallback";
 import EmptyState from "~/components/EmptyState.vue";
 import InlineSpinner from "~/components/InlineSpinner.vue";
 import ScanFab from "~/components/ScanFab.vue";
@@ -850,6 +880,67 @@ async function printCarton(ruleId: string) {
 
 const scanning = ref(false);
 
+// NCC drawno fallback (owner 2026-12-14, ad-hoc put-away / picking unified
+// parity): a drawing-code label hard-fails decode with drawno_not_found —
+// the fallback prompts for the reel's parts-name barcode, learns it via
+// POST /scan/drawno-learn (targets scope the learning to this order's
+// parts), then the ORIGINAL label replays through the normal flow.
+const drawnoFallback = useDrawnoFallback(warehouse, () =>
+  (detail.value?.groups ?? []).flatMap((g) =>
+    [g.partNo, g.wclItemNo].filter((v): v is string => !!v)
+  )
+);
+// Separate state from the other dialogs (owner 2026-12-16 rule): the prompt
+// never pauses hardware intake — the next scan dismisses it and runs the
+// parts-name learning.
+const drawnoPrompt = ref<{ raw: string; reason: string } | null>(null);
+
+/** Activate the fallback on a drawno_not_found decode error (returns false
+ *  for any other error — the caller keeps its normal handling). */
+function activateDrawnoFallback(e: unknown, raw: string): boolean {
+  if (!drawnoFallback.start(e, raw)) return false;
+  drawnoPrompt.value = {
+    raw: raw.trim(),
+    reason: t("picking.scanSession.drawnoFallbackPrompt", {
+      drawingNo: drawnoFallback.fallback.value?.drawingNo ?? "",
+    }),
+  };
+  return true;
+}
+
+/** Parts-name scan while the fallback is active (gun + camera share it):
+ *  learn the drawing-code association; on success replay the ORIGINAL
+ *  label through the normal flow; on failure keep the fallback active and
+ *  surface the server reason in the prompt. */
+async function handleFallbackScan(rawValue: string): Promise<boolean> {
+  drawnoPrompt.value = null;
+  const drawingNo = drawnoFallback.fallback.value?.drawingNo ?? "";
+  try {
+    const outcome = await drawnoFallback.scanPartName(rawValue);
+    if (!outcome.ok || !outcome.replay) {
+      drawnoPrompt.value = {
+        raw: rawValue.trim(),
+        reason: t(`errors.${outcome.message ?? "part_not_found"}`),
+      };
+      return false;
+    }
+    showToast(t("picking.scanSession.drawnoLearned", { drawingNo }));
+    return await handleScan(outcome.replay);
+  } catch (e) {
+    // Network / request failure: the fallback stays active, report like
+    // any other failed request.
+    drawnoPrompt.value = { raw: rawValue.trim(), reason: errorMessage(e) };
+    return false;
+  }
+}
+
+// Banner ✕ exit: cancel the fallback mode AND close the prompt dialog if
+// it is still up (otherwise the dialog would linger with no banner).
+function cancelFallback() {
+  drawnoFallback.cancel();
+  drawnoPrompt.value = null;
+}
+
 /**
  * Server pack-scan errors → operator toasts. The backend reports domain
  * errors as plain-text snake_case (I18nError) or a structured 409 body
@@ -906,6 +997,10 @@ async function handleScan(rawValue: string): Promise<boolean> {
   const raw = rawValue.trim();
   if (!raw || scanning.value) return false;
   if (heldByOther.value) return false;
+  // NCC drawno fallback active: the scan is the reel's parts-name barcode —
+  // learn it, then replay the original label (the page has no symbology
+  // restriction, so the usually-Code128 name barcode decodes).
+  if (drawnoFallback.active.value) return await handleFallbackScan(raw);
   const modeOn = boxPerItemMode.value;
   if (!modeOn && !currentBoxId.value) {
     showToast(t("pack.noBoxSelected"));
@@ -929,6 +1024,10 @@ async function handleScan(rawValue: string): Promise<boolean> {
     await load();
     return true;
   } catch (e) {
+    // NCC drawno fallback: the drawno_not_found hard error becomes the
+    // actionable parts-name prompt — the scan is handled (no error beep);
+    // other errors keep the generic pack error message.
+    if (activateDrawnoFallback(e, raw)) return true;
     showToast(packErrorMessage(e));
     return false;
   } finally {
@@ -1009,6 +1108,28 @@ usePageHeader({
   font-size: 0.875rem;
   padding: 0.6rem 1rem;
   margin-bottom: 1rem;
+}
+
+/* NCC drawno fallback: amber — an actionable mode, not an error state
+   (ad-hoc put-away / picking unified parity). */
+.drawno-fallback-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.drawno-fallback-banner__label {
+  font-weight: 600;
+}
+
+.drawno-fallback-banner__clear {
+  background: transparent;
+  border: none;
+  color: #92400e;
+  font-size: 1rem;
+  cursor: pointer;
+  padding: 0 0.25rem;
 }
 
 .complete-banner {

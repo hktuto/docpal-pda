@@ -7,6 +7,7 @@ import { setupTestDb, reseed, ensureWclPartDrawnoTable, type TestDb } from "./te
 import { queryAll, queryGet } from "./query.js";
 import { decodeKoaDateCode, decodeKoaQty, decodeYywwDateCode, decodeYyyymmMidmonthDateCode, normalizePartNo, parseQrRaw } from "../decode/codecs.js";
 import { builtinSupplierProfiles } from "./seed-supplier-profiles.js";
+import { learnDrawnoPart } from "./drawnoLearn.js";
 import { insertReceivingOrder } from "./test-fixtures.js";
 import { _setReceivingSubInventoryRulesForTests } from "../config.js";
 import {
@@ -687,7 +688,7 @@ test("scan: NCC raw QR matches via the wcl_part_drawno drawing-number lookup", a
   assert.equal(txn!.qtyDelta, 200);
 });
 
-test("scan: NCC raw QR without a drawno row still 409s no_match (fallback preserved)", async () => {
+test("scan: NCC raw QR without a drawno row 409s drawno_not_found with the drawing code (fallback prompt)", async () => {
   await reseed(client);
   const actorId = await actorIdOf("operator");
   await setupNccDrawnoWorld();
@@ -702,6 +703,39 @@ test("scan: NCC raw QR without a drawno row still 409s no_match (fallback preser
   });
 
   const err = await catchHttp(scanReceivingOrder(client.db, orderId, { actorId, raw: NCC_RAW }));
+  assert.equal(err.status, 409);
+  const body = await err.getResponse().json();
+  // Structured body (ad-hoc put-away shape): the drawing code rides along so
+  // the PDA can open the parts-name fallback scan instead of no_match.
+  assert.equal(body.message, "drawno_not_found");
+  assert.equal(body.drawingNo, "424307");
+
+  // After the operator scans the parts name (drawno-learn records the
+  // association), the ORIGINAL label replays through the normal scan.
+  await learnDrawnoPart(client.db, { drawno: "424307", partName: "EKLJ401ELL470MM20S", targets: ["NCC-EKLJ401ELL470MM20S"] });
+  const item = await scanReceivingOrder(client.db, orderId, { actorId, raw: NCC_RAW });
+  assert.equal(item.wclItemNo, "NCC-EKLJ401ELL470MM20S");
+  assert.equal(item.partNo, "EKLJ401ELL470MM20S");
+});
+
+test("scan: non-NCC label on a mixed-brand order keeps the generic no_match (review modal preserved)", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf("operator");
+  await setupNccDrawnoWorld();
+  // A second profile whose template ALSO parses this raw (winning candidate
+  // is not NCC) would be over-engineering — instead verify the gate directly:
+  // a drawing-code-shaped partNo with NO raw (manual scan) never reports
+  // drawno_not_found, because no NCC template parsed it.
+  const orderId = await insertReceivingOrder(client.db, "NCC-SCAN-3", {
+    order: { supplierCode: "23" },
+    invoices: [
+      {
+        invoiceNo: "INV-NCC-3",
+        items: [{ partNo: "EKLJ401ELL470MM20S", wclItemNo: "NCC-EKLJ401ELL470MM20S", lineQty: 200 }],
+      },
+    ],
+  });
+  const err = await catchHttp(scanReceivingOrder(client.db, orderId, { actorId, partNo: "999999", qty: 1 }));
   assert.equal(err.status, 409);
   const body = await err.getResponse().json();
   assert.equal(body.message, "no_match");

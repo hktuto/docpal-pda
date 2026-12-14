@@ -10,7 +10,7 @@ import { emitEvent } from "./events.js";
 import { normalizePartNo, parseQrRaw } from "../decode/codecs.js";
 import { listDateCodePeriods } from "./dateCodePeriods.js";
 import { lookupPartKeyCandidates } from "./partIdentity.js";
-import { lookupPartsByDrawingNo } from "./partDrawno.js";
+import { isDrawnoTableMissing, lookupPartsByDrawingNo } from "./partDrawno.js";
 import { createPutAwayTaskTx } from "./putawaytasks.js";
 import { isStepEnabled, putAwayConfig, receivingSubInventoryRules, dateCodeFormat, type SubInventoryRuleGroup } from "../config.js";
 import { logTransition } from "./picking.js";
@@ -273,8 +273,9 @@ interface ScanItemRow extends ScanReceivingResult {
   partWclItemNo: string | null;
 }
 
-/** 409 with a JSON body ({message, candidates}) — supersedes old scan-candidates. */
-function matchConflict(body: { message: "no_match" | "multiple_matches"; candidates: ScanMatchCandidate[] }): HTTPException {
+/** 409 with a JSON body ({message, candidates} or {message, drawingNo}) —
+ *  supersedes old scan-candidates. */
+function matchConflict(body: { message: "no_match" | "multiple_matches" | "drawno_not_found"; candidates?: ScanMatchCandidate[]; drawingNo?: string }): HTTPException {
   return new HTTPException(409, {
     res: new Response(JSON.stringify(body), {
       status: 409,
@@ -348,6 +349,7 @@ export async function scanReceivingOrder(
     // counter-period rows (rolling 10→99 cycles) from the DB.
     const raw = input.raw?.trim() || null;
     let parsed: ReturnType<typeof parseQrRaw> = {};
+    let parsedBrands: string[] | null = null;
     if (raw) {
       const candidates: { qrTemplate: string | null; qtyEncoding: string | null; dateCodeEncoding: string | null; brands: string[] | null }[] = [];
       if (ro.qrTemplate) {
@@ -374,7 +376,13 @@ export async function scanReceivingOrder(
         candidates.some((c) => c.dateCodeEncoding === "koa_month_counter") ? await listDateCodePeriods(tx) : undefined;
       for (const candidate of candidates) {
         parsed = parseQrRaw(raw, candidate.qrTemplate, candidate.qtyEncoding, candidate.dateCodeEncoding, dateCodePeriods, dateCodeFormat(), candidate.brands);
-        if (parsed.partNo) break;
+        if (parsed.partNo) {
+          // The winning template's brands gate the NCC drawno handling below
+          // (mirror of the decode authority's resolver dispatch): an NCC
+          // label's itemId IS the drawing code, a non-NCC template's is not.
+          parsedBrands = candidate.brands;
+          break;
+        }
       }
     }
     const partNo = input.partNo ?? parsed.partNo ?? null;
@@ -427,9 +435,19 @@ export async function scanReceivingOrder(
     }
     // NCC labels carry the numeric drawing code as itemId (never the MPN or
     // WCL item no) — resolve it via wcl_part_drawno and retry the union match
-    // with the resolved wcl_item_no / part_no values.
-    if (matches.length === 0 && partNo && ro.brands?.includes("NCC")) {
+    // with the resolved wcl_item_no / part_no values. When the drawing code
+    // has NO row in the map, hard-fail with the actionable drawno_not_found
+    // (2026-12-14 owner decision, ad-hoc put-away / picking unified parity):
+    // the PDA turns it into the parts-name fallback scan instead of the
+    // generic no_match review modal. Gated on the WINNING template's brands
+    // (not the order's brand list) so a foreign label on a mixed-brand order
+    // keeps the review-modal path. A missing wcl_part_drawno TABLE stays
+    // soft (dev provisioning) — same exception as the decode resolver.
+    if (matches.length === 0 && partNo && parsedBrands?.includes("NCC")) {
       const drawnoMatches = await lookupPartsByDrawingNo(tx, partNo);
+      if (drawnoMatches.length === 0 && !isDrawnoTableMissing()) {
+        throw matchConflict({ message: "drawno_not_found", drawingNo: partNo });
+      }
       const norms = new Set(
         drawnoMatches
           .flatMap((m) => [m.wclItemNo, m.partNo])

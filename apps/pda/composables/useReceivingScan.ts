@@ -7,6 +7,9 @@ import {
 } from "~/composables/useLabelScan";
 import { useErrorMessage } from "~/composables/errorMessage";
 import { useWarehouse } from "~/composables/useWarehouse";
+import { useToast } from "~/composables/useToast";
+import { useDrawnoFallback } from "~/composables/useDrawnoFallback";
+import { I18nError } from "~/composables/i18nError";
 import { extractMultiItemRows } from "~/utils/parseOcrScan";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import type {
@@ -37,6 +40,9 @@ export type ReceivingScanOutcome =
   | { status: "applied" }
   | { status: "review" }
   | { status: "cancelled" }
+  /** drawno_not_found 409 — the fallback mode activated (banner + prompt
+   *  up); the next scan is the reel's parts-name barcode. */
+  | { status: "fallback" }
   | { status: "error"; message: string };
 
 export interface UseReceivingScanOptions {
@@ -62,6 +68,7 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
   const errorMessage = useErrorMessage();
   const { parseRawValue } = useLabelScan();
   const { t, te } = useI18n();
+  const { showToast } = useToast();
 
   /** Translate a server snake_code message when an errors.* key exists. */
   function serverErrorMessage(err: unknown): string {
@@ -82,6 +89,21 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
   } | null>(null);
   const multiOpen = ref(false);
 
+  // NCC drawno fallback (owner 2026-12-14, ad-hoc put-away / picking
+  // unified parity): the server hard-fails a drawing-code label with 409
+  // drawno_not_found — the fallback prompts for the reel's parts-name
+  // barcode, learns it via POST /scan/drawno-learn (targets scope the
+  // learning to this order's parts), then the ORIGINAL label replays
+  // through the normal scan flow. drawnoPrompt is a separate state from
+  // reviewOpen/multiOpen (owner 2026-12-16 rule): it never blocks the
+  // scanner — the next scan dismisses it and runs the learning.
+  const drawnoFallback = useDrawnoFallback(warehouse, () =>
+    (options.scanItems?.() ?? []).flatMap((i) =>
+      [i.partNo, i.wclItemNo].filter((v): v is string => !!v)
+    )
+  );
+  const drawnoPrompt = ref<{ raw: string; reason: string } | null>(null);
+
   let lastOrderId = "";
   let lastRaw: string | undefined;
   let lastSupplierCode: string | undefined;
@@ -95,6 +117,14 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
       (message === "no_match" || message === "multiple_matches") &&
       Array.isArray(e.body.candidates)
     );
+  }
+
+  /** Structured 409 drawno_not_found (server-side NCC drawing-code scan,
+   *  2026-12-14 owner decision): body {message, drawingNo} — no candidates,
+   *  so the generic no_match review modal must NOT open; the PDA turns the
+   *  scan into the parts-name fallback prompt instead. */
+  function isDrawnoNotFound(e: unknown): e is ApiError & { body: { message: "drawno_not_found"; drawingNo?: string } } {
+    return e instanceof ApiError && e.status === 409 && e.body?.message === "drawno_not_found";
   }
 
   async function submit(
@@ -127,6 +157,27 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
       await options.onApplied?.();
       return { status: "applied" };
     } catch (e) {
+      // NCC drawno fallback: a raw label whose drawing code has no
+      // wcl_part_drawno row 409s drawno_not_found (no candidates) —
+      // activate the fallback instead of the review modal / error toast.
+      if (input.raw && isDrawnoNotFound(e)) {
+        const started = drawnoFallback.start(
+          new I18nError("drawno_not_found", { drawingNo: e.body.drawingNo ?? "" }),
+          input.raw
+        );
+        if (started) {
+          lastOrderId = orderId;
+          if (input.raw) lastRaw = input.raw;
+          lastSupplierCode = supplierCode;
+          drawnoPrompt.value = {
+            raw: input.raw.trim(),
+            reason: t("picking.scanSession.drawnoFallbackPrompt", {
+              drawingNo: drawnoFallback.fallback.value?.drawingNo ?? "",
+            }),
+          };
+          return { status: "fallback" };
+        }
+      }
       if (isMatchConflict(e)) {
         const candidates = e.body.candidates as ReceivingScanCandidate[];
         // A label whose items table lists several parts parses into 2+ rows:
@@ -182,7 +233,7 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
       if (!capture) return { status: "cancelled" };
       const result = await submit(orderId, { raw: captureRawLabelValue(capture) }, supplierCode);
       if (result.status === "error") playScanError();
-      else playScanSuccess();
+      else if (result.status !== "fallback") playScanSuccess();
       return result;
     } catch (e) {
       playScanError();
@@ -204,6 +255,46 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
     } finally {
       scanning.value = false;
     }
+  }
+
+  /** Parts-name scan while the NCC drawno fallback is active (gun + camera
+   *  share it): learn the drawing-code association; on success replay the
+   *  ORIGINAL label through the normal scan flow; on failure keep the
+   *  fallback active and surface the server reason in the prompt (same
+   *  dialog, updated reason — it stays up for the next scan). Returns
+   *  true when the learning succeeded (the caller buzzes only failures). */
+  async function submitFallbackScan(orderId: string, rawValue: string): Promise<boolean> {
+    drawnoPrompt.value = null;
+    const drawingNo = drawnoFallback.fallback.value?.drawingNo ?? "";
+    try {
+      const outcome = await drawnoFallback.scanPartName(rawValue);
+      if (!outcome.ok || !outcome.replay) {
+        drawnoPrompt.value = {
+          raw: rawValue.trim(),
+          reason: t(`errors.${outcome.message ?? "part_not_found"}`),
+        };
+        return false;
+      }
+      showToast(t("picking.scanSession.drawnoLearned", { drawingNo }));
+      const result = await submitRaw(orderId, outcome.replay, lastSupplierCode);
+      if (result.status === "error") {
+        showToast(result.message);
+        return false;
+      }
+      return result.status === "applied";
+    } catch (e) {
+      // Network / request failure: the fallback stays active, report like
+      // any other failed request.
+      drawnoPrompt.value = { raw: rawValue.trim(), reason: errorMessage(e) };
+      return false;
+    }
+  }
+
+  /** Banner ✕ exit: cancel the fallback mode AND close the prompt dialog
+   *  if it is still up (otherwise the dialog would linger with no banner). */
+  function cancelFallback(): void {
+    drawnoFallback.cancel();
+    drawnoPrompt.value = null;
   }
 
   /** Review-modal pick: resend with the candidate's part number + chosen qty. */
@@ -276,5 +367,9 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
     pickCandidate,
     applyRows,
     closeMulti,
+    drawnoFallback,
+    drawnoPrompt,
+    submitFallbackScan,
+    cancelFallback,
   };
 }
