@@ -10,7 +10,7 @@ import { test, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { setupTestDb, type TestDb } from "./test-helper.js";
+import { setupTestDb, ensureWclPartDrawnoTable, type TestDb } from "./test-helper.js";
 import { learnDrawnoPart } from "./drawnoLearn.js";
 import { lookupPartsByDrawingNo } from "./partDrawno.js";
 import { queryAll } from "./query.js";
@@ -19,12 +19,10 @@ let client: TestDb;
 
 before(async () => {
   client = await setupTestDb();
-  await client.db.execute(sql`CREATE TABLE IF NOT EXISTS wcl_part_drawno (
-    id varchar(100) PRIMARY KEY,
-    wcl_part_no varchar(255) NOT NULL,
-    drawno varchar(2000) NOT NULL
-  )`);
-  await client.db.execute(sql`ALTER TABLE wcl_part_drawno ADD COLUMN IF NOT EXISTS organization_id bigint`);
+  // Remote-shaped fixture (owner 2026-12-16 regression): the real table
+  // carries a NOT NULL inventory_item_id — the learned-row INSERT (with its
+  // -1 sentinel) must survive it.
+  await ensureWclPartDrawnoTable(client);
 });
 
 beforeEach(async () => {
@@ -60,6 +58,16 @@ test("master match records the association and the drawing code then resolves", 
   assert.equal(result.wclItemNo, "NCC-EKLJ401ELL470MM20S");
   assert.equal(result.recorded, true);
   assert.equal(await drawnoRowCount("424307"), 1);
+
+  // Owner 2026-12-16 regression (POST /scan/drawno-learn 500): the NOT NULL
+  // inventory_item_id column must be filled — the learned row carries the
+  // fixed -1 sentinel (no consumer reads it; never collides with real
+  // upstream ids, self-heals through re-learning after a re-sync).
+  const stored = await queryAll<{ inventoryItemId: string }>(
+    client.db,
+    sql`SELECT inventory_item_id AS "inventoryItemId" FROM wcl_part_drawno WHERE drawno = '424307'`
+  );
+  assert.deepEqual(stored.map((r) => r.inventoryItemId), ["-1"]);
 
   // The whole point: the normal drawno lookup (the NCC resolver's path)
   // resolves the learned drawing code from now on.

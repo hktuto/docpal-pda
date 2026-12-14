@@ -7,22 +7,16 @@ import { test, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
-import { setupTestDb, type TestDb } from "./test-helper.js";
+import { setupTestDb, ensureWclPartDrawnoTable, type TestDb } from "./test-helper.js";
 import { lookupPartsByDrawingNo } from "./partDrawno.js";
 
 let client: TestDb;
 
 before(async () => {
   client = await setupTestDb();
-  await client.db.execute(sql`CREATE TABLE IF NOT EXISTS wcl_part_drawno (
-    id varchar(100) PRIMARY KEY,
-    wcl_part_no varchar(255) NOT NULL,
-    drawno varchar(2000) NOT NULL
-  )`);
-  // the real table carries the upstream org id and the lookup is org-scoped
-  // (DRAWNO_ORG_ID) — add it idempotently in case a pre-existing test-db
-  // table (created without the column) survives from an earlier run.
-  await client.db.execute(sql`ALTER TABLE wcl_part_drawno ADD COLUMN IF NOT EXISTS organization_id bigint`);
+  // remote-shaped fixture (NOT NULL inventory_item_id like the upstream
+  // table) — see ensureWclPartDrawnoTable in test-helper.ts.
+  await ensureWclPartDrawnoTable(client);
 });
 
 beforeEach(async () => {
@@ -32,7 +26,8 @@ beforeEach(async () => {
 
 async function insertDrawno(wclPartNo: string, drawno: string, organizationId = 160): Promise<void> {
   await client.db.execute(
-    sql`INSERT INTO wcl_part_drawno (id, wcl_part_no, drawno, organization_id) VALUES (${randomUUID()}, ${wclPartNo}, ${drawno}, ${organizationId})`
+    sql`INSERT INTO wcl_part_drawno (id, wcl_part_no, inventory_item_id, drawno, organization_id)
+        VALUES (${randomUUID()}, ${wclPartNo}, 116630, ${drawno}, ${organizationId})`
   );
 }
 

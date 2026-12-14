@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { inArray, sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
-import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
+import { setupTestDb, reseed, ensureWclPartDrawnoTable, type TestDb } from "./test-helper.js";
 import { queryAll, queryGet } from "./query.js";
 import { decodeKoaDateCode, decodeKoaQty, decodeYywwDateCode, decodeYyyymmMidmonthDateCode, normalizePartNo, parseQrRaw } from "../decode/codecs.js";
 import { builtinSupplierProfiles } from "./seed-supplier-profiles.js";
@@ -626,11 +626,9 @@ test("scan: ABLIC raw QR matches via the derived brand-prefixed wcl_item_no", as
 // wcl_part_drawno is externally managed (not in the schema/migrations) and
 // reseed() never truncates it — created here, rows cleared per test.
 async function setupNccDrawnoWorld(): Promise<void> {
-  await client.db.execute(sql`CREATE TABLE IF NOT EXISTS wcl_part_drawno (
-    id varchar(100) PRIMARY KEY,
-    wcl_part_no varchar(255) NOT NULL,
-    drawno varchar(2000) NOT NULL
-  )`);
+  // remote-shaped fixture (NOT NULL inventory_item_id like the upstream
+  // table) — see ensureWclPartDrawnoTable in test-helper.ts.
+  await ensureWclPartDrawnoTable(client);
   // real table carries the upstream org id and the lookup is org-scoped
   // (DRAWNO_ORG_ID) — add it idempotently for pre-existing test-db tables.
   await client.db.execute(sql`ALTER TABLE wcl_part_drawno ADD COLUMN IF NOT EXISTS organization_id bigint`);
@@ -660,7 +658,7 @@ test("scan: NCC raw QR matches via the wcl_part_drawno drawing-number lookup", a
   const actorId = await actorIdOf("operator");
   await setupNccDrawnoWorld();
   await client.db.execute(
-    sql`INSERT INTO wcl_part_drawno (id, wcl_part_no, drawno, organization_id) VALUES (${randomUUID()}, 'NCC-EKLJ401ELL470MM20S', '424307', 160)`
+    sql`INSERT INTO wcl_part_drawno (id, wcl_part_no, inventory_item_id, drawno, organization_id) VALUES (${randomUUID()}, 'NCC-EKLJ401ELL470MM20S', 116630, '424307', 160)`
   );
   const orderId = await insertReceivingOrder(client.db, "NCC-SCAN-1", {
     order: { supplierCode: "23" },

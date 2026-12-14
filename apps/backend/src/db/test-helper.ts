@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createDb } from "./client.js";
+import { queryAll } from "./query.js";
 import { resetAndReseed } from "./seed.js";
 import type { AppDb } from "../db.js";
 
@@ -126,6 +127,38 @@ export async function setupTestDb(): Promise<TestDb> {
   }
   await reseedTestWorld(client);
   return client;
+}
+
+/** wcl_part_drawno is externally managed (not in the Drizzle schema /
+ *  migrations) — test fixtures create it themselves. The real table carries
+ *  a NOT NULL inventory_item_id (the upstream Oracle item id; learned rows
+ *  store a -1 sentinel — drawnoLearn.ts) and a nullable organization_id
+ *  (the lookups are org-scoped). A fixture table surviving from an earlier
+ *  run without the column is recreated — rows are disposable (cleared per
+ *  test). */
+export async function ensureWclPartDrawnoTable(client: TestDb): Promise<void> {
+  await client.db.execute(sql`CREATE TABLE IF NOT EXISTS wcl_part_drawno (
+    id varchar(100) PRIMARY KEY,
+    wcl_part_no varchar(255) NOT NULL,
+    inventory_item_id bigint NOT NULL,
+    drawno varchar(2000) NOT NULL,
+    organization_id bigint
+  )`);
+  const hasItem = await queryAll<{ n: number }>(
+    client.db,
+    sql`SELECT count(*)::int AS n FROM information_schema.columns
+        WHERE table_name = 'wcl_part_drawno' AND column_name = 'inventory_item_id'`
+  );
+  if ((hasItem[0]?.n ?? 0) === 0) {
+    await client.db.execute(sql`DROP TABLE wcl_part_drawno`);
+    await client.db.execute(sql`CREATE TABLE wcl_part_drawno (
+      id varchar(100) PRIMARY KEY,
+      wcl_part_no varchar(255) NOT NULL,
+      inventory_item_id bigint NOT NULL,
+      drawno varchar(2000) NOT NULL,
+      organization_id bigint
+    )`);
+  }
 }
 
 /** Re-seed an existing test client between tests. */

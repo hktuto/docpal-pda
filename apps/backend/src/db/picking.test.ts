@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
-import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
+import { setupTestDb, reseed, ensureWclPartDrawnoTable, type TestDb } from "./test-helper.js";
 import { queryAll, queryGet } from "./query.js";
 import { allocateAll, allocateForPickingOrder } from "./allocate.js";
 import { confirmReceivingArrival } from "./receiving.js";
@@ -37,12 +37,9 @@ let client: TestDb;
 before(async () => {
   client = await setupTestDb();
   // wcl_part_drawno is externally managed (not in the schema/migrations) —
-  // the reel scan's NCC drawing-code fallback joins it.
-  await client.db.execute(sql`CREATE TABLE IF NOT EXISTS wcl_part_drawno (
-    id varchar(100) PRIMARY KEY,
-    wcl_part_no varchar(255) NOT NULL,
-    drawno varchar(2000) NOT NULL
-  )`);
+  // the reel scan's NCC drawing-code fallback joins it. Remote-shaped
+  // fixture (NOT NULL inventory_item_id) — test-helper.ensureWclPartDrawnoTable.
+  await ensureWclPartDrawnoTable(client);
 });
 
 // --- business-key lookups (never hardcode seed UUIDs) ------------------------

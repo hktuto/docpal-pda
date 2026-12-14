@@ -25,6 +25,14 @@ import { DRAWNO_ORG_ID } from "./partDrawno.js";
 import { newId } from "./id.js";
 import type { DbOrTx } from "./query.js";
 
+/** The externally-managed table carries a NOT NULL inventory_item_id — the
+ *  upstream Oracle item id. A learned row is a LOCAL extension (the parts
+ *  master has no inventory_item_id column to copy), so it stores this fixed
+ *  negative sentinel: no real upstream id is ever negative, so a re-sync
+ *  (truncate or merge) never collides with a learned row, and when a re-sync
+ *  removes learned rows the next scan simply re-learns (self-heal). */
+const DRAWNO_LEARN_ITEM_ID = -1;
+
 export interface DrawnoLearnInput {
   drawno: string;
   partName: string;
@@ -64,8 +72,8 @@ async function recordDrawnoPart(
   try {
     for (const wclPartNo of wclPartNos) {
       await db.execute(sql`
-        INSERT INTO wcl_part_drawno (id, wcl_part_no, drawno, organization_id)
-        SELECT ${newId()}, ${wclPartNo}, ${drawno}, ${DRAWNO_ORG_ID}
+        INSERT INTO wcl_part_drawno (id, wcl_part_no, inventory_item_id, drawno, organization_id)
+        SELECT ${newId()}, ${wclPartNo}, ${DRAWNO_LEARN_ITEM_ID}, ${drawno}, ${DRAWNO_ORG_ID}
         WHERE NOT EXISTS (
           SELECT 1 FROM wcl_part_drawno
           WHERE drawno = ${drawno} AND wcl_part_no = ${wclPartNo} AND organization_id = ${DRAWNO_ORG_ID}
