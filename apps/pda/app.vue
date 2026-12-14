@@ -4,7 +4,7 @@
   </NuxtLayout>
   <ServerDownOverlay />
   <AppUpdate />
-  <LazyDevScanSimulator  />
+  <LazyDevScanSimulator v-if="devOnly|| route.query.dev" />
 </template>
 
 <script setup lang="ts">
@@ -12,7 +12,7 @@ import { App } from "@capacitor/app";
 import { Capacitor } from "@capacitor/core";
 
 const { start: startServerHealth } = useServerHealth();
-
+const route = useRoute()
 // Dev-only scan simulator overlay (components/DevScanSimulator.vue).
 const devOnly = import.meta.dev;
 
