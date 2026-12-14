@@ -162,8 +162,8 @@ export interface StockSearchInternalTransferRow {
   transferOrderId: string;
   internalTransferItemId: string;
   poNo: string | null;
-  /** Resolved supply pair (rule match over to_org_id/po_no, falling back to
-   *  the order's to_sub_inventory_code). */
+  /** Resolved supply pair (to_sub_inventory_code when the order sets one,
+   *  else rule match over to_org_id/po_no — resolveTransferSupplyPair). */
   orgId: number | null;
   subInventoryCode: string | null;
   /** Internal transfer order status (`allocated | picking | issue` — the

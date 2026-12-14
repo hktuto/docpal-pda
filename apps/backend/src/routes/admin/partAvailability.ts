@@ -96,8 +96,8 @@ interface TransferSupplyRow {
   transferOrderId: string;
   transferOrderNo: string;
   poNo: string | null;
-  /** Resolved supply pair (spec 2026-11-17 — rule match over to_org_id/po_no,
-   *  falling back to the order's to_sub_inventory_code). */
+  /** Resolved supply pair (to_sub_inventory_code when the order sets one,
+   *  else rule match over to_org_id/po_no — resolveTransferSupplyPair). */
   orgId: number | null;
   subInventoryCode: string | null;
   /** item.qty − Σ picking allocations on the item (all picking orders). */

@@ -68,11 +68,16 @@ async function insertTransfer(
   return id;
 }
 
-async function insertTransferItem(transferOrderId: string, partNo: string, qty: number): Promise<string> {
+async function insertTransferItem(
+  transferOrderId: string,
+  partNo: string,
+  qty: number,
+  poNo: string | null = null
+): Promise<string> {
   const id = randomUUID();
   await client.db.execute(sql`
-    INSERT INTO internal_transfer_items (id, transfer_order_id, part_no, qty, line_number, created_date, last_update_date)
-    VALUES (${id}, ${transferOrderId}, ${partNo}, ${qty}, 1, now(), now())`);
+    INSERT INTO internal_transfer_items (id, transfer_order_id, part_no, qty, po_no, line_number, created_date, last_update_date)
+    VALUES (${id}, ${transferOrderId}, ${partNo}, ${qty}, ${poNo}, 1, now(), now())`);
   return id;
 }
 
@@ -426,6 +431,54 @@ test("picking re-allocate: confirmed transfer items are supply at the resolved p
   assert.equal(rows.length, 1);
   assert.equal(Number((rows[0] as any).qty), 100);
   assert.equal((rows[0] as any).tid, item);
+});
+
+test("transfer supply pair precedence: an operator-set to_sub beats the receiving rule conversion", async () => {
+  // 2026-12-16 owner report (HK transfer 23679144 → picking ME2612-0183/0172):
+  // matchSubInventoryRule returns a value whenever to_org has a rule group
+  // (pattern hit → pattern value, miss → group default), so the old
+  // `rule ?? to_sub` fallback was dead code and silently overrode the
+  // operator's explicit destination. org-140 rule "317*" → SZHK1, the item's
+  // po_no '317A52712#NCI' hits it, but to_sub='HUAWEI-CAR' must win — the
+  // put-away destination is stamped from the raw to_ columns, so matching the
+  // rule value here would split supply pair vs physical destination.
+  _setReceivingSubInventoryRulesForTests([
+    { orgIds: [140], patterns: [{ poNoPattern: "317*", subInventoryCode: "SZHK1" }], default: "STORE1" },
+  ]);
+  try {
+    const transferId = await insertTransfer("ITO-TOSUB", { toOrgId: 140, toSub: "HUAWEI-CAR", status: "allocated" });
+    const item = await insertTransferItem(transferId, "RK73H1JTTD1002F", 100, "317A52712#NCI");
+    const p = await insertPickingOrder("SO-TOSUB", 140, "RK73H1JTTD1002F", 100, "pending", "HUAWEI-CAR");
+    const s = await allocateForPickingOrder(client.db, p.orderId);
+    assert.equal(s.fullyAllocated, 1);
+    const rows = await client.db.execute(sql`
+      SELECT internal_transfer_item_id AS tid FROM allocations WHERE picking_item_id = ${p.itemId}`);
+    assert.equal(rows.length, 1);
+    assert.equal((rows[0] as any).tid, item);
+  } finally {
+    _resetFlowConfigForTests();
+  }
+});
+
+test("transfer supply pair precedence: empty to_sub still converts via the receiving rule", async () => {
+  // to_sub empty (the common upstream case) → TN-style conversion unchanged:
+  // po_no '317A52712#NCI' hits the org-140 "317*" rule → supply pair SZHK1.
+  _setReceivingSubInventoryRulesForTests([
+    { orgIds: [140], patterns: [{ poNoPattern: "317*", subInventoryCode: "SZHK1" }], default: "STORE1" },
+  ]);
+  try {
+    const transferId = await insertTransfer("ITO-RULE", { toOrgId: 140, status: "allocated" });
+    const item = await insertTransferItem(transferId, "RK73H1JTTD1002F", 100, "317A52712#NCI");
+    const p = await insertPickingOrder("SO-RULE", 140, "RK73H1JTTD1002F", 100, "pending", "SZHK1");
+    const s = await allocateForPickingOrder(client.db, p.orderId);
+    assert.equal(s.fullyAllocated, 1);
+    const rows = await client.db.execute(sql`
+      SELECT internal_transfer_item_id AS tid FROM allocations WHERE picking_item_id = ${p.itemId}`);
+    assert.equal(rows.length, 1);
+    assert.equal((rows[0] as any).tid, item);
+  } finally {
+    _resetFlowConfigForTests();
+  }
 });
 
 test("picking re-allocate: supply netting — two orders share one transfer item", async () => {
