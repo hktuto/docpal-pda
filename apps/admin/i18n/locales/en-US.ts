@@ -38,6 +38,7 @@ export default {
       shippingOrders: "Shipping Boxes",
       packaging: "Packaging",
       stockSearch: "Stock Search",
+      goodsVerify: "Goods Verify",
       itemLedger: "Item Ledger",
       appDownload: "App Download",
       latencyTest: "Latency Test",
@@ -495,6 +496,43 @@ export default {
         qtyTypes: {
           dock: "Dock",
           on_hand: "On hand"
+        }
+      },
+      goodsVerify: {
+        title: "Goods Verify",
+        mode: {
+          confirm: "Confirm mode",
+          count: "Count mode"
+        },
+        taskDate: "Task date",
+        shelfCode: "Shelf",
+        status: "Status",
+        statusFilter: "All statuses",
+        progress: "Count progress",
+        lines: "Lines",
+        verifiedBy: "Verified by",
+        verifiedAt: "Verified at",
+        shelfFilter: "Shelf code…",
+        applyFilters: "Apply",
+        none: "No goods-verify tasks.",
+        confirm: "Confirm",
+        reject: "Reject",
+        notCounted: "Not counted",
+        mismatchShort: "≠ live",
+        partNo: "Part no",
+        wclItemNo: "WCL item no",
+        description: "Description",
+        qtyChange: "Qty change",
+        liveTotal: "Live shelf total",
+        countedQty: "Counted qty",
+        countedBy: "Counted by",
+        noLines: "No movement lines.",
+        updatedElsewhere: "This task was updated elsewhere (e.g. the operator saved a new count).",
+        error: {
+          goods_verify_task_incomplete: "Some lines have no count yet — reject the task back to the operator or wait for the remaining counts.",
+          goods_verify_task_mismatch: "The counts do not match the live shelf totals — compare the highlighted lines, then reject the task back to the operator.",
+          goods_verify_count_mode_disabled: "This backend runs in confirm mode — count-mode confirm/reject is not available.",
+          goods_verify_task_not_counted: "The task is no longer in the counted state (it may have been confirmed or rejected elsewhere)."
         }
       },
       adHocPutAways: {

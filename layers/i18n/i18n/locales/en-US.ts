@@ -298,6 +298,7 @@ export default {
     },
     goodsVerify: {
       pending: "Pending",
+      counted: "Counted",
       verified: "Verified",
       skipped: "Skipped"
     }

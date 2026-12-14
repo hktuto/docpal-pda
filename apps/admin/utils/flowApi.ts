@@ -540,6 +540,44 @@ export interface ShippingBoxRow {
 
 /** Order-keyed view of the shipping feed (GET /shipping-orders/by-order): one
  *  row per picking order with its ready-to-ship box/cart counts. */
+// Goods-verify day-end tasks (admin comparison UI). The queue row mirrors the
+// backend GoodsVerifyTaskQueueRow; the detail carries count-mode lines with the
+// LIVE shelf total (the admin's comparison baseline) + submitted counts.
+export interface GoodsVerifyMovementItem {
+  partNo: string;
+  wclItemNo: string | null;
+  description: string | null;
+  qtyChange: number;
+  currentTotal: number;
+}
+
+export interface GoodsVerifyTaskQueueRow {
+  id: string;
+  taskDate: string; // YYYY-MM-DD
+  shelfCode: string;
+  status: "pending" | "counted" | "verified";
+  movements: GoodsVerifyMovementItem[];
+  movementsCount: number;
+  /** Count-mode lines submitted so far (0 in confirm mode). */
+  countsCount: number;
+  verifiedBy: string | null;
+  verifiedAt: string | null;
+}
+
+export interface GoodsVerifyTaskLine extends GoodsVerifyMovementItem {
+  /** Live shelf total right now (the admin comparison baseline). */
+  liveTotal: number;
+  countedQty: number | null;
+  countedBy: string | null;
+  countedAt: string | null;
+}
+
+export interface GoodsVerifyTaskDetail {
+  task: GoodsVerifyTaskQueueRow & { createdDate: string };
+  lines: GoodsVerifyTaskLine[];
+  progress: { countedLines: number; totalLines: number };
+}
+
 export interface ShippingOrderGroupRow {
   orderId: string;
   orderNo: string;
@@ -2271,6 +2309,24 @@ export function useFlowApi() {
         throw err;
       }
     },
+
+    // Goods-verify day-end tasks. The queue/detail reads are auth-protected
+    // root routes; confirm/reject are admin-only count-mode actions — 409
+    // snake codes: goods_verify_count_mode_disabled / _task_not_counted /
+    // _task_incomplete (some line uncounted) / _task_mismatch (count ≠ live).
+    listGoodsVerifyTasks: (params: { date?: string; status?: string; shelfCode?: string } = {}) => {
+      const qs = new URLSearchParams();
+      if (params.date) qs.set("date", params.date);
+      if (params.status) qs.set("status", params.status);
+      if (params.shelfCode) qs.set("shelfCode", params.shelfCode);
+      const s = qs.toString();
+      return api.get<GoodsVerifyTaskQueueRow[]>(`/goods-verify-tasks${s ? `?${s}` : ""}`);
+    },
+    getGoodsVerifyTask: (id: string) => api.get<GoodsVerifyTaskDetail>(`/goods-verify-tasks/${id}`),
+    confirmGoodsVerifyTask: (id: string) =>
+      api.post<GoodsVerifyTaskQueueRow>(`/admin/goods-verify-tasks/${id}/confirm`, {}),
+    rejectGoodsVerifyTask: (id: string) =>
+      api.post<GoodsVerifyTaskQueueRow>(`/admin/goods-verify-tasks/${id}/reject`, {}),
 
     // Per-order ship (admin picking-order detail button): ships every ready
     // box of the order; per-box failures come back in `failed`.

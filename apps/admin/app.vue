@@ -78,6 +78,9 @@ const NAV_STEP_GATES: Record<string, string> = {
   "/internal-transfer-orders": "internal-transfer",
   "/packaging": "packaging",
   "/shipping": "shipping",
+  // Goods-verify day-end tasks follow the goods-verify step (the detail page
+  // rides the /goods-verify prefix highlight — no exact nav link to shadow).
+  "/goods-verify": "goods-verify",
 };
 
 function navLinkVisible(linkRoute: string): boolean {
