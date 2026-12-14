@@ -35,7 +35,7 @@ const EXPORT_COLUMNS: { header: string; key: keyof AdHocPutAwayListRow; width: n
   { header: "Sub Inventory", key: "subInventoryCode", width: 16 },
   { header: "Item Count", key: "itemCount", width: 12 },
   { header: "Total Qty", key: "totalQty", width: 12 },
-  { header: "Actor", key: "actorId", width: 20 },
+  { header: "Actor", key: "actorName", width: 20 },
   { header: "Created Date", key: "createdDate", width: 24 },
 ];
 
@@ -60,7 +60,8 @@ adHocPutAwayRoute.get("/export", async (c) => {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("Ad-Hoc Put-Aways");
   ws.columns = EXPORT_COLUMNS.map(({ header, key, width }) => ({ header, key, width }));
-  for (const row of rows) ws.addRow(row);
+  for (const row of rows)
+    ws.addRow({ ...row, actorName: row.actorName || row.actorId });
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
   const fileName = `ad-hoc-put-aways-${new Date().toISOString().slice(0, 10)}.xlsx`;
   return new Response(new Uint8Array(buffer), {

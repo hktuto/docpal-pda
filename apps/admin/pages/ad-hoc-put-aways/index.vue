@@ -191,6 +191,9 @@ onMounted(() => {
           {{ row.id.slice(0, 8) }}
         </NuxtLink>
       </template>
+      <template #cell-actorId="{ row }">
+        {{ row.actorName || row.actorId }}
+      </template>
       <template #footer>
         <Pager v-model:page="page" v-model:page-size="pageSize" :total="total" />
       </template>

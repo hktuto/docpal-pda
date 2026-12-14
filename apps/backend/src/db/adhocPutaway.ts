@@ -3,7 +3,7 @@ import type { AppDb } from "../db.js";
 import { adHocPutAways } from "./schema/adhocPutaway.js";
 import { inventoryLots } from "./schema/inventory.js";
 import { inventoryTransactions } from "./schema/audit.js";
-import { shelves, parts, subInventories } from "./schema/master.js";
+import { shelves, parts, subInventories, users } from "./schema/master.js";
 import { inventoryLabels } from "./schema/inventory-labels.js";
 import { newId } from "./id.js";
 import { now } from "./now.js";
@@ -390,6 +390,7 @@ export interface AdHocPutAwayListRow {
   totalQty: number;
   itemCount: number;
   actorId: string;
+  actorName: string | null;
   createdDate: string;
 }
 
@@ -450,9 +451,11 @@ export async function listAdHocPutAways(
       totalQty: adHocPutAways.totalQty,
       itemCount: adHocPutAways.itemCount,
       actorId: adHocPutAways.actorId,
+      actorName: users.displayName,
       createdDate: adHocPutAways.createdDate,
     })
     .from(adHocPutAways)
+    .leftJoin(users, eq(users.id, adHocPutAways.actorId))
     .where(where)
     .orderBy(desc(adHocPutAways.createdDate))
     .limit(pageSize)
@@ -494,9 +497,11 @@ export async function exportAdHocPutAways(
       totalQty: adHocPutAways.totalQty,
       itemCount: adHocPutAways.itemCount,
       actorId: adHocPutAways.actorId,
+      actorName: users.displayName,
       createdDate: adHocPutAways.createdDate,
     })
     .from(adHocPutAways)
+    .leftJoin(users, eq(users.id, adHocPutAways.actorId))
     .where(where)
     .orderBy(desc(adHocPutAways.createdDate));
   return rows.map((r) => ({ ...r, createdDate: r.createdDate.toISOString() }));
@@ -520,10 +525,12 @@ export async function getAdHocPutAwayDetail(
       totalQty: adHocPutAways.totalQty,
       itemCount: adHocPutAways.itemCount,
       actorId: adHocPutAways.actorId,
+      actorName: users.displayName,
       createdDate: adHocPutAways.createdDate,
       items: adHocPutAways.items,
     })
     .from(adHocPutAways)
+    .leftJoin(users, eq(users.id, adHocPutAways.actorId))
     .where(eq(adHocPutAways.id, id))
     .limit(1);
   if (!row.length) return null;
