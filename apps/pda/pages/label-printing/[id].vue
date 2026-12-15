@@ -109,11 +109,20 @@ const printing = ref(false);
 // until the first print, so the apply-list alone would leave the page with
 // no rows and the scan handler with no target (owner 2026-12-15 demo).
 // Apply records win where they exist (utils/labeling.ts).
+// Order-level packages (orderScanRecord — aggregate reel scans,
+// picking_item_id NULL) never appear under items[], so they seed rows here
+// too (owner 2026-12-15 demo follow-up); partNo = scanned identity, falling
+// back to the row's resolved part.
 const inlinePackages = computed(() => {
   const itemPackages = (order.value?.items ?? []).flatMap((i) =>
     (i.packages ?? []).map((p) => ({ id: p.id, qty: p.qty, partNo: i.partNo }))
   );
-  return buildInlinePackages(itemPackages, applyLabels.value);
+  const orderPackages = (order.value?.orderScanRecord ?? []).map((p) => ({
+    id: p.id,
+    qty: p.qty,
+    partNo: p.scannedPartNo ?? p.partNo,
+  }));
+  return buildInlinePackages(itemPackages, applyLabels.value, orderPackages);
 });
 const allInlinePrinted = computed(() => inlinePackages.value.length > 0 && inlinePackages.value.every((p) => p.printed >= p.total));
 

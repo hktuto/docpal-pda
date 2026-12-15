@@ -610,3 +610,60 @@ test("gd-rfdl-01: remainder below one MOQ prints no label", async () => {
   assert.equal(rows.length, 1);
   assert.deepEqual(rows.map((r) => r.packageId), ["pkg-moqrem-2"]);
 });
+
+// Owner 2026-12-15 demo follow-up: aggregate picking creates order-level
+// packages (picking_item_id NULL); the default fallback builder used to walk
+// item-bound packages only, so a plain-template rule produced NO row for
+// them and the inline print of one 409ed label_already_applied.
+test("default fallback: unbound reel packages get item rows", async () => {
+  const wcl = "TE-TEST-REELFALLBACK";
+  await client.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand)
+    VALUES ('part-reelfallback', 'AMP-TEST-REELFALLBACK', ${wcl}, 'TE')
+  `);
+  const orderId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, status, allocation_status)
+    VALUES (${orderId}, 'SO-REELFALLBACK', 'picking_finished', 'allocated')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, allocated_qty, status)
+    VALUES (${randomUUID()}, ${orderId}, 'AMP-TEST-REELFALLBACK', 500, 500, 500, 'picked')
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_packages
+      (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty)
+    SELECT 'pkg-fb-bound', pi.id, ${orderId}, 'AMP-TEST-REELFALLBACK', 'inventory_lot', ${randomUUID()}, 500
+    FROM picking_items pi WHERE pi.picking_order_id = ${orderId} LIMIT 1
+  `);
+  await client.db.execute(sql`
+    INSERT INTO picking_packages
+      (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty,
+       scanned_part_no, scanned_wcl_item_no)
+    VALUES ('pkg-fb-reel', NULL, ${orderId}, ${wcl}, 'inventory_lot', ${randomUUID()}, 300,
+            'AMP-TEST-REELFALLBACK', ${wcl})
+  `);
+
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const rows = await buildLinkedLabelPrintParams({
+    db: client.db,
+    order,
+    match: {
+      ruleId: randomUUID(),
+      name: "fallback-test",
+      labelType: "item",
+      printTemplateId: "tpl-plain",
+      labelSource: "internal",
+    },
+  });
+
+  // Bound package first (item scan order), then the reel package.
+  assert.deepEqual(rows.map((r) => r.packageId), ["pkg-fb-bound", "pkg-fb-reel"]);
+  const reel = rows[1].params as Record<string, string>;
+  assert.equal(reel.qty, "300");
+  assert.equal(reel.total, "2");
+  assert.deepEqual([reel.page, rows[0].params.page], ["2", "1"]);
+  // Part identity resolved through the parts master by the scanned wcl item no.
+  assert.equal(reel.wclItemNo, wcl);
+  assert.equal(reel.orderNo, "SO-REELFALLBACK");
+});

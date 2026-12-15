@@ -68,4 +68,38 @@ describe('buildInlinePackages', () => {
       { packageId: 'pkg-9', partNo: 'RAW-9', qtyPerLabel: 100, total: 1, printed: 1 },
     ]);
   });
+
+  // Owner 2026-12-15 demo follow-up: aggregate picking creates order-level
+  // packages (picking_item_id NULL) that never appear under items[] —
+  // DEMO-PICK-01 printed nothing because its 2 packages were all unbound.
+  it('seeds order-level (unbound reel) packages as pending rows', () => {
+    const rows = buildInlinePackages(
+      [{ id: 'pkg-1', qty: 500, partNo: 'ABC' }],
+      [entry({ packageId: 'pkg-1', applied: true, partNo: 'ABC' })],
+      [
+        { id: 'pkg-reel-1', qty: 14000, partNo: 'REEL-PART' },
+        { id: 'pkg-reel-2', qty: 14000, partNo: 'REEL-PART' },
+      ]
+    );
+    expect(rows).toEqual([
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 100, total: 1, printed: 1 },
+      { packageId: 'pkg-reel-1', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0 },
+      { packageId: 'pkg-reel-2', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0 },
+    ]);
+  });
+
+  it('order-level dedup: bound rows win over an order-level duplicate id', () => {
+    const rows = buildInlinePackages(
+      [{ id: 'pkg-1', qty: 500, partNo: 'ABC' }],
+      [],
+      [
+        { id: 'pkg-1', qty: 300, partNo: 'REEL' },
+        { id: 'pkg-reel-2', qty: 14000, partNo: 'REEL-PART' },
+      ]
+    );
+    expect(rows).toEqual([
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0 },
+      { packageId: 'pkg-reel-2', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0 },
+    ]);
+  });
 });
