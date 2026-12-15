@@ -53,10 +53,11 @@ const packagingBoxEntries = ref(false);
 // "labeling" = apply at the labeling stage; "inline" = scan-while-printing
 // at the label-PRINTING stage (print one per reel scan).
 const labelingApplyMode = ref<"labeling" | "inline">("labeling");
-// CN excel direct put-away switch (owner decision 2026-12-14): when on,
-// ordinary per-invoice excel uploads create the order in_hand + the CN
-// put-away task immediately (truck-manifest semantics) — no confirm/scan
-// step. Default off = the existing DocPal-free scan chain.
+// CN excel direct put-away switch (owner decisions 2026-12-14 + 2026-12-15):
+// when on, ALL excel uploads (ordinary per-invoice sheets and KOA packlists)
+// create the order in_hand + the CN put-away task immediately (truck-manifest
+// semantics) — no confirm/scan step. Default off = the existing DocPal-free
+// scan chain.
 const cnDirectPutAway = ref(false);
 
 const pickingShelfScanOptions = computed<SearchableSelectOption[]>(() => [
