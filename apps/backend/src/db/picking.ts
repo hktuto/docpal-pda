@@ -23,7 +23,7 @@ import { normalizePartNo } from "../decode/codecs.js";
 import { buildReelIdentity } from "./reelIdentity.js";
 import { matchSubInventoryRule } from "./receiving.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
-import { unappliedLabelCount, hasPairingWork, listPrintedLabels } from "./labelApply.js";
+import { unappliedLabelCount, hasPairingWork, listPrintedLabels, listExternalVerifyTargets } from "./labelApply.js";
 import { deliveryDateText } from "./dates.js";
 import {
   assertNoUnresolvedOutdatedWarnings,
@@ -3744,19 +3744,41 @@ export async function finishLabelPrinting(
       toState: "label_printing_done",
       actorId: input.actorId,
     });
+    // Inline apply mode (owner decision 2026-12-17): after the
+    // inline_verify_incomplete gate the printed inner labels are all
+    // verify-scanned — the only labeling work left is customer-label pairing
+    // (external verify targets). No external targets → skip the labeling
+    // queue entirely: the order stays labeling_done and goes straight to the
+    // derived pack queue. External targets → labeling_pending as before (the
+    // labeling page then shows only the external targets). Labeling apply
+    // mode ("labeling") keeps the queue unconditionally.
     let labelingPending = false;
     if (isStepEnabled("labeling")) {
       const { matches } = await resolveLabelPrintRulesForOrder(tx, order.id);
-      labelingPending = true;
-      await queryRun(tx, sql`UPDATE picking_orders SET labeling_pending = true, last_update_date = ${now()} WHERE id = ${order.id}`);
-      await logTransition(tx, {
-        entityType: "picking_order",
-        entityId: order.id,
-        fromState: "label_printing_done",
-        toState: "labeling_pending",
-        actorId: input.actorId,
-        metadata: { ruleIds: matches.map((m) => m.ruleId) },
-      });
+      const skipLabeling = labelingApplyMode() === "inline" && (await listExternalVerifyTargets(tx, order.id)) === null;
+      if (skipLabeling) {
+        // Clear any labeling_pending set at picking finish (entry snapshot).
+        await queryRun(tx, sql`UPDATE picking_orders SET labeling_pending = false, last_update_date = ${now()} WHERE id = ${order.id}`);
+        await logTransition(tx, {
+          entityType: "picking_order",
+          entityId: order.id,
+          fromState: "label_printing_done",
+          toState: "labeling_done",
+          actorId: input.actorId,
+          metadata: { ruleIds: matches.map((m) => m.ruleId) },
+        });
+      } else {
+        labelingPending = true;
+        await queryRun(tx, sql`UPDATE picking_orders SET labeling_pending = true, last_update_date = ${now()} WHERE id = ${order.id}`);
+        await logTransition(tx, {
+          entityType: "picking_order",
+          entityId: order.id,
+          fromState: "label_printing_done",
+          toState: "labeling_pending",
+          actorId: input.actorId,
+          metadata: { ruleIds: matches.map((m) => m.ruleId) },
+        });
+      }
     }
     await emitEvent(tx, {
       type: "picking.label_printing_finished",
