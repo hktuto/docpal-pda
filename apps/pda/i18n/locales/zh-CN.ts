@@ -279,7 +279,9 @@ export default {
       progress: "已印 {done}/{total}（每张 {qty} 件）",
       printOne: "印一张",
       done: "全部标签已打印",
-      printed: "已打印 {count} 张标签"
+      printed: "已打印 {count} 张标签",
+      scanNotPending: "扫描的产品不在待印清单",
+      scanUndecoded: "无法识别扫描标签 — 打印下一个待印包装"
     }
   },
   printProductLabel: {

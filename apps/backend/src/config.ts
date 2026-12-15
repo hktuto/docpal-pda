@@ -51,6 +51,18 @@ export function printApiBaseUrl(): string {
   return process.env.PRINT_API_BASE_URL?.trim().replace(/\/+$/, "") || "http://localhost:9003";
 }
 
+/** PRINT_STUB_SUCCESS (default off, demo-only): when on, a failed upstream
+ *  print in the picking-label flow is recorded as a stubbed success — the
+ *  label_prints row (result {stubbed:true, error}) and the inline apply
+ *  record still land and the route answers 200, so the operator's inline
+ *  print loop keeps going on demo environments without a matching
+ *  printer/template. Off = the 502 propagates unchanged. Read at call time
+ *  so tests can toggle it. */
+export function printStubSuccess(): boolean {
+  const v = (process.env.PRINT_STUB_SUCCESS ?? "").trim().toLowerCase();
+  return v === "1" || v === "true";
+}
+
 // ---------------------------------------------------------------------------
 // DocPal workflow client (spec
 // docs/superpowers/specs/2026-10-16-customer-receiving-upload-design.md).

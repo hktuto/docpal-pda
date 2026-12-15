@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildInlinePackages } from '../utils/labeling';
+import { buildInlinePackages, pickInlineScanTarget } from '../utils/labeling';
 import type { LabelingApplyEntry } from '../services/types';
 
 // Inline label-printing mode (spec 2026-11-28-labeling-apply-verify) —
@@ -28,8 +28,8 @@ describe('buildInlinePackages', () => {
       []
     );
     expect(rows).toEqual([
-      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0 },
-      { packageId: 'pkg-2', partNo: 'DEF', qtyPerLabel: 300, total: 1, printed: 0 },
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0, partKeys: ['ABC'] },
+      { packageId: 'pkg-2', partNo: 'DEF', qtyPerLabel: 300, total: 1, printed: 0, partKeys: ['DEF'] },
     ]);
   });
 
@@ -43,7 +43,7 @@ describe('buildInlinePackages', () => {
       ]
     );
     expect(rows).toEqual([
-      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 100, total: 3, printed: 2 },
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 100, total: 3, printed: 2, partKeys: ['ABC'] },
     ]);
   });
 
@@ -55,8 +55,8 @@ describe('buildInlinePackages', () => {
       ]
     );
     expect(rows).toEqual([
-      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0 },
-      { packageId: 'pkg-9', partNo: 'ZZZ', qtyPerLabel: 100, total: 1, printed: 1 },
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0, partKeys: ['ABC'] },
+      { packageId: 'pkg-9', partNo: 'ZZZ', qtyPerLabel: 100, total: 1, printed: 1, partKeys: ['ZZZ', 'WCL-1'] },
     ]);
   });
 
@@ -65,7 +65,7 @@ describe('buildInlinePackages', () => {
       entry({ packageId: 'pkg-9', partNo: '', raw: 'RAW-9' }),
     ]);
     expect(rows).toEqual([
-      { packageId: 'pkg-9', partNo: 'RAW-9', qtyPerLabel: 100, total: 1, printed: 1 },
+      { packageId: 'pkg-9', partNo: 'RAW-9', qtyPerLabel: 100, total: 1, printed: 1, partKeys: ['WCL-1'] },
     ]);
   });
 
@@ -82,9 +82,9 @@ describe('buildInlinePackages', () => {
       ]
     );
     expect(rows).toEqual([
-      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 100, total: 1, printed: 1 },
-      { packageId: 'pkg-reel-1', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0 },
-      { packageId: 'pkg-reel-2', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0 },
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 100, total: 1, printed: 1, partKeys: ['ABC'] },
+      { packageId: 'pkg-reel-1', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0, partKeys: ['REEL-PART'] },
+      { packageId: 'pkg-reel-2', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0, partKeys: ['REEL-PART'] },
     ]);
   });
 
@@ -98,8 +98,57 @@ describe('buildInlinePackages', () => {
       ]
     );
     expect(rows).toEqual([
-      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0 },
-      { packageId: 'pkg-reel-2', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0 },
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0, partKeys: ['ABC'] },
+      { packageId: 'pkg-reel-2', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0, partKeys: ['REEL-PART'] },
     ]);
+  });
+
+  // Owner 2026-12-16 demo: scan-to-part matching — each pending row carries
+  // the normalized candidate part identities (item part_no + wcl item no +
+  // the package's pick-time scanned identity) the decoded scan key compares
+  // against.
+  it('collects partKeys from the item part_no, wcl item no and scanned identity', () => {
+    const rows = buildInlinePackages(
+      [
+        { id: 'pkg-1', qty: 500, partNo: 'AMP(640385-8)', wclItemNo: 'TE 640385-8', scannedPartNo: '640385-8' },
+        { id: 'pkg-2', qty: 300, partNo: 'KOA*SG73P2', scannedWclItemNo: 'SG73P2' },
+      ],
+      []
+    );
+    expect(rows[0].partKeys).toEqual(['640385-8', 'TE640385-8']);
+    expect(rows[1].partKeys).toEqual(['KOA*SG73P2', 'SG73P2']);
+  });
+
+  it('pickInlineScanTarget: decoded key hit prints the first unprinted row of that part', () => {
+    const rows = buildInlinePackages(
+      [
+        { id: 'pkg-a1', qty: 100, partNo: 'AAA' },
+        { id: 'pkg-b1', qty: 200, partNo: 'BBB' },
+        { id: 'pkg-a2', qty: 100, partNo: 'AAA' },
+      ],
+      []
+    );
+    const pending = rows.filter((r) => r.printed < r.total);
+    // scannedKey arrives normalized from the page (normalizePartNo).
+    expect(pickInlineScanTarget(pending, 'AAA')).toEqual({
+      target: rows[0], reason: 'hit',
+    });
+    expect(pickInlineScanTarget(pending, 'BBB')!.target!.packageId).toBe('pkg-b1');
+  });
+
+  it('pickInlineScanTarget: decoded key not on the pending list → no print', () => {
+    const rows = buildInlinePackages([{ id: 'pkg-a1', qty: 100, partNo: 'AAA' }], []);
+    expect(pickInlineScanTarget(rows, 'ZZZ')).toEqual({ target: null, reason: 'no-match' });
+  });
+
+  it('pickInlineScanTarget: undecodable raw → legacy FIFO (first pending row)', () => {
+    const rows = buildInlinePackages(
+      [
+        { id: 'pkg-a1', qty: 100, partNo: 'AAA' },
+        { id: 'pkg-b1', qty: 200, partNo: 'BBB' },
+      ],
+      []
+    );
+    expect(pickInlineScanTarget(rows, null)).toEqual({ target: rows[0], reason: 'undecoded' });
   });
 });

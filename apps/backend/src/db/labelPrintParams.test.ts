@@ -457,6 +457,30 @@ async function withStubPrintServer<T>(fn: (requests: Record<string, unknown>[]) 
   }
 }
 
+/** Stub print server whose dynamic-print answers ok:false — the upstream
+ *  "not found" failure shape (demo printer/template mismatch). */
+async function withFailingPrintServer<T>(fn: () => Promise<T>): Promise<T> {
+  const server: Server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: false, error: { code: "print_failed", message: "printer not found" } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const prev = process.env.PRINT_API_BASE_URL;
+  process.env.PRINT_API_BASE_URL = `http://127.0.0.1:${port}`;
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env.PRINT_API_BASE_URL;
+    else process.env.PRINT_API_BASE_URL = prev;
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
 test("printCartonLabel records one label_prints row per print, reprint = new row, linkage stripped upstream", async () => {
   const { orderId, boxId, actor } = await boxedOrder();
   const ruleId = await insertRule({ labelType: "carton", orderNoGlob: "SO-DEMO-*" });
@@ -516,6 +540,65 @@ test("printOrderLabel item rule records one payload row per package with package
     [...packageIds].sort()
   );
   assert.ok(row!.payload.every((r) => r.shippingBoxId === null));
+});
+
+// ---------------------------------------------------------------------------
+// PRINT_STUB_SUCCESS (owner 2026-12-16 demo): off = the upstream failure
+// throws as before; on = the failed print is recorded as a stubbed success
+// (label_prints result {stubbed:true, error}) and the inline apply record
+// still lands, so the operator's inline loop keeps going.
+// ---------------------------------------------------------------------------
+
+test("printOrderLabel: upstream failure throws 502 and records nothing (PRINT_STUB_SUCCESS off)", async () => {
+  const { orderId, actor } = await boxedOrder();
+  const ruleId = await insertRule({ labelType: "item", orderNoGlob: "SO-DEMO-*" });
+  const prev = process.env.PRINT_STUB_SUCCESS;
+  delete process.env.PRINT_STUB_SUCCESS;
+  try {
+    await withFailingPrintServer(async () => {
+      await assert.rejects(
+        printOrderLabel(client.db, { orderId, ruleId, actorId: actor }),
+        (e: unknown) => e instanceof HTTPException && e.status === 502
+      );
+    });
+  } finally {
+    if (prev === undefined) delete process.env.PRINT_STUB_SUCCESS;
+    else process.env.PRINT_STUB_SUCCESS = prev;
+  }
+  const row = await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM label_prints WHERE picking_order_id = ${orderId}`
+  );
+  assert.equal(row, undefined);
+});
+
+test("printOrderLabel inline: PRINT_STUB_SUCCESS on records a stubbed success + apply record", async () => {
+  const { orderId, packageIds, actor } = await boxedOrder();
+  const ruleId = await insertRule({ labelType: "item", orderNoGlob: "SO-DEMO-*" });
+  const prev = process.env.PRINT_STUB_SUCCESS;
+  process.env.PRINT_STUB_SUCCESS = "1";
+  try {
+    await withFailingPrintServer(async () => {
+      const result = await printOrderLabel(client.db, {
+        orderId, ruleId, actorId: actor, inlinePackageId: packageIds[0],
+      });
+      assert.equal(result.labelCount, 1);
+    });
+  } finally {
+    if (prev === undefined) delete process.env.PRINT_STUB_SUCCESS;
+    else process.env.PRINT_STUB_SUCCESS = prev;
+  }
+  const row = await queryGet<{ id: string; printMode: string; result: unknown }>(
+    client.db,
+    sql`SELECT id, print_mode AS "printMode", result FROM label_prints WHERE picking_order_id = ${orderId}`
+  );
+  assert.equal(row!.printMode, "inline");
+  assert.deepEqual(row!.result, { stubbed: true, error: "print service: printer not found" });
+  const apply = await queryGet<{ packageId: string }>(
+    client.db,
+    sql`SELECT package_id AS "packageId" FROM label_apply_records WHERE label_print_id = ${row!.id}`
+  );
+  assert.equal(apply!.packageId, packageIds[0]);
 });
 
 // ---------------------------------------------------------------------------
