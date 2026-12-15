@@ -271,28 +271,7 @@ export function buildDefaultLinkedLabelPrintParams(
   } else {
     for (const item of order.items) {
       for (const pkg of item.packages) {
-        const trace = packageTrace(item, pkg);
-        rows.push({
-          shippingBoxId: null,
-          packageId: pkg.id,
-          params: {
-            ...identity,
-            ...partFields(item),
-            ...batchFields(packagePrintBatch(pkg)),
-            qty: str(pkg.qty),
-            quantity: str(pkg.qty),
-            serialNo: str(pkg.shippingBoxId),
-            boxId: str(pkg.shippingBoxId),
-            barcodeValue: pkg.id,
-            barCode: pkg.id,
-            extraCode: str(pkg.shippingBoxId),
-            qrcode: trace,
-            qrPayload: trace,
-            traceCode: trace,
-            midQr: trace,
-            topQr: trace,
-          },
-        });
+        rows.push(defaultItemPackageRow(order, item, pkg));
       }
     }
   }
@@ -307,6 +286,39 @@ export function buildDefaultLinkedLabelPrintParams(
       showTailBox: true,
     },
   }));
+}
+
+/** One default-builder item row (label_type item/item_box): identity +
+ *  scanned batch + package qty/trace, linked to the package. Shared by the
+ *  sync default builder (item-bound packages) and the linked fallback's
+ *  printablePackages walk (which adds reel packages). */
+function defaultItemPackageRow(
+  order: PickingOrderDetail,
+  item: PickingItemDetail,
+  pkg: PickingPackageDetail
+): LabelPrintParamRow {
+  const trace = packageTrace(item, pkg);
+  return {
+    shippingBoxId: null,
+    packageId: pkg.id,
+    params: {
+      ...identityFields(order),
+      ...partFields(item),
+      ...batchFields(packagePrintBatch(pkg)),
+      qty: str(pkg.qty),
+      quantity: str(pkg.qty),
+      serialNo: str(pkg.shippingBoxId),
+      boxId: str(pkg.shippingBoxId),
+      barcodeValue: pkg.id,
+      barCode: pkg.id,
+      extraCode: str(pkg.shippingBoxId),
+      qrcode: trace,
+      qrPayload: trace,
+      traceCode: trace,
+      midQr: trace,
+      topQr: trace,
+    },
+  };
 }
 
 export function buildDefaultLabelPrintParams(
@@ -326,6 +338,21 @@ export async function buildLinkedLabelPrintParams(ctx: LabelPrintContext): Promi
   }
   const converter = linkedConverters[ctx.match.printTemplateId];
   if (converter) return converter(ctx);
+  // Default fallback, item/item_box rows: the plain builder walks
+  // order.items[].packages only — unbound reel (aggregate scan-record)
+  // packages would get NO row, and the inline print of one 409s
+  // label_already_applied (owner 2026-12-15 demo). printablePackages adds
+  // them with a resolved pseudo item; with no reel packages the sync path
+  // keeps the exact legacy output (tests bind on it).
+  if (ctx.match.labelType !== "carton" && (ctx.order.orderScanRecord?.length ?? 0) > 0) {
+    const entries = await printablePackages(ctx.db, ctx.order);
+    const rows = entries.map((e) => defaultItemPackageRow(ctx.order, e.item, e.pkg));
+    const total = rows.length;
+    return rows.map((row, i) => ({
+      ...row,
+      params: { ...row.params, page: String(i + 1), total: String(total), showTailBox: true },
+    }));
+  }
   return buildDefaultLinkedLabelPrintParams(ctx.match.labelType, ctx.order);
 }
 

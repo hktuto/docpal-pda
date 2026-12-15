@@ -120,14 +120,20 @@ export interface InlinePackageSource {
  *  label_prints is empty until then (owner 2026-12-15 demo). Apply records
  *  win where they exist: their count sets total/printed and their MOQ wins
  *  over the package qty; entries for unknown packages (reprint/scan-ahead
- *  rows) keep the entry's own part identity. */
+ *  rows) keep the entry's own part identity.
+ *  orderPackages: order-level (aggregate scan-record) packages with
+ *  picking_item_id NULL — they never appear under items[], so orders picked
+ *  in the aggregate mode must seed their rows here too or the page has no
+ *  rows at all (owner 2026-12-15 demo follow-up). packageId dedup keeps a
+ *  bound row winning over an order-level duplicate. */
 export function buildInlinePackages(
   packages: InlinePackageSource[],
-  applyEntries: LabelingApplyEntry[]
+  applyEntries: LabelingApplyEntry[],
+  orderPackages: InlinePackageSource[] = []
 ): InlinePackageRow[] {
   const byPkg = new Map<string, InlinePackageRow>();
   const entriesByPkg = new Map<string, LabelingApplyEntry[]>();
-  for (const p of packages) {
+  for (const p of [...packages, ...orderPackages]) {
     if (byPkg.has(p.id)) continue;
     byPkg.set(p.id, {
       packageId: p.id, partNo: p.partNo, qtyPerLabel: p.qty, total: 1, printed: 0,
