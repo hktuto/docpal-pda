@@ -96,16 +96,50 @@ export async function finishLabelPrintingOrAlreadyDone(
 
 // — Inline apply mode (spec 2026-11-28-labeling-apply-verify) —
 
-/** One row of the inline label-printing list: progress per package. */
+/** Inline verify scan (owner decision 2026-12-17 — explicit verify step):
+ *  error shapes meaning "this raw is NOT a printed label of this order" — a
+ *  plain-text 409 label_not_printed, or a template parse failure
+ *  (label_unparsable). The scan falls through to the product path. */
+export function isInlineVerifyNotALabel(e: unknown): boolean {
+  if (e instanceof I18nError) return e.code === "label_not_printed";
+  if (e instanceof ApiError) {
+    if (e.status !== 409) return false;
+    const code = (e.body?.error ?? e.body?.message ?? e.message) as string | undefined;
+    return code === "label_not_printed" || code === "label_unparsable";
+  }
+  return false;
+}
+
+/** Inline verify scan: the raw matched a printed label that was already
+ *  verified (re-scan of a done label) — toast, don't print. */
+export function isInlineVerifyAlreadyApplied(e: unknown): boolean {
+  if (e instanceof I18nError) return e.code === "label_already_applied";
+  if (e instanceof ApiError) {
+    if (e.status !== 409) return false;
+    const code = (e.body?.error ?? e.body?.message ?? e.message) as string | undefined;
+    return code === "label_already_applied";
+  }
+  return false;
+}
+
+/** One row of the inline label-printing list: progress per package.
+ *  Owner decision 2026-12-17 — the inline loop is EXPLICITLY four steps
+ *  (scan reel → print → paste → scan the pasted label to verify): printing
+ *  no longer auto-applies+verifies, so rows carry a printed-vs-verified
+ *  split (未印 → 已印未驗證 → 已驗證). */
 export interface InlinePackageRow {
   packageId: string;
   partNo: string;
   /** Printed pieces per label (apply-entry MOQ when prints exist). */
   qtyPerLabel: number;
-  /** Label count for the package (1 before any print; apply records win). */
+  /** Expected label count: 1 before any print; after prints,
+   *  ceil(package qty / per-label qty) floored at the printed count
+   *  (MOQ/MPQ chunking prints several labels per package). */
   total: number;
-  /** Applied prints so far. */
+  /** Printed labels so far. */
   printed: number;
+  /** Verify-scanned labels so far. */
+  verified: number;
   /** Normalized candidate part identities of the package (item part_no,
    *  wcl item no + the package's pick-time scanned identity) — the scan-time
    *  match compares the decoded scan key against these (owner 2026-12-16:
@@ -163,10 +197,12 @@ export function pickInlineScanTarget(
 /** Merge the order's packages with its apply-list records into the inline
  *  rows. Unprinted packages seed one pending label each (printed 0), so the
  *  page has rows and the scan handler has a target BEFORE the first print —
- *  label_prints is empty until then (owner 2026-12-15 demo). Apply records
- *  win where they exist: their count sets total/printed and their MOQ wins
- *  over the package qty; entries for unknown packages (reprint/scan-ahead
- *  rows) keep the entry's own part identity.
+ *  label_prints is empty until then (owner 2026-12-15 demo). Apply-list
+ *  entries are the PRINTED labels (one per inline print): printed = entry
+ *  count, verified = applied entries; the backend MOQ wins over the package
+ *  qty and the expected total grows to ceil(package qty / per-label qty).
+ *  Entries for unknown packages (reprint/scan-ahead rows) keep the entry's
+ *  own part identity.
  *  orderPackages: order-level (aggregate scan-record) packages with
  *  picking_item_id NULL — they never appear under items[], so orders picked
  *  in the aggregate mode must seed their rows here too or the page has no
@@ -179,10 +215,12 @@ export function buildInlinePackages(
 ): InlinePackageRow[] {
   const byPkg = new Map<string, InlinePackageRow>();
   const entriesByPkg = new Map<string, LabelingApplyEntry[]>();
+  const sourceQty = new Map<string, number>();
   for (const p of [...packages, ...orderPackages]) {
     if (byPkg.has(p.id)) continue;
+    sourceQty.set(p.id, p.qty);
     byPkg.set(p.id, {
-      packageId: p.id, partNo: p.partNo, qtyPerLabel: p.qty, total: 1, printed: 0,
+      packageId: p.id, partNo: p.partNo, qtyPerLabel: p.qty, total: 1, printed: 0, verified: 0,
       partKeys: inlinePartKeys(p),
     });
   }
@@ -192,19 +230,33 @@ export function buildInlinePackages(
     entriesByPkg.set(l.packageId, list);
     if (!byPkg.has(l.packageId)) {
       byPkg.set(l.packageId, {
-        packageId: l.packageId, partNo: l.partNo || l.raw, qtyPerLabel: l.qtyPerLabel, total: 0, printed: 0,
+        packageId: l.packageId, partNo: l.partNo || l.raw, qtyPerLabel: l.qtyPerLabel, total: 1, printed: 0, verified: 0,
         partKeys: inlinePartKeys({ partNo: l.partNo, wclItemNo: l.wclItemNo }),
       });
     }
   }
-  // Apply records win where they exist: the entry count sets total (the
-  // seed's pending 1 is replaced), applied entries set printed and the
-  // backend MOQ wins over the package qty.
+  // Printed labels = apply-list entries (one per inline print); verified =
+  // the applied subset. Expected total = ceil(package qty / per-label qty)
+  // (chunked rules print several labels per package), floored at the
+  // printed count so a row never regresses below its own progress.
   for (const [packageId, list] of entriesByPkg) {
     const row = byPkg.get(packageId)!;
-    row.total = list.length;
-    row.printed = list.filter((l) => l.applied).length;
+    row.printed = list.length;
+    row.verified = list.filter((l) => l.applied).length;
     row.qtyPerLabel = list[list.length - 1].qtyPerLabel;
+    const srcQty = sourceQty.get(packageId);
+    const expected = srcQty && srcQty > 0 && row.qtyPerLabel > 0
+      ? Math.ceil(srcQty / row.qtyPerLabel)
+      : 1;
+    row.total = Math.max(1, row.printed, expected);
   }
   return [...byPkg.values()];
+}
+
+/** Page states of an inline row: a printed-but-unverified label must be
+ *  scanned to verify before anything else happens with the package. */
+export function inlineRowState(r: InlinePackageRow): "unprinted" | "unverified" | "printable" | "done" {
+  if (r.verified < r.printed) return "unverified";
+  if (r.printed >= r.total && r.verified >= r.total) return "done";
+  return r.printed === 0 ? "unprinted" : "printable";
 }

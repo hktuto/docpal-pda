@@ -240,6 +240,7 @@ export default {
         each: "{qty} pcs each",
       },
       labeling_pending: "{n} printed labels not yet applied — finish label apply & verify at labeling first",
+      inline_verify_incomplete: "Printed labels are not verified yet — scan the applied labels on the printing page first",
       label_check_pending: "{n} labels not yet checked — finish the pairing at Label Check first",
       labels_not_printed: "This order requires printed labels — complete the print at picking finish before packing",
       product_scan_scan_label: "This part requires label verification: scan the printed inner-label QR (MOQ {moq} pcs each)",
@@ -275,11 +276,16 @@ export default {
     boxesItems: "{boxes} box(es) · {items} item(s)",
     noLongerMatch: "Label print rules no longer match this order — mark label printing done to continue.",
     inline: {
-      hint: "Inline mode: scan the product reel to print one label (auto-applied to the record); or tap Print one per package.",
+      hint: "Inline mode, four explicit steps: scan the product reel → print one label → paste it → scan the pasted label to verify (printing no longer auto-verifies).",
       progress: "Printed {done}/{total} ({qty} pcs each)",
+      progressVerified: "Verified {done}/{total} ({qty} pcs each)",
       printOne: "Print one",
-      done: "All labels printed",
+      done: "All labels printed and verified",
       printed: "Printed {count} label(s)",
+      awaitVerify: "Scan the applied label to verify",
+      verifiedOne: "Label verified",
+      alreadyVerified: "This label is already verified",
+      verifyIncomplete: "{count} printed label(s) not verified — scan the labels to verify first",
       scanNotPending: "Scanned product is not in the pending print list",
       scanUndecoded: "Could not identify the scanned label — printing the next pending package"
     }

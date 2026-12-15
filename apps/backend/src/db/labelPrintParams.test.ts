@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
-import { queryGet } from "./query.js";
+import { queryAll, queryGet } from "./query.js";
 import { buildDefaultLabelPrintParams, buildLinkedLabelPrintParams, printOrderLabel } from "./labelPrintParams.js";
 import { getPickingOrderDetail } from "./picking.js";
 import type { LabelPrintRuleMatch } from "./labelPrint.js";
@@ -366,7 +366,6 @@ import {
   scanPickingItem,
 } from "./picking.js";
 import { createPackBox, printCartonLabel, scanPack } from "./pack.js";
-import { queryAll } from "./query.js";
 
 interface PrintRecordRow {
   id: string;
@@ -572,7 +571,7 @@ test("printOrderLabel: upstream failure throws 502 and records nothing (PRINT_ST
   assert.equal(row, undefined);
 });
 
-test("printOrderLabel inline: PRINT_STUB_SUCCESS on records a stubbed success + apply record", async () => {
+test("printOrderLabel inline: PRINT_STUB_SUCCESS on records a stubbed success (print-only, no apply record)", async () => {
   const { orderId, packageIds, actor } = await boxedOrder();
   const ruleId = await insertRule({ labelType: "item", orderNoGlob: "SO-DEMO-*" });
   const prev = process.env.PRINT_STUB_SUCCESS;
@@ -594,11 +593,18 @@ test("printOrderLabel inline: PRINT_STUB_SUCCESS on records a stubbed success + 
   );
   assert.equal(row!.printMode, "inline");
   assert.deepEqual(row!.result, { stubbed: true, error: "print service: printer not found" });
+  // Owner decision 2026-12-17 — explicit verify step: the inline print does
+  // NOT apply+verify; the apply record comes from the verify scan.
   const apply = await queryGet<{ packageId: string }>(
     client.db,
     sql`SELECT package_id AS "packageId" FROM label_apply_records WHERE label_print_id = ${row!.id}`
   );
-  assert.equal(apply!.packageId, packageIds[0]);
+  assert.equal(apply, undefined);
+  const pkg = await queryGet<{ labelVerified: boolean }>(
+    client.db,
+    sql`SELECT label_verified AS "labelVerified" FROM picking_packages WHERE id = ${packageIds[0]}`
+  );
+  assert.equal(pkg!.labelVerified, false);
 });
 
 // ---------------------------------------------------------------------------
@@ -749,4 +755,82 @@ test("default fallback: unbound reel packages get item rows", async () => {
   // Part identity resolved through the parts master by the scanned wcl item no.
   assert.equal(reel.wclItemNo, wcl);
   assert.equal(reel.orderNo, "SO-REELFALLBACK");
+});
+
+// ---------------------------------------------------------------------------
+// Inline print is PRINT-ONLY (owner decision 2026-12-17 — explicit verify
+// step): the print records label_prints but no apply record and no
+// label_verified; the operator scans the pasted label (verifyLabelApply)
+// to apply+verify. Progression advances per printed label.
+// ---------------------------------------------------------------------------
+
+import { verifyLabelApply } from "./labelApply.js";
+
+test("inline print: print-only (no apply record, label_verified false), verify scan applies+verifies", async () => {
+  const { orderId, packageIds, actor } = await boxedOrder();
+  const ruleId = await insertRule({ labelType: "item", orderNoGlob: "SO-DEMO-*" });
+
+  await withStubPrintServer(async () => {
+    await printOrderLabel(client.db, { orderId, ruleId, actorId: actor, inlinePackageId: packageIds[0] });
+  });
+
+  const apply = await queryGet<{ packageId: string }>(
+    client.db,
+    sql`SELECT package_id AS "packageId" FROM label_apply_records`
+  );
+  assert.equal(apply, undefined);
+  let pkg = await queryGet<{ labelVerified: boolean }>(
+    client.db,
+    sql`SELECT label_verified AS "labelVerified" FROM picking_packages WHERE id = ${packageIds[0]}`
+  );
+  assert.equal(pkg!.labelVerified, false);
+
+  // The printed label's raw (default builder: barcodeValue = package id)
+  // verifies through the same engine the labeling stage uses.
+  const result = await verifyLabelApply(client.db, {
+    orderId, raw: packageIds[0], productRaw: null, actorId: actor,
+  });
+  assert.equal(result.packageVerified, true);
+  pkg = await queryGet<{ labelVerified: boolean }>(
+    client.db,
+    sql`SELECT label_verified AS "labelVerified" FROM picking_packages WHERE id = ${packageIds[0]}`
+  );
+  assert.equal(pkg!.labelVerified, true);
+
+  // A wrong raw is not a printed label of this order.
+  await assertHttpError(
+    verifyLabelApply(client.db, { orderId, raw: "NOT-A-PRINTED-LABEL", productRaw: null, actorId: actor }),
+    409,
+    "label_not_printed"
+  );
+  // Re-scanning the verified label is already-applied.
+  await assertHttpError(
+    verifyLabelApply(client.db, { orderId, raw: packageIds[0], productRaw: null, actorId: actor }),
+    409,
+    "label_already_applied"
+  );
+});
+
+test("inline print: progression advances per printed label; an exhausted package 409s, other packages unaffected", async () => {
+  const { orderId, packageIds, actor } = await boxedOrder();
+  const ruleId = await insertRule({ labelType: "item", orderNoGlob: "SO-DEMO-*" });
+
+  await withStubPrintServer(async () => {
+    await printOrderLabel(client.db, { orderId, ruleId, actorId: actor, inlinePackageId: packageIds[0] });
+    // One converted row per package — the second print of the same package
+    // has nothing un-printed left.
+    await assertHttpError(
+      printOrderLabel(client.db, { orderId, ruleId, actorId: actor, inlinePackageId: packageIds[0] }),
+      409,
+      "label_already_applied"
+    );
+    // Another package still prints (progression counts per package).
+    await printOrderLabel(client.db, { orderId, ruleId, actorId: actor, inlinePackageId: packageIds[1] });
+  });
+
+  const rows = await queryAll<{ payload: { packageId: string | null }[] }>(
+    client.db,
+    sql`SELECT payload FROM label_prints WHERE picking_order_id = ${orderId} ORDER BY created_date, id`
+  );
+  assert.deepEqual(rows.map((r) => r.payload[0].packageId), [packageIds[0], packageIds[1]]);
 });

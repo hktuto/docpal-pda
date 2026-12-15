@@ -18,7 +18,7 @@ import { extractMoq, lookupCustItems } from "./custItemLookup.js";
 import type { UserScopeEntry } from "./user-scope.js";
 import { dynamicPrint, type DynamicPrintBody } from "../print.js";
 import { newId } from "./id.js";
-import { labelApplyRecords, labelPrints } from "./schema/index.js";
+import { labelPrints } from "./schema/index.js";
 import { now } from "./now.js";
 
 export interface LabelPrintContext {
@@ -764,19 +764,30 @@ export async function printOrderLabel(
   if (rows.length === 0) {
     throw new HTTPException(400, { message: "printing_params_required" });
   }
-  // Inline apply mode: narrow to ONE row — the package's next un-applied
-  // payload row — and record its apply (print = apply = verify).
+  // Inline apply mode: narrow to ONE row — the package's next UN-PRINTED
+  // payload row. Owner decision 2026-12-17 (explicit verify step): print no
+  // longer applies+verifies — the operator pastes the label and SCANS it to
+  // verify (verifyLabelApply writes the apply record), so progression tracks
+  // printed labels: every inline print of the order contributes exactly one
+  // payload row per printed label.
   let inlineRowIndex = -1;
   if (input.inlinePackageId) {
-    const { listPrintedLabels } = await import("./labelApply.js");
-    const applied = new Set(
-      (await listPrintedLabels(db, input.orderId))
-        .filter((l) => l.packageId === input.inlinePackageId && l.applied)
-        .map((l) => l.rowIndex)
+    const printedRows = await queryAll<{ payload: { packageId?: string | null }[] | null }>(
+      db,
+      sql`SELECT payload FROM label_prints
+          WHERE picking_order_id = ${input.orderId} AND print_mode = 'inline'`
     );
-    const idx2 = rows.findIndex((r) => r.packageId === input.inlinePackageId && !applied.has(rows.indexOf(r)));
-    if (idx2 < 0) throw new HTTPException(409, { message: "label_already_applied" });
-    inlineRowIndex = idx2;
+    const printedCount = printedRows.reduce(
+      (n, r) => n + (r.payload ?? []).filter((el) => el?.packageId === input.inlinePackageId).length,
+      0
+    );
+    const pkgIndexes = rows
+      .map((r, i) => (r.packageId === input.inlinePackageId ? i : -1))
+      .filter((i) => i >= 0);
+    if (printedCount >= pkgIndexes.length) {
+      throw new HTTPException(409, { message: "label_already_applied" });
+    }
+    inlineRowIndex = pkgIndexes[printedCount]!;
   }
   const printingRows = inlineRowIndex >= 0 ? [rows[inlineRowIndex]] : rows;
   const printingParams = printingRows.map((row) => row.params);
@@ -819,30 +830,10 @@ export async function printOrderLabel(
     createdDate: now(),
     lastUpdateDate: now(),
   });
-  if (inlineRowIndex >= 0) {
-    const inlinePackageId = printingRows[0].packageId!;
-    await db.insert(labelApplyRecords).values({
-      id: newId(),
-      labelPrintId: printId,
-      rowIndex: 0,
-      packageId: inlinePackageId,
-      productRaw: null,
-      appliedBy: input.actorId,
-      appliedAt: now(),
-      createdDate: now(),
-      lastUpdateDate: now(),
-    });
-    // Package verified when every printed label of the package has an apply
-    // record (same rule as the labeling pairing flow).
-    const { listPrintedLabels } = await import("./labelApply.js");
-    const labels = await listPrintedLabels(db, input.orderId);
-    if (labels.filter((l) => l.packageId === inlinePackageId).every((l) => l.applied)) {
-      await db.execute(
-        sql`UPDATE picking_packages SET label_verified = true, label_verified_at = now(), label_verified_by = ${input.actorId}, last_update_date = now()
-            WHERE id = ${inlinePackageId} AND label_verified = false`
-      );
-    }
-  }
+  // Inline mode (owner decision 2026-12-17 — explicit verify step): the
+  // print records label_prints ONLY. No apply record, no label_verified —
+  // the operator scans the pasted label (verifyLabelApply) to apply+verify;
+  // the finish gate blocks unverified prints (inline_verify_incomplete).
 
   return { jobs, labelCount: printingRows.length };
 }

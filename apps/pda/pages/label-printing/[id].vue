@@ -18,28 +18,37 @@
         />
       </div>
 
-      <!-- Inline apply mode (spec 2026-11-28-labeling-apply-verify): per-reel
-           loop — scan the product reel → print ONE label (+ auto-applied) →
-           next, until every label is printed. -->
+      <!-- Inline apply mode (spec 2026-11-28-labeling-apply-verify; owner
+           decision 2026-12-17 — explicit four-step loop: scan the product
+           reel → print ONE label → paste it → scan the pasted label to
+           verify; printing never auto-verifies). -->
       <div v-if="inlineMode && matches.length > 0" class="inline-section">
         <p class="info-line">{{ $t('labelPrinting.inline.hint') }}</p>
         <ul class="inline-list">
-          <li v-for="pkg in inlinePackages" :key="pkg.packageId" :class="{ 'inline-list__row--done': pkg.printed >= pkg.total }">
+          <li
+            v-for="pkg in inlinePackages"
+            :key="pkg.packageId"
+            :class="{
+              'inline-list__row--done': inlineRowState(pkg) === 'done',
+              'inline-list__row--unverified': inlineRowState(pkg) === 'unverified',
+            }"
+          >
             <span class="inline-list__part">{{ pkg.partNo }}</span>
             <span class="inline-list__meta">
-              {{ $t('labelPrinting.inline.progress', { done: pkg.printed, total: pkg.total, qty: pkg.qtyPerLabel }) }}
+              <template v-if="inlineRowState(pkg) === 'unverified'">{{ $t('labelPrinting.inline.awaitVerify') }}</template>
+              <template v-else>{{ $t('labelPrinting.inline.progressVerified', { done: pkg.verified, total: pkg.total, qty: pkg.qtyPerLabel }) }}</template>
             </span>
             <button
               type="button"
               class="btn btn--small"
-              :disabled="pkg.printed >= pkg.total || printing"
+              :disabled="inlineRowState(pkg) === 'done' || inlineRowState(pkg) === 'unverified' || printing"
               @click="printInline(pkg.packageId)"
             >
               {{ $t('labelPrinting.inline.printOne') }}
             </button>
           </li>
         </ul>
-        <p v-if="allInlinePrinted" class="info-line">{{ $t('labelPrinting.inline.done') }}</p>
+        <p v-if="allInlineVerified" class="info-line">{{ $t('labelPrinting.inline.done') }}</p>
       </div>
       <template v-else>
         <p v-if="matches.length === 0" class="info-line">{{ $t('labelPrinting.noLongerMatch') }}</p>
@@ -73,7 +82,7 @@ import DetailRow from "~/components/DetailRow.vue";
 import InlineSpinner from "~/components/InlineSpinner.vue";
 import LabelPrintRulesPanel from "~/components/picking/LabelPrintRulesPanel.vue";
 import { badgeClass } from "~/composables/useStatusBadge";
-import { finishLabelPrintingOrAlreadyDone, buildInlinePackages, pickInlineScanTarget } from "~/utils/labeling";
+import { finishLabelPrintingOrAlreadyDone, buildInlinePackages, pickInlineScanTarget, inlineRowState, isInlineVerifyNotALabel, isInlineVerifyAlreadyApplied } from "~/utils/labeling";
 import { decodeLabel } from "~/utils/labelDecode";
 import { normalizePartNo } from "~/utils/text";
 import { useFlowSteps } from "~/composables/useFlowSteps";
@@ -106,6 +115,7 @@ const { labelingApplyMode } = useFlowSteps();
 const inlineMode = computed(() => labelingApplyMode.value === "inline");
 const applyLabels = ref<LabelingApplyEntry[]>([]);
 const printing = ref(false);
+const verifying = ref(false);
 
 // Unprinted packages seed one pending row each — label_prints is empty
 // until the first print, so the apply-list alone would leave the page with
@@ -132,7 +142,7 @@ const inlinePackages = computed(() => {
   }));
   return buildInlinePackages(itemPackages, applyLabels.value, orderPackages);
 });
-const allInlinePrinted = computed(() => inlinePackages.value.length > 0 && inlinePackages.value.every((p) => p.printed >= p.total));
+const allInlineVerified = computed(() => inlinePackages.value.length > 0 && inlinePackages.value.every((p) => inlineRowState(p) === "done"));
 
 async function loadApplyList() {
   try {
@@ -158,16 +168,37 @@ async function printInline(packageId: string) {
   }
 }
 
-// scan = product reel → print the label of the MATCHING pending package
-// (owner 2026-12-16 demo: scan-to-part matching — the operator scans in MPQ
-// order, so the "first pending row" blind print can hit the wrong part).
-// The raw decodes first; when its part identity hits a pending package's
-// candidate keys that package prints, a no-hit toasts the not-on-list hint,
-// and an undecodable raw keeps the legacy FIFO next-pending behavior with a
-// hint toast.
+// Scan discrimination (owner decision 2026-12-17 — explicit verify step):
+// the raw is FIRST tried as a printed-label verify (the printed QR must be
+// scanned back after pasting; the backend's exact raw match is cheap and
+// rejects product reel raws with 409 label_not_printed). A hit marks the
+// label verified (package granularity); anything else falls through to the
+// product path: decode part identity → print the matching pending package
+// (owner 2026-12-16 scan-to-part matching).
 useHardwareScanner({
-  enabled: () => !finishing.value && !printing.value,
+  enabled: () => inlineMode.value && !finishing.value && !printing.value && !verifying.value,
   onScan: async (raw) => {
+    // 1. Label-verify attempt (printed labels verify before anything else).
+    try {
+      verifying.value = true;
+      const r = await warehouse.verifyLabelingLabel(orderId, raw);
+      showToast(t(r.packageVerified ? "labeling.apply.packageDone" : "labelPrinting.inline.verifiedOne"));
+      await loadApplyList();
+      return;
+    } catch (e) {
+      if (isInlineVerifyAlreadyApplied(e)) {
+        showToast(t("labelPrinting.inline.alreadyVerified"));
+        return;
+      }
+      if (!isInlineVerifyNotALabel(e)) {
+        // A real verify failure (mismatch / network) — never print on top of it.
+        showToast(errorMessage(e));
+        return;
+      }
+      // Not a printed label → product identity path below.
+    } finally {
+      verifying.value = false;
+    }
     const pendingRows = inlinePackages.value.filter((p) => p.printed < p.total);
     if (!pendingRows.length) return;
     let scannedKey: string | null = null;
@@ -226,6 +257,14 @@ async function load() {
 
 async function finish() {
   if (finishing.value) return;
+  // Inline verify gate (owner decision 2026-12-17): printed-but-unverified
+  // labels must be scanned first — the backend 409s inline_verify_incomplete
+  // too, this preempts the round trip.
+  const unverified = inlinePackages.value.filter((p) => p.verified < p.printed).length;
+  if (inlineMode.value && unverified > 0) {
+    showToast(t("labelPrinting.inline.verifyIncomplete", { count: unverified }));
+    return;
+  }
   if (!window.confirm(t("labelPrinting.confirmFinish", { orderNo: order.value?.orderNo ?? "" }))) return;
   finishing.value = true;
   try {
@@ -303,5 +342,10 @@ useVisibleReload(load, ["/label-printing-orders", "/picking-orders"]);
 
 .label-printing-footer__finish {
   min-width: 10rem;
+}
+
+.inline-list__row--unverified .inline-list__meta {
+  color: var(--warning, #b45309);
+  font-weight: 600;
 }
 </style>

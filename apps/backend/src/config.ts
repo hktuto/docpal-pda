@@ -1562,6 +1562,11 @@ export function _setPackagingBoxEntriesForTests(value: boolean): void {
   flowConfig.packagingBoxEntries = value;
 }
 
+/** Test-only override for the label apply+verify mode (inline gate tests). */
+export function _setLabelingApplyModeForTests(mode: "labeling" | "inline"): void {
+  flowConfig.labelingApplyMode = mode;
+}
+
 /** Test-only override for one opt-in step (packaging etc. — default-off steps
  *  need an enable path; `_setFlowStepsDisabledForTests` only disables). */
 export function _setStepEnabledForTests(step: FlowStep, value: boolean): void {
