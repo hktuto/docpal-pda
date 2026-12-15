@@ -1323,6 +1323,14 @@ export interface FlowConfigState {
      *  (PDA blind-counts per line; admin compares against live totals and
      *  confirms/rejects). Optional — backends predating the key omit it. */
     goodsVerify?: { mode?: "confirm" | "count" };
+    /** Label apply+verify placement (spec 2026-11-28-labeling-apply-verify);
+     *  top-level — the backend hoists steps.labeling.applyMode out of steps.
+     *  Optional — backends predating the key omit it (= "labeling"). */
+    labelingApplyMode?: "labeling" | "inline";
+    /** Per-box packaging entries gate (spec 2026-11-23-packaging-per-box-
+     *  entries); top-level — the backend hoists steps.packaging.boxEntries
+     *  out of steps. Optional — backends predating the key omit it (= false). */
+    packagingBoxEntries?: boolean;
     /** Org partitions this warehouse accepts; [] = all orgs (no filtering). */
     allowedOrgIds: number[];
     /** Stock age threshold (years) for the stock-search outdated count. */
