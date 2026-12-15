@@ -24,7 +24,6 @@ import { loadBrandDateCodeFormats, dateCodeFormat } from "../../config.js";
 import { actorFrom } from "../../auth/middleware.js";
 import { docpalBaseUrl } from "../../config.js";
 import { queryAll } from "../../db/query.js";
-import { shelfBoxesRoute } from "./shelfBoxes.js";
 import { adminFlowEditsRoute } from "./flowEdits.js";
 import { adminSubInventoriesRoute } from "./subInventories.js";
 import { adminSubInventoryShareGroupsRoute } from "./subInventoryShareGroups.js";
@@ -406,8 +405,6 @@ adminRoute.route("/sub-inventories", adminSubInventoriesRoute);
 
 // Sub-inventory share groups (which stores may serve each other's demands).
 adminRoute.route("/sub-inventory-share-groups", adminSubInventoryShareGroupsRoute);
-
-adminRoute.route("/shelf-boxes", shelfBoxesRoute);
 
 // Label print rules (spec 2026-09-16-label-print-rules-design) — which print
 // template a label type uses under which conditions; first matching active

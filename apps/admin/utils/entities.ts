@@ -382,7 +382,6 @@ export const navSections: { title: string; links: { route: string; title: string
     title: "admin.nav.warehouse",
     links: [
       { route: "/shelves", title: "admin.navLinks.shelves" },
-      { route: "/shelf-boxes", title: "admin.navLinks.shelfBoxes" },
       { route: "/sub-inventories", title: "admin.navLinks.subInventories" },
       { route: "/inventory-labels", title: "admin.navLinks.inventoryLabels" },
       { route: "/parts", title: "admin.navLinks.parts" },
