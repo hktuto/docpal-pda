@@ -46,12 +46,13 @@ const dateCodeFormat = ref<"wwyy" | "yyww">("wwyy");
 const dateCodeWeekConvention = ref<"iso" | "sunday">("iso");
 const goodsVerifyMode = ref<"confirm" | "count">("confirm");
 // Per-box packaging entries gate (spec 2026-11-23-packaging-per-box-entries):
-// carried inside steps.packaging like goods-verify's mode — the rebuilt steps
-// object would wipe it on every save without this.
+// saved inside steps.packaging (hoisted to the top-level config key by the
+// backend) — rebuilt here so the steps object survives every save.
 const packagingBoxEntries = ref(false);
 // Label apply+verify placement (spec 2026-11-28-labeling-apply-verify):
 // "labeling" = apply at the labeling stage; "inline" = scan-while-printing
-// at the label-PRINTING stage (print one per reel scan).
+// at the label-PRINTING stage (print one per reel scan). Saved inside
+// steps.labeling (hoisted to the top-level config key by the backend).
 const labelingApplyMode = ref<"labeling" | "inline">("labeling");
 // CN excel direct put-away switch (owner decisions 2026-12-14 + 2026-12-15):
 // when on, ALL excel uploads (ordinary per-invoice sheets and KOA packlists)
@@ -134,8 +135,13 @@ async function load() {
     pickingListDateCodeOption.value = state.value.config.pickingList?.dateCodeLayoutOption ?? false;
     goodsVerifyMode.value = state.value.config.goodsVerify?.mode ?? "confirm";
     cnDirectPutAway.value = state.value.config.receivingCn?.directPutAway ?? false;
-    packagingBoxEntries.value = !!state.value.config.steps.packaging?.boxEntries;
-    labelingApplyMode.value = (state.value.config.steps as any).labeling?.applyMode ?? "labeling";
+    // These two live on the merged config as TOP-LEVEL keys (the backend
+    // hoists steps.packaging.boxEntries / steps.labeling.applyMode out of
+    // steps at parse time — cfg.steps only carries {enabled}); reading them
+    // from steps.* always fell back to the default and a following save wrote
+    // the default back over a configured value (owner report 2026-12-15).
+    packagingBoxEntries.value = !!state.value.config.packagingBoxEntries;
+    labelingApplyMode.value = state.value.config.labelingApplyMode ?? "labeling";
     allowedOrgIdsText.value = state.value.config.allowedOrgIds.join(", ");
     outdatedStockYearsText.value = String(state.value.config.outdatedStockYears);
     groups.value = state.value.config.receivingSubInventoryRules.map((g) => ({
