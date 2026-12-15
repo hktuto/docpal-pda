@@ -819,6 +819,7 @@ export default {
       commitDone: "已上架 {count} 件",
       taskDone: "任務完成 — 所有物品已上架",
       duplicateLabel: "此標籤已經掃過上架，唔可以重複掃描",
+      pendingUpdated: "已更新待上架清單（替換返之前未上架嘅掃描）",
       scanToOpen: "掃描開啟上架任務",
       scanToOpenPlaceholder: "掃描任務二維碼…",
       scanToOpenInvalid: "無效的二維碼",
