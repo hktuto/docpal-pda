@@ -273,7 +273,14 @@ export default {
     alreadyDone: "該訂單已完成標籤打印",
     totals: "總數",
     boxesItems: "{boxes} 箱 · {items} 項",
-    noLongerMatch: "標籤打印規則已不再符合此訂單 — 請直接完成打印以繼續。"
+    noLongerMatch: "標籤打印規則已不再符合此訂單 — 請直接完成打印以繼續。",
+    inline: {
+      hint: "逐卷模式：掃描產品卷標即印一張標籤並自動記錄貼標；亦可按「印一張」逐個包裝打印。",
+      progress: "已印 {done}/{total}（每張 {qty} 件）",
+      printOne: "印一張",
+      done: "全部標籤已打印",
+      printed: "已打印 {count} 張標籤"
+    }
   },
   printProductLabel: {
     title: "打印產品標籤",

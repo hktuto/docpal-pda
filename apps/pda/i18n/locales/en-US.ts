@@ -273,7 +273,14 @@ export default {
     alreadyDone: "Label printing was already finished",
     totals: "Total",
     boxesItems: "{boxes} box(es) · {items} item(s)",
-    noLongerMatch: "Label print rules no longer match this order — mark label printing done to continue."
+    noLongerMatch: "Label print rules no longer match this order — mark label printing done to continue.",
+    inline: {
+      hint: "Inline mode: scan the product reel to print one label (auto-applied to the record); or tap Print one per package.",
+      progress: "Printed {done}/{total} ({qty} pcs each)",
+      printOne: "Print one",
+      done: "All labels printed",
+      printed: "Printed {count} label(s)"
+    }
   },
   printProductLabel: {
     title: "Print Product Label",
