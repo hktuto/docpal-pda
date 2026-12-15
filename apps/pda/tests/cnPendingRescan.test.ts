@@ -89,4 +89,61 @@ describe('planCnPendingRelease', () => {
     expect(planCnPendingRelease([scan({ raw: 'X' })], {})).toBeNull();
     expect(planCnPendingRelease([], { serial: '  ', raw: '' })).toBeNull();
   });
+
+  // 2026-12-18 part+lot serial scope (owner): a serial only duplicates
+  // within the same part + lot — release planning must respect that.
+  it('releases a pending piece whose part+lot+serial matches the identity', () => {
+    const scans = [
+      scan({ partNo: 'PART-A', lotCode: 'L1', serialNo: 'S001', raw: 'RAW-1' }),
+    ];
+    const plan = planCnPendingRelease(scans, {
+      serial: 'S001',
+      raw: 'RAW-1',
+      part: { partNo: 'PART-A' },
+      lot: 'L1',
+    });
+    expect(plan).not.toBeNull();
+    expect(plan!.removedIds).toEqual([scans[0].id]);
+    expect(plan!.releaseSerial).toBe(true);
+    expect(plan!.releaseRaw).toBe(true);
+  });
+
+  it('does not release across parts: same lot+serial, different part stays blocked', () => {
+    const scans = [
+      scan({ partNo: 'PART-B', lotCode: 'L1', serialNo: 'S001', raw: 'RAW-2' }),
+    ];
+    const plan = planCnPendingRelease(scans, {
+      serial: 'S001',
+      part: { partNo: 'PART-A' },
+      lot: 'L1',
+    });
+    // The pending piece is a different part's label — not the identity's
+    // stale entry, so nothing may be removed/released.
+    expect(plan).toBeNull();
+  });
+
+  it('does not release across lots: same part+serial, different lot stays blocked', () => {
+    const scans = [
+      scan({ partNo: 'PART-A', lotCode: 'L2', serialNo: 'S001', raw: 'RAW-3' }),
+    ];
+    const plan = planCnPendingRelease(scans, {
+      serial: 'S001',
+      part: { partNo: 'PART-A' },
+      lot: 'L1',
+    });
+    expect(plan).toBeNull();
+  });
+
+  it('treats a missing lot as the empty-lot segment (no lot → still guarded)', () => {
+    const scans = [
+      scan({ partNo: 'PART-A', lotCode: null, serialNo: 'S001', raw: 'RAW-4' }),
+    ];
+    const plan = planCnPendingRelease(scans, {
+      serial: 'S001',
+      part: { partNo: 'PART-A' },
+      lot: null,
+    });
+    expect(plan).not.toBeNull();
+    expect(plan!.removedIds).toEqual([scans[0].id]);
+  });
 });

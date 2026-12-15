@@ -169,6 +169,9 @@ export const putAwayCnScanEvents = pgTable(
     raw: text("raw"), // verbatim scanned label string (item QR / carton barcode)
     // Serial-fallback scope; NULL for carton events spanning several parts.
     partNo: text("part_no"),
+    // The label's effective lot (2026-12-18 part+lot serial-guard scope —
+    // KOA serials repeat across lots too); NULL for older rows / no lot.
+    lotCode: text("lot_code"),
     takes: jsonb("takes").$type<{ itemId: string; qty: number }[]>().notNull(), // per-line credit
     serialNo: text("serial_no"), // decoded supplier serial (raw-less labels)
     scannedBy: text("scanned_by").references(() => users.id),

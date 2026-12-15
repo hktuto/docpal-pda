@@ -1,0 +1,1 @@
+ALTER TABLE "put_away_cn_scan_events" ADD COLUMN "lot_code" text;
