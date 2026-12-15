@@ -88,6 +88,8 @@ async function insertRule(opts: {
   labelType: "carton" | "item_box" | "item";
   orderNoGlob?: string;
   active?: boolean;
+  labelSource?: "internal" | "external";
+  verifyConfig?: unknown;
 }): Promise<string> {
   const id = randomUUID();
   const conditions: RuleConditions = {
@@ -96,10 +98,11 @@ async function insertRule(opts: {
   };
   await client.db.execute(sql`
     INSERT INTO label_print_rules
-      (id, name, label_type, conditions, print_template_id, priority, active)
+      (id, name, label_type, conditions, print_template_id, priority, active, label_source, verify_config)
     VALUES
       (${id}, ${opts.name}, ${opts.labelType}, ${JSON.stringify(conditions)}::jsonb,
-       ${`tpl-${opts.name}`}, 100, ${opts.active ?? true})
+       ${`tpl-${opts.name}`}, 100, ${opts.active ?? true}, ${opts.labelSource ?? "internal"},
+       ${opts.verifyConfig ? sql`${JSON.stringify(opts.verifyConfig)}::jsonb` : sql`NULL`})
   `);
   return id;
 }
@@ -443,10 +446,24 @@ test("inline apply mode: finishLabelPrinting blocks unverified printed labels, t
   });
   assert.equal(applied.packageVerified, true);
 
-  // Now the finish goes through.
+  // Now the finish goes through. Inline skip (owner decision 2026-12-17):
+  // no external verify targets → the order skips the labeling queue and
+  // goes straight to the derived pack queue.
   const done = await finishLabelPrinting(client.db, { pickingOrderId: orderId, actorId });
-  assert.equal(done.labelPrintingPending, false);
-  assert.equal(done.labelingPending, true);
+  assert.deepEqual(done, { id: orderId, status: "picking_finished", labelPrintingPending: false, labelingPending: false });
+  const state = await labelingStateOf(orderId);
+  assert.equal(state.labelingPending, false);
+  // the skip is audited as a labeling_done transition (from print finish)
+  const skipLog = await queryGet<{ fromState: string; toState: string }>(
+    client.db,
+    sql`SELECT from_state AS "fromState", to_state AS "toState" FROM transaction_logs
+        WHERE entity_type = 'picking_order' AND entity_id = ${orderId} AND to_state = 'labeling_done'`
+  );
+  assert.equal(skipLog!.fromState, "label_printing_done");
+  // not in the labeling queue, already pack-ready
+  const labelingRows = (await listLabelingOrders(client.db, { scope: null })).rows;
+  assert.ok(!labelingRows.some((r) => r.id === orderId));
+  assert.ok((await packQueueIds()).includes(orderId));
 });
 
 test("inline apply mode: finish is NOT blocked when nothing was printed yet", async () => {
@@ -456,4 +473,35 @@ test("inline apply mode: finish is NOT blocked when nothing was printed yet", as
   await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
   const done = await finishLabelPrinting(client.db, { pickingOrderId: orderId, actorId });
   assert.equal(done.labelPrintingPending, false);
+  // inline skip (no external targets — carton rules never resolve as verify
+  // rules): the finish-time labeling_pending entry is cleared again
+  assert.equal(done.labelingPending, false);
+  assert.equal((await labelingStateOf(orderId)).labelingPending, false);
+});
+
+test("inline apply mode: an external verify rule keeps the order in the labeling queue (customer-label pairing left)", async () => {
+  _setLabelingApplyModeForTests("inline");
+  await insertRule({ name: "item", labelType: "item" });
+  // One rule wins per labelType (match dedupe) — the external pairing rule
+  // rides item_box so it coexists with the internal item print rule.
+  await insertRule({
+    name: "ext",
+    labelType: "item_box",
+    labelSource: "external",
+    verifyConfig: { fields: [{ key: "part_no" }, { key: "qty" }], template: "P:[part_no];Q:[qty]", codeField: "qty", codeType: "qr" },
+  });
+  const { orderId, actorId } = await packedOrder();
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  const done = await finishLabelPrinting(client.db, { pickingOrderId: orderId, actorId });
+  assert.deepEqual(done, { id: orderId, status: "picking_finished", labelPrintingPending: false, labelingPending: true });
+  const state = await labelingStateOf(orderId);
+  assert.equal(state.labelingPending, true);
+  // no skip transition was logged; the order sits in the labeling queue
+  const skipLog = await queryGet<{ toState: string }>(
+    client.db,
+    sql`SELECT to_state AS "toState" FROM transaction_logs
+        WHERE entity_type = 'picking_order' AND entity_id = ${orderId} AND to_state = 'labeling_done'`
+  );
+  assert.ok(!skipLog);
+  assert.ok((await listLabelingOrders(client.db, { scope: null })).rows.some((r) => r.id === orderId));
 });
