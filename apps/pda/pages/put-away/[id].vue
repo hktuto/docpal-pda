@@ -193,6 +193,7 @@ import { rawCode, normalizePartNo } from "~/utils/text";
 import { decodeLabel } from "~/utils/labelDecode";
 import { listCnBoxes, parseCnBoxQr, resolveCnBox, type CnBoxEntry, type CnBoxQr } from "~/utils/cnBoxQr";
 import { planCnPendingRelease } from "~/utils/cnPendingRescan";
+import { cnSerialGuardKey } from "~/utils/cnSerialGuard";
 import { findCnPutAwayTargets, findPutAwayTargets, matchPutAwayCarton } from "~/utils/putAwayScan";
 import {
   groupPutAwayItems,
@@ -327,11 +328,14 @@ const shelves = ref<Shelf[]>([]);
 // pieces awaiting the batch confirm (kept across reloads; cleared on commit).
 const scans = ref<PutAwayScan[]>([]);
 // CN duplicate-serial guard (the standard path's check is backend-side).
-// cnSeenRaws is the same guard for the verbatim label string. Both seed
-// from the backend's committed put_away_cn_scan_events on load (spec
+// Serial keys are part+lot scoped (cnSerialGuardKey — owner 2026-12-18:
+// KOA reel serials repeat across parts AND lots of one delivery, so a
+// serial only duplicates within the same part + lot); cnSeenRaws is the
+// same guard for the verbatim label string. Both seed from the backend's
+// committed put_away_cn_scan_events on load (spec
 // 2026-12-17-cn-putaway-scan-dedup-design.md) so already-committed labels
 // are rejected even after the operator leaves the page and returns.
-const cnSeenSerials = ref<Set<string>>(new Set());
+const cnSeenSerialKeys = ref<Set<string>>(new Set());
 const cnSeenRaws = ref<Set<string>>(new Set());
 let cnLocalSeq = 0;
 // Session guard against re-scanning the same supplier carton: the standard
@@ -1066,8 +1070,15 @@ function removeCnPendingScan(scanId: string) {
   // Release the piece's label identity so the physical label can be
   // re-scanned — but only when no sibling piece of the same label remains
   // (the identity rides on every split portion).
-  if (scan.serialNo && !scans.value.some((s) => s.serialNo === scan.serialNo)) {
-    cnSeenSerials.value.delete(scan.serialNo);
+  // Sibling rule rides the part+lot scoped key (cnSerialGuardKey): other
+  // parts/lots legitimately share the same serial value.
+  if (
+    scan.serialNo &&
+    !scans.value.some(
+      (s) => cnSerialGuardKey(s, s.lotCode, s.serialNo) === cnSerialGuardKey(scan, scan.lotCode, scan.serialNo)
+    )
+  ) {
+    cnSeenSerialKeys.value.delete(cnSerialGuardKey(scan, scan.lotCode, scan.serialNo));
   }
   if (scan.raw && !scans.value.some((s) => s.raw === scan.raw)) {
     cnSeenRaws.value.delete(scan.raw);
@@ -1084,6 +1095,8 @@ function removeCnPendingScan(scanId: string) {
 function releaseCnPendingByIdentity(identity: {
   serial?: string | null;
   raw?: string | null;
+  part?: { partNo?: string | null; wclItemNo?: string | null } | null;
+  lot?: string | null;
 }): boolean {
   const plan = planCnPendingRelease(scans.value, identity);
   if (!plan) return false;
@@ -1091,7 +1104,8 @@ function releaseCnPendingByIdentity(identity: {
   scans.value = scans.value.filter((s) => !removed.has(s.id));
   // Release the guard-set membership — addCnPieces re-adds it for the
   // rebuilt entry (mirrors removeCnPendingScan's sibling rule).
-  if (plan.releaseSerial && identity.serial) cnSeenSerials.value.delete(identity.serial);
+  if (plan.releaseSerial && identity.serial)
+    cnSeenSerialKeys.value.delete(cnSerialGuardKey(identity.part ?? {}, identity.lot, identity.serial));
   if (plan.releaseRaw && identity.raw) cnSeenRaws.value.delete(identity.raw);
   return true;
 }
@@ -1288,11 +1302,15 @@ function applyBoxScan(
     warnCnBatchMismatch(portion.item, parsed);
   }
   const serial = rawCode(parsed.serialNo);
+  // Serial guard is part+lot scoped (owner 2026-12-18): the key needs the
+  // matched line's part and the label's lot, so it is built only after the
+  // portions matched.
+  const serialKey = serial ? cnSerialGuardKey(portions[0].item, rawCode(parsed.lotCode), serial) : null;
   // Re-scan replace: a shelf-less pending piece of this label was flushed
   // out of the dialog (close/switch) — rebuild it instead of rejecting
   // (owner 2026-12-15 demo). Server-committed / shelved hits stay rejected.
-  if (serial && cnSeenSerials.value.has(serial)) {
-    if (!releaseCnPendingByIdentity({ serial })) {
+  if (serialKey && cnSeenSerialKeys.value.has(serialKey)) {
+    if (!releaseCnPendingByIdentity({ serial, part: portions[0].item, lot: rawCode(parsed.lotCode) })) {
       showToast(t("adHocPutAway.duplicateSerial", { serialNo: serial }));
       return false;
     }
@@ -1557,7 +1575,10 @@ function addCnPieces(
       shelfCode: opts.shelfCode ?? selectedShelf.value,
       boxId: opts.boxId ?? null,
     });
-    if (batch.serialNo) cnSeenSerials.value.add(batch.serialNo);
+    // Part+lot scoped serial key (owner 2026-12-18): portions of one label
+    // share the part, so the key is identical across the loop's adds.
+    if (batch.serialNo)
+      cnSeenSerialKeys.value.add(cnSerialGuardKey(portion.item, batch.lotCode, batch.serialNo));
     // Owner rule (2026-12-13): raw dedup applies only to serial-bearing
     // labels — a serial-less raw is never added to the guard set.
     if (batch.raw && batch.serialNo) cnSeenRaws.value.add(batch.raw);
@@ -1601,12 +1622,16 @@ async function handleCnItemScan(
     warnCnBatchMismatch(portion.item, batch);
   }
   const serial = rawCode(batch.serialNo);
+  // Serial guard is part+lot scoped (owner 2026-12-18): the key needs the
+  // matched line's part and the label's lot, so it is built only after the
+  // portions matched. rawCode'd lot matches what addCnPieces stores.
+  const serialKey = serial ? cnSerialGuardKey(portions[0].item, rawCode(batch.lotCode), serial) : null;
   // Re-scan replace (owner 2026-12-15 demo): a shelf-less pending piece of
   // this label rebuilds instead of rejecting; server-committed / shelved
   // hits stay rejected.
   let replacedPending = false;
-  if (serial && cnSeenSerials.value.has(serial)) {
-    if (!releaseCnPendingByIdentity({ serial })) {
+  if (serialKey && cnSeenSerialKeys.value.has(serialKey)) {
+    if (!releaseCnPendingByIdentity({ serial, part: portions[0].item, lot: rawCode(batch.lotCode) })) {
       showToast(t("adHocPutAway.duplicateSerial", { serialNo: serial }));
       return false;
     }
@@ -1898,7 +1923,10 @@ async function load() {
       // existing sets — pieces staged but not yet committed keep their
       // guard across reloads.
       for (const l of detail.cnScannedLabels ?? []) {
-        if (l.serialNo) cnSeenSerials.value.add(l.serialNo);
+        // Part+lot scoped key — the seeded label carries part_no + lot_code
+        // (owner 2026-12-18): same serial on a different part/lot stays
+        // scannable.
+        if (l.serialNo) cnSeenSerialKeys.value.add(cnSerialGuardKey(l, l.lotCode, l.serialNo));
         // Owner rule (2026-12-13): only serial-bearing committed raws seed
         // the guard — serial-less raws (OKAYA / carton labels) are exempt.
         if (l.raw && l.serialNo) cnSeenRaws.value.add(l.raw);

@@ -504,7 +504,27 @@ test("dedup: detail hands back the committed label identities (scannedLabels)", 
   });
   const detail = await getCnPutAwayTaskDetail(client.db, taskId);
   assert.deepEqual(detail.scannedLabels, [
-    { raw: "QR-X", serialNo: "SN-X", partNo: "RK73B1JTTD181G" },
-    { raw: null, serialNo: "SN-Y", partNo: "RK73B1JTTD181G" },
+    { raw: "QR-X", serialNo: "SN-X", partNo: "RK73B1JTTD181G", lotCode: null },
+    { raw: null, serialNo: "SN-Y", partNo: "RK73B1JTTD181G", lotCode: null },
   ]);
+});
+
+test("dedup: the event carries the label's effective lot (entry override wins)", async () => {
+  await reseed(client);
+  const { itemId, taskId } = await seedCnPutAwayWorld();
+  const actorId = await actorIdOf("operator");
+  // Label with an explicit scanned lot — the event's lot_code must record
+  // it (2026-12-18 part+lot serial-guard scope; the detail hands it back
+  // so the PDA can scope its serial key by lot).
+  await completeCnPutAway(client.db, {
+    taskId,
+    items: [{ itemId, qty: 5, shelfCode: "A0103", raw: "QR-L", serialNo: "SN-L", lotCode: "LOT-9" }],
+    actorId,
+  });
+  const rows = await queryAll<{ raw: string | null; lotCode: string | null }>(
+    client.db,
+    sql`SELECT raw, lot_code AS "lotCode" FROM put_away_cn_scan_events`
+  );
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0], { raw: "QR-L", lotCode: "LOT-9" });
 });

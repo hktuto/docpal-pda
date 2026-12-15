@@ -154,7 +154,12 @@ export interface CnPutAwayTaskDetail {
   /** Committed physical-label identities (spec 2026-12-17-cn-putaway-scan-
    *  dedup-design.md) — the PDA seeds its session duplicate sets from these
    *  so an already-committed label is rejected at scan time. */
-  scannedLabels: { raw: string | null; serialNo: string | null; partNo: string | null }[];
+  scannedLabels: {
+    raw: string | null;
+    serialNo: string | null;
+    partNo: string | null;
+    lotCode: string | null;
+  }[];
 }
 
 /**
@@ -238,9 +243,14 @@ export async function getCnPutAwayTaskDetail(db: AppDb, taskId: string, username
       ORDER BY il.shelf_code, il.id
     `
   );
-  const scannedLabels = await queryAll<{ raw: string | null; serialNo: string | null; partNo: string | null }>(
+  const scannedLabels = await queryAll<{
+    raw: string | null;
+    serialNo: string | null;
+    partNo: string | null;
+    lotCode: string | null;
+  }>(
     db,
-    sql`SELECT raw, serial_no AS "serialNo", part_no AS "partNo"
+    sql`SELECT raw, serial_no AS "serialNo", part_no AS "partNo", lot_code AS "lotCode"
         FROM put_away_cn_scan_events
         WHERE receiving_order_cn_id = ${task.receivingOrderCnId}
           AND (raw IS NOT NULL OR serial_no IS NOT NULL)`
@@ -348,6 +358,14 @@ export async function completeCnPutAwayTx(
     serialNo: string | null;
     partNo: string | null;
     takes: { itemId: string; qty: number }[];
+    /** Per-take ENTRY lot override (undefined = absent → falls back to the
+     *  item declaration when resolving the group's lot below; never
+     *  serialized — takes are stripped back to {itemId, qty} on insert). */
+    entryLots: (string | null | undefined)[];
+    /** The label's effective lot (part+lot serial-guard scope, owner
+     *  2026-12-18): resolved from the takes — all portions of one label
+     *  share the scanned label's batch; only a unanimous value is stored. */
+    lotCode: string | null;
   }
   const labelGroups = new Map<string, LabelGroup>();
   for (const entry of input.items) {
@@ -357,10 +375,11 @@ export async function completeCnPutAwayTx(
     const key = JSON.stringify([raw, serialNo]);
     let group = labelGroups.get(key);
     if (!group) {
-      group = { raw, serialNo, partNo: null, takes: [] };
+      group = { raw, serialNo, partNo: null, takes: [], entryLots: [], lotCode: null };
       labelGroups.set(key, group);
     }
     group.takes.push({ itemId: entry.itemId, qty: entry.qty });
+    group.entryLots.push(entry.lotCode);
   }
   for (const group of labelGroups.values()) {
     // Resolve the group's part scope from its takes (all same part for an
@@ -368,11 +387,20 @@ export async function completeCnPutAwayTx(
     // Stored on the event for the raw-less serial-fallback index (KOA
     // serials repeat across parts of one delivery) and for display.
     const partNos = new Set<string>();
-    for (const take of group.takes) {
+    // The label's effective lot rides the same per-take item load: the
+    // entry's scanned lot override wins, an absent one falls back to the
+    // item declaration (same effective-lot rule as the inventory lot
+    // below); only a unanimous value is stored (owner 2026-12-18 part+lot
+    // serial-guard scope — KOA serials repeat across lots too).
+    const lots = new Set<string | null>();
+    for (const [takeIdx, take] of group.takes.entries()) {
       const item = await loadCnItem(tx, take.itemId);
       partNos.add(item.partNo);
+      const entryLot = group.entryLots[takeIdx];
+      lots.add(entryLot !== undefined ? entryLot : item.lotCode);
     }
     if (partNos.size === 1) group.partNo = [...partNos][0];
+    if (lots.size === 1) group.lotCode = [...lots][0] ?? null;
     if (group.raw && group.serialNo) {
       const dup = await queryGet<{ id: string }>(
         tx,
@@ -531,6 +559,7 @@ export async function completeCnPutAwayTx(
       qty: group.takes.reduce((sum, t) => sum + t.qty, 0),
       raw: group.raw,
       partNo: group.partNo,
+      lotCode: group.lotCode,
       takes: group.takes,
       serialNo: group.serialNo,
       scannedBy: actor.id,

@@ -1435,6 +1435,9 @@ export interface CnScannedLabel {
   raw: string | null;
   serialNo: string | null;
   partNo: string | null;
+  /** The committed label's lot (2026-12-18 part+lot serial-guard scope);
+   *  null for older rows / labels that decoded no lot. */
+  lotCode: string | null;
 }
 
 // ------------------------------------------------------------------
