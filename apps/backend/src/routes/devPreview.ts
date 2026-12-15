@@ -65,7 +65,9 @@ const BCID_BY_SYM: [RegExp, string][] = [
   [/QR/i, "qrcode"],
 ];
 
-function bcidFor(supplierCode: string | null, row: ScanTemplateRow | null, qrTypes: Map<string, string | null>): string {
+// Exported for the CN receiving-order preview (src/routes/devReceivingCn.ts),
+// which mirrors this file's target generation.
+export function bcidFor(supplierCode: string | null, row: ScanTemplateRow | null, qrTypes: Map<string, string | null>): string {
   const sym = supplierCode ? qrTypes.get(supplierCode) ?? null : null;
   if (sym && SYM[sym]) return SYM[sym]!;
   const names = row?.barcodeTypes?.join(",") ?? "";
@@ -121,7 +123,7 @@ function dateFromBatch(dateCode: string | null, exact: string | null): string | 
  *  text codes ("KOA") with NO supplier QR columns since the 2026-12
  *  brand-profile cutover, so the brand → builderCode mapping is separate
  *  from the template lookup. */
-function builderForBrand(brand: string | null): string | null {
+export function builderForBrand(brand: string | null): string | null {
   if (!brand) return null;
   return (
     builtinSupplierProfiles.find(
@@ -133,14 +135,14 @@ function builderForBrand(brand: string | null): string | null {
 /** The decode template row for a brand: supplier rows and brand-level
  *  qr_code_profiles rows both qualify — whichever carries a template and
  *  covers the brand (same set the decode path walks). */
-function templateForBrand(rows: ScanTemplateRow[], brand: string | null): ScanTemplateRow | null {
+export function templateForBrand(rows: ScanTemplateRow[], brand: string | null): ScanTemplateRow | null {
   if (!brand) return null;
   return rows.find((t) => t.qrTemplate && t.brands?.includes(brand)) ?? null;
 }
 
 /** qr_type per supplier profile (same COALESCE precedence as /dev/lab/data:
  *  pinned profile → supplier columns → the brand's highest-priority profile). */
-async function qrTypeBySupplier(): Promise<Map<string, string | null>> {
+export async function qrTypeBySupplier(): Promise<Map<string, string | null>> {
   const rows = await queryAll<{ supplierCode: string; qrType: string | null }>(
     db,
     sql`SELECT sp.supplier_code AS "supplierCode",
