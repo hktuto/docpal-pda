@@ -240,6 +240,7 @@ export default {
         each: "每张 {qty} 件",
       },
       labeling_pending: "还有 {n} 张标签未贴（去 labeling 完成贴标验证才可以装箱）",
+      inline_verify_incomplete: "还有已印标签未扫描验证——请在打印页扫描已贴标签完成验证",
       label_check_pending: "还有 {n} 张标签未检查（去「检查」完成配对才可以装箱）",
       labels_not_printed: "该单要印标签——先在拣货完成时完成打印才可以装箱",
       product_scan_scan_label: "该物料需验标签：请扫描打印出的内标 QR（每张 {moq} 件）",
@@ -275,11 +276,16 @@ export default {
     boxesItems: "{boxes} 箱 · {items} 项",
     noLongerMatch: "标签打印规则已不再匹配此订单 — 请直接完成打印以继续。",
     inline: {
-      hint: "逐卷模式：扫描产品卷标即印一张标签并自动记录贴标；亦可按「印一张」逐个包装打印。",
+      hint: "逐卷模式四步：扫描产品卷标 → 印一张 → 贴上 → 扫描那张标签验证（打印时不会自动记录验证）。",
       progress: "已印 {done}/{total}（每张 {qty} 件）",
+      progressVerified: "已验证 {done}/{total}（每张 {qty} 件）",
       printOne: "印一张",
-      done: "全部标签已打印",
+      done: "全部标签已打印并验证",
       printed: "已打印 {count} 张标签",
+      awaitVerify: "请扫描已贴标签验证",
+      verifiedOne: "标签验证成功",
+      alreadyVerified: "此标签已验证过",
+      verifyIncomplete: "还有 {count} 张已印标签未验证——请先扫描标签验证",
       scanNotPending: "扫描的产品不在待印清单",
       scanUndecoded: "无法识别扫描标签 — 打印下一个待印包装"
     }

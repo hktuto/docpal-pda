@@ -1,11 +1,14 @@
 import { describe, it, expect } from 'vitest';
-import { buildInlinePackages, pickInlineScanTarget } from '../utils/labeling';
+import { buildInlinePackages, pickInlineScanTarget, inlineRowState, isInlineVerifyNotALabel, isInlineVerifyAlreadyApplied } from '../utils/labeling';
+import { ApiError } from '../services/apiClient';
+import { I18nError } from '../composables/i18nError';
 import type { LabelingApplyEntry } from '../services/types';
 
-// Inline label-printing mode (spec 2026-11-28-labeling-apply-verify) —
-// owner 2026-12-15 demo: before the first print label_prints is empty, so
-// the rows must be seeded from the order's packages (printed 0) or the page
-// has no rows and the scan handler has no target.
+// Inline label-printing mode (spec 2026-11-28-labeling-apply-verify; owner
+// decision 2026-12-17 — explicit verify step): printing no longer
+// auto-applies+verifies, so rows carry printed-vs-verified (three states:
+// 未印 → 已印未驗證 → 已驗證); before the first print label_prints is empty,
+// so the rows must be seeded from the order's packages (printed 0).
 const entry = (over: Partial<LabelingApplyEntry>): LabelingApplyEntry => ({
   labelPrintId: 'lp-1',
   rowIndex: 0,
@@ -28,12 +31,12 @@ describe('buildInlinePackages', () => {
       []
     );
     expect(rows).toEqual([
-      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0, partKeys: ['ABC'] },
-      { packageId: 'pkg-2', partNo: 'DEF', qtyPerLabel: 300, total: 1, printed: 0, partKeys: ['DEF'] },
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0, verified: 0, partKeys: ['ABC'] },
+      { packageId: 'pkg-2', partNo: 'DEF', qtyPerLabel: 300, total: 1, printed: 0, verified: 0, partKeys: ['DEF'] },
     ]);
   });
 
-  it('merges apply records onto seeded packages: total/printed from entries, MOQ wins over package qty', () => {
+  it('printed vs verified split: printed = entry count, verified = applied entries, total = ceil(qty/per-label)', () => {
     const rows = buildInlinePackages(
       [{ id: 'pkg-1', qty: 500, partNo: 'ABC' }],
       [
@@ -43,8 +46,17 @@ describe('buildInlinePackages', () => {
       ]
     );
     expect(rows).toEqual([
-      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 100, total: 3, printed: 2, partKeys: ['ABC'] },
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 100, total: 5, printed: 3, verified: 2, partKeys: ['ABC'] },
     ]);
+    expect(inlineRowState(rows[0])).toBe('unverified');
+  });
+
+  it('row states: unprinted → unverified → printable (chunking) → done', () => {
+    const base = { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 100, partKeys: ['ABC'] };
+    expect(inlineRowState({ ...base, total: 1, printed: 0, verified: 0 })).toBe('unprinted');
+    expect(inlineRowState({ ...base, total: 1, printed: 1, verified: 0 })).toBe('unverified');
+    expect(inlineRowState({ ...base, total: 2, printed: 1, verified: 1 })).toBe('printable');
+    expect(inlineRowState({ ...base, total: 1, printed: 1, verified: 1 })).toBe('done');
   });
 
   it('keeps entries for unknown packages (reprint / scan-ahead rows)', () => {
@@ -55,8 +67,8 @@ describe('buildInlinePackages', () => {
       ]
     );
     expect(rows).toEqual([
-      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0, partKeys: ['ABC'] },
-      { packageId: 'pkg-9', partNo: 'ZZZ', qtyPerLabel: 100, total: 1, printed: 1, partKeys: ['ZZZ', 'WCL-1'] },
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0, verified: 0, partKeys: ['ABC'] },
+      { packageId: 'pkg-9', partNo: 'ZZZ', qtyPerLabel: 100, total: 1, printed: 1, verified: 1, partKeys: ['ZZZ', 'WCL-1'] },
     ]);
   });
 
@@ -65,7 +77,7 @@ describe('buildInlinePackages', () => {
       entry({ packageId: 'pkg-9', partNo: '', raw: 'RAW-9' }),
     ]);
     expect(rows).toEqual([
-      { packageId: 'pkg-9', partNo: 'RAW-9', qtyPerLabel: 100, total: 1, printed: 1, partKeys: ['WCL-1'] },
+      { packageId: 'pkg-9', partNo: 'RAW-9', qtyPerLabel: 100, total: 1, printed: 1, verified: 1, partKeys: ['WCL-1'] },
     ]);
   });
 
@@ -82,9 +94,9 @@ describe('buildInlinePackages', () => {
       ]
     );
     expect(rows).toEqual([
-      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 100, total: 1, printed: 1, partKeys: ['ABC'] },
-      { packageId: 'pkg-reel-1', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0, partKeys: ['REEL-PART'] },
-      { packageId: 'pkg-reel-2', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0, partKeys: ['REEL-PART'] },
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 100, total: 5, printed: 1, verified: 1, partKeys: ['ABC'] },
+      { packageId: 'pkg-reel-1', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0, verified: 0, partKeys: ['REEL-PART'] },
+      { packageId: 'pkg-reel-2', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0, verified: 0, partKeys: ['REEL-PART'] },
     ]);
   });
 
@@ -98,8 +110,8 @@ describe('buildInlinePackages', () => {
       ]
     );
     expect(rows).toEqual([
-      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0, partKeys: ['ABC'] },
-      { packageId: 'pkg-reel-2', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0, partKeys: ['REEL-PART'] },
+      { packageId: 'pkg-1', partNo: 'ABC', qtyPerLabel: 500, total: 1, printed: 0, verified: 0, partKeys: ['ABC'] },
+      { packageId: 'pkg-reel-2', partNo: 'REEL-PART', qtyPerLabel: 14000, total: 1, printed: 0, verified: 0, partKeys: ['REEL-PART'] },
     ]);
   });
 
@@ -150,5 +162,20 @@ describe('buildInlinePackages', () => {
       []
     );
     expect(pickInlineScanTarget(rows, null)).toEqual({ target: rows[0], reason: 'undecoded' });
+  });
+
+  describe('inline verify scan error classification', () => {
+    it('label_not_printed / label_unparsable → NOT a label (fall through to product path)', () => {
+      expect(isInlineVerifyNotALabel(new I18nError('label_not_printed'))).toBe(true);
+      expect(isInlineVerifyNotALabel(new ApiError('x', 409, { error: 'label_unparsable' }))).toBe(true);
+      expect(isInlineVerifyNotALabel(new ApiError('label_verify_mismatch', 409, { error: 'label_verify_mismatch' }))).toBe(false);
+      expect(isInlineVerifyNotALabel(new Error('boom'))).toBe(false);
+    });
+
+    it('label_already_applied → the label was already verified', () => {
+      expect(isInlineVerifyAlreadyApplied(new I18nError('label_already_applied'))).toBe(true);
+      expect(isInlineVerifyAlreadyApplied(new ApiError('x', 409, { error: 'label_already_applied' }))).toBe(true);
+      expect(isInlineVerifyAlreadyApplied(new ApiError('x', 409, { error: 'label_not_printed' }))).toBe(false);
+    });
   });
 });

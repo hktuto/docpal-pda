@@ -18,7 +18,8 @@ import {
   scanPickingItem,
 } from "./picking.js";
 import { listPackOrders } from "./pack.js";
-import { _setFlowStepsDisabledForTests, type FlowStep } from "../config.js";
+import { verifyLabelApply } from "./labelApply.js";
+import { _setFlowStepsDisabledForTests, _setLabelingApplyModeForTests, type FlowStep } from "../config.js";
 import type { RuleConditions } from "../routes/admin/crud.js";
 import type { UserScopeEntry } from "./user-scope.js";
 import { _setPickingShelfScanForTests } from "../config.js";
@@ -43,6 +44,7 @@ beforeEach(async () => {
   await reset();
   // resetAndReseed does not truncate label_print_rules — clear between tests.
   await client.db.execute(sql`DELETE FROM label_print_rules`);
+  _setLabelingApplyModeForTests("labeling");
 });
 
 const ORDER_NO = "SO-DEMO-0001";
@@ -403,4 +405,55 @@ test("listLabelingOrders: invoice orders respect the caller's sub-inventory scop
   assert.equal((await listLabelingOrders(client.db, { scope: inScope })).total, 1);
   assert.equal((await listLabelingOrders(client.db, { scope: outScope })).total, 0);
   assert.equal((await listLabelingOrders(client.db, { scope: null })).total, 1); // unrestricted
+});
+
+// ---------------------------------------------------------------------------
+// Inline apply mode finish gate (owner decision 2026-12-17 — explicit
+// verify step): printed labels that were never verify-scanned block
+// finishLabelPrinting (409 inline_verify_incomplete); the verify scan
+// (verifyLabelApply, the same engine as the labeling stage) unblocks it.
+// ---------------------------------------------------------------------------
+
+test("inline apply mode: finishLabelPrinting blocks unverified printed labels, the verify scan unblocks", async () => {
+  _setLabelingApplyModeForTests("inline");
+  const ruleId = await insertRule({ name: "item", labelType: "item" });
+  const { orderId, actorId } = await packedOrder();
+  const finished = await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  assert.equal(finished.labelPrintingPending, true);
+
+  // An inline print (print-only — no apply record, per the 2026-12-17 rule).
+  const packageId = (await queryGet<{ id: string }>(
+    client.db,
+    sql`SELECT id FROM picking_packages WHERE picking_order_id = ${orderId} ORDER BY created_date, id LIMIT 1`
+  ))!.id;
+  await client.db.execute(sql`
+    INSERT INTO label_prints (id, picking_order_id, rule_id, label_type, print_template_id, print_mode, expected_label_count, payload, printed_by, created_date, last_update_date)
+    VALUES (${randomUUID()}, ${orderId}, ${ruleId}, 'item', 'tpl-inline', 'inline', 1,
+            ${JSON.stringify([{ packageId, shippingBoxId: null, params: { barcodeValue: "RAW-INLINE-1", serialNo: "S-1", qty: 500 } }])}::jsonb,
+            ${actorId}, now(), now())
+  `);
+
+  const blocked = await catchHttp(finishLabelPrinting(client.db, { pickingOrderId: orderId, actorId }));
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.message, "inline_verify_incomplete");
+
+  // The operator scans the pasted label → apply record + package verified.
+  const applied = await verifyLabelApply(client.db, {
+    orderId, raw: "RAW-INLINE-1", productRaw: null, actorId,
+  });
+  assert.equal(applied.packageVerified, true);
+
+  // Now the finish goes through.
+  const done = await finishLabelPrinting(client.db, { pickingOrderId: orderId, actorId });
+  assert.equal(done.labelPrintingPending, false);
+  assert.equal(done.labelingPending, true);
+});
+
+test("inline apply mode: finish is NOT blocked when nothing was printed yet", async () => {
+  _setLabelingApplyModeForTests("inline");
+  await insertRule({ name: "carton", labelType: "carton" });
+  const { orderId, actorId } = await packedOrder();
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  const done = await finishLabelPrinting(client.db, { pickingOrderId: orderId, actorId });
+  assert.equal(done.labelPrintingPending, false);
 });

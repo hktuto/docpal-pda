@@ -13,7 +13,7 @@ import { recomputeTransferItem } from "./internalTransferAllocate.js";
 import { autoFinishFullyPickedTransferByPackages } from "./internalTransferPicking.js";
 import { lockInternalTransferOrderRow } from "./internalTransferAvailability.js";
 import { archiveAllocationDeletes, archiveAllocationShrink } from "./allocationHistory.js";
-import { isStepEnabled, outdatedStockYears, pickingFromSubinventoryOrgs, pickingShelfScan, receivingSubInventoryRules, dateCodeFormat } from "../config.js";
+import { isStepEnabled, outdatedStockYears, pickingFromSubinventoryOrgs, pickingShelfScan, receivingSubInventoryRules, dateCodeFormat, labelingApplyMode } from "../config.js";
 import { dateCodeRank, dateToDateCode, outdatedThresholdRank, swapDateCode, toCanonicalDateCode } from "./dateCode.js";
 import { lotExactDate } from "./lotExactDate.js";
 import { listDateCodePeriods } from "./dateCodePeriods.js";
@@ -23,7 +23,7 @@ import { normalizePartNo } from "../decode/codecs.js";
 import { buildReelIdentity } from "./reelIdentity.js";
 import { matchSubInventoryRule } from "./receiving.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
-import { unappliedLabelCount, hasPairingWork } from "./labelApply.js";
+import { unappliedLabelCount, hasPairingWork, listPrintedLabels } from "./labelApply.js";
 import { deliveryDateText } from "./dates.js";
 import {
   assertNoUnresolvedOutdatedWarnings,
@@ -3719,6 +3719,16 @@ export async function finishLabelPrinting(
     await assertActor(tx, input.actorId);
     if (order.status !== "picking_finished" || !order.labelPrintingPending) {
       throw new HTTPException(409, { message: "label_printing_not_pending" });
+    }
+    // Inline apply mode (spec 2026-11-28-labeling-apply-verify; owner
+    // decision 2026-12-17 — explicit scan-verify step): printed labels that
+    // were never verify-scanned block the finish, so a half-verified run
+    // cannot slip on to the labeling/pack stages (409 inline_verify_incomplete).
+    if (labelingApplyMode() === "inline") {
+      const unverified = (await listPrintedLabels(tx, order.id)).filter((l) => !l.applied).length;
+      if (unverified > 0) {
+        throw new HTTPException(409, { message: "inline_verify_incomplete" });
+      }
     }
     const at = now();
     await queryRun(

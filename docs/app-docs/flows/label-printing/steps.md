@@ -54,8 +54,15 @@ If another operator already finished the order, the app treats the
 
 Flow config `steps.labeling.applyMode = "inline"` (spec
 2026-11-28-labeling-apply-verify): the print-all row is replaced by a
-**per-reel loop** — one row per package (part, printed/total, MOQ qty).
-Scan the product reel (or press 打印一張): the backend prints ONE label of
-that package and records its apply immediately (print = apply = verify).
-When every label is printed the order is fully applied — pack unlocks
-directly (the labeling stage has nothing left to do).
+**per-reel loop** — one row per package (part, verified/total, MOQ qty).
+The loop is FOUR explicit steps (owner decision 2026-12-17): scan the
+product reel → the backend prints ONE label of that package → paste it →
+**scan the pasted label to verify** (the printed QR must be scanned back;
+printing never auto-verifies). Each row shows its state: 未印 (印一張
+active) → 已印未驗證 (請掃描已貼標籤驗證) → 已驗證 (done). A verify scan
+hit marks the label verified (same engine as the labeling stage); any
+other scan falls through to the product decode → print path. Finishing is
+blocked (409 inline_verify_incomplete) while printed-but-unverified labels
+remain; when every label is printed AND verified the order is fully
+applied — pack unlocks directly (the labeling stage has nothing left to
+do).

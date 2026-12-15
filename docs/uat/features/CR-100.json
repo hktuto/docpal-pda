@@ -1,0 +1,14 @@
+{
+  "id": "CR-100",
+  "dateRaised": "2026-12-17",
+  "raisedBy": "Sean",
+  "app": "PDA",
+  "functionId": "PDA-016",
+  "feature": "Inline apply mode gains an explicit 掃標籤驗證 step (owner decision 2026-12-17): the four-step loop is 掃產品 reel → printer 印一張 → user 貼 → user 掃嗰張標籤 verify — printing no longer auto-applies+verifies. Backend inline print (printOrderLabel inlinePackageId) records label_prints only (no apply record, label_verified stays false) and its progression advances per printed label (un-printed payload rows instead of un-applied ones, fixing repeat prints of multi-label chunked packages); the verify scan reuses the existing verifyLabelApply engine (POST /labeling/verify-label — raw exact match or template reverse-parse, same as the labeling stage), which writes the apply record and flips the package's label_verified. PDA label-printing detail rows carry a printed-vs-verified split (未印 → 已印未驗證「請掃描已貼標籤驗證」 → 已驗證 done, total = ceil(package qty / per-label qty) for MOQ/MPQ chunked rules) and the scanner tries the label verify first on every scan, falling through to the product decode → print path only on 409 label_not_printed/label_unparsable; a re-scan of a verified label toasts already-verified. finishLabelPrinting blocks (409 inline_verify_incomplete) when printed-but-unverified labels remain in inline mode, mirrored by a client-side finish guard.",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "The inline print used to auto-verified at print time (print = apply = verify), but the owner wants the pasted label physically scanned back — an explicit verification of what was actually stuck on the goods, not of the print action.",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Spec addendum in docs/superpowers/specs/2026-11-28-labeling-apply-verify-design.md (2026-12-17). Backend: labelPrintParams.ts inline path print-only + printed-count progression; picking.ts finishLabelPrinting inline gate + config._setLabelingApplyModeForTests; verify endpoint unchanged (verifyLabelApply raw-match/template branch covers inline prints as-is). PDA: utils/labeling.ts InlinePackageRow verified/total model + inlineRowState + isInlineVerifyNotALabel/isInlineVerifyAlreadyApplied; pages/label-printing/[id].vue verify-first scan branch + three-state rows + finish guard; i18n en-US/zh-CN/zh-HK (labelPrinting.inline.* + errors.inline_verify_incomplete). Tests: backend labelPrintParams.test.ts (print-only + verify scan + progression) + labeling.test.ts (finish gate 409 + unblocked after verify); PDA labelPrintingInline.test.ts (printed/verified split, row states, verify error classifiers) — backend tsc clean, PDA vitest 636 pass."
+}

@@ -5,6 +5,22 @@ pack-time MOQ verify part of `2026-11-28-pack-moq-label-verify-design.md`
 (the printablePackages reel support in labelPrintParams stays).
 Related: `2026-10-30-label-source-and-label-verify-design.md`, `2026-11-12-auto-labeling-machine-design.md`.
 
+> **Addendum 2026-12-17 (owner decision — explicit inline verify step).** The
+> inline mode's "print = apply = verify" shortcut is retired: the loop is
+> now FOUR explicit steps — scan the product reel → print ONE label → paste
+> it → **scan the pasted label to verify**. The inline print records
+> `label_prints` only (no apply record, `label_verified` stays false); its
+> progression advances per printed label (un-printed payload rows, not
+> un-applied ones). The verify scan calls the SAME
+> `POST /labeling/verify-label` engine the labeling stage uses (raw exact
+> match, or template reverse-parse when the rule carries verify settings);
+> it writes the apply record and flips the package's `label_verified`.
+> `finishLabelPrinting` blocks with 409 `inline_verify_incomplete` while
+> printed-but-unverified labels remain (inline mode only). PDA: rows show
+> 未印 → 已印未驗證（請掃描已貼標籤驗證） → 已驗證; the scanner tries the
+> label verify first and falls through to the product decode → print path
+> on `label_not_printed` / `label_unparsable` only.
+
 ## Product decision (Sean, 2026-11-28)
 
 Inner labels (細標籤, MOQ-qty based, e.g. gd-rfdl-01) must be verified at the

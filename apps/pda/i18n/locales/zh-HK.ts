@@ -240,6 +240,7 @@ export default {
         each: "每張 {qty} 件",
       },
       labeling_pending: "仲有 {n} 張標籤未貼（去 labeling 完成貼標驗證先可以裝箱）",
+      inline_verify_incomplete: "仲有已印標籤未掃描驗證 — 請喺打印頁掃描已貼標籤完成驗證",
       label_check_pending: "仲有 {n} 張標籤未檢查（去「檢查」完成配對先可以裝箱）",
       labels_not_printed: "呢張單要印標籤——先喺揀貨完成時完成打印先可以裝箱",
       product_scan_scan_label: "呢個物料要驗標籤：請掃描印出嚟嘅內標 QR（每張 {moq} 件）",
@@ -275,11 +276,16 @@ export default {
     boxesItems: "{boxes} 箱 · {items} 項",
     noLongerMatch: "標籤打印規則已不再符合此訂單 — 請直接完成打印以繼續。",
     inline: {
-      hint: "逐卷模式：掃描產品卷標即印一張標籤並自動記錄貼標；亦可按「印一張」逐個包裝打印。",
+      hint: "逐卷模式四步：掃描產品卷標 → 印一張 → 貼上 → 掃描嗰張標籤驗證（印嘅時候唔會自動記錄驗證）。",
       progress: "已印 {done}/{total}（每張 {qty} 件）",
+      progressVerified: "已驗證 {done}/{total}（每張 {qty} 件）",
       printOne: "印一張",
-      done: "全部標籤已打印",
+      done: "全部標籤已打印並驗證",
       printed: "已打印 {count} 張標籤",
+      awaitVerify: "請掃描已貼標籤驗證",
+      verifiedOne: "標籤驗證成功",
+      alreadyVerified: "此標籤已驗證過",
+      verifyIncomplete: "仲有 {count} 張已印標籤未驗證 — 請先掃描標籤驗證",
       scanNotPending: "掃描的產品不在待印清單",
       scanUndecoded: "無法識別掃描標籤 — 打印下一個待印包裝"
     }
