@@ -17,7 +17,7 @@ import type {
   TaskAssignmentFlow,
 } from "~/utils/flowApi";
 import type { AdminColumnDef } from "~/composables/useAdminTable";
-import { attachOrderScanRecord } from "~/utils/pickingItemsDisplay";
+import { attachOrderScanRecord, latestArchivedOnly } from "~/utils/pickingItemsDisplay";
 import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 const props = defineProps<{
@@ -194,7 +194,10 @@ const itemsView = ref<"flat" | "grouped">("flat");
  *  shared logic in utils/pickingItemsDisplay.ts (also used by
  *  PickingFinishedView's read-only detail table). */
 const displayItems = computed<PickingOrderDetail["items"]>(() =>
-  attachOrderScanRecord(props.order.items ?? [], props.order.orderScanRecord)
+  // Only the latest archived batch shows in the allocation column (owner
+  // 2026-12-15) — grouped mode derives from this same trimmed list, so member
+  // lines and merged groups stay consistent.
+  latestArchivedOnly(attachOrderScanRecord(props.order.items ?? [], props.order.orderScanRecord))
 );
 
 function allocationGroupKey(a: PickingItemRow["allocations"][number]): string {

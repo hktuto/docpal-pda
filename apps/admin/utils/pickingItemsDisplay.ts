@@ -36,6 +36,25 @@ export function attachOrderScanRecord(
   return attached;
 }
 
+/** Archived allocation rows (allocation_history archive, 2026-12-13) stack up
+ *  when an order is re-allocated repeatedly — every wipe archives one
+ *  "reallocated" row per removed allocation. Owner request 2026-12-15: the
+ *  admin allocation column shows ONLY the latest archive batch per item line
+ *  (all rows whose archived_at equals the item's max — a single wipe archives
+ *  several lots at the same timestamp); the full history stays in
+ *  allocation_history / the transaction log. Backend payloads are unchanged —
+ *  display-side filtering only, applied in OrderDetailView (flat + grouped
+ *  derive from the same trimmed list) and PickingFinishedView. */
+export function latestArchivedOnly(items: PickingItemRow[]): PickingItemRow[] {
+  return items.map((i) => {
+    const list = i.archivedAllocations;
+    if (!list || list.length <= 1) return i;
+    const max = list.reduce((m, h) => (h.archivedAt > m ? h.archivedAt : m), list[0].archivedAt);
+    if (list.every((h) => h.archivedAt === max)) return i;
+    return { ...i, archivedAllocations: list.filter((h) => h.archivedAt === max) };
+  });
+}
+
 /** Part-no display for an orderScanRecord row in the finished scan table:
  *  the pick-time scanned identity wins; the package's own part no
  *  (picking_packages.picking_part_no — orderScanRecord rows only, item-bound
