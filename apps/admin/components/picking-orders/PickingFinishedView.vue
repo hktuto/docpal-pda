@@ -16,7 +16,7 @@ import type {
   PickingItemTransferRow,
   SubInventoryRow,
 } from "~/utils/flowApi";
-import { attachOrderScanRecord, orderScanPartNo } from "~/utils/pickingItemsDisplay";
+import { attachOrderScanRecord, latestArchivedOnly, orderScanPartNo } from "~/utils/pickingItemsDisplay";
 import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 // Edit modal is auto-imported as ReceivingItemEditModal (receiving's shared
@@ -481,7 +481,9 @@ async function saveScanEdit(fields: Partial<Record<"dateCode" | "lotCode" | "coo
 // ---------------------------------------------------------------------------
 
 const detailItems = computed<PickingItemRow[]>(() =>
-  attachOrderScanRecord(props.order.items ?? [], props.order.orderScanRecord)
+  // Only the latest archived batch shows in the allocation column (owner
+  // 2026-12-15) — same trimming as OrderDetailView.
+  latestArchivedOnly(attachOrderScanRecord(props.order.items ?? [], props.order.orderScanRecord))
 );
 
 // Cancelled lines (cancel-invoice cron) strike through, same as the detail view.
