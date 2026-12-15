@@ -820,6 +820,7 @@ export default {
       commitDone: "Put away {count} pcs",
       taskDone: "Task completed — all items put away",
       duplicateLabel: "This label was already scanned and put away",
+      pendingUpdated: "Pending list updated (replaced the previous unshelved scan)",
       scanToOpen: "Scan to open a put-away task",
       scanToOpenPlaceholder: "Scan the task QR code…",
       scanToOpenInvalid: "Not a valid put-away task QR",

@@ -185,6 +185,7 @@ import { scrollToItem } from "~/utils/scroll";
 import { rawCode, normalizePartNo } from "~/utils/text";
 import { decodeLabel } from "~/utils/labelDecode";
 import { listCnBoxes, parseCnBoxQr, resolveCnBox, type CnBoxEntry, type CnBoxQr } from "~/utils/cnBoxQr";
+import { planCnPendingRelease } from "~/utils/cnPendingRescan";
 import { findCnPutAwayTargets, findPutAwayTargets, matchPutAwayCarton } from "~/utils/putAwayScan";
 import {
   groupPutAwayItems,
@@ -1047,6 +1048,28 @@ function removeCnPendingScan(scanId: string) {
   }
 }
 
+/** Re-scan replace (owner 2026-12-15 demo): an uncommitted shelf-less local
+ *  pending entry is not "already scanned" — re-scanning its label removes
+ *  the stale pending piece(s) and lets the new scan rebuild (last-wins,
+ *  same semantics as the pending-list remove). Server-committed identities
+ *  (seeded guard, no local pending counterpart) and pieces already staged
+ *  onto a shelf stay duplicate-blocked. Returns true when the stale pending
+ *  entries were removed and the scan may proceed. */
+function releaseCnPendingByIdentity(identity: {
+  serial?: string | null;
+  raw?: string | null;
+}): boolean {
+  const plan = planCnPendingRelease(scans.value, identity);
+  if (!plan) return false;
+  const removed = new Set(plan.removedIds);
+  scans.value = scans.value.filter((s) => !removed.has(s.id));
+  // Release the guard-set membership — addCnPieces re-adds it for the
+  // rebuilt entry (mirrors removeCnPendingScan's sibling rule).
+  if (plan.releaseSerial && identity.serial) cnSeenSerials.value.delete(identity.serial);
+  if (plan.releaseRaw && identity.raw) cnSeenRaws.value.delete(identity.raw);
+  return true;
+}
+
 const boxDialogItems = computed(() =>
   items.value.filter((it) => boxDialogLineIds.value.includes(it.id))
 );
@@ -1211,6 +1234,9 @@ function applyBoxScan(
   raw?: string
 ): boolean {
   const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
+  // Set when a shelf-less pending piece of this label was replaced (the
+  // "updated" toast below, owner 2026-12-15 demo).
+  let replacedPending = false;
   // Net the box's lines against locally staged pieces (the server rows don't
   // know them yet) and match exact-qty-first: when one product sits on
   // several lines, a label whose qty equals one line's remaining goes wholly
@@ -1236,13 +1262,22 @@ function applyBoxScan(
     warnCnBatchMismatch(portion.item, parsed);
   }
   const serial = rawCode(parsed.serialNo);
+  // Re-scan replace: a shelf-less pending piece of this label was flushed
+  // out of the dialog (close/switch) — rebuild it instead of rejecting
+  // (owner 2026-12-15 demo). Server-committed / shelved hits stay rejected.
   if (serial && cnSeenSerials.value.has(serial)) {
-    showToast(t("adHocPutAway.duplicateSerial", { serialNo: serial }));
-    return false;
+    if (!releaseCnPendingByIdentity({ serial })) {
+      showToast(t("adHocPutAway.duplicateSerial", { serialNo: serial }));
+      return false;
+    }
+    replacedPending = true;
   }
   if (raw && cnSeenRaws.value.has(raw)) {
-    showToast(t("putAway.cn.duplicateLabel"));
-    return false;
+    if (!releaseCnPendingByIdentity({ raw })) {
+      showToast(t("putAway.cn.duplicateLabel"));
+      return false;
+    }
+    replacedPending = true;
   }
   boxSelection.value.push({
     portions,
@@ -1256,6 +1291,7 @@ function applyBoxScan(
       raw: raw ?? null,
     },
   });
+  if (replacedPending) showToast(t("putAway.cn.pendingUpdated"));
   return true;
 }
 
@@ -1539,13 +1575,23 @@ async function handleCnItemScan(
     warnCnBatchMismatch(portion.item, batch);
   }
   const serial = rawCode(batch.serialNo);
+  // Re-scan replace (owner 2026-12-15 demo): a shelf-less pending piece of
+  // this label rebuilds instead of rejecting; server-committed / shelved
+  // hits stay rejected.
+  let replacedPending = false;
   if (serial && cnSeenSerials.value.has(serial)) {
-    showToast(t("adHocPutAway.duplicateSerial", { serialNo: serial }));
-    return false;
+    if (!releaseCnPendingByIdentity({ serial })) {
+      showToast(t("adHocPutAway.duplicateSerial", { serialNo: serial }));
+      return false;
+    }
+    replacedPending = true;
   }
   if (raw && cnSeenRaws.value.has(raw)) {
-    showToast(t("putAway.cn.duplicateLabel"));
-    return false;
+    if (!releaseCnPendingByIdentity({ raw })) {
+      showToast(t("putAway.cn.duplicateLabel"));
+      return false;
+    }
+    replacedPending = true;
   }
   addCnPieces(portions, {
     dateCode: rawCode(batch.dateCode),
@@ -1556,7 +1602,7 @@ async function handleCnItemScan(
     serialNo: serial,
     raw: raw ?? null,
   });
-  showToast(t("common.scanSuccess"));
+  showToast(t(replacedPending ? "putAway.cn.pendingUpdated" : "common.scanSuccess"));
   // Shelf-less piece (nothing scanned yet): keep the pending dialog up so
   // the operator sees the accumulation and knows a shelf scan finishes it.
   if (!selectedShelf.value) pendingScanDialogOpen.value = true;
@@ -1583,8 +1629,14 @@ function handleCnCartonScan(raw: string, cartonItems: PutAwayExpectedItem[]): bo
   // page exit, so a carton committed in an earlier session re-staged
   // silently (owner 2026-12-08: 出返 home 再入再掃冇 warning).
   if (cartonScannedRaws.has(raw) || cnSeenRaws.value.has(raw)) {
-    showToast(t("putAway.carton.duplicate", { carton: raw }));
-    return false;
+    // Re-scan replace (owner 2026-12-15 demo): flushed shelf-less carton
+    // pieces rebuild instead of rejecting; a carton with no shelf-less
+    // pending pieces left is committed/shelved → stays rejected.
+    if (!releaseCnPendingByIdentity({ raw })) {
+      showToast(t("putAway.carton.duplicate", { carton: raw }));
+      return false;
+    }
+    cartonScannedRaws.delete(raw);
   }
   let qty = 0;
   for (const item of cartonItems) {

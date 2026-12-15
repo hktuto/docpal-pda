@@ -819,6 +819,7 @@ export default {
       commitDone: "已上架 {count} 件",
       taskDone: "任务完成 — 所有物品已上架",
       duplicateLabel: "此标签已经扫描上架，不能重复扫描",
+      pendingUpdated: "已更新待上架清单（替换之前未上架的扫描）",
       scanToOpen: "扫描打开上架任务",
       scanToOpenPlaceholder: "扫描任务二维码…",
       scanToOpenInvalid: "无效的二维码",
