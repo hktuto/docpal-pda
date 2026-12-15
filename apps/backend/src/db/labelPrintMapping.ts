@@ -737,7 +737,25 @@ export async function buildMappedLabelPrintParams(
   }
 
   // Render + engine counters: seq(run) advances per row; seq(package_id) /
-  // seq(box_id) advance per row within that package / box.
+  // seq(box_id) advance per row within that package / box. Engine fields
+  // (page/total/show_tail_box) are appended by finalizeRows only when the
+  // mapping does NOT name them; when an expression DOES reference one, the
+  // render must resolve it from row values — preload the same engine
+  // semantics (1-based row index / row count) or the field validation
+  // rejects every row with 400 print_params_unknown_field (owner report
+  // 2026-12-15).
+  const engineCounterFields = new Set(["page", "total", "show_tail_box"]);
+  const referencedEngineFields = new Set<string>();
+  for (const [param, expr] of Object.entries(printParams)) {
+    if (directParams.has(param)) continue;
+    for (const token of tokenizeExpression(expr)) {
+      if (typeof token === "string") continue;
+      if (engineCounterFields.has(token.field)) referencedEngineFields.add(token.field);
+      for (const a of token.args) {
+        if (!a.literal && engineCounterFields.has(a.value)) referencedEngineFields.add(a.value);
+      }
+    }
+  }
   let runCounter = 0;
   const pkgCounters = new Map<string, number>();
   const boxCounters = new Map<string, number>();
@@ -751,6 +769,11 @@ export async function buildMappedLabelPrintParams(
       if (scope === "package_id") return String(rc.packageId ? (pkgCounters.get(rc.packageId) ?? 0) : runCounter);
       return String(rc.shippingBoxId ? (boxCounters.get(rc.shippingBoxId) ?? 0) : runCounter);
     };
+    if (referencedEngineFields.has("page") && !("page" in rc.values)) rc.values.page = String(runCounter);
+    if (referencedEngineFields.has("total") && !("total" in rc.values)) rc.values.total = String(rowContexts.length);
+    if (referencedEngineFields.has("show_tail_box") && !("show_tail_box" in rc.values)) {
+      rc.values.show_tail_box = "true";
+    }
     const params: Record<string, unknown> = {};
     for (const [param, expr] of Object.entries(printParams)) {
       if (directParams.has(param)) {

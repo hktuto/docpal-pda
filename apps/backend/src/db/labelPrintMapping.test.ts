@@ -357,6 +357,23 @@ test("mapped render: unknown field hard-fails with 400 (never a silent blank)", 
   );
 });
 
+test("mapped render: rule mapping page/total/show_tail_box renders engine counters (owner report 2026-12-15)", async () => {
+  const orderId = await moqWorld("SO-MAPPED-9", "TE-TEST-MAPPEDPT", [14000, 14000, 14000]);
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const rows = await buildMappedLabelPrintParams(
+    { db: client.db, order, match: mappedMatch({ caseNo: "[page] OF [total]", tail: "[show_tail_box]" }) },
+    {}
+  );
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map((r) => r.params.caseNo), ["1 OF 3", "2 OF 3", "3 OF 3"]);
+  // Preloaded engine values render as strings here; finalizeRows still
+  // appends the default engine fields (page/total strings, show_tail_box
+  // boolean) since the mapping names none of them directly.
+  assert.ok(rows.every((r) => r.params.tail === "true"));
+  assert.equal(rows[0].params.page, "1");
+  assert.equal(rows[0].params.total, "3");
+});
+
 test("summarizeMappedRule: per-part qty / MOQ / MPQ / counts under both modes", async () => {
   const orderId = await moqWorld("SO-MAPPED-7", "TE-TEST-MAPPEDS", [14000, 14000, 14000]);
   const { parts } = await summarizeMappedRule(client.db, { orderId }, BASIC_MAPPING);
