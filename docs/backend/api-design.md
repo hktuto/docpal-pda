@@ -235,7 +235,8 @@ external upstream sync, not polled back from DocPal).
 
 JWT bearer (HS256, `hono/jwt`, secret from `AUTH_SECRET`, 12 h TTL) required on
 all routes except `/health`, `GET /latency-ping`, `POST /auth/login`,
-`POST /auth/login-token`, and `/dev/lab*` (`isOpenPath` in
+`POST /auth/login-token`, and the dev-preview routes `/dev/lab*`,
+`/dev/picking-order*`, `/dev/receiving-order-cn*`, `/dev/label*` (`isOpenPath` in
 `src/auth/middleware.ts`); `GET /events`
 also accepts `?token=` (EventSource can't set headers). Users belong to groups
 via `user_group_members` (many-to-many); `users.role` is gone. Login is always
@@ -1055,3 +1056,6 @@ incoming-webhook fire-and-forget on insert.
 | `GET /dev/lab` (+ `…/data`, `…/parts`, `…/label`, `…/barcode`) | Dev Lab: generate supplier-label barcodes for PDA testing — editable qty/date/lot/COO/serial per supplier template, round-trip verified against the real decoder. Build randomizes the serial field on every click. QR template resolution follows the decode precedence (2026-12): pinned profile → supplier override → the brand's active `qr_code_profiles` by priority (`brand` param); symbology falls back through the same chain. Spec `docs/superpowers/specs/2026-11-04-dev-lab-label-generator-design.md`. |
 | `GET /dev/lab/receiving-cn` (+ `…/orders`, `…/orders/:batchNo/items`) | Dev Lab variant driven by a receiving CN order: pick the order by `batch_no`, then one of its items — label fields prefill from it (part/WCL item no, qty, lot, COO, drawing no). Read-only. |
 | `GET /dev/lab/picking` (+ `…/orders`, `…/orders/:id/items`) | Dev Lab variant driven by a picking order: pick the order, then one of its items (brand + MPN resolved via `parts` on `wcl_item_no`) — label fields prefill from it. Read-only. |
+| `GET /dev/picking-order` (+ `…/orders`, `…/orders/:id/targets`) | Dev preview: the allocated picking order's REAL scan targets — batch snapshot per allocation, built supplier raw + real-decoder readback + bwip PNG. Read-only. |
+| `GET /dev/receiving-order-cn` (+ `…/orders`, `…/orders/:id/targets`) | Dev preview, CN counterpart (2026-12-15 owner request): pending/scanning `receiving_orders_cn` orders (batch/invoices/brands/counts); targets are ONE per part group (the CN aggregate matcher credits FIFO across a part's open lines) built from the order's real line data with the brand's label builder + real-decoder readback + a replayed FIFO match preview (which invoice item credits how much), plus box-scan (掃箱) carton-QR targets with takes semantics and the KOA carton-check variant. Brands without a QR template get a warning, never a guessed raw. Read-only. |
+| `GET /dev/label` (+ `…/orders`, `…/orders/:id/labels`) | Dev preview: everything a picking-finished order's label rules would print (recorded `label_prints` payload verbatim or mapping-engine dry render) with the verify-rule template parse + per-package expected values. Read-only. |

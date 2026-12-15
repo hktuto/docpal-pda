@@ -31,7 +31,12 @@ function isOpenPath(path: string, method: string): boolean {
   if (path === "/scan/part-details" && method === "POST") return true;
   // Dev Lab + dev preview routes stay open (browser pages, read-only —
   // devPreview.ts only ever runs GET reads over real order data).
-  if (path.startsWith("/dev/lab") || path.startsWith("/dev/picking-order") || path.startsWith("/dev/label"))
+  if (
+    path.startsWith("/dev/lab") ||
+    path.startsWith("/dev/picking-order") ||
+    path.startsWith("/dev/receiving-order-cn") ||
+    path.startsWith("/dev/label")
+  )
     return true;
   // /dev/allocate requires a bearer token (audit 2026-11-06 #1).
   return false;
