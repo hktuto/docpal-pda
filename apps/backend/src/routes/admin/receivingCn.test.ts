@@ -556,7 +556,10 @@ test("manifest upload: mixed submit stays all-or-nothing — TE file failure rol
 // decision 2026-12-14): ordinary mode-less excel files skip the admin confirm
 // → PDA scan chain like a manifest (order in_hand + received_qty = line_qty
 // + the CN put-away task in the same tx). Manifest files are already direct;
-// packlist keeps its pending flow regardless of the switch.
+// Packlist files follow the switch too (owner decision 2026-12-15: all
+// uploads put away directly — the packlist exemption contradicted the
+// switch's intent): in_hand + received as-declared + the CN put-away task in
+// the same tx, N invoices kept. Switch off = the packlist stays pending.
 
 test("direct put-away ON: ordinary excel upload → in_hand order + received as-declared + put-away task, one tx", async () => {
   await reseed(client);
@@ -642,19 +645,85 @@ test("direct put-away ON: mixed po groups → put-away task keeps the order org 
   }
 });
 
-test("direct put-away ON: packlist upload keeps its pending flow (switch only touches ordinary files)", async () => {
+test("direct put-away ON: packlist upload → in_hand order + received as-declared + put-away task, N invoices kept", async () => {
   await reseed(client);
   _setReceivingCnForTests({ directPutAway: true });
   try {
     const token = await login("admin", "DocPalAdmin2026!");
     const res = await postExcel(token, [packlistFile()]);
     assert.equal(res.status, 201);
-    const { orders } = (await res.json()) as { orders: { id: string }[] };
-    const order = await queryGet<{ status: string }>(
+    const { orders } = (await res.json()) as { orders: { id: string; batchNo: string }[] };
+    const orderId = orders[0].id;
+    // Packlist numbering rule unchanged: branded namespace.
+    assert.match(orders[0].batchNo, /^HK-KOA-\d{8}-\d{2}$/);
+
+    const order = await queryGet<{ status: string; arrivedAt: Date | null; arrivedBy: string | null }>(
       client.db,
-      sql`SELECT status FROM receiving_orders_cn WHERE id = ${orders[0].id}`
+      sql`SELECT status, arrived_at AS "arrivedAt", arrived_by AS "arrivedBy" FROM receiving_orders_cn WHERE id = ${orderId}`
+    );
+    assert.equal(order!.status, "in_hand"); // the packlist is the verification
+    assert.ok(order!.arrivedAt);
+    assert.ok(order!.arrivedBy);
+
+    // N invoices kept, every line received as-declared (received_qty = line_qty).
+    const items = await queryAll<{ receivedQty: number; lineQty: number }>(
+      client.db,
+      sql`SELECT i.received_qty AS "receivedQty", i.line_qty AS "lineQty" FROM receiving_invoice_items_cn i
+          JOIN receiving_invoices_cn ri ON ri.id = i.receiving_invoice_id
+          WHERE ri.receiving_order_id = ${orderId}`
+    );
+    assert.equal(items.length, 3); // same N-invoice structure as pending packlist
+    assert.ok(items.every((i) => i.receivedQty === i.lineQty));
+    const invoices = await queryGet<{ c: number }>(
+      client.db,
+      sql`SELECT COUNT(*)::int AS c FROM receiving_invoices_cn WHERE receiving_order_id = ${orderId}`
+    );
+    assert.equal(invoices!.c, 2);
+
+    const task = await queryGet<{ status: string; orgId: number | null; sub: string | null }>(
+      client.db,
+      sql`SELECT status, org_id AS "orgId", sub_inventory_code AS sub
+          FROM put_away_tasks_cn WHERE receiving_order_cn_id = ${orderId}`
+    );
+    assert.equal(task!.status, "pending");
+    assert.deepEqual([task!.orgId, task!.sub], [5, "SHSZ"]); // uniform 339* pair
+
+    const logs = await queryAll<{ entity: string; toState: string }>(
+      client.db,
+      sql`SELECT entity_type AS entity, to_state AS "toState" FROM transaction_logs
+          WHERE entity_id = ${orderId} OR entity_id IN
+            (SELECT id FROM put_away_tasks_cn WHERE receiving_order_cn_id = ${orderId})`
+    );
+    assert.deepEqual(logs.map((l) => `${l.entity}:${l.toState}`).sort(), [
+      "put_away_task_cn:pending",
+      "receiving_order_cn:in_hand",
+    ]);
+  } finally {
+    _setReceivingCnForTests({ directPutAway: false });
+  }
+});
+
+test("direct put-away OFF: packlist upload keeps its pending flow (regression)", async () => {
+  await reseed(client);
+  _setReceivingCnForTests({ directPutAway: false });
+  try {
+    const token = await login("admin", "DocPalAdmin2026!");
+    const res = await postExcel(token, [packlistFile()]);
+    assert.equal(res.status, 201);
+    const { orders } = (await res.json()) as { orders: { id: string }[] };
+    const order = await queryGet<{ status: string; arrivedAt: Date | null }>(
+      client.db,
+      sql`SELECT status, arrived_at AS "arrivedAt" FROM receiving_orders_cn WHERE id = ${orders[0].id}`
     );
     assert.equal(order!.status, "pending");
+    assert.equal(order!.arrivedAt, null);
+    const item = await queryGet<{ receivedQty: number }>(
+      client.db,
+      sql`SELECT received_qty AS "receivedQty" FROM receiving_invoice_items_cn i
+          JOIN receiving_invoices_cn ri ON ri.id = i.receiving_invoice_id
+          WHERE ri.receiving_order_id = ${orders[0].id} LIMIT 1`
+    );
+    assert.equal(item!.receivedQty, 0); // the scan fills these
     const task = await queryGet<{ c: number }>(
       client.db,
       sql`SELECT COUNT(*)::int AS c FROM put_away_tasks_cn WHERE receiving_order_cn_id = ${orders[0].id}`

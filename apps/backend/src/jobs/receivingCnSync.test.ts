@@ -314,6 +314,41 @@ test("cron: completed process + order already directly put away (in_hand + task)
   });
 });
 
+test("cron: direct PACKLIST upload order (branded batch_no, N invoices) already directly put away → workflow completes, order untouched", async () => {
+  await reseed(client);
+  // Same world the direct packlist upload (switch ON) creates: in_hand order
+  // keyed by its branded batch_no, N invoice groups, all lines received
+  // as-declared, one CN put-away task. The cnOrderDirectlyPutAway guard keys
+  // off batch_no + status + task only — no source-specific handling needed.
+  await client.db.execute(sql`INSERT INTO receiving_orders_cn (id, batch_no, status, org_id, arrived_at)
+      VALUES ('cn-order-pack-direct', 'HK-KOA-20261216-01', 'in_hand', 5, now())`);
+  await client.db.execute(sql`INSERT INTO receiving_invoices_cn (id, receiving_order_id, invoice_no, org_id)
+      VALUES ('cn-inv-pack-1', 'cn-order-pack-direct', '2026032515', 5),
+             ('cn-inv-pack-2', 'cn-order-pack-direct', '2026032545', 5)`);
+  await client.db.execute(
+    sql`INSERT INTO receiving_invoice_items_cn (id, receiving_invoice_id, part_no, line_qty, received_qty, org_id, sub_inventory_code)
+        VALUES ('cn-item-pack-1', 'cn-inv-pack-1', 'PART-A', 300000, 300000, 5, 'SHSZ'),
+               ('cn-item-pack-2', 'cn-inv-pack-1', 'PART-B', 30000, 30000, 5, 'SHSZ'),
+               ('cn-item-pack-3', 'cn-inv-pack-2', 'PART-C', 70000, 70000, 5, 'SHSZ')`
+  );
+  await client.db.execute(sql`INSERT INTO put_away_tasks_cn (id, receiving_order_cn_id, org_id, sub_inventory_code, status)
+      VALUES ('cn-task-pack-direct', 'cn-order-pack-direct', 5, 'SHSZ', 'pending')`);
+  await seedWorkflow("wf-pack-direct", "TE-PACK-DIRECT-1", "proc-pack-direct", "HK-KOA-20261216-01");
+  processStates = { "proc-pack-direct": "completed" };
+
+  await withFake(async () => {
+    await runReceivingCnSyncOnce(client.db);
+    const wf = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_cn_workflows WHERE id = 'wf-pack-direct'`);
+    assert.equal(wf!.status, "completed"); // no verify parking
+    const order = await queryGet<{ status: string }>(client.db, sql`SELECT status FROM receiving_orders_cn WHERE id = 'cn-order-pack-direct'`);
+    assert.equal(order!.status, "in_hand");
+    const items = await queryAll<{ receivedQty: number }>(client.db, sql`SELECT received_qty AS "receivedQty" FROM receiving_invoice_items_cn WHERE receiving_invoice_id LIKE 'cn-inv-pack%' ORDER BY id`);
+    assert.deepEqual(items.map((i) => i.receivedQty), [300000, 30000, 70000]); // untouched
+    const tasks = await queryAll<{ id: string }>(client.db, sql`SELECT id FROM put_away_tasks_cn WHERE receiving_order_cn_id = 'cn-order-pack-direct'`);
+    assert.equal(tasks.length, 1); // no double task
+  });
+});
+
 test("cron: legacy workflow without batch_no parks in verify via invoice_no fallback", async () => {
   await reseed(client);
   const orderId = await seedCnOrder("TE-LEGACY-FALLBACK");

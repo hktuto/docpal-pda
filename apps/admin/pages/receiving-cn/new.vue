@@ -154,7 +154,9 @@ async function addExcelDraft(picked: File): Promise<CnReceivingDraft[]> {
     // Grouped format (manifest / KOA packlist): ONE order for the whole file
     // — flat items each carrying their group key (the wire builder regroups
     // them per invoice). Manifest trucks are created arrived; KOA packlists
-    // stay pending for the confirm → scan chain. The packlist keeps the
+    // follow the receivingCn.directPutAway switch (owner 2026-12-15: ON =
+    // direct put-away like the manifest; OFF = pending for the confirm →
+    // scan chain). The packlist keeps the
     // brand field (its order number is branded); manifests ignore it.
     // One order for the whole truck: flat items each carrying their INVOICE
     // NO (the wire builder regroups them per invoice). The Date:/Ref:/office

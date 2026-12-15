@@ -1406,7 +1406,7 @@ export default {
         receivingCnStepHint: "客戶收貨 (CN) 取代標準收貨流程。啟用後 PDA 上架會讀取 CN 任務；使用 CN 收貨的倉庫請同時停用標準「收貨」步驟。",
         receivingCnSection: "客戶收貨 (CN)",
         cnDirectPutAway: "Excel 上載直接生成已收貨訂單 + 上架任務（無需掃描步驟）",
-        cnDirectPutAwayHint: "開啟後，普通逐發票嘅 Excel 上載照車單方式處理：訂單直接生成已收貨（數量照單）並同一事務建立 CN 上架任務，跳過確認收貨 + PDA 收貨掃描步驟。關閉（預設）時照現有確認 → 掃描流程。",
+        cnDirectPutAwayHint: "開啟後，所有 Excel 上載（普通逐發票、KOA Packlist）都照車單方式處理：訂單直接生成已收貨（數量照單）並同一事務建立 CN 上架任務，跳過確認收貨 + PDA 收貨掃描步驟。關閉（預設）時照現有確認 → 掃描流程。",
         pickingSection: "執貨分配",
         allowDockStock: "允許分配收貨區存貨（上架前）",
         pickingListSection: "揀貨清單下載",

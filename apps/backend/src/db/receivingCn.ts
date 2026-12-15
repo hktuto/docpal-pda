@@ -917,18 +917,24 @@ export type CnExcelFileInput =
   | { filename: string; mode: "packlist"; brand?: string; payload: CnManifestPayload };
 
 /** Insert one KOA packlist file's order + N invoices + items into tx — the
- *  pending multi-invoice twin of insertCnManifestOrderTx (spec
+ *  multi-invoice twin of insertCnManifestOrderTx (spec
  *  docs/superpowers/specs/2026-11-24-receiving-cn-koa-packlist-upload-design.md):
- *  each Packlist group becomes one invoice row on the SAME order, but unlike
- *  the manifest the order stays `pending` with received_qty 0 and no put-away
- *  task — the admin confirm → PDA scan → finalize chain runs afterwards (the
- *  scan is order-centric, so N invoices need no scan changes). Order number =
- *  branded namespace, brand from the admin entry or the first item's
- *  parts-master brand (same rule as the TE excel path). */
+ *  each Packlist group becomes one invoice row on the SAME order. `direct:
+ *  false` (default — receivingCn.directPutAway off) keeps the pending twin:
+ *  the order stays `pending` with received_qty 0 and no put-away task — the
+ *  admin confirm → PDA scan → finalize chain runs afterwards (the scan is
+ *  order-centric, so N invoices need no scan changes). `direct: true`
+ *  (owner decision 2026-12-15: the switch covers ALL uploads, packlist is no
+ *  longer exempt) takes the manifest semantics: the order lands in_hand +
+ *  arrived with received_qty = line_qty everywhere and the CN put-away task
+ *  rides the same tx — no scan step. Order number = branded namespace either
+ *  way, brand from the admin entry or the first item's parts-master brand
+ *  (same rule as the TE excel path). */
 async function insertCnPacklistOrderTx(
   tx: DbOrTx,
   file: { filename: string; brand?: string; payload: CnManifestPayload },
-  actor: { id: string; username: string }
+  actor: { id: string; username: string },
+  direct: boolean
 ): Promise<{ orderId: string; batchNo: string }> {
   const at = now();
   const payload = file.payload;
@@ -954,7 +960,10 @@ async function insertCnPacklistOrderTx(
     id: orderId,
     batchNo,
     deliveryDate,
-    status: "pending",
+    status: direct ? "in_hand" : "pending",
+    // direct put-away: the packlist is the verification (manifest semantics)
+    // — stamp the arrival right away (same shape as the manifest path).
+    ...(direct ? { arrivedAt: at, arrivedBy: actor.id } : {}),
     orgId: orderOrgId,
     createdDate: at,
     lastUpdateDate: at,
@@ -983,7 +992,9 @@ async function insertCnPacklistOrderTx(
         poNo: item.poNo,
         poLine: String(item.index ?? 0),
         lineQty: item.qty,
-        receivedQty: 0, // pending — the PDA scan fills these
+        // direct: received as-declared (the packlist is the verification);
+        // pending: the PDA scan fills these.
+        receivedQty: direct ? item.qty : 0,
         dateCode: item.dateCode ?? null,
         ctnNo: item.ctnNo ?? null,
         additionalData: {
@@ -1003,15 +1014,42 @@ async function insertCnPacklistOrderTx(
     entityType: "receiving_order_cn",
     entityId: orderId,
     fromState: null,
-    toState: "pending",
+    toState: direct ? "in_hand" : "pending",
     actorId: actor.id,
     metadata: {
       source: "excel-packlist",
       filename: file.filename,
       invoiceNos: payload.invoices.map((i) => i.invoiceNo),
+      ...(direct ? { directPutAway: true } : {}),
     },
     createdDate: at,
   });
+  if (direct) {
+    // Manifest semantics: the CN put-away task rides the same tx, with the
+    // same pair rule as the scan finalize / manual receipt (uniform item
+    // pair wins, else the order's org with a NULL sub-inventory).
+    const derived = await cnOrderPair(tx, orderId);
+    const taskId = newId();
+    await tx.insert(putAwayTasksCn).values({
+      id: taskId,
+      receivingOrderCnId: orderId,
+      orgId: derived.orgId ?? orderOrgId,
+      subInventoryCode: derived.subInventoryCode,
+      status: "pending",
+      createdDate: at,
+      lastUpdateDate: at,
+    });
+    await tx.insert(transactionLogs).values({
+      id: newId(),
+      entityType: "put_away_task_cn",
+      entityId: taskId,
+      fromState: null,
+      toState: "pending",
+      actorId: actor.id,
+      metadata: { receivingOrderCnId: orderId },
+      createdDate: at,
+    });
+  }
   return { orderId, batchNo };
 }
 
@@ -1278,9 +1316,10 @@ export async function createCnExcelUploads(
   const { files, actor } = input;
   const out: { orders: { id: string; batchNo: string }[] } = { orders: [] };
   // Direct put-away switch (flow config receivingCn.directPutAway, owner
-  // decision 2026-12-14): ordinary mode-less excel files skip the confirm →
-  // PDA scan chain like a manifest. Manifest files are already direct;
-  // packlist keeps its own pending flow untouched.
+  // decisions 2026-12-14 + 2026-12-15): mode-less excel files AND packlist
+  // files skip the confirm → PDA scan chain like a manifest (all uploads put
+  // away directly — the packlist exemption contradicted the switch's intent).
+  // Manifest files are already direct.
   const anyDirect = files.some((f) => f.mode === undefined && receivingCnDirectPutAway());
   await db.transaction(async (tx) => {
     const at = now();
@@ -1289,7 +1328,7 @@ export async function createCnExcelUploads(
         file.mode === "manifest"
           ? await insertCnManifestOrderTx(tx, file, actor)
           : file.mode === "packlist"
-            ? await insertCnPacklistOrderTx(tx, file, actor)
+            ? await insertCnPacklistOrderTx(tx, file, actor, receivingCnDirectPutAway())
             : await insertCnExcelOrderTx(tx, file, actor, receivingCnDirectPutAway());
       out.orders.push({ id: orderId, batchNo });
       const wfId = newId();
