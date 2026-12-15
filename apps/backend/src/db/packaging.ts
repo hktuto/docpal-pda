@@ -80,19 +80,29 @@ export interface PackagingOrderRow {
 
 /** Pending-queue predicate for `picking_orders po` (bare conditions, AND-joined).
  *  Pack completion (pack-at-verify, spec 2026-11-20): every non-cancelled
- *  package has a shipping_box_id AND rescanned_qty >= qty. */
+ *  package has a shipping_box_id AND rescanned_qty >= qty — but only while
+ *  the verify step is enabled. With verify off nobody does the pack work
+ *  (the /pack tile is hidden), so the per-package box gate would pin every
+ *  labeling-clear order out of the packaging queue forever (owner demo
+ *  2026-12-15): boxing then happens at (or is not tracked by) the packaging
+ *  stage instead, so the NOT EXISTS is omitted. The shared consumers
+ *  (confirmPackaging's in-tx recheck, taskAssignments' packaging picker)
+ *  follow the same switch by construction. */
 export function packagingPendingWhere(): SQL {
-  return sql`
-    po.status = 'picking_finished'
-    AND po.labeling_pending = false AND po.label_printing_pending = false
-    AND po.label_check_pending = false
-    AND po.packaged_at IS NULL
+  const packGate = isStepEnabled("verify")
+    ? sql`
     AND NOT EXISTS (
       SELECT 1 FROM picking_packages x
       LEFT JOIN picking_items ci ON ci.id = x.picking_item_id AND ci.status <> 'cancelled'
       WHERE x.picking_order_id = po.id
         AND (ci.id IS NOT NULL OR x.picking_item_id IS NULL)
-        AND (x.shipping_box_id IS NULL OR x.rescanned_qty < x.qty))`;
+        AND (x.shipping_box_id IS NULL OR x.rescanned_qty < x.qty))`
+    : sql``;
+  return sql`
+    po.status = 'picking_finished'
+    AND po.labeling_pending = false AND po.label_printing_pending = false
+    AND po.label_check_pending = false
+    AND po.packaged_at IS NULL${packGate}`;
 }
 
 const PACKAGING_COUNTS = sql`

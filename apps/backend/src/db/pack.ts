@@ -8,7 +8,7 @@ import { now } from "./now.js";
 import { newId } from "./id.js";
 import { emitEvent } from "./events.js";
 import { nextBoxId } from "./boxes.js";
-import { dateCodeFormat } from "../config.js";
+import { dateCodeFormat, isStepEnabled } from "../config.js";
 import { toCanonicalDateCode, type DateCodeFormat } from "./dateCode.js";
 import { normalizePartNo } from "../decode/codecs.js";
 import { resolveLabelPrintRulesForOrder } from "./labelPrint.js";
@@ -209,6 +209,10 @@ export async function listPackOrders(
   db: AppDb,
   opts?: { search?: string; limit?: number; offset?: number; scope?: UserScopeEntry[] | null; username?: string }
 ): Promise<{ rows: PackOrderListRow[]; total: number }> {
+  // Pack-at-verify lives on the verify step (the /pack tile follows it): with
+  // verify off nobody does the pack work, so the queue stays empty server-side
+  // (owner demo 2026-12-15) — unboxed orders go straight to packaging instead.
+  if (!isStepEnabled("verify")) return { rows: [], total: 0 };
   const search = opts?.search?.trim();
   const rows = await queryAll<PackOrderListRow & { total: number }>(
     db,
