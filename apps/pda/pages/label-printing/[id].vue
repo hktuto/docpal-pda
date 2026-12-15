@@ -73,7 +73,9 @@ import DetailRow from "~/components/DetailRow.vue";
 import InlineSpinner from "~/components/InlineSpinner.vue";
 import LabelPrintRulesPanel from "~/components/picking/LabelPrintRulesPanel.vue";
 import { badgeClass } from "~/composables/useStatusBadge";
-import { finishLabelPrintingOrAlreadyDone, buildInlinePackages } from "~/utils/labeling";
+import { finishLabelPrintingOrAlreadyDone, buildInlinePackages, pickInlineScanTarget } from "~/utils/labeling";
+import { decodeLabel } from "~/utils/labelDecode";
+import { normalizePartNo } from "~/utils/text";
 import { useFlowSteps } from "~/composables/useFlowSteps";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import type { LabelPrintRuleMatch, LabelingApplyEntry, PickingOrderDetail } from "~/services/types";
@@ -115,12 +117,18 @@ const printing = ref(false);
 // back to the row's resolved part.
 const inlinePackages = computed(() => {
   const itemPackages = (order.value?.items ?? []).flatMap((i) =>
-    (i.packages ?? []).map((p) => ({ id: p.id, qty: p.qty, partNo: i.partNo }))
+    (i.packages ?? []).map((p) => ({
+      id: p.id, qty: p.qty, partNo: i.partNo,
+      wclItemNo: i.wclItemNo,
+      scannedPartNo: p.scannedPartNo, scannedWclItemNo: p.scannedWclItemNo,
+    }))
   );
   const orderPackages = (order.value?.orderScanRecord ?? []).map((p) => ({
     id: p.id,
     qty: p.qty,
-    partNo: p.scannedPartNo ?? p.partNo,
+    partNo: p.scannedPartNo ?? p.partNo ?? "",
+    scannedPartNo: p.scannedPartNo,
+    scannedWclItemNo: p.scannedWclItemNo,
   }));
   return buildInlinePackages(itemPackages, applyLabels.value, orderPackages);
 });
@@ -150,13 +158,40 @@ async function printInline(packageId: string) {
   }
 }
 
-// scan = product reel → trigger the next label print for the scanned part
+// scan = product reel → print the label of the MATCHING pending package
+// (owner 2026-12-16 demo: scan-to-part matching — the operator scans in MPQ
+// order, so the "first pending row" blind print can hit the wrong part).
+// The raw decodes first; when its part identity hits a pending package's
+// candidate keys that package prints, a no-hit toasts the not-on-list hint,
+// and an undecodable raw keeps the legacy FIFO next-pending behavior with a
+// hint toast.
 useHardwareScanner({
   enabled: () => !finishing.value && !printing.value,
   onScan: async (raw) => {
-    const pkg = inlinePackages.value.find((p) => p.printed < p.total);
-    if (!pkg) return;
-    await printInline(pkg.packageId);
+    const pendingRows = inlinePackages.value.filter((p) => p.printed < p.total);
+    if (!pendingRows.length) return;
+    let scannedKey: string | null = null;
+    try {
+      const r = await decodeLabel(warehouse, raw, {
+        targets: pendingRows.map((p) => p.partNo).filter(Boolean),
+      });
+      scannedKey = normalizePartNo(r.parsed.wclItemNo ?? r.parsed.itemId ?? "") || null;
+    } catch {
+      // Decode hard errors (network / actionable rejections) → no part
+      // identity → legacy FIFO fallback below.
+      scannedKey = null;
+    }
+    if (scannedKey) {
+      const { target, reason } = pickInlineScanTarget(pendingRows, scannedKey);
+      if (reason === "no-match" || !target) {
+        showToast(t("labelPrinting.inline.scanNotPending"));
+        return;
+      }
+      await printInline(target.packageId);
+      return;
+    }
+    showToast(t("labelPrinting.inline.scanUndecoded"));
+    await printInline(pendingRows[0].packageId);
   },
 });
 

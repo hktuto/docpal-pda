@@ -3,6 +3,7 @@
 
 import { ApiError } from "~/services/apiClient";
 import { I18nError } from "~/composables/i18nError";
+import { normalizePartNo } from "~/utils/text";
 import type { WarehouseService } from "~/services/warehouse";
 import type {
   FinishLabelPrintingResult,
@@ -105,6 +106,11 @@ export interface InlinePackageRow {
   total: number;
   /** Applied prints so far. */
   printed: number;
+  /** Normalized candidate part identities of the package (item part_no,
+   *  wcl item no + the package's pick-time scanned identity) — the scan-time
+   *  match compares the decoded scan key against these (owner 2026-12-16:
+   *  scan-to-part matching instead of blind FIFO printing). */
+  partKeys: string[];
 }
 
 /** Order-item package projection feeding buildInlinePackages. */
@@ -112,6 +118,46 @@ export interface InlinePackageSource {
   id: string;
   qty: number;
   partNo: string;
+  /** Optional extra part identities feeding the scan-time match — the item's
+   *  wcl item no and the package's pick-time scanned identity. */
+  wclItemNo?: string | null;
+  scannedPartNo?: string | null;
+  scannedWclItemNo?: string | null;
+}
+
+/** Normalized candidate part keys of a package source (any-of match). */
+function inlinePartKeys(s: {
+  partNo?: string | null;
+  wclItemNo?: string | null;
+  scannedPartNo?: string | null;
+  scannedWclItemNo?: string | null;
+}): string[] {
+  return [
+    ...new Set(
+      [s.partNo, s.wclItemNo, s.scannedPartNo, s.scannedWclItemNo]
+        .filter((k): k is string => !!k?.trim())
+        .map((k) => normalizePartNo(k))
+        .filter(Boolean)
+    ),
+  ];
+}
+
+/** Scan-to-part match (owner 2026-12-16): given the pending inline rows and
+ *  the decoded scan part key (null = raw could not be decoded to a part),
+ *  pick the package to print. A key hit prints its FIRST unprinted row
+ *  (multiple pending rows of one part = MPQ order); a decoded key with no
+ *  pending hit → no print (not on the list); an undecodable raw keeps the
+ *  legacy FIFO behavior — the first pending row. */
+export function pickInlineScanTarget(
+  pendingRows: InlinePackageRow[],
+  scannedKey: string | null
+): { target: InlinePackageRow | null; reason: "hit" | "no-match" | "undecoded" } {
+  if (scannedKey) {
+    const hit = pendingRows.find((p) => p.partKeys.includes(scannedKey));
+    if (hit) return { target: hit, reason: "hit" };
+    return { target: null, reason: "no-match" };
+  }
+  return { target: pendingRows[0] ?? null, reason: "undecoded" };
 }
 
 /** Merge the order's packages with its apply-list records into the inline
@@ -137,6 +183,7 @@ export function buildInlinePackages(
     if (byPkg.has(p.id)) continue;
     byPkg.set(p.id, {
       packageId: p.id, partNo: p.partNo, qtyPerLabel: p.qty, total: 1, printed: 0,
+      partKeys: inlinePartKeys(p),
     });
   }
   for (const l of applyEntries) {
@@ -146,6 +193,7 @@ export function buildInlinePackages(
     if (!byPkg.has(l.packageId)) {
       byPkg.set(l.packageId, {
         packageId: l.packageId, partNo: l.partNo || l.raw, qtyPerLabel: l.qtyPerLabel, total: 0, printed: 0,
+        partKeys: inlinePartKeys({ partNo: l.partNo, wclItemNo: l.wclItemNo }),
       });
     }
   }

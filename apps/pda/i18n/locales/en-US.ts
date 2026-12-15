@@ -279,7 +279,9 @@ export default {
       progress: "Printed {done}/{total} ({qty} pcs each)",
       printOne: "Print one",
       done: "All labels printed",
-      printed: "Printed {count} label(s)"
+      printed: "Printed {count} label(s)",
+      scanNotPending: "Scanned product is not in the pending print list",
+      scanUndecoded: "Could not identify the scanned label — printing the next pending package"
     }
   },
   printProductLabel: {

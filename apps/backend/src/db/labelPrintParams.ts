@@ -13,10 +13,10 @@ import { isUsablePrintParams, buildMappedLabelPrintParams, type MappedPrintOverr
 import { getPickingOrderDetail, type PickingItemDetail, type PickingOrderDetail, type PickingPackageDetail } from "./picking.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
 import { dateCodeRank, toWeekConventionDateCode } from "./dateCode.js";
-import { dateCodeWeekConvention } from "../config.js";
+import { dateCodeWeekConvention, printStubSuccess } from "../config.js";
 import { extractMoq, lookupCustItems } from "./custItemLookup.js";
 import type { UserScopeEntry } from "./user-scope.js";
-import { dynamicPrint } from "../print.js";
+import { dynamicPrint, type DynamicPrintBody } from "../print.js";
 import { newId } from "./id.js";
 import { labelApplyRecords, labelPrints } from "./schema/index.js";
 import { now } from "./now.js";
@@ -636,6 +636,29 @@ export interface PrintOrderLabelResult {
   labelCount: number;
 }
 
+/** PRINT_STUB_SUCCESS (demo-only, default off): a failed upstream print is
+ *  recorded as a stubbed success — the label_prints row (result
+ *  {stubbed:true, error}) and the inline apply record still land and the
+ *  route answers 200, so the operator's inline print loop keeps going on
+ *  demo environments without a matching printer/template. Off = the 502
+ *  propagates unchanged. */
+async function dynamicPrintOrStub(
+  payload: DynamicPrintBody,
+  ctx: string
+): Promise<{ jobs: unknown }> {
+  try {
+    const data = (await dynamicPrint(payload)) as { jobs?: unknown };
+    return { jobs: data?.jobs ?? [] };
+  } catch (e) {
+    if (!printStubSuccess()) throw e;
+    const error = e instanceof HTTPException ? e.message : String((e as Error)?.message ?? e);
+    console.warn(
+      `[print] PRINT_STUB_SUCCESS: stubbing failed print as success (${ctx}): ${error}`
+    );
+    return { jobs: { stubbed: true, error } };
+  }
+}
+
 export async function printOrderLabel(
   db: DbOrTx,
   input: {
@@ -697,17 +720,19 @@ export async function printOrderLabel(
           LIMIT 1`
     );
     if (!last?.payload?.length) throw new HTTPException(409, { message: "nothing_to_reprint" });
-    const data = (await dynamicPrint({
-      templateId: match.printTemplateId,
-      printingParams: last.payload.map((row) => row.params),
-      copies: 1,
-      mode: "auto",
-      orientation: "portrait",
-      ...(input.printer
-        ? { serviceId: input.printer.serviceId, deviceKey: input.printer.deviceKey, printerName: input.printer.deviceKey }
-        : {}),
-    })) as { jobs?: unknown };
-    const jobs = data?.jobs ?? [];
+    const { jobs } = await dynamicPrintOrStub(
+      {
+        templateId: match.printTemplateId,
+        printingParams: last.payload.map((row) => row.params),
+        copies: 1,
+        mode: "auto",
+        orientation: "portrait",
+        ...(input.printer
+          ? { serviceId: input.printer.serviceId, deviceKey: input.printer.deviceKey, printerName: input.printer.deviceKey }
+          : {}),
+      },
+      `reprint ${input.orderId}`
+    );
     await db.insert(labelPrints).values({
       id: newId(),
       pickingOrderId: input.orderId,
@@ -756,19 +781,21 @@ export async function printOrderLabel(
   const printingRows = inlineRowIndex >= 0 ? [rows[inlineRowIndex]] : rows;
   const printingParams = printingRows.map((row) => row.params);
 
-  const data = (await dynamicPrint({
-    templateId: match.printTemplateId,
-    printingParams,
-    copies: 1,
-    mode: "auto",
-    orientation: "portrait",
-    // deviceKey doubles as printerName for the dynamic-print route (the
-    // upstream treats the agent deviceKey as the printer identity).
-    ...(input.printer
-      ? { serviceId: input.printer.serviceId, deviceKey: input.printer.deviceKey, printerName: input.printer.deviceKey }
-      : {}),
-  })) as { jobs?: unknown };
-  const jobs = data?.jobs ?? [];
+  const { jobs } = await dynamicPrintOrStub(
+    {
+      templateId: match.printTemplateId,
+      printingParams,
+      copies: 1,
+      mode: "auto",
+      orientation: "portrait",
+      // deviceKey doubles as printerName for the dynamic-print route (the
+      // upstream treats the agent deviceKey as the printer identity).
+      ...(input.printer
+        ? { serviceId: input.printer.serviceId, deviceKey: input.printer.deviceKey, printerName: input.printer.deviceKey }
+        : {}),
+    },
+    `${input.inlinePackageId ? "inline" : "batch"} ${input.orderId}`
+  );
 
   // Print history (2026-10-30): one row per print action, recording the exact
   // per-label payload linked to its package/box. Only on upstream success.
