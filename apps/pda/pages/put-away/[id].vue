@@ -5,7 +5,9 @@
 
     <template v-else-if="order">
       <!-- Detail search bar: display-only filter over the part groups —
-           scan matching stays unfiltered (owner 2026-12-09). -->
+           scan matching stays unfiltered (owner 2026-12-09). The hide-done
+           toggle (owner 2026-12-15) drops fully put-away groups from the
+           same display chain — scans still match the whole order. -->
       <div v-if="items.length > 0" class="detail-search">
         <input
           v-model="searchText"
@@ -13,6 +15,10 @@
           class="detail-search__input"
           :placeholder="$t('putAway.detail.searchPlaceholder')"
         />
+        <label class="detail-search__toggle">
+          <input v-model="hideDoneGroups" type="checkbox" />
+          <span>{{ $t('putAway.detail.hideDone') }}</span>
+        </label>
       </div>
 
       <!-- CN put-away: manual box picker (spec 2026-12-04) — cartons without
@@ -46,6 +52,7 @@
       <PutAwayLotsPanel
         v-model:expanded-items="expandedItems"
         :groups="searchGroups"
+        :empty-text="allDoneEmptyText"
         :scans="scans"
         :shelf-code="selectedShelf"
         :scanning="scanning"
@@ -189,6 +196,8 @@ import { planCnPendingRelease } from "~/utils/cnPendingRescan";
 import { findCnPutAwayTargets, findPutAwayTargets, matchPutAwayCarton } from "~/utils/putAwayScan";
 import {
   groupPutAwayItems,
+  hidePutAwayDoneGroups,
+  putAwayGroupDone,
   skipScanLines,
   type PutAwayItemGroup,
 } from "~/utils/putAwayGroups";
@@ -472,17 +481,34 @@ const groups = computed(() =>
 // render). Scan matching (matchItems / visibleItems / armedGroupItems) is
 // deliberately NOT filtered — a scan must always match the whole order.
 const searchText = ref("");
+// "隱藏已上架項目" toggle (owner 2026-12-15): per-visit local state, default
+// off. When on, the fully done groups (the same dimmed + done-chip cards)
+// drop out of the display chain BEFORE the search filter — scans keep
+// matching the whole order (matchItems / visibleItems stay unfiltered).
+const hideDoneGroups = ref(false);
 const searchGroups = computed(() => {
+  const base = hideDoneGroups.value
+    ? hidePutAwayDoneGroups(groups.value)
+    : groups.value;
   const q = searchText.value.trim().toLowerCase();
-  if (!q) return groups.value;
+  if (!q) return base;
   const hit = (v: string | null | undefined) => !!v && v.toLowerCase().includes(q);
-  return groups.value.filter(
+  return base.filter(
     (g) =>
       hit(g.partNo) ||
       hit(g.wclItemNo) ||
       g.items.some((it) => hit(it.ctnNo) || hit(it.poNo))
   );
 });
+// When the toggle emptied the list because EVERY group is done, the panel's
+// generic no-lots message is misleading — swap in an "all put away" note.
+const allDoneEmptyText = computed(() =>
+  hideDoneGroups.value &&
+  groups.value.length > 0 &&
+  groups.value.every(putAwayGroupDone)
+    ? t("putAway.detail.allDone")
+    : undefined
+);
 
 // Skip-scan (spec 2026-11-04): the shelve-without-scanning checkboxes render
 // only when the flow config opts the warehouse in.
@@ -2167,6 +2193,17 @@ async function onRetake() {
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
+}
+
+.detail-search__toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.4rem;
+  font-size: 0.85rem;
+  color: var(--text-secondary, var(--text));
+  cursor: pointer;
+  user-select: none;
 }
 
 .shelf-banner {

@@ -1,7 +1,7 @@
 <template>
   <div class="lots-panel">
     <!-- <h2 class="section-title">{{ $t('putAway.lotsPanel.title') }}</h2> -->
-    <p v-if="groups.length === 0" class="empty">{{ $t('common.noLots') }}</p>
+    <p v-if="groups.length === 0" class="empty">{{ emptyText ?? $t('common.noLots') }}</p>
 
     <div
       v-for="group in groups"
@@ -149,7 +149,7 @@ import { IDENTITY_DETAIL_FIELDS, putAwayItemFieldValue } from "~/utils/viewConfi
 import {
   putAwayGroupFieldValue,
   putAwayGroupSuggestion,
-  putAwayGroupComplete,
+  putAwayGroupDone,
   type PutAwayItemGroup,
 } from "~/utils/putAwayGroups";
 import type { PutAwayScan } from "~/services/types";
@@ -171,6 +171,9 @@ interface Props {
    *  whole part for shelve-without-scanning. */
   skipScan: boolean;
   selectedKeys: Set<string>;
+  /** Overrides the empty-list message — the hide-done toggle swaps in an
+   *  "all items are put away" note when everything got filtered out. */
+  emptyText?: string;
 }
 
 const props = defineProps<Props>();
@@ -222,9 +225,9 @@ function isExpandable(group: PutAwayItemGroup): boolean {
  *  whose stock was allocated to picking must not read as Done while the
  *  operator has unscanned pieces; an "allocated" chip explains the gap.
  *  Done groups stay on the list — dimmed, with a done chip — and no longer
- *  offer scan actions. */
+ *  offer scan actions. Same predicate the hide-done toggle filters on. */
 function isDone(group: PutAwayItemGroup): boolean {
-  return putAwayGroupComplete(group) && group.stagedQty === 0;
+  return putAwayGroupDone(group);
 }
 
 function groupTitle(group: PutAwayItemGroup): string {

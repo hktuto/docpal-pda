@@ -76,6 +76,23 @@ export function putAwayGroupComplete(group: PutAwayItemGroup): boolean {
   return group.putAwayQty + group.stagedQty >= group.receivedQty - group.pickedQty;
 }
 
+/** Shared display-side "fully done" check (dimmed + done chip in the panel,
+ *  and the hide-done toggle): complete AND nothing still staged. The toggle
+ *  hides exactly the cards the panel would render dimmed — same semantics
+ *  by construction. */
+export function putAwayGroupDone(group: PutAwayItemGroup): boolean {
+  return putAwayGroupComplete(group) && group.stagedQty === 0;
+}
+
+/** The "隱藏已上架項目" toggle (owner 2026-12-15): drop the fully done groups
+ *  from the display list. Scan matching is unaffected — it never goes
+ *  through the display chain. */
+export function hidePutAwayDoneGroups(
+  groups: PutAwayItemGroup[]
+): PutAwayItemGroup[] {
+  return groups.filter((g) => !putAwayGroupDone(g));
+}
+
 /** Qty catalog fields are summed; batch/location fields render the distinct
  *  member values joined (empty excluded, all empty → the no-data dash) —
  *  po_no/box_id included once putAwayItemFieldValue learned the CN DTO

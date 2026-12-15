@@ -811,7 +811,9 @@ export default {
       title: "上架詳情",
       supplier: "供應商",
       deliveryDate: "送貨日期",
-      searchPlaceholder: "搜尋料號 / WCL / 箱號 / PO"
+      searchPlaceholder: "搜尋料號 / WCL / 箱號 / PO",
+      hideDone: "隱藏已上架項目",
+      allDone: "全部已上架"
     },
     shelfBanner: "貨架：{shelf}",
     shelfBannerClear: "清除貨架選擇",

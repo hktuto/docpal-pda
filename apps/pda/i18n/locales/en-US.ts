@@ -812,7 +812,9 @@ export default {
       title: "Put-away Detail",
       supplier: "Supplier",
       deliveryDate: "Delivery date",
-      searchPlaceholder: "Search part / WCL / carton / PO"
+      searchPlaceholder: "Search part / WCL / carton / PO",
+      hideDone: "Hide fully put-away items",
+      allDone: "All items are put away"
     },
     shelfBanner: "Shelf: {shelf}",
     shelfBannerClear: "Clear shelf selection",
