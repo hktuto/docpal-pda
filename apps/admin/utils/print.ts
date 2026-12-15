@@ -312,11 +312,6 @@ export function renderShelfLabelPng(
   return renderStockLabelPng({ qr: code, main: code }, layout ?? {}, size);
 }
 
-/** Render one shelf-box label to a PNG blob for /print/files. */
-export function renderShelfBoxLabelPng(boxId: string, layout?: LabelLayout, size?: LabelSizeId): Promise<Blob> {
-  return renderStockLabelPng({ qr: boxId, main: boxId }, layout ?? {}, size);
-}
-
 // A4 batch sheet for multi-select label printing at 300 dpi. The grid depends
 // on the chosen label size: cells keep the label's physical aspect ratio and
 // as many columns/rows as fit the page (same cell content as the single
@@ -415,16 +410,6 @@ export function renderShelfBatchPagePng(
     size,
     scale
   );
-}
-
-/** Render one A4 page of shelf-box labels to a PNG blob for /print/files. */
-export function renderShelfBoxBatchPagePng(
-  boxIds: string[],
-  layout?: LabelLayout,
-  size?: LabelSizeId,
-  scale: number = DEFAULT_LABEL_PRINT_SCALE
-): Promise<Blob> {
-  return renderStockBatchPagePng(boxIds.map((id) => ({ qr: id, main: id })), layout ?? {}, size, scale);
 }
 
 function apiBaseUrl(): string {

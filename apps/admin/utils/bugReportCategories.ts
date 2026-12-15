@@ -33,7 +33,6 @@ const ROUTE_PREFIXES: Array<[prefix: string, categories: string[]]> = [
   ["/label-print-rules", ["label_print", "wrong_data", "other"]],
   ["/inventory-labels", ["label_print", "duplicate", "other"]],
   ["/ad-hoc-put-aways", ["wrong_data", "blocked", "other"]],
-  ["/shelf-boxes", ["wrong_data", "missing_data", "duplicate", "other"]],
   ["/shelves", ["wrong_data", "missing_data", "duplicate", "other"]],
   ["/stock-search", ["wrong_data", "missing_data", "slow", "other"]],
   ["/item-ledger", ["wrong_data", "missing_data", "duplicate", "other"]],
