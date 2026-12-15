@@ -57,3 +57,22 @@ describe('adHocPutAway drawno fallback i18n parity', () => {
     expect(missing).toEqual([]);
   });
 });
+
+// Inline label-printing mode (owner 2026-12-15 demo): the detail page
+// rendered raw key paths because the labelPrinting block lacked the inline
+// sub-keys — all three locales must define them.
+describe('labelPrinting inline i18n parity', () => {
+  const REQUIRED_INLINE_KEYS = [
+    'labelPrinting.inline.hint',
+    'labelPrinting.inline.progress',
+    'labelPrinting.inline.printOne',
+    'labelPrinting.inline.done',
+    'labelPrinting.inline.printed',
+  ];
+
+  it.each(LOCALES)('%s defines all labelPrinting.inline keys', (_name, locale) => {
+    const keys = new Set(flatten(locale));
+    const missing = REQUIRED_INLINE_KEYS.filter((k) => !keys.has(k));
+    expect(missing).toEqual([]);
+  });
+});

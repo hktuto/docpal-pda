@@ -273,7 +273,14 @@ export default {
     alreadyDone: "该订单已完成标签打印",
     totals: "总数",
     boxesItems: "{boxes} 箱 · {items} 项",
-    noLongerMatch: "标签打印规则已不再匹配此订单 — 请直接完成打印以继续。"
+    noLongerMatch: "标签打印规则已不再匹配此订单 — 请直接完成打印以继续。",
+    inline: {
+      hint: "逐卷模式：扫描产品卷标即印一张标签并自动记录贴标；亦可按「印一张」逐个包装打印。",
+      progress: "已印 {done}/{total}（每张 {qty} 件）",
+      printOne: "印一张",
+      done: "全部标签已打印",
+      printed: "已打印 {count} 张标签"
+    }
   },
   printProductLabel: {
     title: "打印产品标签",

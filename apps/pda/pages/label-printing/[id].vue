@@ -73,7 +73,7 @@ import DetailRow from "~/components/DetailRow.vue";
 import InlineSpinner from "~/components/InlineSpinner.vue";
 import LabelPrintRulesPanel from "~/components/picking/LabelPrintRulesPanel.vue";
 import { badgeClass } from "~/composables/useStatusBadge";
-import { finishLabelPrintingOrAlreadyDone } from "~/utils/labeling";
+import { finishLabelPrintingOrAlreadyDone, buildInlinePackages } from "~/utils/labeling";
 import { useFlowSteps } from "~/composables/useFlowSteps";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import type { LabelPrintRuleMatch, LabelingApplyEntry, PickingOrderDetail } from "~/services/types";
@@ -105,24 +105,17 @@ const inlineMode = computed(() => labelingApplyMode.value === "inline");
 const applyLabels = ref<LabelingApplyEntry[]>([]);
 const printing = ref(false);
 
+// Unprinted packages seed one pending row each — label_prints is empty
+// until the first print, so the apply-list alone would leave the page with
+// no rows and the scan handler with no target (owner 2026-12-15 demo).
+// Apply records win where they exist (utils/labeling.ts).
 const inlinePackages = computed(() => {
-  const rows = applyLabels.value;
-  const byPkg = new Map<string, { packageId: string; partNo: string; qtyPerLabel: number; total: number; printed: number }>();
-  for (const l of rows) {
-    const g = byPkg.get(l.packageId) ?? {
-      packageId: l.packageId, partNo: partNoOf(l), qtyPerLabel: l.qtyPerLabel, total: 0, printed: 0,
-    };
-    g.total += 1;
-    if (l.applied) g.printed += 1;
-    byPkg.set(l.packageId, g);
-  }
-  return [...byPkg.values()];
+  const itemPackages = (order.value?.items ?? []).flatMap((i) =>
+    (i.packages ?? []).map((p) => ({ id: p.id, qty: p.qty, partNo: i.partNo }))
+  );
+  return buildInlinePackages(itemPackages, applyLabels.value);
 });
 const allInlinePrinted = computed(() => inlinePackages.value.length > 0 && inlinePackages.value.every((p) => p.printed >= p.total));
-
-function partNoOf(l: LabelingApplyEntry): string {
-  return order.value?.items?.find((i) => i.packages?.some?.((p) => p.id === l.packageId))?.partNo ?? l.raw;
-}
 
 async function loadApplyList() {
   try {

@@ -4,7 +4,10 @@
 import { ApiError } from "~/services/apiClient";
 import { I18nError } from "~/composables/i18nError";
 import type { WarehouseService } from "~/services/warehouse";
-import type { FinishLabelPrintingResult } from "~/services/types";
+import type {
+  FinishLabelPrintingResult,
+  LabelingApplyEntry,
+} from "~/services/types";
 
 /** Where the operator goes after picking finish (once the label-print prompt
  *  closes, when it opens): the label-printing detail when the order entered
@@ -88,4 +91,66 @@ export async function finishLabelPrintingOrAlreadyDone(
     if (isLabelPrintingNotPending(e)) return { outcome: "already-done", result: null };
     throw e;
   }
+}
+
+// — Inline apply mode (spec 2026-11-28-labeling-apply-verify) —
+
+/** One row of the inline label-printing list: progress per package. */
+export interface InlinePackageRow {
+  packageId: string;
+  partNo: string;
+  /** Printed pieces per label (apply-entry MOQ when prints exist). */
+  qtyPerLabel: number;
+  /** Label count for the package (1 before any print; apply records win). */
+  total: number;
+  /** Applied prints so far. */
+  printed: number;
+}
+
+/** Order-item package projection feeding buildInlinePackages. */
+export interface InlinePackageSource {
+  id: string;
+  qty: number;
+  partNo: string;
+}
+
+/** Merge the order's packages with its apply-list records into the inline
+ *  rows. Unprinted packages seed one pending label each (printed 0), so the
+ *  page has rows and the scan handler has a target BEFORE the first print —
+ *  label_prints is empty until then (owner 2026-12-15 demo). Apply records
+ *  win where they exist: their count sets total/printed and their MOQ wins
+ *  over the package qty; entries for unknown packages (reprint/scan-ahead
+ *  rows) keep the entry's own part identity. */
+export function buildInlinePackages(
+  packages: InlinePackageSource[],
+  applyEntries: LabelingApplyEntry[]
+): InlinePackageRow[] {
+  const byPkg = new Map<string, InlinePackageRow>();
+  const entriesByPkg = new Map<string, LabelingApplyEntry[]>();
+  for (const p of packages) {
+    if (byPkg.has(p.id)) continue;
+    byPkg.set(p.id, {
+      packageId: p.id, partNo: p.partNo, qtyPerLabel: p.qty, total: 1, printed: 0,
+    });
+  }
+  for (const l of applyEntries) {
+    const list = entriesByPkg.get(l.packageId) ?? [];
+    list.push(l);
+    entriesByPkg.set(l.packageId, list);
+    if (!byPkg.has(l.packageId)) {
+      byPkg.set(l.packageId, {
+        packageId: l.packageId, partNo: l.partNo || l.raw, qtyPerLabel: l.qtyPerLabel, total: 0, printed: 0,
+      });
+    }
+  }
+  // Apply records win where they exist: the entry count sets total (the
+  // seed's pending 1 is replaced), applied entries set printed and the
+  // backend MOQ wins over the package qty.
+  for (const [packageId, list] of entriesByPkg) {
+    const row = byPkg.get(packageId)!;
+    row.total = list.length;
+    row.printed = list.filter((l) => l.applied).length;
+    row.qtyPerLabel = list[list.length - 1].qtyPerLabel;
+  }
+  return [...byPkg.values()];
 }
