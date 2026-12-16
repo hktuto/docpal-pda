@@ -19,6 +19,7 @@ import { queryAll, queryGet } from "../../db/query.js";
 import { confirmReceivingArrival } from "../../db/receiving.js";
 import { insertReceivingOrder, insertPickingOrder } from "../../db/test-fixtures.js";
 import { allocateAll } from "../../db/allocate.js";
+import { newId } from "../../db/id.js";
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
 
@@ -148,9 +149,9 @@ test("GET shipper: merged part blocks with per-block order slots and balance", a
   // (the 2-carton group) has 3 allocations but only 2 distinct orders
   // (SO-PL-001 draws from both cartons). The actual customer / order_no
   // values ride on each group's own block.
-  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Customer", "Balance"]);
-  assert.deepEqual(rows[5], ["", "Shelf", "", "", "Order No", "Order No", ""]);
-  assert.deepEqual(rows[6], ["", "", "", "", "", "", ""]); // blank row after the header
+  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Customer", "Balance", "Brand / Org"]);
+  assert.deepEqual(rows[5], ["", "Shelf", "", "", "Order No", "Order No", "", ""]);
+  assert.deepEqual(rows[6], ["", "", "", "", "", "", "", ""]); // blank row after the header
 
   // RK73H1JTTD3302F group first (alphabetical): the receipt has no item-level
   // allocations; order-level covers 200 of 500. The group header cell is
@@ -158,13 +159,13 @@ test("GET shipper: merged part blocks with per-block order slots and balance", a
   // their allocations for this part are all sourced from this order itself —
   // excluded from the related-source breakdown (already visible as slots).
   // The whole-order block closes the group carrying Total/Balance.
-  assert.deepEqual(rows[7], ["", "", "", "", "", "", ""]); // customer names (none)
-  assert.deepEqual(rows[8], ["", "", "", "", "", "", ""]); // related sources (own-order sources excluded) + order refs
-  assert.deepEqual(rows[9], ["INV-PL-01", "RK73H1JTTD3302F", 500, "", "", "", ""]);
-  assert.deepEqual(rows[10], ["", "", "", "", "ACME Electronics (HK)", "", ""]);
-  assert.deepEqual(rows[11], ["", "", "", "", "SO-PL-001", "", ""]);
-  assert.deepEqual(rows[12], ["(order-level)", "RK73H1JTTD3302F", "", 500, 200, "", 300]);
-  assert.deepEqual(rows[13], ["", "", "", "", "", "", ""]); // group separator
+  assert.deepEqual(rows[7], ["", "", "", "", "", "", "", ""]); // customer names (none)
+  assert.deepEqual(rows[8], ["", "", "", "", "", "", "", ""]); // related sources (own-order sources excluded) + order refs
+  assert.deepEqual(rows[9], ["INV-PL-01", "RK73H1JTTD3302F", 500, "", "", "", "", "KOA-2"]);
+  assert.deepEqual(rows[10], ["", "", "", "", "ACME Electronics (HK)", "", "", ""]);
+  assert.deepEqual(rows[11], ["", "", "", "", "SO-PL-001", "", "", ""]);
+  assert.deepEqual(rows[12], ["(order-level)", "RK73H1JTTD3302F", "", 500, 200, "", 300, ""]);
+  assert.deepEqual(rows[13], ["", "", "", "", "", "", "", ""]); // group separator
 
   // RK73H2ATTD1372F group: both cartons merge into ONE block — item rows
   // stay bottom-aligned (block height = 2 cartons + 2). One column per
@@ -173,10 +174,10 @@ test("GET shipper: merged part blocks with per-block order slots and balance", a
   // ctn 7002 is column F. All customers/refs sit on the two header rows.
   // The related-source cell is empty — every related allocation is
   // sourced from this order's own cartons.
-  assert.deepEqual(rows[14], ["", "", "", "", "ACME Electronics (HK)", "SO-PL-002", ""]);
-  assert.deepEqual(rows[15], ["", "", "", "", "SO-PL-001", "SO-PL-002", ""]);
-  assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1000, "", ""]);
-  assert.deepEqual(rows[17], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 500, 1000, 500]);
+  assert.deepEqual(rows[14], ["", "", "", "", "ACME Electronics (HK)", "SO-PL-002", "", ""]);
+  assert.deepEqual(rows[15], ["", "", "", "", "SO-PL-001", "SO-PL-002", "", ""]);
+  assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1000, "", "", "KOA-2"]);
+  assert.deepEqual(rows[17], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 500, 1000, 500, "KOA-2"]);
 
   assert.equal(rows.length, 18);
 });
@@ -197,9 +198,9 @@ test("GET shipper: reflects current allocations — recompute happens on the rea
   const rowsBefore = await sheetRows(await resBefore.arrayBuffer());
   // Still 2 columns (SO-PL-001's two allocations share one), balance 500.
   // The related-source cell is empty (own-carton sources are excluded).
-  assert.deepEqual(rowsBefore[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Customer", "Balance"]);
-  assert.deepEqual(rowsBefore[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1000, "", ""]);
-  assert.deepEqual(rowsBefore[17], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 500, 1000, 500]);
+  assert.deepEqual(rowsBefore[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Customer", "Balance", "Brand / Org"]);
+  assert.deepEqual(rowsBefore[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1000, "", "", "KOA-2"]);
+  assert.deepEqual(rowsBefore[17], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 500, 1000, 500, "KOA-2"]);
 
   // The separate re-allocate endpoint runs the scoped recompute…
   const re = await req(`/admin/receiving-orders/${orderId}/reallocate`, { method: "POST" });
@@ -217,11 +218,11 @@ test("GET shipper: reflects current allocations — recompute happens on the rea
 
   const rows = await sheetRows(await res.arrayBuffer());
 
-  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Customer", "Customer", "Balance"]);
-  assert.deepEqual(rows[14], ["", "", "", "", "ACME Electronics (HK)", "SO-PL-002", "SO-PL-003", ""]);
-  assert.deepEqual(rows[15], ["", "", "", "", "SO-PL-001", "SO-PL-002", "SO-PL-003", ""]);
-  assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", "", 1000, "", ""]);
-  assert.deepEqual(rows[17], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 1500, "", 500, 0]);
+  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Customer", "Customer", "Balance", "Brand / Org"]);
+  assert.deepEqual(rows[14], ["", "", "", "", "ACME Electronics (HK)", "SO-PL-002", "SO-PL-003", "", ""]);
+  assert.deepEqual(rows[15], ["", "", "", "", "SO-PL-001", "SO-PL-002", "SO-PL-003", "", ""]);
+  assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", "", 1000, "", "", "KOA-2"]);
+  assert.deepEqual(rows[17], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 1500, "", 500, 0, "KOA-2"]);
 });
 
 test("GET shipper: group header counts stock-sourced allocations on related orders, ignores unrelated orders", async () => {
@@ -321,10 +322,10 @@ test("GET shipper: group header counts stock-sourced allocations on related orde
   // this batch (no date_code → no dash) and 50 from the plain stock lot
   // (date_code 2436), qty desc. Excluded: the 200 own-order whole-order
   // source and the 120 dock carton from the other receiving order.
-  assert.deepEqual(rows[8], ["", "A0405/80, A0405-2436/50", "", "", "", "", ""]);
+  assert.deepEqual(rows[8], ["", "A0405/80, A0405-2436/50", "", "", "", "", "", ""]);
   // RK73H2ATTD1372F: own-carton sources excluded, SO-PL-009 is not related —
   // the cell is empty.
-  assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1000, "", ""]);
+  assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1000, "", "", "KOA-2"]);
 });
 
 test("GET shipper: repeat allocations of one carton to the same order sum into a single cell", async () => {
@@ -358,11 +359,11 @@ test("GET shipper: repeat allocations of one carton to the same order sum into a
   assert.equal(res.status, 200);
   const rows = await sheetRows(await res.arrayBuffer());
 
-  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Customer", "Balance"]);
-  assert.deepEqual(rows[14], ["", "", "", "", "ACME Electronics (HK)", "SO-PL-002", ""]);
-  assert.deepEqual(rows[15], ["", "", "", "", "SO-PL-001", "SO-PL-002", ""]);
-  assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1200, "", ""]);
-  assert.deepEqual(rows[17], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 500, 1000, 300]);
+  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Customer", "Balance", "Brand / Org"]);
+  assert.deepEqual(rows[14], ["", "", "", "", "ACME Electronics (HK)", "SO-PL-002", "", ""]);
+  assert.deepEqual(rows[15], ["", "", "", "", "SO-PL-001", "SO-PL-002", "", ""]);
+  assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1200, "", "", "KOA-2"]);
+  assert.deepEqual(rows[17], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 500, 1000, 300, "KOA-2"]);
 });
 
 test("GET shipper: related cell falls back to col D of row height-2 in a no-slot multi-carton block", async () => {
@@ -424,16 +425,16 @@ test("GET shipper: related cell falls back to col D of row height-2 in a no-slot
   assert.equal(res.status, 200);
   const rows = await sheetRows(await res.arrayBuffer());
 
-  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Balance"]);
+  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Balance", "Brand / Org"]);
   // PART-X-1 block (height 3, cartons bottom-aligned on rows 8-9): the
   // related cell lands on the fallback seat — col D of row height-2 (abs row
   // 8) — because row 1 col B already holds the part number.
-  assert.deepEqual(rows[7], ["", "", "", "", "", ""]);
-  assert.deepEqual(rows[8], ["INV-SEAT-01 8001", "PART-X-1", 100, "A0405/40", "", ""]);
-  assert.deepEqual(rows[9], ["INV-SEAT-01 8002", "PART-X-1", 100, 200, "", 200]);
+  assert.deepEqual(rows[7], ["", "", "", "", "", "", ""]);
+  assert.deepEqual(rows[8], ["INV-SEAT-01 8001", "PART-X-1", 100, "A0405/40", "", "", "2"]);
+  assert.deepEqual(rows[9], ["INV-SEAT-01 8002", "PART-X-1", 100, 200, "", 200, "2"]);
   // PART-Y-1: own whole-order source excluded from related; the closing
   // block carries the slot.
-  assert.deepEqual(rows[16], ["(order-level)", "PART-Y-1", "", 50, 30, 20]);
+  assert.deepEqual(rows[16], ["(order-level)", "PART-Y-1", "", 50, 30, 20, ""]);
 });
 
 test("GET shipper?mode=finished: slots come from actual picked packages", async () => {
@@ -494,22 +495,22 @@ test("GET shipper?mode=finished: slots come from actual picked packages", async 
   assert.equal(rows[2]![0], "Total Ctn: 2");
 
   // One slot per group (only SO-PL-001 actually picked).
-  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Balance"]);
-  assert.deepEqual(rows[5], ["", "Shelf", "", "", "Order No", ""]);
-  assert.deepEqual(rows[6], ["", "", "", "", "", ""]);
+  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Balance", "Brand / Org"]);
+  assert.deepEqual(rows[5], ["", "Shelf", "", "", "Order No", "", ""]);
+  assert.deepEqual(rows[6], ["", "", "", "", "", "", ""]);
 
   // RK73H1JTTD3302F: 150 of 500 actually picked (lot-traced) → balance 350.
   // No group header cell in finished mode.
-  assert.deepEqual(rows[7], ["", "", "", "", "ACME Electronics (HK)", ""]);
-  assert.deepEqual(rows[8], ["", "", "", "", "SO-PL-001", ""]);
-  assert.deepEqual(rows[9], ["INV-PL-01", "RK73H1JTTD3302F", 500, 500, 150, 350]);
-  assert.deepEqual(rows[10], ["", "", "", "", "", ""]);
+  assert.deepEqual(rows[7], ["", "", "", "", "ACME Electronics (HK)", "", ""]);
+  assert.deepEqual(rows[8], ["", "", "", "", "SO-PL-001", "", ""]);
+  assert.deepEqual(rows[9], ["INV-PL-01", "RK73H1JTTD3302F", 500, 500, 150, 350, "KOA-2"]);
+  assert.deepEqual(rows[10], ["", "", "", "", "", "", ""]);
 
   // RK73H2ATTD1372F: 400 of 3000 actually picked (direct from ctn 7001).
   // Finished mode keeps the overlay: package slots can't pin to carton rows.
-  assert.deepEqual(rows[11], ["", "", "", "", "ACME Electronics (HK)", ""]);
-  assert.deepEqual(rows[12], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", "SO-PL-001", ""]);
-  assert.deepEqual(rows[13], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 400, 2600]);
+  assert.deepEqual(rows[11], ["", "", "", "", "ACME Electronics (HK)", "", ""]);
+  assert.deepEqual(rows[12], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", "SO-PL-001", "", "KOA-2"]);
+  assert.deepEqual(rows[13], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 400, 2600, "KOA-2"]);
 
   assert.equal(rows.length, 14);
 });
@@ -563,20 +564,20 @@ test("GET shipper: HCC (supplier 23) renders the drawing-no first column; other 
 
   assert.match(String(hccRows[0]![0]), /^Shipper — HCC-TEST-01/);
   // No allocations → zero Customer slots; the first header cell switches.
-  assert.deepEqual(hccRows[4], ["Drawing No / CTN", "Part Number", "Qty", "Total Qty", "Balance"]);
-  assert.deepEqual(hccRows[5], ["", "Shelf", "", "", ""]);
+  assert.deepEqual(hccRows[4], ["Drawing No / CTN", "Part Number", "Qty", "Total Qty", "Balance", "Brand / Org"]);
+  assert.deepEqual(hccRows[5], ["", "Shelf", "", "", "", ""]);
   // Single-carton block: drawing_no + ctn_no on the item row, totals on the
   // block's last row (no invoice_no anywhere — no fallback).
-  assert.deepEqual(hccRows[7], ["", "", "", "", ""]);
-  assert.deepEqual(hccRows[8], ["", "", "", "", ""]);
-  assert.deepEqual(hccRows[9], ["DRWG-9001 7001", "HCC-PART-1", 100, 100, 100]);
+  assert.deepEqual(hccRows[7], ["", "", "", "", "", ""]);
+  assert.deepEqual(hccRows[8], ["", "", "", "", "", ""]);
+  assert.deepEqual(hccRows[9], ["DRWG-9001 7001", "HCC-PART-1", 100, 100, 100, "2"]);
   assert.equal(hccRows.length, 10);
 
   const ctrlRes = await req(`/admin/receiving-orders/${daitoOrderId}/shipper`);
   assert.equal(ctrlRes.status, 200);
   const ctrlRows = await sheetRows(await ctrlRes.arrayBuffer());
-  assert.deepEqual(ctrlRows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Balance"]);
-  assert.deepEqual(ctrlRows[9], ["INV-CTRL-01 8001", "CTRL-PART-1", 100, 100, 100]);
+  assert.deepEqual(ctrlRows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Balance", "Brand / Org"]);
+  assert.deepEqual(ctrlRows[9], ["INV-CTRL-01 8001", "CTRL-PART-1", 100, 100, 100, "2"]);
 });
 
 // Split by location (spec 2026-09-21-shipper-split-by-location-design.md) is
@@ -684,21 +685,21 @@ test("GET shipper split: two sections → zip of per-section xlsx, item-level sl
   // Per-section Total Ctn: the invoice declares 2 cartons for the whole
   // batch, but each section holds only its own one.
   assert.equal(store1[2]![0], "Total Ctn: 1");
-  assert.deepEqual(store1[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Balance"]);
+  assert.deepEqual(store1[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Balance", "Brand / Org"]);
   // Single-carton block: the related cell lists the stock-sourced
   // allocation attributed by its lot's location (LOT-SP-S1 lives in
   // STORE1; no date_code → no dash); the item row carries the carton slot.
-  assert.deepEqual(store1[7], ["", "", "", "", "ACME Electronics (HK)", ""]);
-  assert.deepEqual(store1[8], ["", "A0405/25", "", "", "SO-SP-001", ""]);
-  assert.deepEqual(store1[9], ["INV-SP-01 9001", "PART-A-1", 100, 100, 60, 40]);
+  assert.deepEqual(store1[7], ["", "", "", "", "ACME Electronics (HK)", "", ""]);
+  assert.deepEqual(store1[8], ["", "A0405/25", "", "", "SO-SP-001", "", ""]);
+  assert.deepEqual(store1[9], ["INV-SP-01 9001", "PART-A-1", 100, 100, 60, 40, "2"]);
   assert.equal(store1.length, 10);
 
   const wstore1 = members[1]![1]!;
   assert.equal(wstore1[2]![0], "Total Ctn: 1");
-  assert.deepEqual(wstore1[7], ["", "", "", "", "SO-SP-002", ""]);
+  assert.deepEqual(wstore1[7], ["", "", "", "", "SO-SP-002", "", ""]);
   // LOT-SP-W1 (WSTORE1, date_code 2510) appears ONLY in this member.
-  assert.deepEqual(wstore1[8], ["", "A0405-2510/30", "", "", "SO-SP-002", ""]);
-  assert.deepEqual(wstore1[9], ["INV-SP-01 9002", "PART-B-1", 200, 200, 80, 120]);
+  assert.deepEqual(wstore1[8], ["", "A0405-2510/30", "", "", "SO-SP-002", "", ""]);
+  assert.deepEqual(wstore1[9], ["INV-SP-01 9002", "PART-B-1", 200, 200, 80, 120, "2"]);
   assert.equal(wstore1.length, 10);
 });
 
@@ -764,21 +765,21 @@ test("GET shipper split: whole-order slots attribute by the picking order's pair
   // Carton-less section (order-level only): blank Total Ctn, not 0 — the
   // invoice-level total_ctn (1) can't be apportioned across sections.
   assert.equal(store1[2]![0], "Total Ctn: ");
-  assert.deepEqual(store1[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Customer", "Balance"]);
+  assert.deepEqual(store1[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Customer", "Balance", "Brand / Org"]);
   // Both whole-order slots land in STORE1 — SO-WO-1 by pair match, SO-WO-2
   // by fallback; the related cell is empty (both are own-order sources —
   // already visible as the closing block's slots).
-  assert.deepEqual(store1[8], ["", "", "", "", "", "", ""]);
-  assert.deepEqual(store1[9], ["INV-SP2-01", "PART-C-1", 300, "", "", "", ""]);
-  assert.deepEqual(store1[10], ["", "", "", "", "SO-WO-1", "SO-WO-2", ""]);
-  assert.deepEqual(store1[11], ["", "", "", "", "SO-WO-1", "SO-WO-2", ""]);
-  assert.deepEqual(store1[12], ["(order-level)", "PART-C-1", "", 300, 100, 50, 150]);
+  assert.deepEqual(store1[8], ["", "", "", "", "", "", "", ""]);
+  assert.deepEqual(store1[9], ["INV-SP2-01", "PART-C-1", 300, "", "", "", "", "2"]);
+  assert.deepEqual(store1[10], ["", "", "", "", "SO-WO-1", "SO-WO-2", "", ""]);
+  assert.deepEqual(store1[11], ["", "", "", "", "SO-WO-1", "SO-WO-2", "", ""]);
+  assert.deepEqual(store1[12], ["(order-level)", "PART-C-1", "", 300, 100, 50, 150, ""]);
   assert.equal(store1.length, 13);
 
   const wstore1 = members[1]![1]!;
   assert.equal(wstore1[2]![0], "Total Ctn: 1");
-  assert.deepEqual(wstore1[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Balance"]);
-  assert.deepEqual(wstore1[9], ["INV-SP2-01 9003", "PART-E-1", 50, 50, 50]);
+  assert.deepEqual(wstore1[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Balance", "Brand / Org"]);
+  assert.deepEqual(wstore1[9], ["INV-SP2-01 9003", "PART-E-1", 50, 50, 50, "2"]);
   assert.equal(wstore1.length, 10);
 });
 
@@ -813,9 +814,9 @@ test("GET shipper split: NULL sub-inventory items form the no-subinventory secti
     ["shipper-PL-TEST-SP3-org2-STORE1.xlsx", "shipper-PL-TEST-SP3-org2-no-subinventory.xlsx"]
   );
   assert.deepEqual(members[0]![1]![2]![0], "Total Ctn: 1");
-  assert.deepEqual(members[0]![1]![9], ["INV-SP3-01 9006", "PART-S-1", 20, 20, 20]);
+  assert.deepEqual(members[0]![1]![9], ["INV-SP3-01 9006", "PART-S-1", 20, 20, 20, "2"]);
   assert.deepEqual(members[1]![1]![2]![0], "Total Ctn: 1");
-  assert.deepEqual(members[1]![1]![9], ["INV-SP3-01 9005", "PART-N-1", 10, 10, 10]);
+  assert.deepEqual(members[1]![1]![9], ["INV-SP3-01 9005", "PART-N-1", 10, 10, 10, "2"]);
 });
 
 test("GET shipper: single-section order returns the plain xlsx under the renderer file name, not a zip", async () => {
@@ -834,8 +835,8 @@ test("GET shipper: single-section order returns the plain xlsx under the rendere
 
   // Same rows as the combined download.
   const rows = await sheetRows(await res.arrayBuffer());
-  assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1000, "", ""]);
-  assert.deepEqual(rows[17], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 500, 1000, 500]);
+  assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1000, "", "", "KOA-2"]);
+  assert.deepEqual(rows[17], ["INV-PL-01 7002", "RK73H2ATTD1372F", 2000, 3000, 500, 1000, 500, "KOA-2"]);
   assert.equal(rows.length, 18);
 });
 
@@ -889,14 +890,14 @@ test("GET shipper?mode=finished split: package slots attribute per section", asy
 
   const store1 = members[0]![1]!;
   assert.match(String(store1[0]![0]), /^Finished Shipper — PL-TEST-SP1 \(DAITO\)/);
-  assert.deepEqual(store1[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Balance"]);
-  assert.deepEqual(store1[8], ["", "", "", "", "SO-SP-001", ""]);
-  assert.deepEqual(store1[9], ["INV-SP-01 9001", "PART-A-1", 100, 100, 40, 60]);
+  assert.deepEqual(store1[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Balance", "Brand / Org"]);
+  assert.deepEqual(store1[8], ["", "", "", "", "SO-SP-001", "", ""]);
+  assert.deepEqual(store1[9], ["INV-SP-01 9001", "PART-A-1", 100, 100, 40, 60, "2"]);
   assert.equal(store1.length, 10);
 
   const wstore1 = members[1]![1]!;
-  assert.deepEqual(wstore1[8], ["", "", "", "", "SO-SP-002", ""]);
-  assert.deepEqual(wstore1[9], ["INV-SP-01 9002", "PART-B-1", 200, 200, 70, 130]);
+  assert.deepEqual(wstore1[8], ["", "", "", "", "SO-SP-002", "", ""]);
+  assert.deepEqual(wstore1[9], ["INV-SP-01 9002", "PART-B-1", 200, 200, 70, 130, "2"]);
   assert.equal(wstore1.length, 10);
 });
 
@@ -961,8 +962,8 @@ test("GET shipper group: same share-group sub-inventories merge into one xlsx", 
   const rows = await sheetRows(await res.arrayBuffer());
   // Per-section Total Ctn counts distinct cartons across the merge.
   assert.equal(rows[2]![0], "Total Ctn: 2");
-  assert.deepEqual(findRow(rows, "9101"), ["INV-SG1-01 9101", "PART-G-1", 100, 100, 100]);
-  assert.deepEqual(findRow(rows, "9102"), ["INV-SG1-01 9102", "PART-G-2", 200, 200, 200]);
+  assert.deepEqual(findRow(rows, "9101"), ["INV-SG1-01 9101", "PART-G-1", 100, 100, 100, "2"]);
+  assert.deepEqual(findRow(rows, "9102"), ["INV-SG1-01 9102", "PART-G-2", 200, 200, 200, "2"]);
 });
 
 test("GET shipper group: distinct groups, ungrouped, and NULL sub-inventory each form their own ordered zip member", async () => {
@@ -1075,11 +1076,11 @@ test("GET shipper group: whole-order slot attributes by share-group sibling pair
   // No slot here: the group-equivalence match puts SO-SG-1 in the BJMD1
   // section (a raw-pair fallback would have landed it here, first section).
   assert.equal(store1.some((r) => r.some((c) => String(c).includes("SO-SG-1"))), false);
-  assert.deepEqual(findRow(store1, "INV-SG4-01"), ["INV-SG4-01", "PART-W-1", 300, 300, 300]);
+  assert.deepEqual(findRow(store1, "INV-SG4-01"), ["INV-SG4-01", "PART-W-1", 300, 300, 300, "2"]);
 
   const bjmd1 = members[1]![1]!;
   assert.ok(bjmd1.some((r) => r.some((c) => String(c).includes("SO-SG-1"))));
-  assert.deepEqual(findRow(bjmd1, "(order-level)"), ["(order-level)", "PART-W-1", "", 200, 100, 100]);
+  assert.deepEqual(findRow(bjmd1, "(order-level)"), ["(order-level)", "PART-W-1", "", 200, 100, 100, ""]);
 });
 
 test("GET shipper group: related-allocated row attributes by the lot's share-group sibling pair", async () => {
@@ -1203,4 +1204,94 @@ test("GET shipper group: share-member code match is case-insensitive", async () 
   assert.equal(rows[2]![0], "Total Ctn: 2");
   assert.ok(findRow(rows, "9501"));
   assert.ok(findRow(rows, "9502"));
+});
+
+// Internal-transfer reservation slots (owner feedback 2026-12-18): a PURE
+// (non-diverted) ita reservation has no picking order to take a customer
+// from — the slot now carries internal_transfer_orders.customer_name on the
+// customer row (picking slots show their own customer the same way), while
+// the order-ref row keeps the transfer order number. Also covers the header
+// org label (`[orgId]. [office_code]`, big font, left of the QR) and the
+// row-end `[brand]-[orgId(office_code)]` column — this scenario seeds
+// org_info office_code NHK, so tags render with the office code.
+test("GET shipper: pure transfer reservations show the transfer order's customer; header org label + brand/org column", async () => {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM picking_orders`);
+  await client.db.execute(sql`
+    INSERT INTO org_info (id, org_id, secondary_inventory_name, office_code, creation_date, last_update_date)
+    VALUES (${randomUUID()}, 2, 'STORE1', 'NHK', now(), now())
+    ON CONFLICT (org_id, secondary_inventory_name) DO UPDATE SET office_code = 'NHK'
+  `);
+  const orderId = await insertReceivingOrder(client.db, "PL-TEST-ITC", {
+    order: { supplierCode: "KOA", deliveryDate: "2026-12-18" },
+    invoices: [
+      {
+        invoiceNo: "INV-ITC-01",
+        totalCtn: 1,
+        items: [
+          { partNo: "RK73H1JTTD1002F", wclItemNo: "RK73H1JTTD1002F", lineQty: 100, ctnNo: "C1", orgId: 2, subInventoryCode: "STORE1" },
+          { partNo: "RK73H1JTTD4701F", wclItemNo: "RK73H1JTTD4701F", lineQty: 200, orgId: 2, subInventoryCode: "STORE1" },
+        ],
+      },
+    ],
+  });
+  const actorId = (
+    await queryGet<{ id: string }>(client.db, sql`SELECT id FROM users WHERE username = 'operator'`)
+  )!.id;
+  await confirmReceivingArrival(client.db, orderId, actorId);
+
+  // Transfer order with its own customer reserving from BOTH the carton
+  // (item-level ita) and the whole order (dock-level ita) — no divert.
+  const itoId = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO internal_transfer_orders (id, order_no, customer_name, from_org_id, from_sub_inventory_code, status, priority_seq, created_date, last_update_date)
+    VALUES (${itoId}, 'ITO-23679268', 'WELTRONICS COMPONENT LTD', 2, 'STORE1', 'allocated', 0, now(), now())
+  `);
+  const itiA = randomUUID();
+  const itiB = randomUUID();
+  await client.db.execute(sql`
+    INSERT INTO internal_transfer_items (id, transfer_order_id, part_no, qty, line_number, created_date, last_update_date)
+    VALUES (${itiA}, ${itoId}, 'RK73H1JTTD1002F', 60, 1, now(), now()),
+           (${itiB}, ${itoId}, 'RK73H1JTTD4701F', 80, 2, now(), now())
+  `);
+  const itemIds = await queryAll<{ id: string; ctnNo: string | null }>(
+    client.db,
+    sql`SELECT rii.id, rii.ctn_no AS "ctnNo" FROM receiving_invoice_items rii
+        JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+        WHERE ri.receiving_order_id = ${orderId}`
+  );
+  await client.db.execute(sql`
+    INSERT INTO internal_transfer_allocations (id, transfer_item_id, receiving_invoice_item_id, receiving_order_id, qty, manual, created_date, last_update_date)
+    VALUES (${newId()}, ${itiA}, ${itemIds.find((i) => i.ctnNo === "C1")!.id}, NULL, 60, false, now(), now()),
+           (${newId()}, ${itiB}, NULL, ${orderId}, 80, false, now(), now())
+  `);
+
+  const res = await req(`/admin/receiving-orders/${orderId}/shipper`);
+  assert.equal(res.status, 200);
+  const rows = await sheetRows(await res.arrayBuffer());
+
+  // Header org label sits LEFT of the order-link QR (which anchors at the
+  // last column, width 7 → Balance col, row 1): big `2. NHK`.
+  assert.equal(rows[0]![5], "2. NHK");
+  // Trailing Brand / Org column header.
+  assert.deepEqual(rows[4], ["Invoice / Ctn", "Part Number", "Qty", "Total Qty", "Customer", "Balance", "Brand / Org"]);
+
+  // RK73H1JTTD1002F block: customer row shows the TRANSFER's customer (not
+  // a fallback order number), ref row keeps the transfer order number, qty
+  // lands on the carton row; brand/org tag on the item row = KOA-2(NHK).
+  assert.deepEqual(rows[7], ["", "", "", "", "WELTRONICS COMPONENT LTD", "", ""]);
+  assert.deepEqual(rows[8], ["", "", "", "", "ITO-23679268", "", ""]);
+  assert.deepEqual(rows[9], ["INV-ITC-01 C1", "RK73H1JTTD1002F", 100, 100, 60, 40, "KOA-2(NHK)"]);
+  assert.deepEqual(rows[10], ["", "", "", "", "", "", ""]); // group separator
+
+  // RK73H1JTTD4701F (no parts master row → tag degrades to the org part):
+  // the carton-less item block keeps max(items, 3) shape, then the
+  // dock-level pure reservation closes as its own order-level block — same
+  // transfer customer; the closing row has no brand/org tag (no item row).
+  assert.deepEqual(rows[11], ["", "", "", "", "", "", ""]);
+  assert.deepEqual(rows[12], ["", "", "", "", "", "", ""]);
+  assert.deepEqual(rows[13], ["INV-ITC-01", "RK73H1JTTD4701F", 200, "", "", "", "2(NHK)"]);
+  assert.deepEqual(rows[14], ["", "", "", "", "WELTRONICS COMPONENT LTD", "", ""]);
+  assert.deepEqual(rows[15], ["", "", "", "", "ITO-23679268", "", ""]);
+  assert.deepEqual(rows[16], ["(order-level)", "RK73H1JTTD4701F", "", 200, 80, 120, ""]);
 });

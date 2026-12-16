@@ -13,6 +13,11 @@ export interface ShipperDocument {
     supplierName: string | null;
     deliveryDate: string; // yyyy-mm-dd or ""
     totalCtn: number | null;
+    /** receiving_orders.org_id + its org_info.office_code (null when the
+     *  synced org_info row carries no office_code) — the header prints
+     *  `[orgId]. [office_code]` beside the order-link QR. */
+    orgId: number | null;
+    orgCode: string | null;
   };
   slotCount: number; // widest group's slot count (0 = no allocations)
   groups: ShipperGroup[];
@@ -26,6 +31,9 @@ export interface ShipperGroup {
     drawingNo: string | null;
     ctnNo: string | null;
     qty: number;
+    /** `[brand]-[orgId(office_code)]` tag for the row-end column (owner
+     *  feedback 2026-12-18); empty when neither resolves. */
+    brandOrg: string;
     slots: ShipperSlot[]; // live: this carton's allocations; empty in finished
   }[];
   slots: ShipperSlot[]; // live: merged per-item slots; finished: package slots

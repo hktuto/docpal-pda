@@ -31,6 +31,7 @@ import { queryAll, queryGet } from "../../db/query.js";
 import type { ShipperDocument, ShipperGroup, ShipperSlot } from "./model.js";
 import { businessDateText } from "../../db/dates.js";
 import { loadTransferReservationSegments } from "../../db/transferReservationDisplay.js";
+import { partsMasterByWcl } from "../../db/partsMaster.js";
 
 interface OrderHeadRow {
   orderId: string;
@@ -42,6 +43,10 @@ interface OrderHeadRow {
   supplierCode: string | null;
   supplierName: string | null;
   totalCtn: number | null;
+  /** receiving_orders.org_id + its org_info.office_code (nullable — synced
+   *  org_info rows may leave it empty; the header shows the bare org id). */
+  orgId: number;
+  orgCode: string | null;
 }
 
 interface ItemRow {
@@ -57,6 +62,12 @@ interface ItemRow {
   receivedQty: number;
   orgId: number | null;
   subInventoryCode: string | null;
+  /** parts.brand via the item's part key (COALESCE(wcl_item_no, part_no)) —
+   *  null when no parts master row matches (test-only/ad-hoc parts). */
+  brand: string | null;
+  /** org_info.office_code of the item's own (org_id, sub_inventory_code)
+   *  pair — the display form of the item row's stock partition. */
+  officeCode: string | null;
 }
 
 interface AllocRow {
@@ -115,7 +126,10 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
         ${businessDateText(sql`ro.delivery_date`)} AS "deliveryDate",
         ro.supplier_code AS "supplierCode",
         s.name AS "supplierName",
-        (SELECT SUM(ri.total_ctn)::int FROM receiving_invoices ri WHERE ri.receiving_order_id = ro.id) AS "totalCtn"
+        (SELECT SUM(ri.total_ctn)::int FROM receiving_invoices ri WHERE ri.receiving_order_id = ro.id) AS "totalCtn",
+        ro.org_id AS "orgId",
+        (SELECT oi.office_code FROM org_info oi
+         WHERE oi.org_id = ro.org_id AND oi.office_code IS NOT NULL LIMIT 1) AS "orgCode"
       FROM receiving_orders ro
       LEFT JOIN suppliers s ON s.code = ro.supplier_code
       WHERE ro.id = ${id}
@@ -138,9 +152,31 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
         rii.ctn_no AS "ctnNo",
         rii.received_qty AS "receivedQty",
         rii.org_id AS "orgId",
-        rii.sub_inventory_code AS "subInventoryCode"
+        rii.sub_inventory_code AS "subInventoryCode",
+        COALESCE(pbw.brand, pbn.brand) AS "brand",
+        oi.office_code AS "officeCode"
       FROM receiving_invoice_items rii
       JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+      -- Brand via the part key (allocate.ts COALESCE rule): the wcl match
+      -- through the deduped parts master when the item carries wcl_item_no,
+      -- else one deterministic parts row by part_no (part_no is NOT unique;
+      -- observed duplicates carry identical brand, so MIN/LIMIT 1 is safe).
+      LEFT JOIN LATERAL (
+        SELECT pm.brand FROM ${partsMasterByWcl} pm WHERE pm.wcl_item_no = rii.wcl_item_no
+      ) pbw ON rii.wcl_item_no IS NOT NULL
+      LEFT JOIN LATERAL (
+        SELECT p.brand FROM parts p WHERE p.part_no = rii.part_no ORDER BY p.id LIMIT 1
+      ) pbn ON rii.wcl_item_no IS NULL
+      -- office_code of the item's own stock partition (org_info is keyed by
+      -- the (org_id, secondary_inventory_name) pair and may carry NULL
+      -- office_code on synced rows).
+      LEFT JOIN LATERAL (
+        SELECT oi.office_code FROM org_info oi
+        WHERE oi.org_id = rii.org_id
+          AND oi.secondary_inventory_name = rii.sub_inventory_code
+          AND oi.office_code IS NOT NULL
+        LIMIT 1
+      ) oi ON TRUE
       WHERE ri.receiving_order_id = ${id}
       ORDER BY COALESCE(rii.wcl_item_no, rii.part_no), rii.po_no, rii.po_line, rii.ctn_no, rii.id
     `
@@ -274,7 +310,11 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
         poNo: null,
         prioritySeq: seg.divert?.pickingPrioritySeq ?? seg.ita.transferPrioritySeq,
         customerCode: seg.divert?.customerCode ?? null,
-        customerLabel: seg.divert?.customerLabel ?? null,
+        // Diverted slots carry the picking order's customer; pure transfer
+        // reservations carry the transfer order's own customer_name (owner
+        // feedback 2026-12-18 — the slot previously fell back to the order
+        // number on both customer and order-ref rows).
+        customerLabel: (seg.divert ? seg.divert.customerLabel : seg.ita.transferCustomerName) ?? null,
         orgId: seg.divert?.pickingOrgId ?? seg.ita.transferFromOrgId,
         subInventoryCode: seg.divert?.pickingSubInventoryCode ?? seg.ita.transferFromSubInventoryCode,
         qty: seg.qty,
@@ -332,6 +372,18 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
 //   carton's row (order ref above, customer two above); finished mode:
 //   the slot rows overlay the block's last three rows
 // Slot count = the widest block's merged slot count.
+// `[brand]-[orgId(office_code)]` tag printed at the end of every item row
+// (owner feedback 2026-12-18), e.g. `KOA-2(NHK)`. The org is the ITEM's own
+// stock partition (rii.org_id + org_info.office_code) — the row describes
+// the received carton; allocation targets get their own slot columns.
+// Missing pieces drop out: no brand → `2(NHK)`, no office_code → `KOA-2`,
+// neither → empty string.
+function brandOrgTag(brand: string | null, orgId: number | null, officeCode: string | null): string {
+  const orgPart = orgId === null ? "" : officeCode ? `${orgId}(${officeCode})` : `${orgId}`;
+  if (brand && orgPart) return `${brand}-${orgPart}`;
+  return brand ?? orgPart;
+}
+
 function buildShipperDocument(
   head: OrderHeadRow,
   finished: boolean,
@@ -456,6 +508,8 @@ function buildShipperDocument(
       supplierName: head.supplierName,
       deliveryDate: ymd(head.deliveryDate),
       totalCtn: head.totalCtn,
+      orgId: head.orgId,
+      orgCode: head.orgCode,
     },
     slotCount,
     groups: groups.map((group) => {
@@ -487,6 +541,7 @@ function buildShipperDocument(
           drawingNo: item.drawingNo,
           ctnNo: item.ctnNo,
           qty: item.receivedQty,
+          brandOrg: brandOrgTag(item.brand, item.orgId, item.officeCode),
           slots: finished ? [] : allocsByItem.get(item.id) ?? [],
         });
       }

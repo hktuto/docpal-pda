@@ -35,11 +35,11 @@ export function makeShipperRenderer(options?: ShipperRendererOptions): Renderer<
     aoa.push([`Date: ${head.deliveryDate}`]);
     aoa.push([`Total Ctn: ${head.totalCtn ?? ""}`]);
     aoa.push([]);
-    aoa.push([firstColumnHeader, "Part Number", "Qty", "Total Qty", ...Array(slotCount).fill("Customer"), "Balance"]);
-    aoa.push(["", "Shelf", "", "", ...Array(slotCount).fill("Order No"), ""]);
+    aoa.push([firstColumnHeader, "Part Number", "Qty", "Total Qty", ...Array(slotCount).fill("Customer"), "Balance", "Brand / Org"]);
+    aoa.push(["", "Shelf", "", "", ...Array(slotCount).fill("Order No"), "", ""]);
     aoa.push([]);
 
-    const width = 4 + slotCount + 1;
+    const width = 4 + slotCount + 2;
 
     // `[shelf]-[date_code]/[qty]` entries joined ", " — the dash is omitted
     // when the lot has no date_code (shelf-stock sources only).
@@ -79,6 +79,7 @@ export function makeShipperRenderer(options?: ShipperRendererOptions): Renderer<
         row[0] = [item[firstColumnField], item.ctnNo].filter(Boolean).join(" ");
         row[1] = partKey;
         row[2] = item.qty;
+        row[width - 1] = item.brandOrg;
       });
       if (perCarton) {
         // Column list: one per distinct order, first occurrence wins.
@@ -122,7 +123,7 @@ export function makeShipperRenderer(options?: ShipperRendererOptions): Renderer<
       }
       if (totalBalance) {
         rows[height - 1][3] = totalBalance[0];
-        rows[height - 1][width - 1] = totalBalance[1];
+        rows[height - 1][width - 2] = totalBalance[1];
       }
       aoa.push(...rows);
     }
@@ -137,8 +138,8 @@ export function makeShipperRenderer(options?: ShipperRendererOptions): Renderer<
     ) {
       const pad = <T>(fn: (a: ShipperSlot) => T | ""): (T | "")[] =>
         Array.from({ length: slotCount }, (_, i) => (allocs[i] ? fn(allocs[i]) : ""));
-      aoa.push(["", "", "", "", ...pad((a) => a.customer), ""]);
-      aoa.push(["", "", "", "", ...pad((a) => a.orderRef), ""]);
+      aoa.push(["", "", "", "", ...pad((a) => a.customer), "", ""]);
+      aoa.push(["", "", "", "", ...pad((a) => a.orderRef), "", ""]);
       aoa.push([
         invoiceCtn,
         partKey,
@@ -146,6 +147,7 @@ export function makeShipperRenderer(options?: ShipperRendererOptions): Renderer<
         totalBalance ? totalBalance[0] : "",
         ...pad((a) => a.qty),
         totalBalance ? totalBalance[1] : "",
+        "", // no item row → no brand/org tag
       ]);
     }
 
@@ -186,6 +188,7 @@ export function makeShipperRenderer(options?: ShipperRendererOptions): Renderer<
       10, // Total Qty
       ...Array.from({ length: slotCount }, () => 18), // Customer / Order No slots
       10, // Balance
+      12, // Brand / Org tag
     ];
     colWidths.forEach((w, i) => {
       ws.getColumn(i + 1).width = w;
@@ -205,6 +208,15 @@ export function makeShipperRenderer(options?: ShipperRendererOptions): Renderer<
       editAs: "oneCell",
     });
     ws.getCell(4, 1).value = "Scan to open in PDA";
+
+    // Org label LEFT of the QR (owner feedback 2026-12-18): big
+    // `[orgId]. [office_code]` text identifying the receiving org at a
+    // glance — much larger than the surrounding header text. Sits in the
+    // column just left of the QR anchor (the Balance column's top rows are
+    // free in every layout); a missing office_code degrades to `2.`.
+    const orgLabelCell = ws.getCell(1, width - 1);
+    orgLabelCell.value = head.orgCode ? `${head.orgId}. ${head.orgCode}` : `${head.orgId}.`;
+    orgLabelCell.font = { size: 22, bold: true };
 
     const buf = Buffer.from(await wb.xlsx.writeBuffer());
 
