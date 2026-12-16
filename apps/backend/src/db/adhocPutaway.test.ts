@@ -2,12 +2,12 @@ import { test, before, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
-import { commitAdHocPutAway, listAdHocPutAwayLocations, lookupAdHocPutAwayPart } from "./adhocPutaway.js";
+import { commitAdHocPutAway, listAdHocPutAwayLocations, lookupAdHocPutAwayPart, exportAdHocPutAways } from "./adhocPutaway.js";
 import { inventoryLots } from "./schema/inventory.js";
 import { inventoryTransactions } from "./schema/audit.js";
 import { adHocPutAways } from "./schema/adhocPutaway.js";
 import { shelves, parts, subInventories } from "./schema/master.js";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 // Ad-hoc put-away tests (spec 2026-10-07-ad-hoc-put-away-design.md).
 
@@ -125,6 +125,47 @@ test("ad-hoc put-away", async () => {
     assert.equal(audits.length, 1);
     assert.equal(audits[0].itemCount, 1);
     assert.equal(audits[0].totalQty, 100);
+  });
+
+  await test("export excludes items whose stock no longer exists (owner 2026-12-18)", async () => {
+    // Two items on the same shelf; the export is the inventory re-import
+    // source, so a deleted lot's row must disappear (re-import must not
+    // resurrect deleted stock).
+    const result = await commitAdHocPutAway(db, {
+      brand: TEST_BRAND,
+      shelfCode: TEST_SHELF_CODE,
+      items: [
+        { partNo: TEST_PART_NO, wclItemNo: "WCL-TEST-001", qty: 100, dateCode: "2640", lotCode: "LOT-A", coo: "CN", cow: "CN", serialNo: null, orgId: TEST_ORG_ID, subInventoryCode: TEST_SUB_INVENTORY },
+        { partNo: TEST_PART_NO, wclItemNo: "WCL-TEST-001", qty: 50, dateCode: "2641", lotCode: "LOT-B", coo: "CN", cow: "CN", serialNo: null, orgId: TEST_ORG_ID, subInventoryCode: TEST_SUB_INVENTORY },
+      ],
+      actorId: await actorId(),
+    });
+    assert.equal(result.itemCount, 2);
+
+    // Both rows present while both lots exist.
+    let rows = await exportAdHocPutAways(db, { shelfCode: TEST_SHELF_CODE });
+    assert.equal(rows.length, 2);
+
+    // Delete LOT-A's lot only (as admin stock-search delete-stock does;
+    // the production flow detaches the old ledger rows first).
+    await db.delete(inventoryTransactions).where(eq(inventoryTransactions.referenceType, "ad_hoc_put_away"));
+    await db.delete(inventoryLots).where(and(
+      eq(inventoryLots.partNo, TEST_PART_NO),
+      eq(inventoryLots.lotCode, "LOT-A"),
+    ));
+    const survivors = await db.select().from(inventoryLots).where(eq(inventoryLots.partNo, TEST_PART_NO));
+    assert.equal(survivors.length, 1);
+    assert.equal(survivors[0].lotCode, "LOT-B");
+
+    rows = await exportAdHocPutAways(db, { shelfCode: TEST_SHELF_CODE });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].lotCode, "LOT-B");
+    assert.equal(rows[0].qty, 50);
+
+    // Delete the last lot too → export empty.
+    await db.delete(inventoryLots);
+    rows = await exportAdHocPutAways(db, { shelfCode: TEST_SHELF_CODE });
+    assert.equal(rows.length, 0);
   });
 
   await test("merges items with same part+shelf+batch into one lot", async () => {

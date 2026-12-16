@@ -549,10 +549,45 @@ export async function exportAdHocPutAways(
     .leftJoin(users, eq(users.id, adHocPutAways.actorId))
     .where(where)
     .orderBy(desc(adHocPutAways.createdDate));
+  // Owner decision 2026-12-18: this export doubles as the inventory
+  // re-import source, so rows whose stock no longer exists (e.g. deleted
+  // via admin stock-search delete-stock) are EXCLUDED — otherwise a
+  // re-import resurrects the deleted stock. Match each snapshot item
+  // against current lots on the batch's shelf by the creditLotTx key
+  // (part identity + date/lot/coo/cow); no matching lot → drop the row.
+  // Legacy snapshots may carry a non-canonical partNo, so the part
+  // identity matches on either wcl_item_no or part_no.
+  const lotKey = (shelf: string | null, ident: string | null, dateCode: string | null, lotCode: string | null, coo: string | null, cow: string | null) =>
+    [shelf, ident, dateCode, lotCode, coo, cow].map((v) => (v ?? "").trim()).join("\u0000");
+  const shelfCodes = [...new Set(rows.map((r) => r.shelfCode).filter((s): s is string => !!s))];
+  const existing = new Set<string>();
+  if (shelfCodes.length > 0) {
+    const lots = await db
+      .select({
+        shelfCode: inventoryLots.shelfCode,
+        partNo: inventoryLots.partNo,
+        wclItemNo: inventoryLots.wclItemNo,
+        dateCode: inventoryLots.dateCode,
+        lotCode: inventoryLots.lotCode,
+        coo: inventoryLots.coo,
+        cow: inventoryLots.cow,
+      })
+      .from(inventoryLots)
+      .where(inArray(inventoryLots.shelfCode, shelfCodes));
+    for (const l of lots) {
+      existing.add(lotKey(l.shelfCode, l.partNo, l.dateCode, l.lotCode, l.coo, l.cow));
+      if (l.wclItemNo) existing.add(lotKey(l.shelfCode, l.wclItemNo, l.dateCode, l.lotCode, l.coo, l.cow));
+    }
+  }
   const out: AdHocPutAwayExportRow[] = [];
   for (const row of rows) {
     const items = row.items as AdHocPutAwayDetail["items"];
     for (const item of items) {
+      const kPart = lotKey(row.shelfCode, item.partNo, item.dateCode, item.lotCode, item.coo, item.cow);
+      const kWcl = item.wclItemNo
+        ? lotKey(row.shelfCode, item.wclItemNo, item.dateCode, item.lotCode, item.coo, item.cow)
+        : null;
+      if (!existing.has(kPart) && (!kWcl || !existing.has(kWcl))) continue;
       out.push({
         shelfCode: row.shelfCode,
         wclItemNo: item.wclItemNo,
