@@ -128,6 +128,23 @@ async function orderInBox(orderNo: string, boxId: string, status = "picking_fini
   return orderId;
 }
 
+/** The seeded pending order (SO-DEMO-0001) driven through allocate → scan →
+ *  finish but with NO pack work: packages stay unboxed (verify-off world,
+ *  or the verify-on regression case before packing). */
+async function pickFinishedNoBox(): Promise<{ orderId: string; actorId: string; packageIds: string[] }> {
+  const actorId = await actorIdOf();
+  await allocateAll(client.db);
+  const orderId = await pickingOrderIdOf("SO-DEMO-0001");
+  const item1 = await pickingItemIdOf(orderId, "RK73H1JTTD1002F"); // qty 1000
+  const item2 = await pickingItemIdOf(orderId, "RK73H1JTTD2202F"); // qty 500
+  const item3 = await pickingItemIdOf(orderId, "RK73B1JTTD181G"); // qty 300
+  const p1 = (await scanPickingItem(client.db, item1, { actorId, allocationId: await allocationIdOf(item1), qty: 1000 })).packageIds[0];
+  const p2 = (await scanPickingItem(client.db, item2, { actorId, allocationId: await allocationIdOf(item2), qty: 500 })).packageIds[0];
+  const p3 = (await scanPickingItem(client.db, item3, { actorId, allocationId: await allocationIdOf(item3), qty: 300 })).packageIds[0];
+  await finishPickingOrder(client.db, { pickingOrderId: orderId, actorId });
+  return { orderId, actorId, packageIds: [p1, p2, p3] };
+}
+
 interface PackagedCols {
   packagedAt: Date | null;
   packedWeight: number | null;
@@ -391,6 +408,40 @@ test("assignee: picking_tasks side row drives the admin picker + queue visibilit
 
   await setTaskAssignee(client.db, { flow: "packaging", id: fx.orderId, assignee: null, actorId: null });
   assert.equal((await listPackagingOrders(client.db, { username: "someone-else" })).find((r) => r.id === fx.orderId)?.assignee, null);
+});
+
+// --- verify step off: the pack gate disappears from the queue predicate -----------
+
+test("queue: verify off — unboxed labeling-clear order enters the packaging queue; confirm stamps packaged_at", async () => {
+  await reset({ packaging: true, disabled: ["verify"] });
+  const fx = await pickFinishedNoBox();
+  const row = (await listPackagingOrders(client.db)).find((r) => r.id === fx.orderId);
+  assert.ok(row, "verify off: order queued with no box at all");
+  assert.equal(row.packageCount, 3);
+  assert.equal(row.boxCount, 0, "no boxes yet");
+
+  const result = await confirmPackaging(client.db, {
+    orderId: fx.orderId,
+    input: { mode: "box", weight: 9.5, boxCount: 2 },
+    actorId: fx.actorId,
+  });
+  assert.deepEqual(result, { id: fx.orderId, boxCount: 0 });
+  const pr = await packagedRow(fx.orderId);
+  assert.ok(pr.packagedAt, "packaged_at stamped");
+  assert.equal(pr.packedWeight, 9.5);
+  assert.equal(pr.packedBoxCount, 0);
+  assert.equal(pr.packedInputBoxCount, 2, "operator's 打包記錄 box count kept");
+  assert.equal((await listPackagingOrders(client.db)).find((r) => r.id === fx.orderId), undefined, "queue drained");
+});
+
+test("queue: verify on (default) — unboxed order stays out of the packaging queue (regression)", async () => {
+  await reset({ packaging: true });
+  const fx = await pickFinishedNoBox();
+  assert.equal((await listPackagingOrders(client.db)).find((r) => r.id === fx.orderId), undefined);
+  // partially boxed is still not enough while verify is on
+  const { id: boxId } = await createPackBox(client.db, { orderId: fx.orderId, actorId: fx.actorId });
+  await client.db.execute(sql`UPDATE picking_packages SET shipping_box_id = ${boxId}, rescanned_qty = qty WHERE id = ${fx.packageIds[0]}`);
+  assert.equal((await listPackagingOrders(client.db)).find((r) => r.id === fx.orderId), undefined);
 });
 
 // --- per-box entries (spec 2026-11-23-packaging-per-box-entries) -----------------

@@ -160,6 +160,15 @@ test("queue: finished orders with remaining pack work appear; fully packed drop 
   assert.equal((await listPackOrders(client.db)).rows.length, 0, "confirmed drops off");
 });
 
+test("queue: verify step off — pack queue stays empty server-side (order rides packaging)", async () => {
+  await reset();
+  const fx = await packReadyOrder();
+  _setFlowStepsDisabledForTests(["label-printing", "labeling", "verify"]);
+  assert.deepEqual(await listPackOrders(client.db), { rows: [], total: 0 });
+  _setFlowStepsDisabledForTests(["label-printing", "labeling"]); // restore for later tests
+  assert.equal((await listPackOrders(client.db)).rows.length, 1);
+});
+
 // --- scan: aggregate credit + box write -----------------------------------------
 
 test("scan: aggregate credit writes rescanned_qty + shipping_box_id; FIFO spanning; remaining cap", async () => {

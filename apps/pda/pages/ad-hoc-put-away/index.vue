@@ -284,6 +284,7 @@ import { parseAndIdentify, type OcrParseResult } from "~/utils/parseOcrScan";
 import { decodeLabel } from "~/utils/labelDecode";
 import { resolveBatchDateCode } from "~/utils/adHocPutAwayDateCode";
 import { buildReelIdentity } from "~/utils/reelIdentity";
+import { cnSerialGuardKey } from "~/utils/cnSerialGuard";
 import {
   isUnexpectedSymbology,
   mlKitFormatToSymbology,
@@ -808,12 +809,16 @@ function addItem(item: AdHocPutAwayItem, rawScan?: string): boolean {
     qty: item.qty,
   });
   const trimmed = rawScan?.trim();
+  // Serial-only fallback (no raw, no lot/date → no reel identity) is scoped
+  // to the label's part + lot (cnSerialGuardKey — owner 2026-12-18: KOA
+  // reel serials repeat across parts/lots of one delivery; an empty lot
+  // collapses to an empty segment, the guard is never skipped).
   const key = identity
     ? `id:${identity}`
     : item.serialNo && trimmed
       ? `raw:${trimmed}`
       : item.serialNo
-        ? `serial:${item.serialNo}`
+        ? `serial:${cnSerialGuardKey(item, item.lotCode, item.serialNo)}`
         : undefined;
   if (key && seenScanKeys.value.has(key)) {
     // Blocking dialog instead of a toast — the operator MUST acknowledge a
