@@ -179,6 +179,17 @@
         :items="manualEntryItems"
         :commit="commitManualEntry"
       />
+
+      <!-- Required batch fields supplement (spec 2026-12-17-brand-required-
+           fields): the queue pre-gate pauses here; confirm re-queues the
+           failed scan with the filled values. -->
+      <RequiredFieldsDialog
+        v-if="missingFields"
+        :missing="missingFields"
+        :applying="session.applying.value"
+        @confirm="onMissingFieldsConfirm"
+        @cancel="missingFields = null; session.forgetMissingRetry()"
+      />
     </template>
   </div>
 </template>
@@ -195,7 +206,7 @@ import { usePickingScanSession } from "~/composables/usePickingScanSession";
 import { useViewConfig } from "~/composables/useViewConfig";
 import { formatDateOnly } from "~/utils/formatDateOnly";
 import { useFlowSteps } from "~/composables/useFlowSteps";
-import { captureLabel, ocrResultToInput } from "~/composables/useLabelScan";
+import { captureLabel, ocrResultToInput, getCachedSupplierQrTemplates } from "~/composables/useLabelScan";
 import { badgeClass } from "~/composables/useStatusBadge";
 import {
   extractPickingScanDrafts,
@@ -222,6 +233,8 @@ import { attachOrderScanRecords } from "~/utils/pickingUnifiedItems";
 import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
 import LabelPrintPrompt from "~/components/picking/LabelPrintPrompt.vue";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
+import RequiredFieldsDialog from "~/components/RequiredFieldsDialog.vue";
+import { requiredFieldsForBrands } from "~/utils/requiredFields";
 import type { OcrInput } from "~/utils/ocrNormalize";
 import type { LabelPrintRuleMatch, PickingOrderDetail } from "~/services/types";
 import type { ScanSessionResult } from "~/composables/usePickingScanSession";
@@ -375,9 +388,31 @@ const session = usePickingScanSession({
   shelfMode: shelfScanMode,
   dateCodeFormat,
   shelfStockFn: async (q) => (await warehouse.getPickingShelfStock(q)).qty,
+  // Brand required-fields pre-gate (spec 2026-12-17-brand-required-fields):
+  // per-brand required batch fields from the /scan-templates cache.
+  requiredFieldsFn: async (brands) =>
+    requiredFieldsForBrands(await getCachedSupplierQrTemplates(warehouse), brands),
   aggregate: aggregateScan,
   order: computed(() => order.value ?? null),
 });
+
+// Required batch fields supplement (spec 2026-12-17-brand-required-fields):
+// the queue pre-gate parks the failed scan in the session; confirm re-queues
+// it with the filled values.
+const missingFields = ref<string[] | null>(null);
+
+async function onMissingFieldsConfirm(values: { dateCode: string; coo: string; cow: string; lotCode: string }) {
+  const result = await session.resubmitWithFields(values);
+  if (result.ok) {
+    missingFields.value = null;
+    showToast(t("common.scanSuccess"));
+  } else if (result.message === "missingRequiredFields" && result.missing?.length) {
+    missingFields.value = result.missing; // still short — update the prompt
+  } else {
+    missingFields.value = null;
+    if (result.message) scanBlock.value = { raw: "", reason: t(`picking.scanSession.${result.message}`, result.params ?? undefined) };
+  }
+}
 const {
   rows,
   queuedCount,
@@ -543,6 +578,13 @@ async function deliverScan(rawValue: string): Promise<boolean> {
       ? await session.handleBoxPickScan(rawValue)
       : await session.handleQrOrBoxScan(rawValue);
     if (!result.ok) {
+      // Brand required-fields pre-gate (spec 2026-12-17-brand-required-
+      // fields): the supplement dialog replaces the blocking failure —
+      // confirm re-queues the failed scan with the filled values.
+      if (result.message === "missingRequiredFields" && result.missing?.length) {
+        missingFields.value = result.missing;
+        return false;
+      }
       // Blocking failure dialog (spec 2026-12-01-picking-guided-scan-mode):
       // a toast vanishes mid burst-scan — the operator must acknowledge
       // every failed scan manually before scanning resumes.

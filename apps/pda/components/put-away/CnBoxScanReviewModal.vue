@@ -57,6 +57,17 @@
             <span>{{ $t('putAway.cn.box.reviewLotCode') }}</span>
             <input v-model="row.lotCode" type="text" />
           </label>
+          <!-- COO/COW editable (spec 2026-12-17-brand-required-fields): a
+               brand-required COO/COW can be filled here instead of the
+               post-409 supplement dialog; the server gate re-checks. -->
+          <label class="batch-field">
+            <span>{{ $t('putAway.cn.box.reviewCoo') }}</span>
+            <input v-model="row.coo" type="text" />
+          </label>
+          <label class="batch-field">
+            <span>{{ $t('putAway.cn.box.reviewCow') }}</span>
+            <input v-model="row.cow" type="text" />
+          </label>
         </div>
 
         <p v-if="batchChips.length" class="batch-chips">

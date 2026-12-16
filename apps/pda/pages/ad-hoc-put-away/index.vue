@@ -257,6 +257,17 @@
       @confirm="scanBlock = null"
     />
 
+    <!-- Required batch fields supplement (spec 2026-12-17-brand-required-
+         fields): the locked batch brand's required fields gate the commit;
+         confirm stamps the values onto the lacking items and retries. -->
+    <RequiredFieldsDialog
+      v-if="adhocMissingFields"
+      :missing="adhocMissingFields"
+      :applying="committing"
+      @confirm="onAdhocMissingFieldsConfirm"
+      @cancel="adhocMissingFields = null"
+    />
+
     <!-- NCC drawno fallback prompt (owner 2026-12-16 fix): the same
          ScanBlockDialog look, but it does NOT pause hardware intake —
          while it is open the next scan (gun or camera) dismisses the
@@ -297,6 +308,8 @@ import SearchableSelect from "~/components/SearchableSelect.vue";
 import ScanFab from "~/components/ScanFab.vue";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
+import RequiredFieldsDialog from "~/components/RequiredFieldsDialog.vue";
+import { requiredFieldsForBrands, missingRequiredFields, missingFieldsFromError } from "~/utils/requiredFields";
 import type { AdHocPutAwayItem, Shelf } from "~/services/types";
 
 definePageMeta({ title: "meta.adHocPutAway" });
@@ -923,6 +936,27 @@ async function confirmCommit() {
     return;
   }
 
+  // Brand required-fields pre-gate (spec 2026-12-17-brand-required-fields):
+  // the locked batch brand's required fields — any item with an empty
+  // effective value parks the commit in the supplement dialog; confirm
+  // stamps the values onto the lacking items and retries.
+  let required: string[] = [];
+  try {
+    required = requiredFieldsForBrands(await getCachedSupplierQrTemplates(warehouse), [selectedBrand.value]);
+  } catch {
+    required = []; // cache read failed — the server gate is the safety net
+  }
+  if (required.length > 0) {
+    const missing = new Set<string>();
+    for (const item of items.value) {
+      for (const f of missingRequiredFields(required, item)) missing.add(f);
+    }
+    if (missing.size > 0) {
+      adhocMissingFields.value = [...missing];
+      return;
+    }
+  }
+
   try {
     committing.value = true;
     await warehouse.commitAdHocPutAway({
@@ -941,10 +975,30 @@ async function confirmCommit() {
     shelfScanMode.value = false;
   } catch (err) {
     const msg = err instanceof I18nError ? err.message : (err instanceof Error ? err.message : "unknown error");
+    // Server-side required gate (spec 2026-12-17): the HTTP 409 body carries
+    // the missing enum members — same dialog, then stamp + retry.
+    const missing = missingFieldsFromError(err);
+    if (missing.length > 0) {
+      adhocMissingFields.value = missing;
+      return;
+    }
     showToast(t("adHocPutAway.commitError", { message: msg }));
   } finally {
     committing.value = false;
   }
+}
+
+const adhocMissingFields = ref<string[] | null>(null);
+
+async function onAdhocMissingFieldsConfirm(values: { dateCode: string; coo: string; cow: string; lotCode: string }) {
+  adhocMissingFields.value = null;
+  for (const item of items.value) {
+    if (!item.dateCode && values.dateCode) item.dateCode = values.dateCode;
+    if (!item.lotCode && values.lotCode) item.lotCode = values.lotCode;
+    if (!item.coo && values.coo) item.coo = values.coo;
+    if (!item.cow && values.cow) item.cow = values.cow;
+  }
+  await confirmCommit();
 }
 </script>
 

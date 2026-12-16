@@ -628,6 +628,7 @@ export default {
           boxPickHint: "请扫描箱内物品的标签——每次扫描都会加入列表。",
           boxPickAllDone: "全部已扫描——关闭以继续。",
           allocationChanged: "上一笔扫描后分配已变化——请移除后重扫",
+          missingRequiredFields: "该品牌要求批次字段——请补齐后重交",
           scanShelfFirst: "请先扫描货架或箱号",
           drawnoFallbackPrompt: "图纸编号 {drawingNo} 不在物料主档——请扫描同一卷料的零件名称条码",
           drawnoFallbackBanner: "请扫描零件名称条码（图纸编号 {drawingNo}）",
@@ -873,6 +874,8 @@ export default {
         reviewPickPart: "请选物料",
         reviewDateCode: "日期码",
         reviewLotCode: "批次",
+        reviewCoo: "COO",
+        reviewCow: "COW",
         reviewConfirm: "加入累积清单",
         manualButton: "手动输入",
         manualPart: "物料",
@@ -1265,4 +1268,20 @@ export default {
   event_picking_order_created: "新拣货单 {orderNo}",
   event_goods_verify_tasks_created: "新增 {count} 个盘点任务",
   view: "查看",
+  scan: {
+    requiredFields: {
+      title: "补齐必填批次字段",
+      hint: "该品牌要求以下批次字段——填好后会自动重新提交扫描。",
+      confirm: "补齐并重交",
+      field: {
+        dateCode: "日期码",
+        coo: "COO（原产地）",
+        cow: "COW（加工地）",
+        lotCode: "批号",
+      },
+      placeholder: {
+        dateCode: "例如 2610",
+      },
+    },
+  },
 } as const;

@@ -2,6 +2,7 @@ import { computed, ref, type Ref } from "vue";
 import type { PickingOrderDetail, PickingShelfStockQuery } from "~/services/types";
 import type { OcrInput } from "~/utils/ocrNormalize";
 import type { DateCodeFormat } from "~/utils/dateCode";
+import { missingRequiredFields as missingOfEffective } from "~/utils/requiredFields";
 import { usePickingScanQueue, type ScanQueueRow } from "~/composables/usePickingScanQueue";
 import { useLabelScan, ocrResultToInput } from "~/composables/useLabelScan";
 import { createShelfStockChecker } from "~/utils/shelfStockCheck";
@@ -23,6 +24,10 @@ export interface ScanSessionResult {
   /** Carton auto-queue summary (kind "carton"). */
   count?: number;
   qty?: number;
+  /** missing_required_fields pre-gate (spec 2026-12-17-brand-required-
+   *  fields): the page opens the supplement dialog, then re-queues the scan
+   *  via the session's resubmitWithFields. */
+  missing?: string[];
 }
 
 export interface PickingScanSessionOptions {
@@ -39,6 +44,10 @@ export interface PickingScanSessionOptions {
   dateCodeFormat?: Ref<DateCodeFormat>;
   /** Backend shelf-stock probe (warehouse.getPickingShelfStock → qty). */
   shelfStockFn: (query: PickingShelfStockQuery) => Promise<number>;
+  /** Brand → required batch fields (GET /scan-templates cache, spec
+   *  2026-12-17-brand-required-fields): the queue-time pre-gate. Optional —
+   *  when absent the backend's structured 409 is the only gate. */
+  requiredFieldsFn?: (brands: readonly (string | null | undefined)[]) => Promise<string[]>;
   /** Flow config pickingScanRecord = "aggregate" → label scans queue against
    *  the ORDER (scan-reel) instead of line items; optional, default false. */
   aggregate?: Ref<boolean>;
@@ -226,8 +235,66 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
         );
       if (committed) return { ok: false, message: "duplicate" };
     }
+    // Brand required-fields pre-gate (spec 2026-12-17-brand-required-fields):
+    // the matched targets' brands gate the scan BEFORE it is queued — a
+    // queued-then-409'd batch is bad UX. Effective value = the label parse
+    // ?? the allocation source lot's snapshot (the commit's fallback chain).
+    // The backend's structured 409 stays the authority (manual entry and
+    // legacy clients skip this).
+    if (options.requiredFieldsFn) {
+      const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
+      const targets = findTargets(
+        { partNo: String(parsed.partNo ?? ""), wclItemNo: parsed.wclItemNo, dateCode: parsed.dateCode },
+        qty
+      );
+      if (targets && targets.length > 0) {
+        const required = await options.requiredFieldsFn(targets.map((t) => t.item.brand));
+        if (required.length > 0) {
+          const missing = new Set<string>();
+          for (const t of targets) {
+            for (const f of missingOfEffective(required, {
+              dateCode: parsed.dateCode != null ? String(parsed.dateCode) : t.allocation.lot?.dateCode,
+              coo: parsed.coo ?? t.allocation.lot?.coo,
+              cow: parsed.cow ?? t.allocation.lot?.cow,
+              lotCode: parsed.lotCode ?? t.allocation.lot?.lotCode,
+            })) {
+              missing.add(f);
+            }
+          }
+          if (missing.size > 0) {
+            missingRetry.value = { parsed, raw, source };
+            return { ok: false, message: "missingRequiredFields", missing: [...missing] };
+          }
+        }
+      }
+    }
     const result = isAggregate() ? addScanAggregate(parsed, raw, source) : addScan(parsed, raw, source);
     return result.ok ? { ok: true, kind: "queued" } : { ok: false, message: result.message, params: result.params };
+  }
+
+  /** The failed required-fields attempt — re-queued on dialog confirm with
+   *  the supplemented batch values merged into the parsed label. */
+  const missingRetry = ref<{ parsed: OcrInput; raw: string; source: ScanQueueRow["source"] } | null>(null);
+
+  /** Dialog cancel: drop the parked attempt (the operator scans again). */
+  function forgetMissingRetry(): void {
+    missingRetry.value = null;
+  }
+
+  async function resubmitWithFields(
+    values: { dateCode: string; coo: string; cow: string; lotCode: string }
+  ): Promise<ScanSessionResult> {
+    const retry = missingRetry.value;
+    missingRetry.value = null;
+    if (!retry) return { ok: false, message: "missingRequiredFields" };
+    const parsed: OcrInput = {
+      ...retry.parsed,
+      ...(values.dateCode ? { dateCode: values.dateCode } : {}),
+      ...(values.coo ? { coo: values.coo } : {}),
+      ...(values.cow ? { cow: values.cow } : {}),
+      ...(values.lotCode ? { lotCode: values.lotCode } : {}),
+    };
+    return await handleParsed(parsed, retry.raw, retry.source);
   }
 
   /** Shelf/box scan handling. In the require-* modes a shelf scan ONLY
@@ -475,6 +542,8 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
     handleBoxPickScan,
     reresolveQueued,
     confirm,
+    resubmitWithFields,
+    forgetMissingRetry,
   };
 }
 

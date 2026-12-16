@@ -168,6 +168,29 @@
       :reason="drawnoPrompt?.reason ?? ''"
       @confirm="drawnoPrompt = null"
     />
+
+    <!-- Required batch fields supplement (spec 2026-12-17-brand-required-
+         fields): the standard-mode scan commit 409s missing_required_fields
+         here; confirm re-posts every portion with the filled values. -->
+    <RequiredFieldsDialog
+      v-if="missingFields"
+      :missing="missingFields"
+      :prefill="missingPrefill"
+      :applying="scanning"
+      @confirm="onMissingFieldsConfirm"
+      @cancel="missingFields = null; missingRetry = null"
+    />
+
+    <!-- CN batch-commit variant: the staged pieces lack a brand-required
+         field (server 409) — stamp the values onto the staged pieces and
+         re-commit. -->
+    <RequiredFieldsDialog
+      v-if="cnMissingFields"
+      :missing="cnMissingFields"
+      :applying="committingAll"
+      @confirm="onCnMissingFieldsConfirm"
+      @cancel="cnMissingFields = null"
+    />
   </div>
 </template>
 
@@ -217,6 +240,7 @@ import CnBoxScanReviewModal, { type CnBoxReviewRow } from "~/components/put-away
 import CnBoxPickerDialog, { type CnBoxPickerEntry } from "~/components/put-away/CnBoxPickerDialog.vue";
 import CnPendingScanDialog from "~/components/put-away/CnPendingScanDialog.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
+import RequiredFieldsDialog from "~/components/RequiredFieldsDialog.vue";
 import { useDrawnoFallback } from "~/composables/useDrawnoFallback";
 import { viewListRow } from "~/utils/viewConfig";
 import type {
@@ -536,6 +560,86 @@ const armedGroupItems = computed(() => {
 const { processCapture, parseRawValue } = useLabelScan();
 const scanning = ref(false);
 
+// Required batch fields supplement (spec 2026-12-17-brand-required-fields):
+// recordPutAwayScan's structured 409 opens the dialog; confirm re-posts the
+// SAME portion list with the filled values (batch fields replaced by the
+// dialog's, everything else — shelf/serial/raw/shelfCode — preserved).
+const missingFields = ref<string[] | null>(null);
+const missingPrefill = ref<Record<string, string | null>>({});
+const missingRetry = ref<{
+  portions: { item: { id: string }; qty: number }[];
+  serial: string | null;
+  raw: string | null;
+  values: { dateCode: string; coo: string; cow: string; lotCode: string };
+} | null>(null);
+
+function missingFieldList(e: unknown): string[] {
+  const fields = (e as { body?: { requiredFields?: unknown } }).body?.requiredFields;
+  return Array.isArray(fields) ? (fields as string[]) : [];
+}
+
+/** Post every portion in one loop; on the structured 409 open the supplement
+ *  dialog instead (returns false = not committed, dialog owns the retry). */
+async function commitPutAwayPortions(
+  portions: { item: { id: string }; qty: number }[],
+  batch: string[],
+  serial: string | null,
+  raw: string | null
+): Promise<boolean> {
+  try {
+    for (const [portionIdx, portion] of portions.entries()) {
+      await warehouse.recordPutAwayScan(
+        orderId,
+        portion.item.id,
+        portion.qty,
+        batch[0],
+        batch[1],
+        batch[2],
+        batch[3],
+        selectedShelf.value,
+        // The label's serial rides on the first split portion only — one
+        // physical label split across lines must not trip its own dedup.
+        portionIdx === 0 ? serial : null,
+        portionIdx === 0 ? raw : null
+      );
+    }
+    return true;
+  } catch (e) {
+    const code = (e as { body?: { message?: string } }).body?.message;
+    if (code === "missing_required_fields") {
+      missingFields.value = missingFieldList(e);
+      missingPrefill.value = {
+        dateCode: batch[0] ?? "",
+        coo: batch[2] ?? "",
+        cow: batch[3] ?? "",
+        lotCode: batch[1] ?? "",
+      };
+      missingRetry.value = { portions, serial, raw, values: { dateCode: batch[0] ?? "", coo: batch[2] ?? "", cow: batch[3] ?? "", lotCode: batch[1] ?? "" } };
+      return false;
+    }
+    throw e;
+  }
+}
+
+async function onMissingFieldsConfirm(values: { dateCode: string; coo: string; cow: string; lotCode: string }) {
+  const retry = missingRetry.value;
+  if (!retry) {
+    missingFields.value = null;
+    return;
+  }
+  missingRetry.value = null;
+  const batch = [values.dateCode, values.lotCode, values.coo, values.cow];
+  const committed = await commitPutAwayPortions(retry.portions, batch, retry.serial, retry.raw);
+  if (!committed) return; // dialog re-opened with the remaining gap
+  missingFields.value = null;
+  showToast(t("common.scanSuccess"));
+  const hitGroup = groups.value.find((g) =>
+    g.items.some((i) => i.id === retry.portions[0]!.item.id)
+  );
+  scrollTargetGroupKey.value = hitGroup?.key ?? null;
+  await load();
+}
+
 /** Check scanned COO/COW against the target's. When the target has a value,
  *  the scan must match (case-insensitive). Returns an error key or null. */
 function checkBatchAttr(
@@ -732,22 +836,8 @@ async function onHardwareScan(rawValue: string): Promise<boolean | void> {
         rawCode(parsed.coo),
         rawCode(parsed.cow),
       ];
-      for (const [portionIdx, portion] of portions.entries()) {
-        await warehouse.recordPutAwayScan(
-          orderId,
-          portion.item.id,
-          portion.qty,
-          batch[0],
-          batch[1],
-          batch[2],
-          batch[3],
-          selectedShelf.value,
-          // The label's serial rides on the first split portion only — one
-          // physical label split across lines must not trip its own dedup.
-          portionIdx === 0 ? rawCode(parsed.serialNo) : null,
-          portionIdx === 0 ? value : null
-        );
-      }
+      const committed = await commitPutAwayPortions(portions, batch, rawCode(parsed.serialNo), value);
+      if (!committed) return false; // missing-fields dialog opened
       showToast(t("common.scanSuccess"));
       const hitGroup = groups.value.find((g) =>
         g.items.some((i) => i.id === portions[0].item.id)
@@ -1766,10 +1856,34 @@ async function commitCn() {
     scans.value = [];
     await load();
   } catch (e) {
+    // Brand required_fields (spec 2026-12-17-brand-required-fields): the
+    // commit's structured 409 opens the supplement dialog — the failed tx
+    // wrote nothing, so re-committing the same staged batch with the filled
+    // values is safe. The dialog overrides EVERY staged piece's batch
+    // fields (the missing set is brand-wide).
+    const body = (e as { body?: { message?: string; requiredFields?: unknown } }).body;
+    if (body?.message === "missing_required_fields" && Array.isArray(body.requiredFields)) {
+      cnMissingFields.value = body.requiredFields as string[];
+      return;
+    }
     showToast(errorMessage(e));
   } finally {
     committingAll.value = false;
   }
+}
+
+const cnMissingFields = ref<string[] | null>(null);
+
+async function onCnMissingFieldsConfirm(values: { dateCode: string; coo: string; cow: string; lotCode: string }) {
+  cnMissingFields.value = null;
+  // Stamp the values onto every staged piece that lacks them, then retry.
+  for (const s of scans.value) {
+    if (!s.dateCode && values.dateCode) s.dateCode = values.dateCode;
+    if (!s.lotCode && values.lotCode) s.lotCode = values.lotCode;
+    if (!s.coo && values.coo) s.coo = values.coo;
+    if (!s.cow && values.cow) s.cow = values.cow;
+  }
+  await commitCn();
 }
 
 // Commit pending scans onto a shelf (all of them, or the given scanIds for

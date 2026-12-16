@@ -103,6 +103,18 @@
         :reason="receivingScan.drawnoPrompt.value?.reason ?? ''"
         @confirm="receivingScan.drawnoPrompt.value = null"
       />
+
+      <!-- Required batch fields supplement (spec 2026-12-17-brand-required-
+           fields): the 409 missing_required_fields from the scan lands here;
+           confirm re-submits the SAME scan plus the filled values. -->
+      <RequiredFieldsDialog
+        v-if="missingFields"
+        :missing="missingFields"
+        :prefill="missingPrefill"
+        :applying="receivingScan.applying.value"
+        @confirm="onMissingFieldsConfirm"
+        @cancel="missingFields = null"
+      />
     </template>
 
   </div>
@@ -127,6 +139,7 @@ import { useToast } from "~/composables/useToast";
 import ReportIssueModal from "~/components/ReportIssueModal.vue";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
+import RequiredFieldsDialog from "~/components/RequiredFieldsDialog.vue";
 import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
 import type { PageHeaderAction } from "~/composables/usePageHeader";
 import { DisplayReceivingItem, DisplayReceivingOrder } from "~/components/receiving/types";
@@ -189,6 +202,28 @@ const {
 
 const multiResults = ref<MultiApplyResult[] | null>(null);
 
+// Required batch fields supplement (spec 2026-12-17-brand-required-fields):
+// the composable returns {status:"missing"} for the structured 409 — the
+// dialog collects the values and re-submits the same scan.
+const missingFields = ref<string[] | null>(null);
+const missingPrefill = ref<Record<string, string | null>>({});
+
+function openMissingDialog(result: { missing: string[]; parsed: Record<string, string | null> }) {
+  missingFields.value = result.missing;
+  missingPrefill.value = result.parsed;
+}
+
+async function onMissingFieldsConfirm(values: { dateCode: string; coo: string; cow: string; lotCode: string }) {
+  const result = await receivingScan.resubmitWithFields(values);
+  if (result.status === "missing") {
+    openMissingDialog(result); // still short — update the prompt
+  } else {
+    missingFields.value = null;
+    if (result.status === "error") showToast(result.message);
+    // applied → onApplied reloaded + toasted; review → its modal opened.
+  }
+}
+
 // Restrict the hardware decoder to the supplier's barcode-type whitelist
 // while this order is open (no-op when the profile has none). Widened to no
 // restriction while the NCC drawno fallback is active — the parts-name
@@ -212,6 +247,10 @@ useHardwareScanner({
       return await receivingScan.submitFallbackScan(orderId, rawValue);
     }
     const result = await submitRaw(orderId, rawValue, order.value?.supplier?.code ?? undefined);
+    if (result.status === "missing") {
+      openMissingDialog(result);
+      return false;
+    }
     if (result.status === "error") {
       showToast(result.message);
       return false;
@@ -223,7 +262,9 @@ useHardwareScanner({
 
 async function onPickCandidate(payload: { candidate: ReceivingScanCandidate; qty: number }) {
   const result = await pickCandidate(payload.candidate, payload.qty);
-  if (result.status === "error") {
+  if (result.status === "missing") {
+    openMissingDialog(result);
+  } else if (result.status === "error") {
     showToast(result.message);
   }
 }
@@ -395,7 +436,9 @@ async function openScan() {
     return;
   }
   const result = await scan(orderId, order.value?.supplier?.code ?? undefined);
-  if (result.status === "error") {
+  if (result.status === "missing") {
+    openMissingDialog(result);
+  } else if (result.status === "error") {
     showToast(result.message);
   }
   // applied → onApplied reloaded + toasted; review/cancelled need nothing.
@@ -423,14 +466,36 @@ async function commitManualEntry(payload: {
   coo: string;
   cow: string;
 }) {
-  await warehouse.scanReceiving(orderId, {
-    partNo: payload.partNo,
-    qty: payload.qty,
-    ...(payload.dateCode ? { dateCode: payload.dateCode } : {}),
-    ...(payload.lotCode ? { lotCode: payload.lotCode } : {}),
-    ...(payload.coo ? { coo: payload.coo } : {}),
-    ...(payload.cow ? { cow: payload.cow } : {}),
-  });
+  try {
+    await warehouse.scanReceiving(orderId, {
+      partNo: payload.partNo,
+      qty: payload.qty,
+      ...(payload.dateCode ? { dateCode: payload.dateCode } : {}),
+      ...(payload.lotCode ? { lotCode: payload.lotCode } : {}),
+      ...(payload.coo ? { coo: payload.coo } : {}),
+      ...(payload.cow ? { cow: payload.cow } : {}),
+    });
+  } catch (e) {
+    // Brand required_fields (spec 2026-12-17-brand-required-fields): the
+    // manual entry is a plain scan commit — route the structured 409 into
+    // the shared supplement dialog (the modal closes itself on throw).
+    const body = (e as { body?: { message?: string; requiredFields?: unknown; parsed?: unknown } }).body;
+    if (body?.message === "missing_required_fields" && Array.isArray(body.requiredFields)) {
+      receivingScan.setMissingContext({
+        partNo: payload.partNo,
+        qty: payload.qty,
+        ...(payload.dateCode ? { dateCode: payload.dateCode } : {}),
+        ...(payload.lotCode ? { lotCode: payload.lotCode } : {}),
+        ...(payload.coo ? { coo: payload.coo } : {}),
+        ...(payload.cow ? { cow: payload.cow } : {}),
+      });
+      openMissingDialog({
+        missing: body.requiredFields as string[],
+        parsed: (body.parsed ?? {}) as Record<string, string | null>,
+      });
+    }
+    throw e; // the modal surfaces the error text and stays consistent
+  }
 }
 
 async function onManualEntryCommitted() {

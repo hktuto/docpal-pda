@@ -9,6 +9,7 @@ import { parseCnBoxQr, parseCnKoaCartonCheck, resolveCnBox } from "~/utils/cnBox
 import { buildCnScanBoxEntries, findCnScanBoxEntry, type CnScanBoxEntry } from "~/utils/cnScanBox";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
+import RequiredFieldsDialog from "~/components/RequiredFieldsDialog.vue";
 import CnScanBoxDialog from "~/components/receiving-cn-scan/CnScanBoxDialog.vue";
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
 import type {
@@ -69,6 +70,36 @@ function scanGroupKey(input: CnScanAggregateInput, items: CnScanTaskDetail["item
 // the operator confirms.
 const scanBlock = ref<{ raw: string; reason: string } | null>(null);
 const pendingScan = ref<CnScanAggregateInput | null>(null);
+
+// Required batch fields supplement (spec 2026-12-17-brand-required-fields):
+// the aggregate commit's structured 409 opens the dialog; confirm re-posts
+// the same request (same clientScanId — the failed attempt wrote nothing).
+function missingFieldList(e: unknown): string[] {
+  const fields = (e as { body?: { requiredFields?: unknown } }).body?.requiredFields;
+  return Array.isArray(fields) ? (fields as string[]) : [];
+}
+const missingFields = ref<string[] | null>(null);
+const missingPrefill = ref<Record<string, string | null>>({});
+const missingResubmit = ref<CnScanAggregateInput | null>(null);
+
+async function onMissingFieldsConfirm(values: { dateCode: string; coo: string; cow: string; lotCode: string }) {
+  if (!missingResubmit.value) {
+    missingFields.value = null;
+    return;
+  }
+  const input = missingResubmit.value;
+  missingResubmit.value = null;
+  await submitNormalScan({
+    ...input,
+    dateCode: values.dateCode || undefined,
+    coo: values.coo || undefined,
+    cow: values.cow || undefined,
+    lotCode: values.lotCode || undefined,
+  });
+  // Applied → submitNormalScan cleared pendingScan + applied the detail;
+  // a second missing_required_fields re-opens the dialog with the new gap.
+  if (!missingFields.value) return;
+}
 const terminalHandled = ref(false);
 const ownFinalize = ref(false);
 
@@ -162,6 +193,7 @@ async function submitNormalScan(input: CnScanAggregateInput): Promise<boolean> {
   try {
     const updated = await warehouse.scanCnTaskAggregate(taskId, input);
     pendingScan.value = null;
+    missingFields.value = null; // a supplemented re-submit succeeded
     applyDetail(updated);
     void scrollToGroup(scanGroupKey(input, updated.items));
     const overQty = updated.lastScan.overQty;
@@ -169,6 +201,16 @@ async function submitNormalScan(input: CnScanAggregateInput): Promise<boolean> {
     return true;
   } catch (e: unknown) {
     const code = commitErrorCode(e);
+    if (code === "missing_required_fields") {
+      // Spec 2026-12-17-brand-required-fields: open the supplement dialog —
+      // the failed attempt wrote nothing, so re-submitting the SAME
+      // clientScanId with the values is safe (no request_hash row).
+      pendingScan.value = null;
+      missingFields.value = missingFieldList(e);
+      missingPrefill.value = { dateCode: input.dateCode ?? "", coo: input.coo ?? "", cow: input.cow ?? "", lotCode: input.lotCode ?? "" };
+      missingResubmit.value = input;
+      return false;
+    }
     if (isUnknownCommitOutcome(e)) {
       pendingScan.value = input; // frozen by convention: retry uses this exact object
       showToast(t("receivingScan.outcomeUnknown"));
@@ -389,7 +431,7 @@ async function handleBoxScan(value: string): Promise<boolean> {
   return false;
 }
 
-async function submitBoxScan(sel: { entry: CnScanBoxEntry; raw: string | null }): Promise<void> {
+async function submitBoxScan(sel: { entry: CnScanBoxEntry; raw: string | null }): Promise<boolean> {
   const takes = sel.entry.takes;
   if (takes.length === 0 || scanning.value) return;
   const input: CnScanAggregateInput = {
@@ -407,8 +449,20 @@ async function submitBoxScan(sel: { entry: CnScanBoxEntry; raw: string | null })
     showToast(
       t("receivingScan.box.credited", { ctn: sel.entry.ctnNo, n: takes.length, qty: sel.entry.takeQty })
     );
+    return true;
   } catch (e) {
     const code = commitErrorCode(e);
+    if (code === "missing_required_fields") {
+      // Spec 2026-12-17-brand-required-fields (box mode): the takes cover
+      // several lines — the union of the brands' required fields gates the
+      // whole request; supplement and re-submit the same input.
+      pendingScan.value = null;
+      boxScanConfirm.value = null;
+      missingFields.value = missingFieldList(e);
+      missingPrefill.value = { dateCode: input.dateCode ?? "", coo: input.coo ?? "", cow: input.cow ?? "", lotCode: input.lotCode ?? "" };
+      missingResubmit.value = input;
+      return false;
+    }
     if (isUnknownCommitOutcome(e)) {
       // Outcome uncertain: drop the box dialog so the shared retry banner is
       // visible; the retry resends this exact input (same takes → idempotent).
@@ -943,6 +997,17 @@ const flagReasons: CnFlagItemInput["reason"][] = [
       :raw="scanBlock?.raw ?? ''"
       :reason="scanBlock?.reason ?? ''"
       @confirm="scanBlock = null"
+    />
+
+    <!-- Required batch fields supplement (spec 2026-12-17-brand-required-
+         fields): confirm re-posts the same aggregate request with values. -->
+    <RequiredFieldsDialog
+      v-if="missingFields"
+      :missing="missingFields"
+      :prefill="missingPrefill"
+      :applying="scanning"
+      @confirm="onMissingFieldsConfirm"
+      @cancel="missingFields = null; missingResubmit = null"
     />
 
     <!-- Manual entry (spec 2026-11-25-manual-entry-receiving-design): explicit
