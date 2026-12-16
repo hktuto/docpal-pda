@@ -16,6 +16,11 @@ const TEST_SHELF_CODE = "A-01-01";
 const TEST_PART_NO = "PART-TEST-001";
 const TEST_ORG_ID = 2;
 const TEST_SUB_INVENTORY = "MAIN";
+// NCC-style part for the drawing-code fallback case: the numeric drawing code
+// (what the PDA sends as partNo) exists only in wcl_part_drawno, not in parts.
+const NCC_DRAWING_CODE = "8842112";
+const NCC_MASTER_PART_NO = "EMVY-TEST-500ARA";
+const NCC_MASTER_WCL_ITEM_NO = "NCC+EMVY-TEST-500ARA";
 
 test("ad-hoc put-away", async () => {
   let client: TestDb;
@@ -67,6 +72,7 @@ test("ad-hoc put-away", async () => {
     );
     await db.delete(adHocPutAways);
     await db.delete(inventoryLots).where(eq(inventoryLots.partNo, TEST_PART_NO));
+    await db.delete(inventoryLots).where(eq(inventoryLots.partNo, NCC_MASTER_PART_NO));
   });
 
   async function actorId(): Promise<string> {
@@ -277,6 +283,76 @@ test("ad-hoc put-away", async () => {
       cow: null,
       serialNo: null,
     });
+  });
+
+  await test("NCC drawing-code item matches via its resolved wcl_item_no key", async () => {
+    // NCC labels carry the numeric drawing code as the identity (PDA sends it
+    // as partNo) while wclItemNo is already resolved client-side via
+    // wcl_part_drawno. The drawing code itself does not exist in parts, so the
+    // commit must fall back to the wcl_item_no key to find the master row and
+    // backfill the canonical keys (remote SH 2026-12-18).
+    await db.insert(parts).values({
+      id: "part-test-ncc-001",
+      brand: "NCC",
+      partNo: NCC_MASTER_PART_NO,
+      wclItemNo: NCC_MASTER_WCL_ITEM_NO,
+      description: "NCC test part",
+    }).onConflictDoNothing();
+
+    const result = await commitAdHocPutAway(db, {
+      brand: "NCC",
+      shelfCode: TEST_SHELF_CODE,
+      items: [{
+        partNo: NCC_DRAWING_CODE,
+        wclItemNo: NCC_MASTER_WCL_ITEM_NO,
+        qty: 25,
+        dateCode: null,
+        lotCode: "LOT-NCC",
+        coo: "JP",
+        cow: null,
+        serialNo: null,
+        orgId: TEST_ORG_ID,
+        subInventoryCode: TEST_SUB_INVENTORY,
+      }],
+      actorId: await actorId(),
+    });
+
+    assert.equal(result.itemCount, 1);
+    assert.equal(result.totalQty, 25);
+    // Lot lands under the canonical master part_no, not the drawing code
+    const lots = await db.select().from(inventoryLots).where(eq(inventoryLots.partNo, NCC_MASTER_PART_NO));
+    assert.equal(lots.length, 1);
+    assert.equal(lots[0].totalQty, 25);
+    assert.equal(lots[0].wclItemNo, NCC_MASTER_WCL_ITEM_NO);
+    assert.equal(lots[0].lotCode, "LOT-NCC");
+    assert.equal(lots[0].shelfCode, TEST_SHELF_CODE);
+    // Audit snapshot also carries the backfilled canonical keys
+    const audits = await db.select().from(adHocPutAways).where(eq(adHocPutAways.id, result.id));
+    assert.equal(audits[0].items[0].partNo, NCC_MASTER_PART_NO);
+    assert.equal(audits[0].items[0].wclItemNo, NCC_MASTER_WCL_ITEM_NO);
+  });
+
+  await test("NCC drawing-code item with no matching key still throws part_not_found", async () => {
+    await assert.rejects(
+      commitAdHocPutAway(db, {
+        brand: "NCC",
+        shelfCode: TEST_SHELF_CODE,
+        items: [{
+          partNo: "9999999",
+          wclItemNo: "NCC+NO-SUCH-PART",
+          qty: 5,
+          dateCode: null,
+          lotCode: null,
+          coo: null,
+          cow: null,
+          serialNo: null,
+          orgId: TEST_ORG_ID,
+          subInventoryCode: TEST_SUB_INVENTORY,
+        }],
+        actorId: await actorId(),
+      }),
+      { message: /part_not_found:9999999/ }
+    );
   });
 
   await test("throws on unknown part", async () => {

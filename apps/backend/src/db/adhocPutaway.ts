@@ -198,8 +198,17 @@ export async function commitAdHocPutAway(
     // 2. Validate each item's part exists — normalize scanned part numbers
     // (strip spaces, uppercase) and match against both part_no and
     // wcl_item_no. QR labels often print part numbers without the spaces
-    // the master carries, or only carry one of the two keys.
-    const partKeys = [...new Set(items.map((item) => normalizePartNo(item.partNo)).filter(Boolean))];
+    // the master carries, or only carry one of the two keys. NCC labels
+    // carry the numeric drawing code as the identity (item.partNo) while
+    // the wcl_item_no is already resolved client-side — so wclItemNo is a
+    // matching key too; either key finding the master row is enough.
+    const partKeys = [
+      ...new Set(
+        items
+          .flatMap((item) => [normalizePartNo(item.partNo), normalizePartNo(item.wclItemNo ?? "")])
+          .filter(Boolean)
+      ),
+    ];
     const matchedParts = await tx
       .select({ partNo: parts.partNo, wclItemNo: parts.wclItemNo })
       .from(parts)
@@ -213,7 +222,10 @@ export async function commitAdHocPutAway(
       normalizedMap.set(normalizePartNo(p.wclItemNo), { partNo: p.partNo, wclItemNo: p.wclItemNo });
     }
     for (const item of items) {
-      const match = normalizedMap.get(normalizePartNo(item.partNo));
+      let match = normalizedMap.get(normalizePartNo(item.partNo));
+      if (!match && item.wclItemNo) {
+        match = normalizedMap.get(normalizePartNo(item.wclItemNo));
+      }
       if (!match) {
         throw new Error(`part_not_found:${item.partNo}`);
       }
