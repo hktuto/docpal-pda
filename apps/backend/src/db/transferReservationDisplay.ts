@@ -33,6 +33,10 @@ export interface TransferReservationIta {
   transferPrioritySeq: number;
   transferFromOrgId: number | null;
   transferFromSubInventoryCode: string | null;
+  /** ito.customer_name — the transfer order's own customer (pure
+   *  reservations have no picking order to take a customer from; the shipper
+   *  slot shows this name the same way a picking slot shows its customer). */
+  transferCustomerName: string | null;
   /** iti.part_no — the transfer item's part (dock rows trace by part). */
   partNo: string;
   receivingInvoiceItemId: string | null;
@@ -86,6 +90,7 @@ export async function loadTransferReservationSegments(
         ito.priority_seq AS "transferPrioritySeq",
         ito.from_org_id AS "transferFromOrgId",
         ito.from_sub_inventory_code AS "transferFromSubInventoryCode",
+        ito.customer_name AS "transferCustomerName",
         iti.part_no AS "partNo",
         ita.receiving_invoice_item_id AS "receivingInvoiceItemId",
         ita.receiving_order_id AS "receivingOrderId",
