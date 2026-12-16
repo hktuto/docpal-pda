@@ -9,11 +9,13 @@ import { now } from "./now.js";
 import { completePutAwayTaskIfClearTx } from "./putawaytasks.js";
 import { putAwayConfig, receivingOrderNameTemplate, dateCodeFormat } from "../config.js";
 import { toCanonicalDateCode } from "./dateCode.js";
+import { partsMasterByWcl } from "./partsMaster.js";
 import { formatReceivingOrderName } from "../receivingOrderName.js";
 import { allowedOrgFilter } from "./org-filter.js";
 import { assigneeFilter } from "./user-scope.js";
 import { releaseUnconfirmedDockAllocations } from "./putawayRelease.js";
 import { businessDateText } from "./dates.js";
+import { missingRequiredFields, requiredFieldsConflict, requiredFieldsForBrands } from "./requiredFields.js";
 import {
   checkOutdatedDateCode,
   recordOutdatedWarning,
@@ -227,6 +229,8 @@ interface PutAwayItemRow {
   lotCode: string | null;
   coo: string | null;
   cow: string | null;
+  /** parts-master brand (brand_config key for required_fields). */
+  partBrand: string | null;
   /** The item's own stock-location pair (item-level partitioning since
    *  2026-08-18) — the authoritative pair for the materialized lot. */
   orgId: number | null;
@@ -239,9 +243,11 @@ async function loadItemForPutAway(tx: DbOrTx, itemId: string): Promise<PutAwayIt
     sql`SELECT rii.id, rii.part_no AS "partNo", rii.wcl_item_no AS "wclItemNo", ri.receiving_order_id AS "receivingOrderId",
                rii.received_qty AS "received", rii.picked_qty AS "picked", rii.put_away_qty AS "putAway",
                rii.date_code AS "dateCode", rii.lot_code AS "lotCode", rii.coo, rii.cow,
-               rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode"
+               rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode",
+               pm.brand AS "partBrand"
         FROM receiving_invoice_items rii
         JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+        LEFT JOIN ${partsMasterByWcl} pm ON pm.wcl_item_no = rii.wcl_item_no
         WHERE rii.id = ${itemId}`
   );
   if (!item) throw new HTTPException(404, { message: "receiving_invoice_item_not_found" });
@@ -933,6 +939,24 @@ export async function recordPutAwayScan(
     await releaseUnconfirmedDockAllocations(tx, item.receivingOrderId, input.actorId);
     const remaining = await remainingAfterStaged(tx, item);
     if (input.qty > remaining) throw new HTTPException(409, { message: "scanned_qty_exceeds_remaining" });
+
+    // Brand required_fields (spec 2026-12-17-brand-required-fields): the
+    // item's parts-master brand gates the scan. Effective value = explicit
+    // input ?? the item's stored declaration — the same chain the COALESCE
+    // write below uses, so a declaration that already carries the value is
+    // not "missing".
+    const required = await requiredFieldsForBrands(tx, [item.partBrand]);
+    if (required.length > 0) {
+      const missing = missingRequiredFields(required, {
+        dateCode: input.dateCode ?? item.dateCode,
+        coo: input.coo ?? item.coo,
+        cow: input.cow ?? item.cow,
+        lotCode: input.lotCode ?? item.lotCode,
+      });
+      if (missing.length > 0) {
+        throw requiredFieldsConflict(missing);
+      }
+    }
 
     await queryRun(
       tx,

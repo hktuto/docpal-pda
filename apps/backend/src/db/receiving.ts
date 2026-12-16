@@ -10,6 +10,7 @@ import { emitEvent } from "./events.js";
 import { normalizePartNo, parseQrRaw } from "../decode/codecs.js";
 import { listDateCodePeriods } from "./dateCodePeriods.js";
 import { lookupPartKeyCandidates } from "./partIdentity.js";
+import { missingRequiredFields, requiredFieldsConflict, requiredFieldsForBrands } from "./requiredFields.js";
 import { isDrawnoTableMissing, lookupPartsByDrawingNo } from "./partDrawno.js";
 import { createPutAwayTaskTx } from "./putawaytasks.js";
 import { isStepEnabled, putAwayConfig, receivingSubInventoryRules, dateCodeFormat, type SubInventoryRuleGroup } from "../config.js";
@@ -271,6 +272,8 @@ export interface ScanReceivingResult extends ScanMatchCandidate {
 
 interface ScanItemRow extends ScanReceivingResult {
   partWclItemNo: string | null;
+  /** parts-master brand (brand_config key for required_fields). */
+  partBrand: string | null;
 }
 
 /** 409 with a JSON body ({message, candidates} or {message, drawingNo}) —
@@ -398,7 +401,7 @@ export async function scanReceivingOrder(
                  rii.wcl_item_no AS "wclItemNo", p.wcl_item_no AS "partWclItemNo",
                  rii.line_qty AS "lineQty", rii.received_qty AS "receivedQty",
                  rii.ctn_no AS "ctnNo", rii.date_code AS "dateCode", rii.lot_code AS "lotCode",
-                 rii.coo, rii.cow
+                 rii.coo, rii.cow, p.brand AS "partBrand"
           FROM receiving_invoice_items rii
           JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
           -- parts wcl_item_no is no longer unique on upstream-synced DBs:
@@ -480,6 +483,25 @@ export async function scanReceivingOrder(
     }
 
     const item = matches[0];
+
+    // Brand required_fields (spec 2026-12-17-brand-required-fields): the
+    // matched item's parts-master brand gates the scan BEFORE the dedup /
+    // qty guards so the operator sees the field prompt first. Effective
+    // value = explicit input ?? parsed label ?? item declaration ?? order
+    // date code — the same fallback chain the ledger write below uses, so a
+    // declaration that already carries the value is not "missing".
+    const required = await requiredFieldsForBrands(tx, [item.partBrand]);
+    if (required.length > 0) {
+      const missing = missingRequiredFields(required, {
+        dateCode: input.dateCode ?? parsed.dateCode ?? item.dateCode ?? ro.dateCode,
+        lotCode: input.lotCode ?? parsed.lotCode ?? item.lotCode,
+        coo: input.coo ?? parsed.coo ?? item.coo,
+        cow: input.cow ?? parsed.cow ?? item.cow,
+      });
+      if (missing.length > 0) {
+        throw requiredFieldsConflict(missing, { parsed });
+      }
+    }
 
     // Label dedup pre-check — reject before the qty guard so the operator
     // gets the specific error (a repeat label often also exceeds the

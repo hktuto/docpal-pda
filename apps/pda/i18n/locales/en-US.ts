@@ -629,6 +629,7 @@ export default {
           boxPickHint: "Scan the part labels inside this box — each scan queues the item.",
           boxPickAllDone: "All items picked — close to continue.",
           allocationChanged: "Allocation changed after a previous scan — remove and rescan",
+          missingRequiredFields: "This brand requires batch fields — fill them in and re-submit",
           scanShelfFirst: "Scan the shelf or box first",
           drawnoFallbackPrompt: "Drawing no {drawingNo} is not in the parts master — scan the reel's PART NAME barcode",
           drawnoFallbackBanner: "Scan the part name barcode (drawing no {drawingNo})",
@@ -874,6 +875,8 @@ export default {
         reviewPickPart: "Pick a part",
         reviewDateCode: "Date code",
         reviewLotCode: "Lot code",
+        reviewCoo: "COO",
+        reviewCow: "COW",
         reviewConfirm: "Add to accumulation",
         manualButton: "Manual entry",
         manualPart: "Part",
@@ -1266,4 +1269,20 @@ export default {
   event_picking_order_created: "New picking order {orderNo}",
   event_goods_verify_tasks_created: "{count} new goods-verify tasks",
   view: "View",
+  scan: {
+    requiredFields: {
+      title: "Fill in required batch fields",
+      hint: "This brand requires the batch fields below — they will re-submit the scan automatically.",
+      confirm: "Fill in and re-submit",
+      field: {
+        dateCode: "Date code",
+        coo: "COO (country of origin)",
+        cow: "COW (country of work)",
+        lotCode: "Lot code",
+      },
+      placeholder: {
+        dateCode: "e.g. 2610",
+      },
+    },
+  },
 } as const;

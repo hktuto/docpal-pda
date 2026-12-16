@@ -135,6 +135,7 @@ export default {
     zhHK: "繁體中文（香港）"
   },
   errors: {
+    missing_required_fields: "该品牌的标签缺少必填批次字段（{fields}），请补齐再扫。",
     picking_item_not_found: "未找到拣货项",
     operator_not_signed_in: "操作员未登录",
     scanned_part_does_not_match_allocation: "扫描料号与分配不匹配",

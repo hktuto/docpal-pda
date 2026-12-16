@@ -43,6 +43,9 @@ export type ReceivingScanOutcome =
   /** drawno_not_found 409 — the fallback mode activated (banner + prompt
    *  up); the next scan is the reel's parts-name barcode. */
   | { status: "fallback" }
+  /** missing_required_fields 409 (spec 2026-12-17-brand-required-fields) —
+   *  the page opens the supplement dialog and re-submits with the values. */
+  | { status: "missing"; missing: string[]; parsed: Record<string, string | null> }
   | { status: "error"; message: string };
 
 export interface UseReceivingScanOptions {
@@ -107,6 +110,9 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
   let lastOrderId = "";
   let lastRaw: string | undefined;
   let lastSupplierCode: string | undefined;
+  /** The failed missing-fields attempt's input — re-submitted with the
+   *  dialog values on confirm (raw preserved for server-side dedup). */
+  let lastInput: ReceivingScanInput | undefined;
 
   function isMatchConflict(
     e: unknown
@@ -125,6 +131,21 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
    *  scan into the parts-name fallback prompt instead. */
   function isDrawnoNotFound(e: unknown): e is ApiError & { body: { message: "drawno_not_found"; drawingNo?: string } } {
     return e instanceof ApiError && e.status === 409 && e.body?.message === "drawno_not_found";
+  }
+
+  /** Structured 409 missing_required_fields (spec
+   *  2026-12-17-brand-required-fields): body {message, requiredFields,
+   *  parsed} — the page opens the supplement dialog with the parsed prefill
+   *  and re-submits the SAME input plus the filled values. */
+  function isMissingRequiredFields(
+    e: unknown
+  ): e is ApiError & { body: { message: "missing_required_fields"; requiredFields: unknown } } {
+    return (
+      e instanceof ApiError &&
+      e.status === 409 &&
+      e.body?.message === "missing_required_fields" &&
+      Array.isArray(e.body.requiredFields)
+    );
   }
 
   async function submit(
@@ -218,6 +239,18 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
         reviewOpen.value = true;
         return { status: "review" };
       }
+      // Missing required batch fields (spec 2026-12-17-brand-required-fields):
+      // snapshot the input so the dialog confirm re-submits the SAME scan
+      // plus the supplemented values.
+      if (isMissingRequiredFields(e)) {
+        lastOrderId = orderId;
+        lastInput = { ...input };
+        return {
+          status: "missing",
+          missing: e.body.requiredFields as string[],
+          parsed: ((e.body as Record<string, unknown>).parsed ?? {}) as Record<string, string | null>,
+        };
+      }
       return { status: "error", message: errorMessage(e) };
     }
   }
@@ -298,6 +331,34 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
   }
 
   /** Review-modal pick: resend with the candidate's part number + chosen qty. */
+  /** Dialog cancel / a page-driven path (manual entry bypasses submit):
+   *  set the re-submit context explicitly before opening the dialog. */
+  function setMissingContext(input: ReceivingScanInput): void {
+    lastInput = { ...input };
+  }
+
+  /** Required-fields dialog confirm: re-submit the failed input plus the
+   *  supplemented batch values. Returns the same outcome shape so the page
+   *  can surface a follow-up error; success closes the page's dialog. */
+  async function resubmitWithFields(
+    values: { dateCode: string; coo: string; cow: string; lotCode: string }
+  ): Promise<ReceivingScanOutcome> {
+    if (!lastOrderId || !lastInput) return { status: "error", message: "missing scan context" };
+    applying.value = true;
+    try {
+      const result = await submit(lastOrderId, {
+        ...lastInput,
+        dateCode: values.dateCode || undefined,
+        coo: values.coo || undefined,
+        cow: values.cow || undefined,
+        lotCode: values.lotCode || undefined,
+      }, lastSupplierCode);
+      return result;
+    } finally {
+      applying.value = false;
+    }
+  }
+
   async function pickCandidate(
     candidate: ReceivingScanCandidate,
     qty: number
@@ -371,5 +432,7 @@ export function useReceivingScan(options: UseReceivingScanOptions = {}) {
     drawnoPrompt,
     submitFallbackScan,
     cancelFallback,
+    resubmitWithFields,
+    setMissingContext,
   };
 }

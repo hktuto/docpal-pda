@@ -26,6 +26,9 @@ export interface SupplierQrcodeTemplate {
   barcodeTypes?: string[] | null;
   /** parts.brand values this supplier covers — brand-scoped template lookup. */
   brands?: string[] | null;
+  /** Per-brand REQUIRED batch fields (brand rows only, spec
+   *  2026-12-17-brand-required-fields) — picking/ad-hoc queue pre-gate. */
+  requiredFields?: string[] | null;
 }
 
 /** Request for POST /scan/drawno-learn — the NCC fallback scan (owner

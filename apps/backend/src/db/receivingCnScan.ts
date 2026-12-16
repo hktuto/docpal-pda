@@ -10,6 +10,8 @@ import { emitEvent } from "./events.js";
 import { cnOrderPair } from "./receivingCn.js";
 import { assigneeFilter } from "./user-scope.js";
 import { normalizePartNo } from "../decode/codecs.js";
+import { partsMasterByWcl } from "./partsMaster.js";
+import { missingRequiredFields, requiredFieldsConflict, requiredFieldsForBrands, type RequiredField } from "./requiredFields.js";
 import { bumpCnScanRevision, lockCnScanningOrder } from "./cnScanConcurrency.js";
 import { businessDateText } from "./dates.js";
 
@@ -76,6 +78,8 @@ export interface CnScanItemRow {
   scanNote: string | null;
   scannedAt: Date | null;
   scannedBy: string | null;
+  /** parts-master brand (brand_config key for required_fields). */
+  partBrand: string | null;
 }
 
 const CN_SCAN_ITEM_SELECT = sql`
@@ -87,9 +91,11 @@ const CN_SCAN_ITEM_SELECT = sql`
     rii.coo, rii.cow, rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode",
     rii.scan_status AS "scanStatus", rii.scan_qty AS "scanQty",
     rii.scan_reason AS "scanReason", rii.scan_note AS "scanNote",
-    rii.scanned_at AS "scannedAt", rii.scanned_by AS "scannedBy"
+    rii.scanned_at AS "scannedAt", rii.scanned_by AS "scannedBy",
+    pm.brand AS "partBrand"
   FROM receiving_invoice_items_cn rii
   JOIN receiving_invoices_cn ri ON ri.id = rii.receiving_invoice_id
+  LEFT JOIN ${partsMasterByWcl} pm ON pm.wcl_item_no = rii.wcl_item_no
 `;
 
 interface CnScanningOrder {
@@ -521,6 +527,33 @@ export async function scanCnTaskAggregate(
         }
       }
       const eventQty = credits.reduce((sum, { take }) => sum + take, 0);
+      // Brand required_fields (spec 2026-12-17-brand-required-fields): every
+      // credited line's parts-master brand gates the event — a line whose
+      // required field has an empty effective value (explicit input ?? the
+      // item's stored declaration; an explicit null clears it and is judged
+      // missing) rejects the WHOLE request before any credit/write, so the
+      // operator supplements the values and re-submits the same clientScanId
+      // (the failed attempt wrote nothing — no request_hash row, no dedup).
+      const required = await requiredFieldsForBrands(
+        tx,
+        credits.map(({ item }) => item.partBrand)
+      );
+      if (required.length > 0) {
+        const missing = new Set<RequiredField>();
+        for (const { item } of credits) {
+          for (const f of missingRequiredFields(required, {
+            dateCode: input.dateCode ?? item.dateCode,
+            coo: input.coo ?? item.coo,
+            cow: input.cow ?? item.cow,
+            lotCode: input.lotCode ?? item.lotCode,
+          })) {
+            missing.add(f);
+          }
+        }
+        if (missing.size > 0) {
+          throw requiredFieldsConflict([...missing]);
+        }
+      }
       for (const { item, take } of credits) {
         const newQty = (item.scanQty ?? 0) + take;
         const derived = deriveCnCredit(item.lineQty, newQty);

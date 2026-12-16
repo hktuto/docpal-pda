@@ -15,6 +15,7 @@ import { lockInternalTransferOrderRow } from "./internalTransferAvailability.js"
 import { archiveAllocationDeletes, archiveAllocationShrink } from "./allocationHistory.js";
 import { isStepEnabled, outdatedStockYears, pickingFromSubinventoryOrgs, pickingShelfScan, receivingSubInventoryRules, dateCodeFormat, labelingApplyMode } from "../config.js";
 import { dateCodeRank, dateToDateCode, outdatedThresholdRank, swapDateCode, toCanonicalDateCode } from "./dateCode.js";
+import { missingRequiredFields, requiredFieldsConflict, requiredFieldsForPart } from "./requiredFields.js";
 import { lotExactDate } from "./lotExactDate.js";
 import { listDateCodePeriods } from "./dateCodePeriods.js";
 import { allowedOrgCondition, allowedOrgFilter } from "./org-filter.js";
@@ -2695,6 +2696,10 @@ export async function scanPickingItem(
     // lot-date fallback stamps the scanned_date_code when the label decoded
     // no explicit date but carried a decodable lot (KOA-type brands).
     const fields = await scannedFieldsWithLotDate(tx, item.partNo, scannedPackageFields(input, fmt));
+    // Brand required_fields (spec 2026-12-17-brand-required-fields): resolved
+    // once for the item's part key (HK rows carry wcl_item_no, VMI rows the
+    // MPN — requiredFieldsForPart matches both). Empty setting = no gate.
+    const requiredFields = await requiredFieldsForPart(tx, item.partNo);
     for (const p of portions) {
       const pid = newId();
       // Case C: the physical reel's code (the scanned one) is what shipped —
@@ -2709,6 +2714,18 @@ export async function scanPickingItem(
       const lotCode = p.lotCode ?? input.lotCode ?? null;
       const coo = p.coo ?? input.coo ?? null;
       const cow = p.cow ?? input.cow ?? null;
+      // Brand required_fields (spec 2026-12-17-brand-required-fields): the
+      // part's brand gates the portion — the four batch expressions above are
+      // exactly what lands on the package row (source attrs ?? scan body), so
+      // an empty effective value here means the package would carry an empty
+      // required field. The throw rolls back the whole tx (the client queue's
+      // pre-gate is the primary catch; this is the authority).
+      if (requiredFields.length > 0) {
+        const missing = missingRequiredFields(requiredFields, { dateCode, coo, cow, lotCode });
+        if (missing.length > 0) {
+          throw requiredFieldsConflict(missing);
+        }
+      }
       // Empty scanned fields normalize to NULL — the scanned_* columns mean
       // "the label carried this value" and NULL drives the verify/measuring
       // fallback to the stored source snapshot (legacy behavior). The scanned
@@ -3139,6 +3156,12 @@ export async function scanPickingOrderReel(
     // the exact internal_transfer_packages link.
     const at = now();
     const fields = await scannedFieldsWithLotDate(tx, partNo, scannedPackageFields(input, fmt));
+    // Brand required_fields (spec 2026-12-17-brand-required-fields): the
+    // part's brand gates the scan — package fields are
+    // source attrs ?? scan body, judged per portion below (empty = the
+    // package would carry an empty required field). The throw rolls back the
+    // whole tx; the client queue's pre-gate is the primary catch.
+    const requiredFields = await requiredFieldsForPart(tx, partNo);
     const packageIds: string[] = [];
     // Case C: the physical reel's code (the scanned one) is what shipped —
     // the package + ledger carry it while the consumed lot row is untouched.
@@ -3146,8 +3169,17 @@ export async function scanPickingOrderReel(
       caseC && scannedLabelDateCode ? scannedLabelDateCode : (p.dateCode ?? scannedLabelDateCode);
     for (const p of portions) {
       const pid = newId();
-      packageIds.push(pid);
       const dateCode = portionDateCode(p);
+      const lotCode = p.lotCode ?? input.lotCode ?? null;
+      const coo = p.coo ?? input.coo ?? null;
+      const cow = p.cow ?? input.cow ?? null;
+      if (requiredFields.length > 0) {
+        const missing = missingRequiredFields(requiredFields, { dateCode, coo, cow, lotCode });
+        if (missing.length > 0) {
+          throw requiredFieldsConflict(missing);
+        }
+      }
+      packageIds.push(pid);
       await queryRun(
         tx,
         sql`INSERT INTO picking_packages (id, picking_item_id, picking_part_no, picking_order_id, source_type, source_id, qty,
@@ -3157,7 +3189,7 @@ export async function scanPickingOrderReel(
                                          reel_identity, created_date, last_update_date)
             VALUES (${pid}, NULL, ${partNo}, ${orderId}, ${p.sourceType}, ${p.sourceId}, ${p.qty},
                     ${p.receivingInvoiceItemId},
-                    ${dateCode}, ${p.lotCode ?? input.lotCode ?? null}, ${p.coo ?? input.coo ?? null}, ${p.cow ?? input.cow ?? null}, ${input.barcode ?? null},
+                    ${dateCode}, ${lotCode}, ${coo}, ${cow}, ${input.barcode ?? null},
                     ${input.scannedPartNo ?? null}, ${input.scannedWclItemNo ?? null}, ${fields.scannedDrawingNo},
                     ${fields.scannedDateCode}, ${fields.scannedLotCode}, ${fields.scannedCoo}, ${fields.scannedCow},
                     ${reelIdentity}, ${at}, ${at})`

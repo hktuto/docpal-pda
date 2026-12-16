@@ -135,6 +135,7 @@ export default {
     zhHK: "繁體中文（香港）"
   },
   errors: {
+    missing_required_fields: "This brand's label is missing required batch fields ({fields}) — fill them in and scan again.",
     picking_item_not_found: "Picking item not found",
     operator_not_signed_in: "Operator not signed in",
     scanned_part_does_not_match_allocation: "Scanned part does not match allocation",
