@@ -9,6 +9,8 @@ import { emitEvent } from "./events.js";
 import { computeItemShelfSuggestions, type PutAwaySuggestionReason } from "./putaway.js";
 import { putAwayConfig, dateCodeFormat } from "../config.js";
 import { toCanonicalDateCode } from "./dateCode.js";
+import { partsMasterByWcl } from "./partsMaster.js";
+import { missingRequiredFields, requiredFieldsConflict, requiredFieldsForBrands } from "./requiredFields.js";
 import { assigneeFilter } from "./user-scope.js";
 import { normalizePartNo } from "../decode/codecs.js";
 import { businessDateText } from "./dates.js";
@@ -301,6 +303,8 @@ interface CnItemRow {
   drawingNo: string | null;
   orgId: number | null;
   subInventoryCode: string | null;
+  /** parts-master brand (brand_config key for required_fields). */
+  partBrand: string | null;
 }
 
 async function loadCnItem(tx: DbOrTx, itemId: string): Promise<CnItemRow> {
@@ -311,9 +315,11 @@ async function loadCnItem(tx: DbOrTx, itemId: string): Promise<CnItemRow> {
                rii.received_qty AS "received", rii.picked_qty AS "picked", rii.put_away_qty AS "putAway",
                rii.date_code AS "dateCode", rii.lot_code AS "lotCode", rii.coo, rii.cow,
                rii.drawing_no AS "drawingNo",
-               rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode"
+               rii.org_id AS "orgId", rii.sub_inventory_code AS "subInventoryCode",
+               pm.brand AS "partBrand"
         FROM receiving_invoice_items_cn rii
         JOIN receiving_invoices_cn ri ON ri.id = rii.receiving_invoice_id
+        LEFT JOIN ${partsMasterByWcl} pm ON pm.wcl_item_no = rii.wcl_item_no
         WHERE rii.id = ${itemId}`
   );
   if (!item) throw new HTTPException(404, { message: "receiving_invoice_item_cn_not_found" });
@@ -457,6 +463,23 @@ export async function completeCnPutAwayTx(
       cow: entry.cow !== undefined ? entry.cow : item.cow,
       drawingNo: entry.drawingNo !== undefined ? entry.drawingNo : item.drawingNo,
     };
+    // Brand required_fields (spec 2026-12-17-brand-required-fields): the
+    // item's parts-master brand gates the entry BEFORE any mutation (the
+    // failed commit rolls back whole — but the earlier check spares the
+    // stamp-back). `scanned` IS the effective value (provided-even-null wins
+    // over the declaration; absent falls back to it).
+    const required = await requiredFieldsForBrands(tx, [item.partBrand]);
+    if (required.length > 0) {
+      const missing = missingRequiredFields(required, {
+        dateCode: scanned.dateCode,
+        coo: scanned.coo,
+        cow: scanned.cow,
+        lotCode: scanned.lotCode,
+      });
+      if (missing.length > 0) {
+        throw requiredFieldsConflict(missing);
+      }
+    }
     if (
       entry.dateCode !== undefined || entry.lotCode !== undefined ||
       entry.coo !== undefined || entry.cow !== undefined || entry.drawingNo !== undefined

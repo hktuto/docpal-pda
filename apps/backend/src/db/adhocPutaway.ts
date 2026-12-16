@@ -5,6 +5,7 @@ import { inventoryLots } from "./schema/inventory.js";
 import { inventoryTransactions } from "./schema/audit.js";
 import { shelves, parts, subInventories, users } from "./schema/master.js";
 import { inventoryLabels } from "./schema/inventory-labels.js";
+import { missingRequiredFields, requiredFieldsConflict, requiredFieldsForBrands } from "./requiredFields.js";
 import { newId } from "./id.js";
 import { now } from "./now.js";
 import type { DbOrTx } from "./query.js";
@@ -208,18 +209,17 @@ export async function commitAdHocPutAway(
           .flatMap((item) => [normalizePartNo(item.partNo), normalizePartNo(item.wclItemNo ?? "")])
           .filter(Boolean)
       ),
-    ];
-    const matchedParts = await tx
-      .select({ partNo: parts.partNo, wclItemNo: parts.wclItemNo })
+    ];    const matchedParts = await tx
+      .select({ partNo: parts.partNo, wclItemNo: parts.wclItemNo, brand: parts.brand })
       .from(parts)
       .where(or(
         inArray(normPartExpr(parts.partNo), partKeys),
         inArray(normPartExpr(parts.wclItemNo), partKeys)
       ));
-    const normalizedMap = new Map<string, { partNo: string; wclItemNo: string }>();
+    const normalizedMap = new Map<string, { partNo: string; wclItemNo: string; brand: string | null }>();
     for (const p of matchedParts) {
-      normalizedMap.set(normalizePartNo(p.partNo), { partNo: p.partNo, wclItemNo: p.wclItemNo });
-      normalizedMap.set(normalizePartNo(p.wclItemNo), { partNo: p.partNo, wclItemNo: p.wclItemNo });
+      normalizedMap.set(normalizePartNo(p.partNo), { partNo: p.partNo, wclItemNo: p.wclItemNo, brand: p.brand });
+      normalizedMap.set(normalizePartNo(p.wclItemNo), { partNo: p.partNo, wclItemNo: p.wclItemNo, brand: p.brand });
     }
     for (const item of items) {
       let match = normalizedMap.get(normalizePartNo(item.partNo));
@@ -236,6 +236,14 @@ export async function commitAdHocPutAway(
       item.partNo = match.partNo;
       item.wclItemNo = match.wclItemNo;
     }
+    // Per-item parts-master brand (required_fields brand_config key; the
+    // batch brand is only the fallback for brandless master rows).
+    const itemMasterBrands = new Map<string, string | null>();
+    for (const item of items) {
+      const match = normalizedMap.get(normalizePartNo(item.partNo)) ??
+        (item.wclItemNo ? normalizedMap.get(normalizePartNo(item.wclItemNo)) : undefined);
+      itemMasterBrands.set(item.partNo, match?.brand ?? null);
+    }
 
     // 3. For each item: find-or-create lot, increment qty, write ledger
     const lotCache = new Map<string, string>(); // key → lot id
@@ -247,6 +255,18 @@ export async function commitAdHocPutAway(
       // ledger rows and the audit snapshot store canonical YYWW (spec
       // 2026-10-22-datecode-format-config-design.md).
       item.dateCode = toCanonicalDateCode(item.dateCode, fmt);
+      // Brand required_fields (spec 2026-12-17-brand-required-fields): the
+      // item's parts-master brand gates the entry (batch brand as the
+      // fallback when the master row is brandless), judged AFTER the
+      // canonicalization above. The PDA pre-gates with the locked batch
+      // brand — this server check is the authority.
+      const required = await requiredFieldsForBrands(tx, [itemMasterBrands.get(item.partNo) ?? brand]);
+      if (required.length > 0) {
+        const missing = missingRequiredFields(required, item);
+        if (missing.length > 0) {
+          throw requiredFieldsConflict(missing);
+        }
+      }
       const { lotId } = await creditLotTx(tx, { ...item, shelfCode }, lotCache);
 
       // Write ledger row
