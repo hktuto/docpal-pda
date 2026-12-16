@@ -3231,6 +3231,83 @@ test("reel scan date-code targeting: exact match first regardless of FIFO order;
   assert.equal(pkg!.dateCode, "2636");
 });
 
+// --- reel scan shelf scope (HK 2026-12-18 fix) ----------------------------------
+
+/** HK 2026-12-18 TH05 case: an order's part is allocated across several
+ *  shelves (TH05 manual 124800 created earlier, TH04 72000 + itemB 96000
+ *  created later — all the same date code). Scanning the TH04 shelf must
+ *  consume ONLY TH04's allocations; before the fix the FIFO walk ate TH05's
+ *  allocation first, resolveScannedShelfLot sourced the portions from TH04's
+ *  lot, and reduceAllocationForPortions → bumpAllocation moved TH05's qty
+ *  onto the same item's TH04 allocation — TH05 zeroed, shelf unscannable. */
+test("reel scan shelf scope: scanning shelf A0101 must not consume (or move) shelf A0102's allocation", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const orderId = await insertPickingOrder("SO-SHELFSCOPE-REEL", "allocated");
+  const itemA = await insertPickingItem(orderId, "RK73H1JTTD1002F", 196800);
+  const itemB = await insertPickingItem(orderId, "RK73H1JTTD1002F", 96000);
+  const lot05 = await insertTargetingLot("2530", "L2530T", 124800, "A0102");
+  const lot04 = await insertTargetingLot("2530", "L2530F", 168000, "A0101");
+  // created_date ordering mirrors HK: TH05's manual allocation is FIFO-earlier.
+  const alloc05 = randomUUID();
+  await client.db.execute(
+    sql`INSERT INTO allocations (id, picking_item_id, qty, inventory_lot_id, manual, created_date, last_update_date)
+        VALUES (${alloc05}, ${itemA}, 124800, ${lot05}, true, now() - interval '5 minutes', now() - interval '5 minutes')`
+  );
+  const alloc04a = await insertAllocation(itemA, lot04, 72000);
+  const alloc04b = await insertAllocation(itemB, lot04, 96000);
+
+  _setPickingShelfScanForTests("require-match");
+  try {
+    // The scanned shelf's allocations cannot cover the scan → strict 409
+    // (manual-only recompute policy); TH05's allocation must stay intact.
+    const over = await catchHttp(
+      scanPickingOrderReel(client.db, orderId, {
+        actorId, partNo: "RK73H1JTTD1002F", qty: 168001,
+        dateCode: "2530", shelfCode: "A0101", barcode: "REEL-SCOPE-0",
+      })
+    );
+    assert.equal(over.status, 409);
+    assert.equal((await over.res!.text()).includes("reel_no_allocation_for_part"), true);
+    assert.equal(await allocationQtyOf(alloc05), 124800);
+
+    // Exactly the HK scan shape: the full TH04 coverage in one reel scan.
+    const scan = await scanPickingOrderReel(client.db, orderId, {
+      actorId, partNo: "RK73H1JTTD1002F", qty: 168000,
+      dateCode: "2530", shelfCode: "A0101", barcode: "REEL-SCOPE-1",
+    });
+    assert.equal(scan.packageIds.length, 2);
+    // TH05's manual allocation untouched; TH04's allocations drained.
+    assert.equal(await allocationQtyOf(alloc05), 124800);
+    assert.equal(await allocationQtyOf(alloc04a), 0);
+    assert.equal(await allocationQtyOf(alloc04b), 0);
+    // Every package + PICK ledger row sources the scanned shelf's lot only.
+    const sources = await queryAll<{ sourceId: string }>(
+      client.db,
+      sql`SELECT source_id AS "sourceId" FROM picking_packages
+          WHERE picking_order_id = ${orderId} AND picking_item_id IS NULL`
+    );
+    assert.deepEqual(sources.map((s) => s.sourceId).sort(), [lot04, lot04].sort());
+    assert.equal(await lotQtyOf(lot04), 0);
+    assert.equal(await lotQtyOf(lot05), 124800);
+
+    // The un-scanned shelf stays scannable (the reported PDA failure).
+    const scan05 = await scanPickingOrderReel(client.db, orderId, {
+      actorId, partNo: "RK73H1JTTD1002F", qty: 124800,
+      dateCode: "2530", shelfCode: "A0102", barcode: "REEL-SCOPE-2",
+    });
+    assert.equal(scan05.packageIds.length, 1);
+    assert.equal(await allocationQtyOf(alloc05), 0);
+    const pkg05 = await queryGet<{ sourceId: string }>(
+      client.db,
+      sql`SELECT source_id AS "sourceId" FROM picking_packages WHERE id = ${scan05.packageIds[0]}`
+    );
+    assert.equal(pkg05!.sourceId, lot05);
+  } finally {
+    _setPickingShelfScanForTests("off");
+  }
+});
+
 // --- finish → receiving auto-clear discovery (2026-12-17 order-level fix) -----
 
 /** Dock fixture: an in_hand receiving order with one fully-received invoice

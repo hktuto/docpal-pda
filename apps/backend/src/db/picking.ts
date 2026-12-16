@@ -2997,14 +2997,15 @@ export async function scanPickingOrderReel(
     const scannedLabelDateCode = toCanonicalDateCode(input.dateCode, fmt);
     const scannedComparable =
       scannedLabelDateCode != null && dateCodeRank(scannedLabelDateCode) != null;
-    const allocs = await queryAll<AllocationRow & { ctnNo: string | null; lotDateCode: string | null; riiDateCode: string | null }>(
+    let allocs = await queryAll<AllocationRow & { ctnNo: string | null; lotDateCode: string | null; riiDateCode: string | null; lotShelfCode: string | null; lotBoxId: string | null }>(
       tx,
       sql`SELECT a.id, a.picking_item_id AS "pickingItemId", a.qty,
                 a.inventory_lot_id AS "inventoryLotId", a.receiving_invoice_item_id AS "receivingInvoiceItemId",
                 a.receiving_order_id AS "receivingOrderId",
                 a.internal_transfer_item_id AS "internalTransferItemId",
                 rii.ctn_no AS "ctnNo",
-                il.date_code AS "lotDateCode", rii.date_code AS "riiDateCode"
+                il.date_code AS "lotDateCode", rii.date_code AS "riiDateCode",
+                il.shelf_code AS "lotShelfCode", il.box_id AS "lotBoxId"
           FROM allocations a
           JOIN picking_items pi ON pi.id = a.picking_item_id
           LEFT JOIN receiving_invoice_items rii ON rii.id = a.receiving_invoice_item_id
@@ -3016,6 +3017,22 @@ export async function scanPickingOrderReel(
     );
     const shelfScanMode = pickingShelfScan();
     const shelfScanActive = shelfScanMode !== "off" && !!(input.shelfCode || input.boxId);
+    // Shelf-scan physical truth (HK 2026-12-18 fix): a scanned shelf/box means
+    // the operator is physically picking from THAT location, so the FIFO walk
+    // may only consume lot-pinned allocations that live there. Without this
+    // scope, scanning shelf B consumed shelf A's earlier-created allocation,
+    // and reduceAllocationForPortions → bumpAllocation moved its qty onto the
+    // same item's shelf-B allocation — zeroing an un-scanned shelf's
+    // (admin-pinned, often manual) allocation and leaving that shelf's stock
+    // unallocated and unscannable. Dock/promise sources carry no lot pin and
+    // unpinned lots (shelf/box unknown) keep the legacy move-along behavior.
+    if (shelfScanActive) {
+      allocs = allocs.filter((a) =>
+        a.inventoryLotId == null ||
+        (a.lotShelfCode == null && a.lotBoxId == null) ||
+        scannedLocationMatches(input, { shelfCode: a.lotShelfCode, boxId: a.lotBoxId })
+      );
+    }
     let caseC = false;
     const ctnWanted = input.ctnNo?.trim() || null;
     if (ctnWanted) {
