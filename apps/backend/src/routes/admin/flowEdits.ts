@@ -10,6 +10,7 @@ import { overrideReceivingOrderStatus } from "../../db/receiving.js";
 import { allocateForReceivingOrder, awaitAllocationTask } from "../../db/allocate.js";
 import { commitShelfExchange } from "../../db/shelfExchange.js";
 import { moveLotShelf } from "../../db/adminShelfMove.js";
+import { deleteStockFromLots, type DeleteStockItemInput } from "../../db/adminStockDelete.js";
 import { actorFrom } from "../../auth/middleware.js";
 
 // Thin routes over db/adminedits.ts — admin console edits to flow data.
@@ -281,6 +282,35 @@ adminFlowEditsRoute.post("/inventory-lots/:id/split-shelf", async (c) => {
       qty: qty as number,
       actorId: actorFrom(c).id,
     }),
+    200
+  );
+});
+
+// Stock-search delete stock (spec
+// docs/superpowers/specs/2026-12-18-stock-search-delete-stock.md): one
+// endpoint for both modes — { items: [{ lotId }] } deletes the WHOLE lot
+// (batch bar, requires allocated = 0), { items: [{ lotId, qty }] } deducts
+// the given qty from the lot (per-row 🗑, capped at available; the lot row
+// goes when its total reaches 0). Each item validates independently and
+// fails with its own error code (per-item results, never a silent skip);
+// every deletion writes a negative ADJUST ledger row as the audit trail.
+// The 10 s undo lives client-side (delayed submission) — the server sees
+// only committed deletes.
+adminFlowEditsRoute.post("/inventory-lots/delete-stock", async (c) => {
+  const body = await readJson(c);
+  const rawItems = Array.isArray(body.items) ? body.items : null;
+  if (!rawItems) throw new HTTPException(400, { message: "items is required" });
+  const items: DeleteStockItemInput[] = rawItems.map((raw) => {
+    const r = raw as Record<string, unknown>;
+    const lotId = typeof r.lotId === "string" ? r.lotId.trim() : "";
+    if (!lotId) throw new HTTPException(400, { message: "each item needs a lotId" });
+    if (r.qty === undefined || r.qty === null) return { lotId };
+    if (typeof r.qty !== "number" || !Number.isInteger(r.qty) || r.qty < 0)
+      throw new HTTPException(400, { message: "qty must be a non-negative integer" });
+    return { lotId, qty: r.qty };
+  });
+  return c.json(
+    await deleteStockFromLots(db, { items, actorId: actorFrom(c).id }),
     200
   );
 });

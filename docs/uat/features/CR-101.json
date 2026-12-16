@@ -1,0 +1,11 @@
+{
+  "id": "ADM-047",
+  "app": "Admin",
+  "module": "Issues & stock",
+  "name": "Stock-search delete stock (刪除庫存) — batch select → toolbar 刪除庫存 deletes whole selected lots (allocated lots blocked in the confirm dialog); per-row 🗑 deletes a partial qty (double confirm, capped at available); both run a 10 s client-side undo countdown (delayed commit, undo = cancel) and write a negative ADJUST ledger row",
+  "tester": "",
+  "testDate": "",
+  "result": "",
+  "bugIds": "",
+  "remarks": "Spec docs/superpowers/specs/2026-12-18-stock-search-delete-stock.md; backend POST /admin/inventory-lots/delete-stock {items:[{lotId,qty?}]} (db/adminStockDelete.ts), ledger row detached when the lot row is deleted; shelf-exchange rows referencing a deleted lot are removed"
+}

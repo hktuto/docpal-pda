@@ -167,6 +167,137 @@ async function confirmSplitShelf() {
   }
 }
 
+// --- delete stock (batch whole-lot + per-row partial) ------------------------
+// Spec docs/superpowers/specs/2026-12-18-stock-search-delete-stock.md: both
+// modes confirm in a dialog, then run a 10 s client-side countdown (undo =
+// cancel, data untouched); the request only fires when the countdown
+// expires. Leaving the page / refreshing cancels (never commits) — the
+// pending state is component-local and the timer is cleared on unmount.
+const DELETE_COUNTDOWN_SECONDS = 10;
+
+type PendingDeleteItem = { lotId: string; qty?: number; label: string };
+type PendingDelete = {
+  kind: "batch" | "row";
+  /** Human summary for the undo toast. */
+  label: string;
+  items: PendingDeleteItem[];
+  endsAt: number;
+};
+const pendingDelete = ref<PendingDelete | null>(null);
+const pendingSeconds = ref(0);
+let countdownTimer: ReturnType<typeof setInterval> | undefined;
+
+const partLabel = (l: StockSearchLot) => `${l.wclItemNo ?? l.partNo}（${l.totalQty}）`;
+
+function startPendingDelete(pending: Omit<PendingDelete, "endsAt">) {
+  stopCountdown();
+  pendingDelete.value = { ...pending, endsAt: Date.now() + DELETE_COUNTDOWN_SECONDS * 1000 };
+  pendingSeconds.value = DELETE_COUNTDOWN_SECONDS;
+  countdownTimer = setInterval(() => {
+    const p = pendingDelete.value;
+    if (!p) return stopCountdown();
+    const left = Math.ceil((p.endsAt - Date.now()) / 1000);
+    if (left <= 0) {
+      stopCountdown();
+      void commitPendingDelete();
+    } else {
+      pendingSeconds.value = left;
+    }
+  }, 250);
+}
+
+function stopCountdown() {
+  if (countdownTimer) clearInterval(countdownTimer);
+  countdownTimer = undefined;
+}
+
+// Page leave / refresh = cancel the pending delete (never commits).
+onBeforeUnmount(stopCountdown);
+
+function cancelPendingDelete() {
+  stopCountdown();
+  pendingDelete.value = null;
+  pendingSeconds.value = 0;
+  wipeMessage.value = t("stockSearch.deleteCancelled");
+}
+
+async function commitPendingDelete() {
+  const pending = pendingDelete.value;
+  if (!pending) return;
+  pendingDelete.value = null;
+  pendingSeconds.value = 0;
+  error.value = "";
+  const labelByLotId = new Map(pending.items.map((it) => [it.lotId, it.label]));
+  try {
+    const res = await flow.deleteStock(pending.items.map((it) => ({ lotId: it.lotId, qty: it.qty })));
+    const failed = res.results.filter((r) => !r.ok);
+    const deletedLots = res.results.filter((r) => r.ok && r.lotDeleted).length;
+    const deletedQty = res.results.reduce((s, r) => (r.ok ? s + r.deletedQty : s), 0);
+    if (failed.length > 0) {
+      error.value = failed
+        .map((f) => `${labelByLotId.get(f.lotId) ?? f.lotId}: ${f.error}`)
+        .join("； ");
+    } else {
+      wipeMessage.value = t("stockSearch.deleteDone", { lots: deletedLots, qty: deletedQty });
+    }
+    await search();
+  } catch (e: any) {
+    error.value = e?.message ?? String(e);
+  }
+}
+
+// Batch mode: confirm dialog lists the selected lots; lots with allocated
+// qty are shown blocked and excluded from the request.
+const batchDeleteOpen = ref(false);
+const deletableSelectedLots = computed(() => selectedLots.value.filter((l) => l.allocatedQty === 0));
+const blockedSelectedLots = computed(() => selectedLots.value.filter((l) => l.allocatedQty > 0));
+const batchDeleteTotalQty = computed(() => deletableSelectedLots.value.reduce((s, l) => s + l.totalQty, 0));
+
+function openBatchDelete() {
+  if (selectedLots.value.length === 0 || pendingDelete.value) return;
+  batchDeleteOpen.value = true;
+}
+
+async function confirmBatchDelete() {
+  const lots = deletableSelectedLots.value;
+  if (lots.length === 0 || pendingDelete.value) return;
+  batchDeleteOpen.value = false;
+  startPendingDelete({
+    kind: "batch",
+    label: t("stockSearch.deleteBatchLabel", { count: lots.length, qty: batchDeleteTotalQty.value }),
+    items: lots.map((l) => ({ lotId: l.lotId, label: partLabel(l) })),
+  });
+}
+
+// Row mode: qty dialog → second confirm dialog → countdown.
+const rowDeleteLot = ref<StockSearchLot | null>(null);
+const rowDeleteQty = ref<number | null>(null);
+const rowDeleteConfirmOpen = ref(false);
+
+function openRowDelete(lot: StockSearchLot) {
+  if (pendingDelete.value) return;
+  rowDeleteLot.value = lot;
+  rowDeleteQty.value = lot.availableQty > 0 ? lot.availableQty : null;
+}
+
+function gotoRowDeleteConfirm() {
+  const lot = rowDeleteLot.value;
+  const qty = rowDeleteQty.value;
+  if (!lot || !qty || qty < 1 || qty > lot.availableQty) return;
+  rowDeleteConfirmOpen.value = true;
+}
+
+function confirmRowDelete() {
+  const lot = rowDeleteLot.value;
+  const qty = rowDeleteQty.value;
+  if (!lot || !qty || !rowDeleteConfirmOpen.value) return;
+  rowDeleteConfirmOpen.value = false;
+  const label = `${lot.wclItemNo ?? lot.partNo} −${qty}`;
+  rowDeleteLot.value = null;
+  rowDeleteQty.value = null;
+  startPendingDelete({ kind: "row", label, items: [{ lotId: lot.lotId, qty, label }] });
+}
+
 async function saveLotEdit(fields: Partial<Record<"dateCode" | "coo" | "cow" | "drawingNo", string | null>>) {
   const lots = editLots.value;
   if (!lots || Object.keys(fields).length === 0) {
@@ -723,6 +854,16 @@ const {
         <button class="btn btn-small btn-primary" @click="openBatchMoveShelf">
           {{ $t("stockSearch.moveShelf") }}
         </button>
+        <button
+          class="btn btn-small btn-danger"
+          :disabled="pendingDelete !== null || deletableSelectedLots.length === 0"
+          :title="
+            deletableSelectedLots.length === 0 ? $t('stockSearch.deleteNone') : undefined
+          "
+          @click="openBatchDelete"
+        >
+          {{ $t("stockSearch.deleteStock") }}
+        </button>
         <button class="btn btn-small" @click="selected = new Set()">
           {{ $t("admin.pages.receiving.clearSelection") }}
         </button>
@@ -741,6 +882,12 @@ const {
               <button class="btn-icon" :title="$t('lotHistory.open')" @click="openLotHistory(row)">🕒</button>
               <button class="btn-icon" :title="$t('admin.pages.receiving.editDetail')" @click="openLotEdit(row)">✏️</button>
               <button class="btn-icon" :title="$t('stockSearch.splitShelf')" @click="openSplitShelf(row)">✂️</button>
+              <button
+                class="btn-icon"
+                :title="$t('stockSearch.deleteStock')"
+                :disabled="pendingDelete !== null || row.availableQty === 0"
+                @click="openRowDelete(row)"
+              >🗑️</button>
             </span>
           </template>
           <template #cell-description="{ row }">
@@ -772,6 +919,12 @@ const {
                 <button class="btn-icon" :title="$t('lotHistory.open')" @click="openLotHistory(row)">🕒</button>
                 <button class="btn-icon" :title="$t('admin.pages.receiving.editDetail')" @click="openLotEdit(row)">✏️</button>
                 <button class="btn-icon" :title="$t('stockSearch.splitShelf')" @click="openSplitShelf(row)">✂️</button>
+                <button
+                  class="btn-icon"
+                  :title="$t('stockSearch.deleteStock')"
+                  :disabled="pendingDelete !== null || row.availableQty === 0"
+                  @click="openRowDelete(row)"
+                >🗑️</button>
               </span>
             </template>
             <template #cell-description="{ row }">
@@ -866,6 +1019,94 @@ const {
           </button>
         </div>
       </div>
+    </div>
+
+    <!-- Delete stock, batch mode: whole-lot confirm (allocated lots blocked) -->
+    <div v-if="batchDeleteOpen" class="overlay" @click.self="batchDeleteOpen = false">
+      <div class="dialog" role="dialog" :aria-label="$t('stockSearch.deleteBatchTitle')">
+        <h2>{{ $t("stockSearch.deleteBatchTitle") }}</h2>
+        <p class="muted">{{ $t("stockSearch.deleteBatchDesc", { count: deletableSelectedLots.length, qty: batchDeleteTotalQty }) }}</p>
+        <ul class="delete-lot-list">
+          <li v-for="l in selectedLots" :key="l.lotId">
+            {{ partLabel(l) }}
+            <span v-if="l.allocatedQty > 0" class="muted">
+              — {{ $t("stockSearch.deleteBlockedLot", { qty: l.allocatedQty }) }}
+            </span>
+          </li>
+        </ul>
+        <p v-if="blockedSelectedLots.length > 0" class="muted">
+          {{ $t("stockSearch.deleteBlockedNote", { count: blockedSelectedLots.length }) }}
+        </p>
+        <p class="muted">{{ $t("stockSearch.deleteUndoHint") }}</p>
+        <div class="dialog-actions">
+          <button class="btn" @click="batchDeleteOpen = false">{{ $t("admin.common.cancel") }}</button>
+          <button
+            class="btn btn-danger"
+            :disabled="deletableSelectedLots.length === 0"
+            @click="confirmBatchDelete"
+          >
+            {{ $t("stockSearch.deleteConfirmButton") }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Delete stock, row mode step 1: qty to deduct -->
+    <div v-if="rowDeleteLot" class="overlay" @click.self="rowDeleteLot = null">
+      <div class="dialog" role="dialog" :aria-label="$t('stockSearch.deleteRowTitle')">
+        <h2>{{ $t("stockSearch.deleteRowTitle") }}</h2>
+        <div class="split-summary">
+          <div>{{ rowDeleteLot.wclItemNo ?? rowDeleteLot.partNo }}</div>
+          <div class="muted">
+            {{ $t("stockSearch.splitShelfCurrentShelf") }}:
+            {{ formatShelf(rowDeleteLot.shelfCode, rowDeleteLot.shelfDisplayName) || "—" }}
+          </div>
+        </div>
+        <label class="form-row">
+          <span>{{ $t("stockSearch.deleteQtyLabel") }}</span>
+          <input v-model.number="rowDeleteQty" type="number" min="1" :max="rowDeleteLot.availableQty" />
+        </label>
+        <p class="muted">
+          {{ $t("stockSearch.deleteQtyHint", { max: rowDeleteLot.availableQty, allocated: rowDeleteLot.allocatedQty }) }}
+        </p>
+        <div class="dialog-actions">
+          <button class="btn" @click="rowDeleteLot = null">{{ $t("admin.common.cancel") }}</button>
+          <button
+            class="btn btn-danger"
+            :disabled="!rowDeleteQty || rowDeleteQty < 1 || rowDeleteQty > rowDeleteLot.availableQty"
+            @click="gotoRowDeleteConfirm"
+          >
+            {{ $t("stockSearch.deleteStock") }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Delete stock, row mode step 2: double confirm -->
+    <div v-if="rowDeleteConfirmOpen" class="overlay">
+      <div class="dialog" role="dialog" :aria-label="$t('stockSearch.deleteConfirmTitle')">
+        <h2>{{ $t("stockSearch.deleteConfirmTitle") }}</h2>
+        <p>
+          {{
+            $t("stockSearch.deleteConfirmRow", {
+              part: rowDeleteLot?.wclItemNo ?? rowDeleteLot?.partNo ?? "",
+              qty: rowDeleteQty ?? 0,
+              total: rowDeleteLot?.totalQty ?? 0,
+            })
+          }}
+        </p>
+        <p class="muted">{{ $t("stockSearch.deleteUndoHint") }}</p>
+        <div class="dialog-actions">
+          <button class="btn" @click="rowDeleteConfirmOpen = false">{{ $t("admin.common.cancel") }}</button>
+          <button class="btn btn-danger" @click="confirmRowDelete">{{ $t("stockSearch.deleteConfirmButton") }}</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 10 s undo toast — the countdown commit; undo just cancels -->
+    <div v-if="pendingDelete" class="undo-toast" role="status">
+      <span>{{ $t("stockSearch.deleteUndoToast", { seconds: pendingSeconds, desc: pendingDelete.label }) }}</span>
+      <button class="btn btn-small" @click="cancelPendingDelete">{{ $t("stockSearch.deleteUndoButton") }}</button>
     </div>
   </div>
 </template>
@@ -1007,5 +1248,30 @@ const {
 }
 .dialog p {
   margin: 0 0 0.75rem;
+}
+.delete-lot-list {
+  margin: 0 0 0.75rem;
+  padding-left: 1.25rem;
+  font-size: 0.8125rem;
+  max-height: 15rem;
+  overflow-y: auto;
+}
+.undo-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.25rem;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 1rem;
+  border: 1px solid #f0b429;
+  border-radius: 0.375rem;
+  background: #fff9e6;
+  color: #52606d;
+  font-size: 0.875rem;
+  box-shadow: 0 0.25rem 0.75rem rgba(36, 59, 83, 0.18);
+  z-index: 60;
+  max-width: min(90vw, 40rem);
 }
 </style>

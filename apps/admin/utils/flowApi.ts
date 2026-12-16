@@ -699,6 +699,18 @@ export interface StockSearchLot {
   availableQty: number;
 }
 
+/** Per-item outcome of POST /admin/inventory-lots/delete-stock (spec
+ *  docs/superpowers/specs/2026-12-18-stock-search-delete-stock.md). */
+export interface StockDeleteResult {
+  lotId: string;
+  ok: boolean;
+  error?: string;
+  deletedQty: number;
+  lotDeleted: boolean;
+  remainingTotal: number;
+  remainingAvailable: number;
+}
+
 export interface StockSearchResult {
   parts: StockSearchPart[];
   lots: StockSearchLot[];
@@ -1997,6 +2009,13 @@ export function useFlowApi() {
       lotId: string,
       fields: Partial<Record<"dateCode" | "coo" | "cow" | "drawingNo", string | null>>
     ) => api.patch(`/admin/inventory-lots/${lotId}`, fields),
+
+    // Stock-search delete stock: { items: [{ lotId }] } deletes the WHOLE
+    // lot (batch bar, requires allocated = 0); { items: [{ lotId, qty }] }
+    // deducts qty (per-row 🗑, capped at available). Per-item results —
+    // failed items carry an error code, never a silent skip.
+    deleteStock: (items: { lotId: string; qty?: number }[]) =>
+      api.post<{ results: StockDeleteResult[] }>("/admin/inventory-lots/delete-stock", { items }),
 
     // Stock-search whole-lot shelf move: the lot (including its allocated
     // qty) moves to the target shelf on the same org/sub-inventory; when the
