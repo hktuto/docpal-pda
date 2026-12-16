@@ -312,6 +312,19 @@ export const entities: Record<string, EntityConfig> = {
           { value: "yymmdd", label: "yymmdd" },
         ],
       },
+      {
+        // Required batch fields (spec 2026-12-17-brand-required-fields):
+        // enum locked to the four batch fields; empty = no enforcement.
+        key: "requiredFields",
+        label: "admin.fields.requiredFields",
+        type: "multiSelect",
+        options: [
+          { value: "date_code", label: "admin.fields.requiredField.dateCode" },
+          { value: "coo", label: "admin.fields.requiredField.coo" },
+          { value: "cow", label: "admin.fields.requiredField.cow" },
+          { value: "lot_code", label: "admin.fields.requiredField.lotCode" },
+        ],
+      },
       { key: "remark", label: "admin.fields.remark", type: "text" },
     ],
     extraColumns: [

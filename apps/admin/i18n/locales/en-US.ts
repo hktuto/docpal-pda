@@ -270,6 +270,13 @@ export default {
       barcodeTypes: "Scanner whitelist",
       barcodeTypesHint: "JSON array of hardware-scanner symbologies, e.g. [\"QR CODE\", \"PDF417\"]; empty (null) = unrestricted.",
       dateCodeFormat: "Date-code display format",
+      requiredFields: "Required batch fields",
+      requiredField: {
+        dateCode: "Date code",
+        coo: "COO (country of origin)",
+        cow: "COW (country of work)",
+        lotCode: "Lot code",
+      },
       brandConfig: "Brand",
       brandConfigHint: "brand_config.id — see the /brand-configs list.",
       qrTemplate: "QR template (regex)",

@@ -20,6 +20,10 @@ export interface ScanTemplateRow {
   source?: "brand";
   /** brand-profile row id (qr_code_profiles.id) — supplier rows omit it. */
   profileId?: string;
+  /** Per-brand REQUIRED batch fields (spec
+   *  2026-12-17-brand-required-fields-design.md) — brand rows only; clients
+   *  pre-gate scans (e.g. the picking queue) before commit. */
+  requiredFields?: string[] | null;
 }
 
 /**
@@ -46,7 +50,8 @@ export async function listScanTemplates(db: AppDb): Promise<ScanTemplateRow[]> {
     db,
     sql`SELECT '' AS "supplierCode", p.qr_template AS "qrTemplate", p.qty_encoding AS "qtyEncoding",
                p.date_code_encoding AS "dateCodeEncoding", bc.barcode_types AS "barcodeTypes",
-               ARRAY[bc.brand] AS brands, 'brand' AS "source", p.id AS "profileId"
+               ARRAY[bc.brand] AS brands, 'brand' AS "source", p.id AS "profileId",
+               bc.required_fields AS "requiredFields"
         FROM qr_code_profiles p
         JOIN brand_config bc ON bc.id = p.brand_config_id
         WHERE p.active ORDER BY bc.brand, p.priority, p.name`

@@ -743,6 +743,13 @@
       "when": 1797319412018,
       "tag": "0106_productive_lucky_pierre",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797397415234,
+      "tag": "0107_panoramic_maximus",
+      "breakpoints": true
     }
   ]
 }
