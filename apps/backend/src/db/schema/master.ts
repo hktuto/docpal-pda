@@ -1,6 +1,7 @@
 import { pgTable, foreignKey, index, unique, uniqueIndex, text, varchar, bigint, integer, boolean, numeric, real, timestamp, date, jsonb } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { now } from "../now.js";
+import type { RequiredField } from "../requiredFields.js";
 
 // Local users table; a ucenter_user integration may replace this later
 // (syncable by username). password_hash holds scrypt:N:r:p:salt:hash (see
@@ -120,6 +121,12 @@ export const brandConfig = pgTable("brand_config", {
   // Per-brand DISPLAY date-code format migrated from flow config
   // dateCodeBrandFormats ("wwyy"|"yyww"|"yymm"|"yymmdd"); null = fall back to dateCodeFormat.
   dateCodeFormat: text("date_code_format"),
+  // Per-brand REQUIRED batch fields (spec
+  // docs/superpowers/specs/2026-12-17-brand-required-fields-design.md): scans
+  // missing any listed field are rejected with 409 missing_required_fields and
+  // the PDA prompts for the values. Enum is locked to the four batch fields;
+  // null / empty array = no enforcement (current behavior).
+  requiredFields: jsonb("required_fields").$type<RequiredField[]>(),
   remark: text("remark"),
   creationDate: timestamp("creation_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
   lastUpdateDate: timestamp("last_update_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),

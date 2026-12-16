@@ -270,6 +270,13 @@ export default {
       barcodeTypes: "扫描器白名单",
       barcodeTypesHint: "硬件扫描器允许的条码格式 JSON 数组，例如 [\"QR CODE\", \"PDF417\"]；留空 (null) = 不限制。",
       dateCodeFormat: "日期码显示格式",
+      requiredFields: "必填批次栏位",
+      requiredField: {
+        dateCode: "日期码",
+        coo: "COO（原产地）",
+        cow: "COW（加工地）",
+        lotCode: "批号",
+      },
       brandConfig: "品牌",
       brandConfigHint: "brand_config.id — 可从 /brand-configs 列表取得。",
       qrTemplate: "QR 模板 (regex)",

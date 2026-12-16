@@ -16,6 +16,7 @@ import {
   brandConfig,
   qrCodeProfiles,
 } from "../../db/schema/index.js";
+import { parseRequiredFields, type RequiredField } from "../../db/requiredFields.js";
 import { createCrudRouter, reqStr, optStr, reqInt, reqNum, optInt, optStrArray, optJson, optBool, reqBool, reqLabelType, reqLabelSource, reqConditions, optDateCodeFormat } from "./crud.js";
 import { invalidateDecodeCache } from "../../decode/cache.js";
 import { parseQrRaw } from "../../decode/codecs.js";
@@ -68,6 +69,20 @@ import { parseScopeEntries, type UserScopeEntry } from "../../db/user-scope.js";
 function optId(body: Record<string, unknown>): string {
   const v = body.id;
   return typeof v === "string" && v.trim() !== "" ? v.trim() : newId();
+}
+
+// brand_config.required_fields body field: enum-validated array (spec
+// 2026-12-17-brand-required-fields). []/null → null (no enforcement); a bad
+// entry or duplicate is a 400.
+function parseRequiredFieldsOr400(raw: unknown): RequiredField[] | null {
+  if (raw === undefined || raw === null) return null;
+  const parsed = parseRequiredFields(raw);
+  if (!parsed) {
+    throw new HTTPException(400, {
+      message: "requiredFields must be an array of date_code|coo|cow|lot_code without duplicates",
+    });
+  }
+  return parsed.length > 0 ? parsed : null;
 }
 
 // shelves.sub_inventory_scopes body field: [{ orgId, code }] pairs, []/null →
@@ -161,6 +176,7 @@ adminRoute.route(
       barcodeTypes: optStrArray(b, "barcodeTypes"),
       outdatedLimitMonths: optInt(b, "outdatedLimitMonths"),
       dateCodeFormat: optDateCodeFormat(b, "dateCodeFormat"),
+      requiredFields: parseRequiredFieldsOr400(b.requiredFields),
       remark: optStr(b, "remark"),
     }),
     update: (b) => ({
@@ -168,6 +184,7 @@ adminRoute.route(
       ...(b.barcodeTypes !== undefined && { barcodeTypes: optStrArray(b, "barcodeTypes") }),
       ...(b.outdatedLimitMonths !== undefined && { outdatedLimitMonths: optInt(b, "outdatedLimitMonths") }),
       ...(b.dateCodeFormat !== undefined && { dateCodeFormat: optDateCodeFormat(b, "dateCodeFormat") }),
+      ...(b.requiredFields !== undefined && { requiredFields: parseRequiredFieldsOr400(b.requiredFields) }),
       ...(b.remark !== undefined && { remark: optStr(b, "remark") }),
       lastUpdateDate: new Date(),
     }),

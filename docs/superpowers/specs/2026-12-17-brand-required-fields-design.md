@@ -1,7 +1,7 @@
 # Brand `required_fields`（per-brand 必填欄位）design spec
 
 - 日期：2026-12-17
-- 狀態：**spec only — 待 owner 開工**（owner 2026-12-17 demo 後才落實作）
+- 狀態：**PR-1／PR-2 實作中**（owner 2026-12-18 拍板開工）；**direct 上傳路徑 out of scope**（owner 2026-12-18：上傳資料冇批次欄位，唔 enforce，PR-3 取消）
 - Owner 拍板：必填欄位集**鎖定四樣**——`date_code`、`coo`、`cow`、`lot_code`（唔做開放式欄位清單）。
 - 需求（owner 原話歸納）：`brand_config` 加 per-brand 必填欄位設定；收貨、上架、揀貨掃描時缺欄 → 引導用戶提供（PDA 補輸入後重交）；direct 上傳路徑喺 admin verify screen 攔截（**擋定警告**由 spec 提俾 owner 揀）。**空設定＝現行為**。
 
@@ -42,7 +42,7 @@ required_fields   jsonb     -- string array，每項 ∈ {"date_code","coo","cow
 - 語義：required 欄位喺對應 scan/commit 嘅 **effective value**（scan 帶入 ?? label parse ?? 既有 declaration）為空（undefined 或 trim 後空字串）就唔過——同「落地時 COALESCE 出嚟係 NULL」同一判斷，避免「label 冇但 declaration 有」誤擋。
 - **冇快取**：enforce 點每次 scan 一條 join 讀 `brand_config.required_fields`（同 `outdated_limit_months` 嘅讀法一樣；brand_config 行數少，唔值得 cache + invalidate 鏈）。
 
-Migration（`0106_brand_required_fields.sql`，冪等 pattern 照 0105）：
+Migration（`0107_panoramic_maximus.sql`，drizzle generate 後改寫成冪等，pattern 照 0105；0106 已被 master 嘅 put_away_cn_scan_events.lot_code 用咗）：
 
 ```sql
 ALTER TABLE "brand_config" ADD COLUMN IF NOT EXISTS "required_fields" jsonb;
@@ -106,21 +106,11 @@ export function requiredFieldsConflict(missing: RequiredField[]): HTTPException;
 - **Client pre-gate（重點——揀貨係 queue-first）**：`usePickingScanQueue` queue 時用 `GET /scan-templates` requiredFields（brand 由 label decode 命中嘅 template brands 或 item brand）判缺欄 → 缺就即刻開 `RequiredFieldsDialog`，補齊先入 queue；唔到 commit 先爆（operator 掃完成堆先見錯最傷）。`ManualEntryModal` 已收四欄位＋brand：required 欄位空 → commit 前標紅擋住（client 驗證；server gate 同一兜底）。
 - **不變**：picking 扣既有 `inventory_lots`（含 legacy NULL dateCode 舊 lot）唔受影響——required 只 gate「今次 scan 帶入嘅批次欄位 effective 值」，唔追溯舊 lot 內容。
 
-## Direct 上傳路徑（admin verify screen）— 兩個選項俾 owner 揀
+## Direct 上傳路徑 — owner 拍板（2026-12-18）：out of scope，唔 enforce
 
-適用：CN excel 上傳（`receiving-cn/new.vue` step-2 verify/edit，`CnExcelDraftEditor`）喺 `receivingCn.directPutAway` 開 / manifest / packlist-direct 場合（上傳即 `in_hand`，冇掃描補值機會）。Excel 而家淨帶 `dateCode` 一個批次欄位（`CnUploadItem`），coo/cow/lotCode 根本冇得輸入。
+Owner 確認：上傳嘅 Excel/packlist 本身**冇** dateCode/coo/cow/lot_code 呢啲資料欄，唔可能 enforce——**唔擋、唔警告、唔加 chip**。原 spec 兩個選項（verify screen 擋／警告＋finalize chip）**作廢**，PR-3 取消。直落單嘅批次欄位缺口只會喺之後嘅掃描 flow（上架／揀貨）或 admin 事後補錄接住。
 
-**選項 A — 擋（hard block）**：
-- `CnExcelDraftEditor` 逐行判 missing（brand 由已解 master 帶出 → requiredFields）→ 缺欄 cell 紅框 + 頂部 error banner（同 invalidQty 嘅「錯誤唔過」通道）；`submit` disabled。
-- editor 加 coo/cow/lotCode 可編輯 cell（照 dateCode cell 款），operator 可喺 verify step 補齊先出單。
-- 優點：直落單零缺口、outdated 檢查唔盲。缺點：operator 冇資料時成批卡死（COO/COW 好多時係標籤先有，excel source 冇）。
-
-**選項 B — 警告（warn + allow）**：
-- 缺欄行照出單，verify step 出 warning banner（照 ambiguousPart 通道，`2026-11-18 always-verify` 慣例：warning 同 error 兩種 banner 唔混）。
-- **直落 finalize warning chip**：admin CN 單詳情／列表出「缺必填批次欄位 N 行」chip——**同「dateCode 缺失令過期檢查盲」舊討論合流**：chip 語義統一做「呢張單有批次欄位缺口，outdated 檢查對佢盲」；點入去 `[batchNo].vue` inline edit（現成）補救。Backend：item 查詢帶 `missing_required_fields` 計數（effective value 判斷同 scan 端同 helper）。
-- 優點：唔阻營運。缺點：缺多遠靠 chip 提醒，補救係事後。
-
-**建議**：A/B 可以混合——dateCode（影響 outdated 判斷）擋、coo/cow/lotCode 警告；但落實前等 owner 揀。spec 兩邊都寫到可落地粒度。
+（歷史記錄：曾提出選項 A 擋 hard block／選項 B 警告＋chip，owner 2026-12-18 否決——上傳資料冇呢啲欄。）
 
 **Out of scope（direct 路徑）**：VMI picking excel upload——佢本來就冇批次欄位欄（揀貨時先掃標籤），由 E（揀貨）gate，verify screen 冇嘢可攔。PDA 手動收貨（`CnManualReceiptItemInput`）已收四欄位，行 B/D 同一 server gate＋client required 標示即可，唔另開 UI。
 
@@ -151,7 +141,6 @@ export function requiredFieldsConflict(missing: RequiredField[]): HTTPException;
 - **CN 掃描**：aggregate 缺欄 409；takes 模式多 brand 聯集；同 clientScanId 重交成功。
 - **Put-away HK/CN/ad-hoc**：declaration fallback 判定；CN modal 補值 payload；ad-hoc brand 鎖定下 gate。
 - **Picking**：scan-reel 缺欄 409 兜底；source snapshot fallback 判定；manual entry required 驗證。
-- **Direct**：選項 A — editor 擋 + 缺欄 cell；選項 B — 上傳成功 + order 查詢帶 missing 計數 + chip 資料。兩選項測試分開寫，按 owner 揀邊個留邊個。
 - **`GET /scan-templates`**：brand rows 帶 requiredFields。
 - 回歸：空 required_fields 下全部現有測試照綠（行為零改變）。
 
@@ -159,6 +148,6 @@ export function requiredFieldsConflict(missing: RequiredField[]): HTTPException;
 
 1. **PR-1 設定層**：migration + schema + `requiredFields.ts` helper + admin brand-configs multi-select + `GET /scan-templates` requiredFields + i18n + helper/CRUD 測試。獨立可上（零行為改變）。
 2. **PR-2 掃描 flow enforce**：五個後端 enforce 點 + 409；PDA `RequiredFieldsDialog` + 逐 flow 接線（HK receiving → CN 掃描 → put-away 三路 → picking pre-gate）＋各 flow 測試。內部可再拆 2a（收貨兩條）／2b（上架三路）／2c（揀貨）三個 PR，dialog 共用由 2a 起。
-3. **PR-3 direct 路徑**：verify screen 攔截（按 owner 揀 A/B/混合）＋ finalize warning chip＋admin 測試。
+3. ~~PR-3 direct 路徑~~ — **owner 拍板（2026-12-18）取消**：上傳 Excel/packlist 冇批次欄位資料，唔 enforce、唔警告、唔 chip，out of scope。
 
 每段完可以逐個上 prod（設定空＝零行為改變，風險遞進）。
