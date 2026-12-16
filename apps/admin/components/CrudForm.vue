@@ -58,7 +58,13 @@ onMounted(async () => {
 
 function optionsFor(f: EntityField): { value: string; label: string }[] {
   if (f.optionsSource === "customerAccounts") return customerAccountOptions.value;
-  return [];
+  // Static options (e.g. brand requiredFields enum): translate "admin." labels
+  // like selectOptionsFor does — without this a static multiSelect renders
+  // an empty list (暫無記錄).
+  return (f.options ?? []).map((o) => ({
+    value: o.value,
+    label: o.label.startsWith("admin.") ? t(o.label) : o.label,
+  }));
 }
 
 /** select fields: static options; labels starting with "admin." are i18n keys. */
