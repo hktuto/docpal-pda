@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   dateCodeRank,
   dateToDateCode,
+  isPlausibleCanonicalDateCode,
   swapDateCode,
   toCanonicalDateCode,
   toLabelDateCode,
@@ -78,6 +79,27 @@ test("toCanonicalDateCode: wwyy swaps, yyww is identity", () => {
   assert.equal(toCanonicalDateCode("123", "wwyy"), "123");
   assert.equal(toCanonicalDateCode(null, "wwyy"), null);
   assert.equal(toCanonicalDateCode(null, "yyww"), null);
+});
+
+test("isPlausibleCanonicalDateCode: windowed plausibility (2026-12-17 manual date-code report)", () => {
+  // Weeks 01–52 of the plausible year window (2015–2027).
+  assert.equal(isPlausibleCanonicalDateCode("2650"), true); // week 50 of 2026
+  assert.equal(isPlausibleCanonicalDateCode("2651"), true);
+  assert.equal(isPlausibleCanonicalDateCode("1515"), true); // 2015 boundary
+  assert.equal(isPlausibleCanonicalDateCode("2752"), true); // 2027 boundary
+  // Week 00 / 54+ invalid; week 53 only when the year has one.
+  assert.equal(isPlausibleCanonicalDateCode("2600"), false);
+  assert.equal(isPlausibleCanonicalDateCode("2654"), false);
+  assert.equal(isPlausibleCanonicalDateCode("2653"), true); // 2026 has ISO week 53
+  assert.equal(isPlausibleCanonicalDateCode("1653", new Date(Date.UTC(2017, 0, 1))), false); // 2016 has 52 ISO weeks
+  // Years outside the windowed 2015–2027 range (the 2-digit codes "00"–"14"
+  // and "28"–"99").
+  assert.equal(isPlausibleCanonicalDateCode("0111"), false); // 2001 (BUG-069-style old code)
+  assert.equal(isPlausibleCanonicalDateCode("5126"), false); // 2051 → windowed 1951
+  assert.equal(isPlausibleCanonicalDateCode("2852"), false); // 2028 → windowed 1928
+  assert.equal(isPlausibleCanonicalDateCode(""), false);
+  assert.equal(isPlausibleCanonicalDateCode("123"), false);
+  assert.equal(isPlausibleCanonicalDateCode(null), false);
 });
 
 test("toLabelDateCode: inverse of toCanonicalDateCode", () => {

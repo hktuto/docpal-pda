@@ -5,7 +5,7 @@ import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
 import { useFlowSteps } from "~/composables/useFlowSteps";
 import { playScanError, playScanSuccess } from "~/utils/scanBeep";
 import type { ParsedFields } from "~/utils/parseOcrScan";
-import { ymdQuickEntryDateCode } from "~/utils/dateCode";
+import { typedDateCodeStatus } from "~/utils/dateCode";
 import { normalizePartNo } from "~/utils/text";
 import { newClientRequestId } from "~/utils/clientRequestId";
 import { isUnknownCommitOutcome } from "~/utils/commitOutcome";
@@ -278,16 +278,16 @@ function close() {
   emit("update:modelValue", false);
 }
 
-// YYYYMMDD quick entry on the date-code field (same pattern as the
+// Date-code quick entry on the date-code field (same pattern as the
 // ad-hoc put-away batch / item inline date-code inputs): a complete, real
-// 8-digit date immediately
-// converts to the flow's label-format date code; an impossible date (e.g.
-// 20261332) shows an explicit error instead of silently committing. Shorter
-// inputs — 4-digit week codes and other label formats — pass through
-// untouched. Scan fills bypass this handler (no input event), so scanned
-// label codes are never rewritten.
+// 8-digit date immediately converts to the flow's label-format date code;
+// an impossible date (e.g. 20261332) or a 4-digit week code that is not
+// plausible under the flow's format reading (wwyy: week first — e.g.
+// 5026 = week 50 of 2026) shows an explicit error instead of silently
+// committing. Other inputs pass through untouched. Scan fills bypass this
+// handler (no input event), so scanned label codes are never rewritten.
 function onDateCodeInput() {
-  const result = ymdQuickEntryDateCode(dateCode.value, dateCodeFormat.value);
+  const result = typedDateCodeStatus(dateCode.value, dateCodeFormat.value);
   if (result.status === "converted") {
     dateCode.value = result.code;
     dateCodeError.value = false;
@@ -336,6 +336,7 @@ function handleCommitFailure(error: unknown, request: PendingManualRequest | nul
 async function commitBoxes() {
   partTouched.value = true;
   const total = props.simpleQty ? Number(qtyPerBox.value) : boxesTotal.value;
+  if (dateCodeError.value) return;
   if (!fieldsValid.value || !Number.isInteger(total) || (total as number) <= 0 || committing.value || pendingRequest.value) return;
   const request = props.idempotent ? createPendingRequest(total as number) : null;
   pendingRequest.value = request;
@@ -358,6 +359,7 @@ async function commitBoxes() {
 async function commitOneBox(qty?: number): Promise<boolean> {
   const perBox = Number(qtyPerBox.value);
   const boxQty = qty ?? perBox;
+  if (dateCodeError.value) return false;
   if (!partFilled.value || !Number.isInteger(boxQty) || boxQty <= 0 || committing.value || scanning.value || pendingRequest.value) {
     return false;
   }
@@ -640,7 +642,7 @@ async function onCameraScan() {
           @focus="focusedField = 'dateCode'"
           @blur="focusedField = null"
         />
-        <span v-if="dateCodeError" class="modal__error">{{ $t("manualEntry.dateCodeInvalid") }}</span>
+        <span v-if="dateCodeError" class="modal__error">{{ /^\d{4}$/.test(dateCode.trim()) ? $t("manualEntry.dateCodeFormatInvalid") : $t("manualEntry.dateCodeInvalid") }}</span>
       </label>
 
       <label class="modal__field">

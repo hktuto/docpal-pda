@@ -29,7 +29,7 @@
             <strong v-if="lockDate">{{ dateDisplay || dateCode || $t('internalTransfer.batch.dateFifo') }}</strong>
             <input v-else v-model="dateCode" type="text" inputmode="numeric" pattern="[0-9]*" :class="{ 'field-input--error': dateCodeError }" :placeholder="$t('internalTransfer.batch.dateFifoPlaceholder')" @input="onDateCodeInput" />
           </label>
-          <p v-if="dateCodeError" class="form-error">{{ $t('manualEntry.dateCodeInvalid') }}</p>
+          <p v-if="dateCodeError" class="form-error">{{ /^\d{4}$/.test(dateCode.trim()) ? $t('manualEntry.dateCodeFormatInvalid') : $t('manualEntry.dateCodeInvalid') }}</p>
           <p v-if="!lockDate" class="hint">{{ $t('internalTransfer.batch.dateFifoHint') }}</p>
 
           <details class="advanced-fields" :open="!!(lotCode || coo || cow)">
@@ -62,7 +62,7 @@
 import type { InternalTransferBatchEntryInput } from "~/services/types";
 import { useFlowSteps } from "~/composables/useFlowSteps";
 import { internalTransferEntryCapacity, type InternalTransferItemGroup } from "~/utils/internalTransferBatch";
-import { ymdQuickEntryDateCode } from "~/utils/dateCode";
+import { typedDateCodeStatus } from "~/utils/dateCode";
 
 const props = defineProps<{
   modelValue: boolean;
@@ -122,12 +122,13 @@ function close() {
   emit("update:modelValue", false);
 }
 
-// YYYYMMDD quick entry (same pattern as ManualEntryModal / the ad-hoc
-// put-away calendar dialog): a complete, real 8-digit date converts to the
-// flow's label-format date code; an impossible date (e.g. 20261332) shows an
-// explicit error. Shorter inputs pass through untouched.
+// Date-code quick entry (same pattern as ManualEntryModal): a complete,
+// real 8-digit date converts to the flow's label-format date code; an
+// impossible date (e.g. 20261332) or a 4-digit week code that is not
+// plausible under the flow's format reading (wwyy: week first) shows an
+// explicit error. Other inputs pass through untouched.
 function onDateCodeInput() {
-  const result = ymdQuickEntryDateCode(dateCode.value, dateCodeFormat.value);
+  const result = typedDateCodeStatus(dateCode.value, dateCodeFormat.value);
   if (result.status === "converted") {
     dateCode.value = result.code;
     dateCodeError.value = false;
@@ -139,6 +140,10 @@ function onDateCodeInput() {
 function save() {
   const group = selectedGroup.value;
   if (!group || !props.draft) return;
+  if (dateCodeError.value) {
+    formError.value = t("manualEntry.dateCodeFormatInvalid");
+    return;
+  }
   if (!Number.isInteger(qty.value) || (qty.value ?? 0) <= 0) {
     formError.value = t("manualEntry.qtyRequired");
     return;

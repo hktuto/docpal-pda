@@ -9,6 +9,8 @@ import {
   toCanonicalDateCode,
   toLabelDateCode,
   ymdQuickEntryDateCode,
+  typedDateCodeStatus,
+  isPlausibleCanonicalDateCode,
 } from '../utils/dateCode';
 
 describe('dateToDateCode', () => {
@@ -201,5 +203,54 @@ describe('ymdQuickEntryDateCode (manual date-code fields: YYYYMMDD quick entry)'
     expect(ymdQuickEntryDateCode('20260231', 'yyww')).toEqual({ status: 'invalid' });
     expect(ymdQuickEntryDateCode('20260010', 'wwyy')).toEqual({ status: 'invalid' }); // month 0
     expect(ymdQuickEntryDateCode('20261200', 'wwyy')).toEqual({ status: 'invalid' }); // day 0
+  });
+});
+
+describe('isPlausibleCanonicalDateCode (windowed production-week plausibility)', () => {
+  it('accepts weeks 01–52 of the plausible year window (2015–2027)', () => {
+    expect(isPlausibleCanonicalDateCode('2650')).toBe(true); // week 50 of 2026
+    expect(isPlausibleCanonicalDateCode('1515')).toBe(true); // 2015 boundary
+    expect(isPlausibleCanonicalDateCode('2752')).toBe(true); // 2027 boundary
+  });
+
+  it('rejects invalid weeks and years outside the window', () => {
+    expect(isPlausibleCanonicalDateCode('2600')).toBe(false); // week 00
+    expect(isPlausibleCanonicalDateCode('2654')).toBe(false); // week 54
+    expect(isPlausibleCanonicalDateCode('2653')).toBe(true); // 2026 has ISO week 53
+    expect(isPlausibleCanonicalDateCode('1653', new Date(2017, 0, 1))).toBe(false); // 2016 has 52 ISO weeks
+    expect(isPlausibleCanonicalDateCode('0111')).toBe(false); // 2001 — pre-2015
+    expect(isPlausibleCanonicalDateCode('5126')).toBe(false); // 2051 → windowed 1951
+    expect(isPlausibleCanonicalDateCode('2852')).toBe(false); // 2028 → windowed 1928
+    expect(isPlausibleCanonicalDateCode('')).toBe(false);
+    expect(isPlausibleCanonicalDateCode('123')).toBe(false);
+    expect(isPlausibleCanonicalDateCode(null)).toBe(false);
+  });
+});
+
+describe('typedDateCodeStatus (hand-typed 4-digit validation, 2026-12-17 manual date-code report)', () => {
+  it('accepts a 4-digit code whose format-directed reading is a plausible week', () => {
+    // HK wwyy: typed 5026 = week 50 of 2026 → canonical 2650 ✓
+    expect(typedDateCodeStatus('5026', 'wwyy')).toEqual({ status: 'pass' });
+    expect(typedDateCodeStatus('5126', 'wwyy')).toEqual({ status: 'pass' });
+    // yyww warehouse: the typed code IS canonical
+    expect(typedDateCodeStatus('2650', 'yyww')).toEqual({ status: 'pass' });
+  });
+
+  it('rejects a 4-digit code that is implausible under the format reading', () => {
+    // wwyy 2601 = week 26 of year 01 → canonical 0126 → 2001 < 2015
+    expect(typedDateCodeStatus('2601', 'wwyy')).toEqual({ status: 'invalid' });
+    expect(typedDateCodeStatus('5326', 'wwyy')).toEqual({ status: 'pass' }); // week 53 year 26 → canonical 2653 → 2026 has ISO week 53
+    expect(typedDateCodeStatus('9999', 'wwyy')).toEqual({ status: 'invalid' }); // week 99 → canonical 2699 → year 2099 → windowed 1999 < 2015
+    // yyww: garbage directly
+    expect(typedDateCodeStatus('2654', 'yyww')).toEqual({ status: 'invalid' }); // week 54
+    expect(typedDateCodeStatus('0111', 'yyww')).toEqual({ status: 'invalid' }); // 2001
+  });
+
+  it('keeps the ymdQuickEntry behavior for 8-digit and partial inputs', () => {
+    expect(typedDateCodeStatus('20261207', 'wwyy')).toEqual({ status: 'converted', code: '5026' });
+    expect(typedDateCodeStatus('20261332', 'wwyy')).toEqual({ status: 'invalid' });
+    expect(typedDateCodeStatus('50', 'wwyy')).toEqual({ status: 'pass' }); // still typing
+    expect(typedDateCodeStatus('', 'wwyy')).toEqual({ status: 'pass' });
+    expect(typedDateCodeStatus('AB26', 'wwyy')).toEqual({ status: 'pass' }); // odd label shapes pass
   });
 });

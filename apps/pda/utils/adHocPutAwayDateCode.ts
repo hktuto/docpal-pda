@@ -8,15 +8,16 @@
 // path posts an empty code as NULL too (the commit endpoint canonicalizes
 // server-side at the lot boundary, spec 2026-10-22).
 
-import { ymdQuickEntryDateCode, type DateCodeFormat } from "./dateCode";
+import { typedDateCodeStatus, type DateCodeFormat } from "./dateCode";
 
-// Date-code input (2026-12-09, replaces the raw pass-through): the
-// same YYYYMMDD quick entry as ManualEntryModal and the ad-hoc put-away
-// batch / per-item inline inputs — a complete,
-// real 8-digit date converts to the flow's label-format code, an impossible
-// 8-digit date (e.g. 20261332) is REJECTED (ok:false — never applied
-// silently), and anything else (4-digit week code, other label formats)
-// passes verbatim. Empty input clears (code:null).
+// Date-code input (2026-12-09, replaces the raw pass-through; 2026-12-17
+// 4-digit validation): the same quick entry as ManualEntryModal — a
+// complete, real 8-digit date converts to the flow's label-format code, an
+// impossible 8-digit date (e.g. 20261332) or a 4-digit week code that is
+// not plausible under the flow's format reading (wwyy: week first) is
+// REJECTED (ok:false — never applied silently), and anything else
+// (shorter inputs, other label formats) passes verbatim. Empty input
+// clears (code:null).
 export type BatchDateCodeResult =
   | { ok: false }
   | { ok: true; code: string | null };
@@ -24,7 +25,7 @@ export type BatchDateCodeResult =
 export function resolveBatchDateCode(raw: string, format: DateCodeFormat): BatchDateCodeResult {
   const value = raw.trim();
   if (!value) return { ok: true, code: null };
-  const result = ymdQuickEntryDateCode(value, format);
+  const result = typedDateCodeStatus(value, format);
   if (result.status === "invalid") return { ok: false };
   return { ok: true, code: result.status === "converted" ? result.code : value };
 }

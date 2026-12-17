@@ -14,7 +14,7 @@ import { autoFinishFullyPickedTransferByPackages } from "./internalTransferPicki
 import { lockInternalTransferOrderRow } from "./internalTransferAvailability.js";
 import { archiveAllocationDeletes, archiveAllocationShrink } from "./allocationHistory.js";
 import { isStepEnabled, outdatedStockYears, pickingFromSubinventoryOrgs, pickingShelfScan, receivingSubInventoryRules, dateCodeFormat, labelingApplyMode } from "../config.js";
-import { dateCodeRank, dateToDateCode, outdatedThresholdRank, swapDateCode, toCanonicalDateCode } from "./dateCode.js";
+import { dateCodeRank, dateToDateCode, isPlausibleCanonicalDateCode, outdatedThresholdRank, swapDateCode, toCanonicalDateCode } from "./dateCode.js";
 import { missingRequiredFields, requiredFieldsConflict, requiredFieldsForPart } from "./requiredFields.js";
 import { lotExactDate } from "./lotExactDate.js";
 import { listDateCodePeriods } from "./dateCodePeriods.js";
@@ -1102,6 +1102,27 @@ export async function getPickingOrderDetail(
   // KOA exact-date resolution for the Sunday week-convention render (spec
   // 2026-12-02-datecode-week-convention-design) — fetched once per detail.
   const dateCodePeriods = await listDateCodePeriods(db);
+  // Receiving-enclave source codes arrive in the label format — canonicalize
+  // in-line for the payload, so the admin's source date-code column renders
+  // through the canonical display chain without a second swap (2026-12-17
+  // manual date-code report). GUARDED swap (canonicalEnclaveDateCode rule):
+  // the swapped reading must be a plausible canonical week (year = the right
+  // pair within the windowed 2015–2027 range, week = the left pair 01–53) —
+  // canonical-shaped demo/legacy rows pass through. Week-53 existence is not
+  // re-checked here (render-only column).
+  const dcFmt = dateCodeFormat();
+  const sourceDateCodeSql = sql`COALESCE(
+    il.date_code,
+    ${
+      dcFmt === "wwyy"
+        ? sql`CASE WHEN rii.date_code ~ '^[0-9]{4}$'
+                        AND left(rii.date_code, 2) BETWEEN '01' AND '53'
+                        AND right(rii.date_code, 2) BETWEEN '15' AND '27'
+                   THEN right(rii.date_code, 2) || left(rii.date_code, 2)
+                   ELSE rii.date_code END`
+        : sql`rii.date_code`
+    }
+  ) AS "sourceDateCode"`;
   const order = await queryGet<Omit<PickingOrderDetail, "items" | "boxes">>(
     db,
     sql`
@@ -1338,14 +1359,14 @@ export async function getPickingOrderDetail(
             il.drawing_no AS "drawingNo",
             il.shelf_code AS "sourceShelfCode",
             ro.batch_no AS "sourceBatchNo",
-            COALESCE(il.date_code, rii.date_code) AS "sourceDateCode",
+            ${sourceDateCodeSql},
             pb.brand AS "partBrand"
           FROM picking_packages pp
           LEFT JOIN picking_items pi2 ON pi2.id = pp.picking_item_id
           LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
             ON pb.wcl_item_no = COALESCE(pp.picking_part_no, pi2.part_no)
           LEFT JOIN inventory_lots il ON pp.source_type = 'inventory_lot' AND il.id = pp.source_id
-          LEFT JOIN receiving_invoice_items rii ON pp.source_type = 'receiving-item' AND rii.id = pp.source_id
+          LEFT JOIN receiving_invoice_items rii ON pp.source_type = 'receiving_invoice_item' AND rii.id = pp.source_id
           LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
           LEFT JOIN receiving_orders ro ON ro.id = ri.receiving_order_id
           WHERE ${inArray(sql`pp.picking_item_id`, itemIds)}
@@ -1386,13 +1407,13 @@ export async function getPickingOrderDetail(
         il.drawing_no AS "drawingNo",
         il.shelf_code AS "sourceShelfCode",
         ro.batch_no AS "sourceBatchNo",
-        COALESCE(il.date_code, rii.date_code) AS "sourceDateCode",
+        ${sourceDateCodeSql},
         pb.brand AS "partBrand"
       FROM picking_packages pp
       LEFT JOIN (SELECT wcl_item_no, MIN(brand) AS brand FROM parts GROUP BY wcl_item_no) pb
         ON pb.wcl_item_no = pp.picking_part_no
       LEFT JOIN inventory_lots il ON pp.source_type = 'inventory_lot' AND il.id = pp.source_id
-      LEFT JOIN receiving_invoice_items rii ON pp.source_type = 'receiving-item' AND rii.id = pp.source_id
+      LEFT JOIN receiving_invoice_items rii ON pp.source_type = 'receiving_invoice_item' AND rii.id = pp.source_id
       LEFT JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
       LEFT JOIN receiving_orders ro ON ro.id = ri.receiving_order_id
       WHERE pp.picking_order_id = ${orderId} AND pp.picking_item_id IS NULL
@@ -1886,7 +1907,8 @@ async function divertTransferPromiseSource(
           sourceType: rii.ctnNo ? "receiving_invoice_item" : "receiving_order",
           sourceId: rii.ctnNo ? rii.id : (rii.roId ?? rii.id),
           qty: take,
-          dateCode: rii.dateCode,
+          // Enclave → canonical (same rule as consumeAllocationSource).
+          dateCode: canonicalEnclaveDateCode(rii.dateCode, dateCodeFormat()),
           lotCode: rii.lotCode,
           coo: rii.coo,
           cow: rii.cow,
@@ -1949,7 +1971,8 @@ async function divertTransferPromiseSource(
             sourceType: line.ctnNo ? "receiving_invoice_item" : "receiving_order",
             sourceId: line.ctnNo ? line.id : row.roId,
             qty: take,
-            dateCode: line.dateCode,
+            // Enclave → canonical (same rule as consumeAllocationSource).
+            dateCode: canonicalEnclaveDateCode(line.dateCode, dateCodeFormat()),
             lotCode: line.lotCode,
             coo: line.coo,
             cow: line.cow,
@@ -2342,7 +2365,11 @@ async function consumeAllocationSource(
       sourceType: "receiving_invoice_item",
       sourceId: rii.id,
       qty,
-      dateCode: rii.dateCode,
+      // Enclave → canonical: picking_packages.date_code is canonical YYWW
+      // everywhere downstream (display chain, Excel, age ranking) — the raw
+      // label snapshot (HK wwyy "5026") rendered flipped on the admin
+      // picking records (2026-12-17 manual date-code report).
+      dateCode: canonicalEnclaveDateCode(rii.dateCode, dateCodeFormat()),
       lotCode: rii.lotCode,
       coo: rii.coo,
       cow: rii.cow,
@@ -2376,7 +2403,8 @@ async function consumeAllocationSource(
         sourceType: "receiving_order",
         sourceId: alloc.receivingOrderId,
         qty: take,
-        dateCode: line.dateCode,
+        // Enclave → canonical (same rule as the line-source branch above).
+        dateCode: canonicalEnclaveDateCode(line.dateCode, dateCodeFormat()),
         lotCode: line.lotCode,
         coo: line.coo,
         cow: line.cow,
@@ -2418,6 +2446,22 @@ async function consumeAllocationSource(
 //   scanned newer than the target → 409 date_code_newer (now enforced
 //      server-side too — aggregate mode previously had no date check at all).
 // ---------------------------------------------------------------------------
+
+/** Enclave → canonical for a receiving-line date-code snapshot landing on a
+ *  picking package / ledger row (2026-12-17 manual date-code report). The
+ *  package columns are canonical YYWW everywhere downstream — the raw label
+ *  snapshot (HK wwyy "5026") used to render flipped ("2650") on the admin
+ *  picking records and the Excel. The swap is GUARDED: it only applies when
+ *  the swapped reading is itself a plausible canonical week code — codes the
+ *  demo seed (and any legacy row) already stores canonically-shaped are
+ *  passed through, mirroring parseDateCode's "implausible = different
+ *  convention, don't mis-convert" policy. Label scans/typed entries keep the
+ *  blind toCanonicalDateCode (the posted value IS the label). */
+function canonicalEnclaveDateCode(code: string | null, fmt: ReturnType<typeof dateCodeFormat>): string | null {
+  if (fmt !== "wwyy" || code == null || !/^\d{4}$/.test(code)) return code;
+  const swapped = swapDateCode(code)!;
+  return isPlausibleCanonicalDateCode(swapped) ? swapped : code;
+}
 
 /** Both storage variants of a canonical code for matching receiving-enclave
  *  rows: they store the label format (wwyy → the pair-swapped code) or the

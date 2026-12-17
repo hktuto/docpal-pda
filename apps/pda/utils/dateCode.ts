@@ -259,6 +259,47 @@ export function ymdQuickEntryDateCode(raw: string, format: DateCodeFormat): YmdQ
   return { status: "converted", code: labelDateCodeFromDate(date, format) };
 }
 
+/** Whether a canonical YYWW code is a plausible production week: week 01–53,
+ *  the windowed 2-digit year is 2015 or later (older codes are almost
+ *  certainly a different on-label convention — same rule as parseDateCode),
+ *  and a week 53 only when the year actually has one. */
+export function isPlausibleCanonicalDateCode(code: string | null | undefined, ref: Date = new Date()): boolean {
+  if (!code || !/^\d{4}$/.test(code)) return false;
+  const week = Number(code.slice(2, 4));
+  if (week < 1 || week > 53) return false;
+  let fullYear = 2000 + Number(code.slice(0, 2));
+  if (fullYear > ref.getFullYear() + 1) fullYear -= 100;
+  if (fullYear < 2015) return false;
+  if (week < 53) return true;
+  // Week 53 exists only when the year's week-1 Monday + 52 weeks still lands
+  // inside the same ISO year (the Thursday stays in the windowed year).
+  const jan4 = new Date(fullYear, 0, 4);
+  const monday = new Date(jan4);
+  monday.setDate(jan4.getDate() - ((jan4.getDay() + 6) % 7) + (week - 1) * 7);
+  const thursday = new Date(monday);
+  thursday.setDate(monday.getDate() + 3);
+  return thursday.getFullYear() === fullYear;
+}
+
+/** Hand-typed 4-digit date-code validation (ManualEntryModal,
+ *  TransferEntryDialog, manual-receiving item edit, ad-hoc put-away staged
+ *  inputs — never scan-fed fields): a complete 4-digit code is read in the
+ *  flow's label format (wwyy: first pair week, second pair year; yyww:
+ *  canonical) and must be a plausible week code — the operator keys what the
+ *  LABEL says, so the reading direction follows the display setting, not the
+ *  canonical storage shape. Everything else (shorter inputs while typing,
+ *  8-digit YYYYMMDD handled by ymdQuickEntryDateCode, odd label shapes) keeps
+ *  the ymdQuickEntryDateCode behavior. Statuses match YmdQuickEntryResult so
+ *  call sites can reuse the same error handling. */
+export function typedDateCodeStatus(raw: string, format: DateCodeFormat): YmdQuickEntryResult {
+  const quick = ymdQuickEntryDateCode(raw, format);
+  if (quick.status !== "pass") return quick;
+  const value = raw.trim();
+  if (!/^\d{4}$/.test(value)) return quick;
+  const canonical = toCanonicalDateCode(value, format) ?? "";
+  return isPlausibleCanonicalDateCode(canonical) ? quick : { status: "invalid" };
+}
+
 /** YYYYMMDD quick-input parsing for the date-code calendar dialog. Returns
  *  the LOCAL Date for a complete, real calendar date, or null for anything
  *  else (incomplete input, non-digits, impossible month/day like 20261332).

@@ -1,0 +1,14 @@
+{
+  "id": "BUG-077",
+  "dateFound": "2026-12-17",
+  "functionId": "ADM-026",
+  "description": "HK（dateCodeFormat=wwyy）手動輸入 date code「5026」（＝2026 年第 50 週）提交後，admin 揀貨記錄顯示「2650」（canonical YYWW 形狀）——唔係解析錯方向（backend scan 邊界已正確 canonicalize，scanned_date_code 儲存 2650），而係 receiving-sourced picking package 嘅 date_code 直接抄 receiving enclave 嘅 raw label 值（BUG-069 修 transfer 側時保留嘅「package keeps the raw receiving snapshot」行為），而 admin 揀貨記錄／items 表／excel 把 picking_packages.date_code 當 canonical 走 toDisplay 鏈，raw label 值被再 swap 一次顯示反轉。同場發現：detail payload 嘅 sourceDateCode JOIN 用舊值 'receiving-item'（實際 source_type='receiving_invoice_item'），永遠 JOIN 唔中 → 來源日期碼 fallback 到 raw package 值同樣顯示反轉；PickingFinishedView 來源欄 sourceLabel 都用舊字串，receiving 來源顯示 '—'。實測 HK 資料（2026-12-15~17）：receiving-sourced package date_code='5126'（raw label）+ scanned_date_code='2651'（canonical）並存，顯示鏈把 5126 swap 成 2651，跟用戶輸入 5026→顯示 2650 同型。",
+  "reproSteps": "1. HK（wwyy）：揀貨單由 dock/receiving 來源分配（rii.date_code='5026' label 格式）。2. PDA 揀貨手動輸入 date code 5026 提交（scan-reel / per-item scan）。3. Admin 揀貨單 detail → 實際揀貨掃描數據：來源日期碼／items 表 dc 顯示 2650（反轉），而掃描值欄顯示 5026。",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "dev",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fixed 2026-12-17: receiving-sourced portion date codes canonicalize at the package write boundary（consumeAllocationSource rii / receiving-order branches + delegated-picking divert branches，picking.ts canonicalEnclaveDateCode）——swap 帶 plausibility guard（swapped 讀法要係合理 canonical 週：年 15–27／週 01–53，demo seed 同 legacy canonical-shaped 值唔會被誤換，BUG-069 transfer 側盲 swap 行為不變）；detail payload sourceDateCode 同步 guard-swap + JOIN 改 'receiving_invoice_item'；PickingFinishedView sourceLabel 認得實際 source_type 值。另加 PDA 手動輸入 4 位 date code 按 format 讀位校驗（typedDateCodeStatus：wwyy 前兩位=週，8 位 YYYYMMDD 快捷不變，掃描路徑不變）。歷史 raw 值 package 行未修（scripts/repair-package-enclave-datecode.mjs 供 owner 決定）。Regression test picking.test.ts（receiving-sourced reel scan → package 2650／sourceDateCode 2650／ledger 2650）+ dateCode.test.ts plausibility；PDA tests/dateCode.test.ts typedDateCodeStatus。"
+}

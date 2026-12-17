@@ -61,6 +61,30 @@ export function toCanonicalDateCode(code: string | null | undefined, format: Dat
   return format === "wwyy" ? swapDateCode(code) : (code ?? null);
 }
 
+/** Whether a canonical YYWW code is a plausible production week: week 01–53,
+ *  the windowed 2-digit year is 2015 or later (older codes are almost
+ *  certainly a different on-label convention — same policy as the PDA's
+ *  parseDateCode, mirrored by apps/pda/utils/dateCode.ts), and a week 53 only
+ *  when the year actually has one. The windowing makes the plausible year
+ *  range the 2-digit codes "15"–"27" (2015–2027, future-windowed back to
+ *  19xx < 2015). */
+export function isPlausibleCanonicalDateCode(code: string | null | undefined, ref: Date = new Date()): boolean {
+  if (!code || !/^\d{4}$/.test(code)) return false;
+  const week = Number(code.slice(2, 4));
+  if (week < 1 || week > 53) return false;
+  let fullYear = 2000 + Number(code.slice(0, 2));
+  if (fullYear > ref.getUTCFullYear() + 1) fullYear -= 100;
+  if (fullYear < 2015) return false;
+  if (week < 53) return true;
+  // Week 53 exists only when its Thursday stays inside the windowed year.
+  const jan4 = new Date(Date.UTC(fullYear, 0, 4));
+  const monday = new Date(jan4);
+  monday.setUTCDate(jan4.getUTCDate() - ((jan4.getUTCDay() + 6) % 7) + (week - 1) * 7);
+  const thursday = new Date(monday);
+  thursday.setUTCDate(monday.getUTCDate() + 3);
+  return thursday.getUTCFullYear() === fullYear;
+}
+
 // ---------------------------------------------------------------------------
 // Week-convention rendering (spec 2026-12-02-datecode-week-convention-design).
 // Render-only: a canonical ISO YYWW is converted to the customer-facing

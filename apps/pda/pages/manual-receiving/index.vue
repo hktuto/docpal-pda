@@ -2,7 +2,7 @@
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
 import { captureLabel, captureRawLabelValue } from "~/composables/useLabelScan";
 import { useFlowSteps } from "~/composables/useFlowSteps";
-import { ymdQuickEntryDateCode } from "~/utils/dateCode";
+import { typedDateCodeStatus } from "~/utils/dateCode";
 import type {
   ManualReceivingSessionItem,
   ManualReceivingSessionItemInput,
@@ -202,14 +202,15 @@ const editItemDraft = ref<ItemDraft | null>(null);
 // calendar date (20261332) — the item is NOT saved in that state.
 const editDateCodeError = ref(false);
 
-// YYYYMMDD quick entry on the item-edit date-code field (same pattern as
+// Date-code quick entry on the item-edit date-code field (same pattern as
 // ManualEntryModal): a complete, real 8-digit date converts to the flow's
-// label-format date code; an impossible date (e.g. 20261332) shows an
-// explicit error. Shorter inputs pass through untouched.
+// label-format date code; an impossible date (e.g. 20261332) or a 4-digit
+// week code that is not plausible under the flow's format reading (wwyy:
+// week first) shows an explicit error. Other inputs pass through untouched.
 function onEditDateCodeInput() {
   const draft = editItemDraft.value;
   if (!draft) return;
-  const result = ymdQuickEntryDateCode(draft.dateCode, dateCodeFormat.value);
+  const result = typedDateCodeStatus(draft.dateCode, dateCodeFormat.value);
   if (result.status === "converted") {
     draft.dateCode = result.code;
     editDateCodeError.value = false;
@@ -249,6 +250,10 @@ async function saveEditItem() {
   if (!draft || !order) return;
   const partNo = draft.partNo.trim();
   const qty = Number(draft.qty);
+  if (editDateCodeError.value) {
+    showToast(t("manualEntry.dateCodeFormatInvalid"));
+    return;
+  }
   if (!partNo || !Number.isInteger(qty) || qty <= 0) {
     showToast(t("manualReceiving.invalidItem"));
     return;
@@ -707,7 +712,7 @@ function orderTotal(order: ManualReceivingSessionOrder): number {
             :class="{ 'modal__input--error': editDateCodeError }"
             @input="onEditDateCodeInput"
           />
-          <span v-if="editDateCodeError" class="modal__error">{{ $t("manualEntry.dateCodeInvalid") }}</span>
+          <span v-if="editDateCodeError" class="modal__error">{{ /^\d{4}$/.test(editItemDraft.dateCode.trim()) ? $t("manualEntry.dateCodeFormatInvalid") : $t("manualEntry.dateCodeInvalid") }}</span>
         </label>
         <label class="modal__field">
           <span>{{ $t("manualReceiving.fields.lotCode") }}</span>

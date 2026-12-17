@@ -291,10 +291,18 @@ function sourceDcLabel(p: {
 }
 
 /** Source column: shelf code for lot-sourced packages, receiving batch no
- *  for receiving-sourced ones. */
+ *  for receiving-sourced ones. Values are the raw picking_packages
+ *  source_type strings (inventory_lot / receiving_invoice_item /
+ *  receiving_order — the legacy hyphenated names kept for old payloads). */
 function sourceLabel(p: { sourceType: string; sourceShelfCode?: string | null; sourceBatchNo?: string | null }): string {
-  if (p.sourceType === "inventory_lot") return p.sourceShelfCode || "—";
-  if (p.sourceType === "receiving-item" || p.sourceType === "receiving-order") return p.sourceBatchNo || "—";
+  if (p.sourceType === "inventory_lot" || p.sourceType === "lot") return p.sourceShelfCode || "—";
+  if (
+    p.sourceType === "receiving_invoice_item" ||
+    p.sourceType === "receiving_order" ||
+    p.sourceType === "receiving-item" ||
+    p.sourceType === "receiving-order"
+  )
+    return p.sourceBatchNo || "—";
   return "—";
 }
 

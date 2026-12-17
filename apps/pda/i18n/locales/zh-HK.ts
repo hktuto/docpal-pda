@@ -328,6 +328,7 @@ export default {
     qtyRequired: "請先填 QTY/盒",
     dateCode: "Date Code",
     dateCodeInvalid: "日期無效，請輸入真實日期（YYYYMMDD，例：20261207）",
+    dateCodeFormatInvalid: "日期碼無效：4 位需跟本倉格式（週 01–53，年份合理）",
     coo: "COO",
     cow: "COW",
     qtyPerBox: "QTY / 盒",

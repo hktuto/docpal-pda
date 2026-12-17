@@ -328,6 +328,7 @@ export default {
     qtyRequired: "Fill QTY / Box first",
     dateCode: "Date Code",
     dateCodeInvalid: "Invalid date — enter a real calendar date (YYYYMMDD, e.g. 20261207)",
+    dateCodeFormatInvalid: "Invalid date code — a 4-digit code must follow this warehouse's format (week 01–53, plausible year)",
     coo: "COO",
     cow: "COW",
     qtyPerBox: "QTY / Box",

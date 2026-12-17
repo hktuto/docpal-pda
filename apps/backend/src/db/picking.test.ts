@@ -1079,6 +1079,62 @@ test("scan-reel: one scan = one unbound package row, per-part room check, finish
   assert.equal(picked!.pickedQty, 0);
 });
 
+test("scan-reel: receiving-sourced pick canonicalizes the enclave's label-format date code (HK wwyy, 2026-12-17 manual date-code report)", async () => {
+  await reseed(client);
+  const actorId = await actorIdOf();
+  const orderId = await insertPickingOrder("SO-REEL-WWYY-1", "pending");
+  const itemId = await insertPickingItem(orderId, "RK73H1JTTD2202F", 100);
+  // Keep the world hermetic: the seeded shelf stock would win FIFO before
+  // the dock source under test (same pattern as the receiving-sources test).
+  await client.db.execute(sql`DELETE FROM picking_orders WHERE order_no IN ('SO-DEMO-0001', 'SO-DEMO-0002')`);
+  await client.db.execute(sql`DELETE FROM inventory_lots WHERE part_no = 'RK73H1JTTD2202F'`);
+  // The seeded dock line's date code becomes a LABEL-format code under the
+  // default test config (wwyy): "5026" reads week 50 of 2026 on the label;
+  // canonical storage is "2650". Allocation resolves to the receiving line
+  // (dock source, no lot).
+  const roId = await receivingOrderIdOf("100002");
+  const riiId = await receivingItemIdOf(roId, "RK73H1JTTD2202F");
+  await client.db.execute(sql`UPDATE receiving_invoice_items SET date_code = '5026' WHERE id = ${riiId}`);
+  await confirmReceivingArrival(client.db, roId, actorId);
+  await allocateForPickingOrder(client.db, orderId);
+  const alloc = await allocationOf(await pickingItemIdOf(orderId, "RK73H1JTTD2202F"));
+  assert.ok(alloc.receivingInvoiceItemId !== null || alloc.receivingOrderId !== null);
+
+  // Manual entry posts the typed label code on both channels (the PDA's
+  // manual-entry commit mirrors dateCode + scannedDateCode).
+  const scan = await scanPickingOrderReel(client.db, orderId, {
+    actorId, qty: 100, partNo: "RK73H1JTTD2202F",
+    dateCode: "5026", scannedDateCode: "5026",
+  });
+  assert.equal(scan.packageIds.length, 1);
+  const pkg = await queryGet<{ dateCode: string | null; scannedDateCode: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode", scanned_date_code AS "scannedDateCode"
+        FROM picking_packages WHERE id = ${scan.packageIds[0]}`
+  );
+  // Package + scan truth are canonical YYWW — the admin picking records then
+  // render "5026" through the wwyy display chain (the pre-fix rows stored the
+  // raw label code and displayed flipped "2650").
+  assert.equal(pkg!.dateCode, "2650");
+  assert.equal(pkg!.scannedDateCode, "2650");
+
+  // The detail payload's source date code is canonicalized too (the admin's
+  // 來源日期碼 column renders through the same display chain). The reel scan
+  // is unbound — the package rides the order-level scan record.
+  const detail = await getPickingOrderDetail(client.db, orderId);
+  const detailPkg = detail.orderScanRecord.find((p) => p.id === scan.packageIds[0])!;
+  assert.equal(detailPkg.sourceDateCode, "2650");
+
+  // The PICK ledger rows carry the canonical code as well.
+  const ledger = await queryGet<{ dateCode: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode" FROM inventory_transactions
+        WHERE reference_type = 'picking_item' AND reference_id = ${itemId}
+          AND txn_type = 'PICK' LIMIT 1`
+  );
+  assert.equal(ledger!.dateCode, "2650");
+});
+
 test("scan-reel: reel-identity duplicate guard (part+lot+serial+qty, 2026-12 KOA fix)", async () => {
   await reseed(client);
   const actorId = await actorIdOf();
