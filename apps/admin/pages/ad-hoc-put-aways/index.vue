@@ -11,6 +11,17 @@ const exporting = ref(false);
 const error = ref("");
 const apiBaseUrl = useRuntimeConfig().public.apiBaseUrl as string;
 
+// Import (owner request 2026-12-18): template download + xlsx upload + report
+const importFile = ref<File | null>(null);
+const importing = ref(false);
+const importReport = ref<{
+  batches: number;
+  importedRows: number;
+  importedQty: number;
+  rejected: { rowNumber: number; wclItemNo: string | null; shelfCode: string | null; reason: string }[];
+} | null>(null);
+const templateLink = computed(() => `${apiBaseUrl}/admin/ad-hoc-put-aways/export?template=1`);
+
 // Filters
 const filterSupplier = ref("");
 const filterShelf = ref("");
@@ -34,6 +45,7 @@ const columnDefs = computed<AdminColumnDef<any>[]>(() => [
   { key: "totalQty", label: t("admin.pages.adHocPutAways.totalQty"), size: 90 },
   { key: "actorId", label: t("admin.pages.adHocPutAways.actor"), size: 100 },
   { key: "createdDate", label: t("admin.pages.adHocPutAways.created"), size: 170 },
+  { key: "actions", label: t("admin.pages.adHocPutAways.actions"), size: 100 },
 ]);
 
 const { table, pagination, resetColumnState } = useAdminTable({
@@ -132,6 +144,72 @@ onMounted(() => {
   load();
   loadFilterOptions();
 });
+
+// ---- delete (owner request 2026-12-18) ------------------------------------
+// Deleting an audit batch also reverses the stock it credited; lots with
+// reservations are blocked by the backend (409 lot_has_allocations).
+const deletingId = ref("");
+
+async function deleteBatch(row: any) {
+  if (!window.confirm(t("admin.pages.adHocPutAways.deleteConfirm", { id: row.id.slice(0, 8) }))) return;
+  deletingId.value = row.id;
+  error.value = "";
+  try {
+    await api.del(`/admin/ad-hoc-put-aways/${row.id}`);
+    await load();
+  } catch (e: any) {
+    error.value = `${t("admin.pages.adHocPutAways.deleteFailed")}: ${e.message}`;
+  } finally {
+    deletingId.value = "";
+  }
+}
+
+// ---- SSE refresh: any import/delete from any console re-renders the list --
+const { subscribe } = useAdminEvents();
+let unsubDeleted: (() => void) | undefined;
+let unsubImported: (() => void) | undefined;
+onMounted(() => {
+  const reload = () => load();
+  unsubDeleted = subscribe("ad_hoc_put_away.deleted", reload);
+  unsubImported = subscribe("ad_hoc_put_away.imported", reload);
+});
+onBeforeUnmount(() => {
+  unsubDeleted?.();
+  unsubImported?.();
+});
+
+// ---- import ---------------------------------------------------------------
+function onImportPick(e: Event) {
+  const input = e.target as HTMLInputElement;
+  importFile.value = input.files?.[0] ?? null;
+}
+
+async function runImport() {
+  if (!importFile.value || importing.value) return;
+  importing.value = true;
+  error.value = "";
+  importReport.value = null;
+  try {
+    const token = localStorage.getItem("admin_token");
+    const fd = new FormData();
+    fd.append("file", importFile.value);
+    const res = await fetch(`${apiBaseUrl}/admin/ad-hoc-put-aways/import`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      body: fd,
+    });
+    if (!res.ok) throw new Error((await res.text()).trim() || `Request failed (${res.status})`);
+    importReport.value = await res.json();
+    await load();
+  } catch (e: any) {
+    error.value = `${t("admin.pages.adHocPutAways.importError")}: ${e.message}`;
+  } finally {
+    importing.value = false;
+    importFile.value = null;
+    const input = document.getElementById("adhoc-import-file") as HTMLInputElement | null;
+    if (input) input.value = "";
+  }
+}
 </script>
 
 <template>
@@ -171,9 +249,53 @@ onMounted(() => {
         <span>{{ $t("admin.pages.adHocPutAways.filterTo") }}</span>
         <input v-model="filterTo" type="date" @change="resetPageAndLoad" />
       </label>
+      <label class="import-file btn-like">
+        <span>{{ importing ? $t("admin.pages.adHocPutAways.importing") : $t("admin.pages.adHocPutAways.importExcel") }}</span>
+        <input id="adhoc-import-file" type="file" accept=".xlsx" :disabled="importing" @change="onImportPick" />
+      </label>
+      <button class="btn" :disabled="importing || !importFile" @click="runImport">
+        {{ $t("admin.pages.adHocPutAways.importStart") }}
+      </button>
+      <a class="btn" :href="templateLink" download>
+        {{ $t("admin.pages.adHocPutAways.importTemplate") }}
+      </a>
       <button class="btn" :disabled="exporting" @click="exportExcel">
         {{ $t("admin.pages.adHocPutAways.exportExcel") }}
       </button>
+    </div>
+
+    <!-- Import result report: imported summary + rejected rows (never silent) -->
+    <div v-if="importReport" class="import-report">
+      <div class="import-report-summary">
+        {{ $t("admin.pages.adHocPutAways.importSuccess", {
+          rows: importReport.importedRows,
+          qty: importReport.importedQty,
+          batches: importReport.batches,
+        }) }}
+      </div>
+      <template v-if="importReport.rejected.length">
+        <div class="import-rejected-title">
+          {{ $t("admin.pages.adHocPutAways.importRejected", { count: importReport.rejected.length }) }}
+        </div>
+        <table class="import-rejected-table">
+          <thead>
+            <tr>
+              <th>{{ $t("admin.pages.adHocPutAways.importRejectedRow") }}</th>
+              <th>{{ $t("admin.pages.adHocPutAways.wclItemNo") }}</th>
+              <th>{{ $t("admin.pages.adHocPutAways.shelf") }}</th>
+              <th>{{ $t("admin.pages.adHocPutAways.importRejectedReason") }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(r, i) in importReport.rejected" :key="i">
+              <td>{{ r.rowNumber }}</td>
+              <td>{{ r.wclItemNo || "—" }}</td>
+              <td>{{ r.shelfCode || "—" }}</td>
+              <td>{{ r.reason }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
     </div>
 
     <div v-if="error" class="error-banner">{{ error }}</div>
@@ -192,6 +314,15 @@ onMounted(() => {
       </template>
       <template #cell-actorId="{ row }">
         {{ row.actorName || row.actorId }}
+      </template>
+      <template #cell-actions="{ row }">
+        <button
+          class="btn btn-danger btn-sm"
+          :disabled="deletingId === row.id"
+          @click="deleteBatch(row)"
+        >
+          {{ deletingId === row.id ? $t("admin.pages.adHocPutAways.deleting") : $t("admin.pages.adHocPutAways.delete") }}
+        </button>
       </template>
       <template #footer>
         <Pager v-model:page="page" v-model:page-size="pageSize" :total="total" />
@@ -219,5 +350,52 @@ onMounted(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   font-size: 0.875rem;
+}
+.import-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.import-file input[type="file"] {
+  max-width: 14rem;
+  font-size: 0.75rem;
+}
+.import-report {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.8125rem;
+}
+.import-report-summary {
+  font-weight: 600;
+}
+.import-rejected-title {
+  margin-top: 0.5rem;
+  font-weight: 600;
+  color: var(--danger, #b91c1c);
+}
+.import-rejected-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 0.5rem;
+}
+.import-rejected-table th,
+.import-rejected-table td {
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+.btn-danger {
+  color: var(--danger, #b91c1c);
+}
+.btn-sm {
+  padding: 0.25rem 0.5rem;
+  font-size: 0.75rem;
 }
 </style>

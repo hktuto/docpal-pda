@@ -7,6 +7,12 @@ import {
   exportAdHocPutAways,
   getAdHocPutAwayDetail,
 } from "../../db/adhocPutaway.js";
+import { deleteAdHocPutAwayBatch } from "../../db/adhocDelete.js";
+import {
+  importAdHocPutAwayRows,
+  parseImportSheet,
+} from "../../db/adhocImport.js";
+import { actorFrom } from "../../auth/middleware.js";
 
 import type { AdHocPutAwayExportRow } from "../../db/adhocPutaway.js";
 
@@ -63,8 +69,11 @@ adHocPutAwayRoute.get("/", async (c) => {
 // page's "Export to Excel", item-granularity inventory import template
 // (owner decision 2026-12-13, replaces the old batch summary).
 // Registered before /:id so "export" is not swallowed as an id.
+// `?template=1` emits the header-only workbook — the download for the
+// import's "empty template" (owner request 2026-12-18).
 adHocPutAwayRoute.get("/export", async (c) => {
-  const rows = await exportAdHocPutAways(db, filterParams(c));
+  const templateOnly = c.req.query("template") === "1";
+  const rows = templateOnly ? [] : await exportAdHocPutAways(db, filterParams(c));
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("Inventory Import");
   ws.columns = EXPORT_COLUMNS.map(({ header, key, width }) => ({ header, key, width }));
@@ -79,6 +88,61 @@ adHocPutAwayRoute.get("/export", async (c) => {
       "Content-Length": String(buffer.length),
     },
   });
+});
+
+// Delete one ad-hoc put-away batch AND the stock it credited (owner
+// request 2026-12-18): the ledger rows keyed to the batch id drive the
+// per-lot reversal; lots whose total reaches 0 are deleted. A lot with
+// picking/transfer reservations blocks the whole delete (409
+// lot_has_allocations:<lotId>) — nothing is removed on guard failure.
+adHocPutAwayRoute.delete("/:id", async (c) => {
+  const id = c.req.param("id");
+  return c.json(await deleteAdHocPutAwayBatch(db, { id, actorId: actorFrom(c).id }));
+});
+
+// Import the inventory-import template xlsx (owner request 2026-12-18):
+// multipart field `file`. Per-row validation (part in master, shelf exists,
+// qty > 0, date-code classify — MMYY → 15th-anchor YYWW, YYWW kept,
+// anything else the row is REJECTED and listed). Valid rows credit stock
+// via the ad-hoc batch semantics (one audit row per shelf/sub group), so
+// export / delete / replay stay compatible. Response: summary + rejected
+// rows — never silent.
+adHocPutAwayRoute.post("/import", async (c) => {
+  const body = await c.req.parseBody();
+  const file = body.file;
+  if (!(file instanceof File)) {
+    throw new HTTPException(400, { message: "file is required (multipart field 'file')" });
+  }
+  if (!/\.xlsx?$/i.test(file.name)) {
+    throw new HTTPException(400, { message: "only .xlsx files are accepted" });
+  }
+  let rows: ReturnType<typeof parseImportSheet>;
+  try {
+    const wb = new ExcelJS.Workbook();
+    // exceljs's typings declare a legacy non-generic Buffer — cast through
+    // unknown to load()'s declared parameter (same runtime value).
+    const bytes = Buffer.from(await file.arrayBuffer()) as unknown as Parameters<
+      typeof wb.xlsx.load
+    >[0];
+    await wb.xlsx.load(bytes);
+    rows = parseImportSheet(wb.worksheets);
+  } catch (err) {
+    const message = (err as Error).message ?? String(err);
+    if (message === "missing_required_columns") {
+      throw new HTTPException(400, {
+        message: "missing_required_columns: Shelf / WCL Item No / QTY are required",
+      });
+    }
+    if (message === "empty_workbook") {
+      throw new HTTPException(400, { message: "empty_workbook" });
+    }
+    throw new HTTPException(400, { message: `unreadable_xlsx:${message}` });
+  }
+  if (!rows.length) {
+    throw new HTTPException(400, { message: "no_data_rows" });
+  }
+  const result = await importAdHocPutAwayRows(db, rows, { actorId: actorFrom(c).id });
+  return c.json(result, 201);
 });
 
 // Get a single ad-hoc put-away batch with its items.

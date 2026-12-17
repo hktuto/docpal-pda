@@ -571,7 +571,21 @@ export default {
         lotCode: "Lot Code",
         coo: "COO",
         cow: "COW",
-        serialNo: "Serial No"
+        serialNo: "Serial No",
+        actions: "Actions",
+        delete: "Delete",
+        deleting: "Deleting…",
+        deleteConfirm: "Delete batch {id}? The stock it credited is deducted too (lots with reservations are blocked).",
+        deleteFailed: "Delete failed",
+        importExcel: "Import Excel",
+        importStart: "Start import",
+        importing: "Importing…",
+        importTemplate: "Download template",
+        importError: "Import failed",
+        importSuccess: "Imported {rows} row(s) / {qty} pcs across {batches} batch(es).",
+        importRejected: "{count} row(s) rejected:",
+        importRejectedRow: "Excel row",
+        importRejectedReason: "Reason"
       },
       subInventories: {
         title: "Sub-inventories",

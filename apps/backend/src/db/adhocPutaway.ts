@@ -63,6 +63,12 @@ interface LotKey {
 export interface CreditLotInput extends LotKey {
   wclItemNo: string | null;
   qty: number;
+  /** Optional business timestamp: lots created/updated by this credit are
+   *  stamped with it instead of wall-clock now() — the ad-hoc replay uses it
+   *  to restore inventory_lots created/last_update dates to the batch's
+   *  original created_date (owner request 2026-12-18). A PRE-EXISTING lot
+   *  keeps its own created_date (only last_update_date moves). */
+  at?: Date;
 }
 
 /**
@@ -152,13 +158,18 @@ export async function creditLotTx(
         subInventoryCode: key.subInventoryCode,
         totalQty: 0,
         allocatedQty: 0,
+        ...(input.at ? { createdDate: input.at, lastUpdateDate: input.at } : {}),
       });
     }
     cache?.set(cacheKey, lotId);
   }
   await tx
     .update(inventoryLots)
-    .set({ totalQty: sql`${inventoryLots.totalQty} + ${input.qty}`, lastUpdateDate: now() })
+    .set(
+      input.at
+        ? { totalQty: sql`${inventoryLots.totalQty} + ${input.qty}`, lastUpdateDate: input.at }
+        : { totalQty: sql`${inventoryLots.totalQty} + ${input.qty}`, lastUpdateDate: now() }
+    )
     .where(eq(inventoryLots.id, lotId));
   const box = await tx
     .select({ boxId: inventoryLots.boxId })

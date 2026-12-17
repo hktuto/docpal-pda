@@ -180,6 +180,11 @@ export async function replayBatch(db: AppDb, batch: AdHocReplayBatch): Promise<R
         orgId: batch.orgId,
         subInventoryCode: batch.subInventoryCode,
         shelfCode: batch.shelfCode,
+        // Lot timestamps follow the batch's business time (owner request
+        // 2026-12-18): created_date = the first crediting batch's
+        // created_date (batches replay ascending, so insert-time stamps it),
+        // last_update_date = the last crediting batch's (updates move it).
+        at: batch.createdDate,
       }, lotCache);
 
       // Ledger row mirroring commitAdHocPutAway's, keyed to the ORIGINAL

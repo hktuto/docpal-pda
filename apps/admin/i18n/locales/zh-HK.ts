@@ -571,7 +571,21 @@ export default {
         lotCode: "批次號",
         coo: "原產地",
         cow: "原產國",
-        serialNo: "序號"
+        serialNo: "序號",
+        actions: "操作",
+        delete: "刪除",
+        deleting: "刪除中…",
+        deleteConfirm: "刪除批次 {id}？同時會扣返佢入庫嘅庫存（有預留嘅 lot 會被攔截）。",
+        deleteFailed: "刪除失敗",
+        importExcel: "導入 Excel",
+        importStart: "開始導入",
+        importing: "導入中…",
+        importTemplate: "下載模板",
+        importError: "導入失敗",
+        importSuccess: "已導入 {rows} 行 / {qty} 件，共 {batches} 批。",
+        importRejected: "{count} 行被拒：",
+        importRejectedRow: "Excel 行",
+        importRejectedReason: "原因"
       },
       subInventories: {
         title: "子庫",

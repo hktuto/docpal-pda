@@ -2,10 +2,12 @@
 const { t } = useI18n();
 const api = useApi();
 const route = useRoute();
+const router = useRouter();
 
 const batch = ref<any | null>(null);
 const loading = ref(false);
 const error = ref("");
+const deleting = ref(false);
 
 async function load() {
   loading.value = true;
@@ -14,12 +16,43 @@ async function load() {
     batch.value = await api.get(`/admin/ad-hoc-put-aways/${route.params.id}`);
   } catch (e: any) {
     error.value = e.message;
+    // Deleted elsewhere (SSE-triggered reload) → back to the list.
+    if (batch.value && `${e.message}`.includes("404")) await router.replace("/ad-hoc-put-aways");
   } finally {
     loading.value = false;
   }
 }
 
-onMounted(load);
+// Delete this batch AND the stock it credited (owner request 2026-12-18);
+// lots with reservations are blocked by the backend (409).
+async function deleteBatch() {
+  if (!batch.value) return;
+  const id = String(route.params.id);
+  if (!window.confirm(t("admin.pages.adHocPutAways.deleteConfirm", { id: id.slice(0, 8) }))) return;
+  deleting.value = true;
+  error.value = "";
+  try {
+    await api.del(`/admin/ad-hoc-put-aways/${id}`);
+    await router.replace("/ad-hoc-put-aways");
+  } catch (e: any) {
+    error.value = `${t("admin.pages.adHocPutAways.deleteFailed")}: ${e.message}`;
+  } finally {
+    deleting.value = false;
+  }
+}
+
+// Any console deleting this batch → leave the now-dead detail page.
+const { subscribe } = useAdminEvents();
+let unsubDeleted: (() => void) | undefined;
+onMounted(() => {
+  load();
+  const id = String(route.params.id);
+  unsubDeleted = subscribe("ad_hoc_put_away.deleted", (event) => {
+    const data = event.data as { batchId?: string } | undefined;
+    if (data?.batchId === id) void router.replace("/ad-hoc-put-aways");
+  });
+});
+onBeforeUnmount(() => unsubDeleted?.());
 </script>
 
 <template>
@@ -30,6 +63,9 @@ onMounted(load);
         <NuxtLink to="/ad-hoc-put-aways" class="btn">
           {{ $t("admin.pages.adHocPutAways.backToList") }}
         </NuxtLink>
+        <button class="btn btn-danger" :disabled="deleting || loading" @click="deleteBatch">
+          {{ deleting ? $t("admin.pages.adHocPutAways.deleting") : $t("admin.pages.adHocPutAways.delete") }}
+        </button>
         <button class="btn" :disabled="loading" @click="load">
           {{ $t("admin.common.refresh") }}
         </button>
@@ -150,5 +186,8 @@ onMounted(load);
 .items-table th {
   font-weight: 600;
   background: var(--surface, #f8fafc);
+}
+.btn-danger {
+  color: var(--danger, #b91c1c);
 }
 </style>
