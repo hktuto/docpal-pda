@@ -65,11 +65,15 @@ test("classifyDateCode: YYWW and garbage handling", () => {
   assert.equal(classifyDateCode(undefined).kind, "unparseable");
 });
 
-test("mmyyToYyww: month 1st → canonical YYWW via the production helper", () => {
-  assert.equal(mmyyToYyww("0425"), "2514"); // 2025-04-01 = ISO week 14
-  assert.equal(mmyyToYyww("1224"), "2448"); // 2024-12-01 = ISO week 48
-  assert.equal(mmyyToYyww("0113"), "1301"); // 2013-01-01 = ISO week 1
-  assert.equal(mmyyToYyww("0326"), "2609"); // 2026-03-01 = ISO week 9
+test("mmyyToYyww: month 15th → canonical YYWW via the production helper", () => {
+  assert.equal(mmyyToYyww("0425"), "2516"); // 2025-04-15 = ISO week 16
+  assert.equal(mmyyToYyww("1224"), "2450"); // 2024-12-15 = ISO week 50
+  assert.equal(mmyyToYyww("0113"), "1303"); // 2013-01-15 = ISO week 3
+  assert.equal(mmyyToYyww("0326"), "2611"); // 2026-03-15 = ISO week 11
+  assert.equal(mmyyToYyww("1126"), "2646"); // owner ref: renders back as 2611
+  assert.equal(mmyyToYyww("1026"), "2642"); // owner ref: renders back as 2610
+  assert.equal(mmyyToYyww("0126"), "2603"); // owner ref: renders back as 2601
+  assert.equal(mmyyToYyww("0826"), "2633"); // owner ref: renders back as 2608
   assert.throws(() => mmyyToYyww("2611")); // never a conversion target
 });
 
@@ -148,8 +152,8 @@ test("dry run lists exactly the MMYY NCC rows, writes nothing, non-NCC untouched
   assert.match(out, /convert=2/);
   assert.match(out, /alreadyYYWW=1/);
   assert.match(out, /unparseable=1/);
-  assert.match(out, /0425 -> 2514/);
-  assert.match(out, /1224 -> 2448/);
+  assert.match(out, /0425 -> 2516/);
+  assert.match(out, /1224 -> 2450/);
   assert.match(out, /UNPARSEABLE '1111'/);
   assert.match(out, /DRY RUN/);
   // untouched
@@ -183,8 +187,8 @@ test("--apply converts exactly the MMYY NCC rows, guarded; re-run is a no-op", a
   const { out, code } = await runCli(["--skip-sync-check", "--apply"]);
   assert.equal(code, 0);
   assert.match(out, /APPLIED — 2 NCC lot/);
-  assert.equal(await dateCodeOf(ids.mmyy1), "2514");
-  assert.equal(await dateCodeOf(ids.mmyy2), "2448");
+  assert.equal(await dateCodeOf(ids.mmyy1), "2516");
+  assert.equal(await dateCodeOf(ids.mmyy2), "2450");
   assert.equal(await dateCodeOf(ids.yyww), "2611");
   assert.equal(await dateCodeOf(ids.weird), "1111");
   assert.equal(await dateCodeOf(ids.nonNcc), "0425");
@@ -193,7 +197,7 @@ test("--apply converts exactly the MMYY NCC rows, guarded; re-run is a no-op", a
   const again = await runCli(["--skip-sync-check", "--apply"]);
   assert.equal(again.code, 0);
   assert.match(again.out, /Nothing to convert/);
-  assert.equal(await dateCodeOf(ids.mmyy1), "2514");
+  assert.equal(await dateCodeOf(ids.mmyy1), "2516");
 });
 
 test("apply without --after or --skip-sync-check is a usage error (exit 2)", async () => {

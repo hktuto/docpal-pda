@@ -6,12 +6,16 @@
 // while canonical storage everywhere downstream of receiving is YYWW
 // ("2514" = ISO week 14 of 2025). Every other brand arrives canonical. The
 // nightly wipe/restore automation therefore needs one more step AFTER the
-// restore: rewrite NCC MMYY rows to canonical YYWW (day = 1st of the month).
+// restore: rewrite NCC MMYY rows to canonical YYWW (day = 15th of the month —
+// owner decision 2026-12-17: the yymm render maps week→month via the week's
+// Monday, so a 1st-of-month anchor rendered Thu–Sun 1sts as the previous
+// month; the 15th's week is always Mon 9–15 inside the month, verified
+// 12/12 months for 2026).
 //
 // Detection (owner rule, no ambiguity in the observed data — see
 // src/db/nccDateCodeConvert.ts, the tested implementation):
 //   MMYY      first pair 01–12 (month) AND second pair 13–32 (year 2013–2032)
-//             → convert to that month's 1st → YYWW via the PRODUCTION helper
+//             → convert to that month's 15th → YYWW via the PRODUCTION helper
 //             dateToDateCode (src/db/dateCode.ts — no week math copied here).
 //   YYWW      first pair 13–99 (existing data's YYWW years are ≥14) with
 //             week digits 01–53 → already canonical, skipped.
