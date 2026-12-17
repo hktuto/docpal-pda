@@ -9,6 +9,7 @@ import {
   toLabelDateCode,
   toWeekConventionDateCode,
   toBrandDateCode,
+  toBrandDateCodeDisplay,
   outdatedThresholdRank,
   outdatedThresholdRankMonths,
   isOutdatedRank,
@@ -174,38 +175,58 @@ test("outdated thresholds rank below recent codes", () => {
 
 // --- per-brand display formats (mirrors apps/admin + apps/pda dateCode.ts) ---
 
-test("toBrandDateCode: wwyy renders converted(canonical); yyww is the identity", () => {
-  // 2026-12-18 parenthetical display: the conversion changes the value →
-  // the canonical code rides along in parentheses.
-  assert.equal(toBrandDateCode("2646", "wwyy"), "4626(2646)");
-  assert.equal(toBrandDateCode("2650", "wwyy"), "5026(2650)");
+test("toBrandDateCode: wwyy/yyww follow toLabelDateCode incl. the convention (pure)", () => {
+  assert.equal(toBrandDateCode("2646", "wwyy"), "4626");
+  assert.equal(toBrandDateCode("2650", "wwyy"), "5026");
   assert.equal(toBrandDateCode("2646", "yyww"), "2646");
-  const sunday = toLabelDateCode("2646", "wwyy", { convention: "sunday", exactDate: "2026-11-08" });
   assert.equal(
     toBrandDateCode("2646", "wwyy", { convention: "sunday", exactDate: "2026-11-08" }),
-    `${sunday}(2646)`
+    toLabelDateCode("2646", "wwyy", { convention: "sunday", exactDate: "2026-11-08" })
   );
 });
 
-test("toBrandDateCode: yymm renders the week's Thursday month (lossy) + canonical hint", () => {
+test("toBrandDateCode: yymm renders the week's Thursday month (lossy)", () => {
   // Week 46 of 2026: Thursday 2026-11-12 → YYMM 2611.
-  assert.equal(toBrandDateCode("2646", "yymm"), "2611(2646)");
-  // Boundary: week 1 of 2026 renders "2601" — equals the canonical → no parentheses.
+  assert.equal(toBrandDateCode("2646", "yymm"), "2611");
   assert.equal(toBrandDateCode("2601", "yymm"), "2601");
 });
 
 test("toBrandDateCode: mmyy renders the week's Thursday month FIRST, year second", () => {
   // Week 46 of 2026: Thursday 2026-11-12 → MMYY 1126 (month first).
-  // Owner example (2026-12-18): NCC display 2648 → "1126(2648)".
-  assert.equal(toBrandDateCode("2648", "mmyy"), "1126(2648)");
-  assert.equal(toBrandDateCode("2646", "mmyy"), "1126(2646)");
-  assert.equal(toBrandDateCode("2601", "mmyy"), "0126(2601)"); // week 1 2026 → Jan
-  assert.equal(toBrandDateCode("2333", "mmyy"), "0823(2333)"); // week 33 2023 → Aug
+  assert.equal(toBrandDateCode("2648", "mmyy"), "1126");
+  assert.equal(toBrandDateCode("2646", "mmyy"), "1126");
+  assert.equal(toBrandDateCode("2601", "mmyy"), "0126"); // week 1 2026 → Jan
+  assert.equal(toBrandDateCode("2333", "mmyy"), "0823"); // week 33 2023 → Aug
   // Same week→date helper as yymm — only the pair order differs.
-  const yymm = toBrandDateCode("2646", "yymm")!; // "2611(2646)"
-  assert.equal(toBrandDateCode("2646", "mmyy"), `${yymm.slice(2, 4)}${yymm.slice(0, 2)}${yymm.slice(4)}`);
+  const yymm = toBrandDateCode("2646", "yymm")!;
+  assert.equal(toBrandDateCode("2646", "mmyy"), yymm.slice(2) + yymm.slice(0, 2));
   // Ignores the week convention (renders calendar dates, not weeks).
-  assert.equal(toBrandDateCode("2646", "mmyy", { convention: "sunday" }), "1126(2646)");
+  assert.equal(toBrandDateCode("2646", "mmyy", { convention: "sunday" }), "1126");
+});
+
+// 2026-12-18 owner rule 1: the parenthetical inner value is the SAME canonical
+// rendered in the WAREHOUSE DEFAULT format (not the raw canonical); brand
+// render = default render → a single value.
+test("toBrandDateCodeDisplay: parenthesized inner value is the default-format render", () => {
+  // Owner example: NCC brand mmyy + warehouse default wwyy, canonical 2648 →
+  // "1126(4826)" — outer = brand conversion, inner = default render.
+  assert.equal(toBrandDateCodeDisplay("2648", "mmyy", "wwyy"), "1126(4826)");
+  // Brand yyww + default wwyy → "2648(4826)".
+  assert.equal(toBrandDateCodeDisplay("2648", "yyww", "wwyy"), "2648(4826)");
+  // Brand yymm + default wwyy → "2611(4826)".
+  assert.equal(toBrandDateCodeDisplay("2648", "yymm", "wwyy"), "2611(4826)");
+});
+
+test("toBrandDateCodeDisplay: brand render = default render → single value", () => {
+  // No brand override (same format) — never repeated.
+  assert.equal(toBrandDateCodeDisplay("2650", "wwyy", "wwyy"), "5026");
+  assert.equal(toBrandDateCodeDisplay("2648", "yyww", "yyww"), "2648");
+  assert.equal(toBrandDateCodeDisplay("2648", "mmyy", "mmyy"), "1126");
+  // Coincidental equality (yymm render equals the wwyy-style code) → single.
+  assert.equal(toBrandDateCodeDisplay("2601", "yymm", "yymm"), "2601");
+  // Invalid codes pass through unchanged.
+  assert.equal(toBrandDateCodeDisplay("9999", "mmyy", "wwyy"), "9999");
+  assert.equal(toBrandDateCodeDisplay(null, "mmyy", "wwyy"), null);
 });
 
 test("toBrandDateCode: non-4-digit / invalid codes pass through unchanged", () => {

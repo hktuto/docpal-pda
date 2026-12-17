@@ -9,7 +9,7 @@
 // 2026-11-24-brand-datecode-display-design.md): brandFormats maps
 // parts.brand → display format; formatFor(brand) is the resolution rule
 // every per-brand display site should use.
-import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat, type DateCodeRender, type WeekConvention } from "~/utils/dateCode";
+import { toBrandDateCodeDisplay, type BrandDateCodeFormat, type DateCodeFormat, type DateCodeRender, type WeekConvention } from "~/utils/dateCode";
 
 const DEFAULT_FORMAT: DateCodeFormat = "wwyy";
 
@@ -54,9 +54,13 @@ export function useDateCodeFormat() {
     return { convention: weekConvention.value, exactDate };
   }
   /** Canonical YYWW → the brand's display code (null-safe). The exact date,
-   *  when the payload carries one, wins for the Sunday convention. */
+   *  when the payload carries one, wins for the Sunday convention. When the
+   *  brand's format differs from the warehouse default, the display carries
+   *  the default-format render in parentheses — "1126(4826)" (2026-12-18
+   *  owner rule 1: the inner value is the default render, not the raw
+   *  canonical); no override / same format → single value. */
   function toDisplay(brand: string | null | undefined, code: string | null | undefined, exactDate?: string | null): string | null {
-    return toBrandDateCode(code, formatFor(brand), dateCodeRender(exactDate));
+    return toBrandDateCodeDisplay(code, formatFor(brand), format.value, dateCodeRender(exactDate));
   }
   return {
     format: readonly(format),

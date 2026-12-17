@@ -136,7 +136,7 @@ import FilterChipGroup, { type FilterChipOption } from "~/components/FilterChipG
 import { useVisibleReload } from "~/composables/useVisibleReload";
 import { useErrorMessage } from "~/composables/errorMessage";
 import { useWarehouse } from "~/composables/useWarehouse";
-import { dateToDateCode, toBrandDateCode } from "~/utils/dateCode";
+import { dateToDateCode } from "~/utils/dateCode";
 import { viewListRow } from "~/utils/viewConfig";
 import type {
   StockSearchFilters,
@@ -152,7 +152,7 @@ const { t } = useI18n();
 const route = useRoute();
 const warehouse = useWarehouse();
 const errorMessage = useErrorMessage();
-const { dateCodeFormatFor, dateCodeRender } = useFlowSteps();
+const { dateCodeDisplayFor } = useFlowSteps();
 
 useHead({ title: t("stockSearch.title") });
 
@@ -376,7 +376,7 @@ function locationLabel(lot: StockSearchLot): string {
 function batchLabel(lot: StockSearchLot): string {
   // Lots store canonical YYWW — render the date code in the label format the
   // operators see on physical labels (spec 2026-10-22).
-  return [toBrandDateCode(lot.dateCode, dateCodeFormatFor(lot.brand), dateCodeRender(lot.dateCodeExact)), lot.lotCode, lot.coo, lot.cow, lot.drawingNo]
+  return [dateCodeDisplayFor(lot.brand, lot.dateCode, lot.dateCodeExact), lot.lotCode, lot.coo, lot.cow, lot.drawingNo]
     .filter(Boolean)
     .join(" / ");
 }

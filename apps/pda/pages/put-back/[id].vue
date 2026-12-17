@@ -53,15 +53,14 @@ import { useToast } from "~/composables/useToast";
 import { useWarehouse } from "~/composables/useWarehouse";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import { badgeClass } from "~/composables/useStatusBadge";
-import { toBrandDateCode } from "~/utils/dateCode";
 import type { PutBackTaskDetail } from "~/services/types";
 
-const { dateCodeFormatFor, dateCodeRender } = useFlowSteps();
+const { dateCodeDisplayFor } = useFlowSteps();
 
 // Put-back items store canonical YYWW — render the per-brand display format
-// (spec 2026-11-24).
+// (spec 2026-11-24; parenthetical default-format hint, 2026-12-18 owner rule 1).
 function brandDateCode(item: { dateCode: string | null; brand?: string | null }): string | null {
-  return toBrandDateCode(item.dateCode, dateCodeFormatFor(item.brand), dateCodeRender());
+  return dateCodeDisplayFor(item.brand, item.dateCode);
 }
 
 definePageMeta({ title: "meta.putBackDetail" });
