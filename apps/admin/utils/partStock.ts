@@ -1,6 +1,6 @@
 import type { PartAvailabilityStockRow } from "~/utils/flowApi";
 import {
-  toBrandDateCode,
+  toBrandDateCodeDisplay,
   toCanonicalDateCode,
   type BrandDateCodeFormat,
   type DateCodeFormat,
@@ -47,7 +47,9 @@ export function sortStockRows(rows: PartAvailabilityStockRow[], key: StockSortKe
 // Combined `shelf - date code - coo - cow` cell ("—" when all parts empty).
 // Lot date codes are canonical YYWW and render in the row brand's display
 // format (per-brand override, spec 2026-11-24) — sorting (sortStockRows
-// above) stays on the canonical value.
+// above) stays on the canonical value. When the brand format differs from
+// the warehouse default, the display carries the default-format render in
+// parentheses (2026-12-18 owner rule 1).
 /** Per-brand display of a dock-stock (receiving-source) row's date code.
  *  Receiving-item date codes are enclave/label format — canonicalize through
  *  the warehouse dateCodeFormat before the display conversion (unlike stock
@@ -58,9 +60,10 @@ export function formatDockDateCode(
   warehouseFormat: DateCodeFormat,
   dateCodeRender?: (exactDate?: string | null) => DateCodeRender
 ): string | null {
-  return toBrandDateCode(
+  return toBrandDateCodeDisplay(
     toCanonicalDateCode(r.dateCode, warehouseFormat),
     formatFor(r.brand),
+    warehouseFormat,
     dateCodeRender?.()
   );
 }
@@ -68,11 +71,12 @@ export function formatDockDateCode(
 export function formatStockLocation(
   r: PartAvailabilityStockRow,
   resolveFormat: (brand?: string | null) => BrandDateCodeFormat,
+  warehouseFormat: BrandDateCodeFormat,
   dateCodeRender?: (exactDate?: string | null) => DateCodeRender
 ): string {
   const parts = [
     r.shelfDisplayName ?? r.shelfCode,
-    toBrandDateCode(r.dateCode, resolveFormat(r.brand), dateCodeRender?.(r.dateCodeExact)) ?? "",
+    toBrandDateCodeDisplay(r.dateCode, resolveFormat(r.brand), warehouseFormat, dateCodeRender?.(r.dateCodeExact)) ?? "",
     r.coo,
     r.cow,
   ].filter((p): p is string => !!p);

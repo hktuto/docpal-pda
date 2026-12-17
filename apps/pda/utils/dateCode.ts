@@ -183,36 +183,41 @@ function yywwToDate(code: string | null | undefined, ref: Date = new Date()): Da
  *  SAME week→date helper (yymm = YYMM, mmyy = the month-first MMYY shape,
  *  e.g. 2026-11 → 1126) and ignore the convention (they render calendar
  *  dates, not weeks). Null-safe; invalid codes pass through unchanged.
- *
- *  2026-12-18 owner request: when the conversion actually changed the value
- *  (output ≠ the input canonical code) the display carries the stored code
- *  alongside — `converted(canonical)`, e.g. NCC mmyy `2648` → "1126(2648)",
- *  wwyy `2650` → "5026(2650)"; when the output equals the canonical code
- *  (yyww identity, invalid pass-through, a yymm render that happens to
- *  equal the code) a single value stands. Display-only — label printing and
- *  verify derive stay unparenthesized (they use toLabelDateCode /
- *  toWeekConventionDateCode directly, not this function). */
+ *  Pure conversion — the parenthetical display lives in
+ *  toBrandDateCodeDisplay below. */
 export function toBrandDateCode(
   code: string | null | undefined,
   format: BrandDateCodeFormat,
   render?: DateCodeRender
 ): string | null {
-  let out: string | null;
   if (format === "yymm" || format === "yymmdd" || format === "mmyy") {
     const d = yywwToDate(code);
-    if (!d) {
-      out = code ?? null;
-    } else {
-      const yymmdd = `${String(d.getUTCFullYear() % 100).padStart(2, "0")}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
-      out = format === "mmyy"
-        ? `${yymmdd.slice(2, 4)}${yymmdd.slice(0, 2)}`
-        : format === "yymm" ? yymmdd.slice(0, 4) : yymmdd;
-    }
-  } else {
-    out = toLabelDateCode(code, format, render);
+    if (!d) return code ?? null;
+    const yymmdd = `${String(d.getUTCFullYear() % 100).padStart(2, "0")}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
+    if (format === "mmyy") return `${yymmdd.slice(2, 4)}${yymmdd.slice(0, 2)}`;
+    return format === "yymm" ? yymmdd.slice(0, 4) : yymmdd;
   }
-  // Parenthetical display: only when the conversion changed the value.
-  return out !== null && out !== code ? `${out}(${code})` : out;
+  return toLabelDateCode(code, format, render);
+}
+
+/** Parenthetical brand display (2026-12-18 owner rule 1): the outer value is
+ *  the brand's render; the parenthesized inner value is the SAME canonical
+ *  rendered in the warehouse default format — e.g. brand mmyy + default
+ *  wwyy, canonical 2648 → "1126(4826)" (NOT the raw canonical). When the
+ *  brand render equals the default render (no brand override, same format,
+ *  or a coincidental equality) a single value stands. Display-only — label
+ *  printing and verify derive stay unparenthesized (they use
+ *  toLabelDateCode / toWeekConventionDateCode directly). */
+export function toBrandDateCodeDisplay(
+  code: string | null | undefined,
+  brandFormat: BrandDateCodeFormat,
+  defaultFormat: BrandDateCodeFormat,
+  render?: DateCodeRender
+): string | null {
+  const out = toBrandDateCode(code, brandFormat, render);
+  if (brandFormat === defaultFormat) return out;
+  const def = toBrandDateCode(code, defaultFormat, render);
+  return out !== null && out !== def ? `${out}(${def})` : out;
 }
 
 export type DateCodeComparison = "equal" | "earlier" | "later" | null;

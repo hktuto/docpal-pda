@@ -103,18 +103,18 @@ import type {
   ReceivingPickingOrder,
 } from "~/services/types";
 import { badgeClass } from "~/composables/useStatusBadge";
-import { toBrandDateCode } from "~/utils/dateCode";
 
 const statusLabel = useStatusLabel();
 const { t } = useI18n();
-const { dateCodeFormat, dateCodeFormatFor, dateCodeRender } = useFlowSteps();
+const { dateCodeDisplayFor } = useFlowSteps();
 
 // Allocation lots + picking packages store canonical YYWW — the date codes
 // render in the label format, or the per-brand override when the lot knows
-// its brand (spec 2026-11-24); the receiving order/items themselves stay in
-// the receiving enclave's label format and are not converted anywhere.
+// its brand (spec 2026-11-24; parenthetical default-format hint, 2026-12-18
+// owner rule 1); the receiving order/items themselves stay in the receiving
+// enclave's label format and are not converted anywhere.
 function labelDateCode(code: string | null, brand?: string | null): string {
-  return toBrandDateCode(code, dateCodeFormatFor(brand), dateCodeRender()) || t('common.stateNone');
+  return dateCodeDisplayFor(brand, code) || t('common.stateNone');
 }
 
 defineProps<{

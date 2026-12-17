@@ -12,22 +12,27 @@
 // ---------------------------------------------------------------------------
 
 import { dateCodeBrandFormats, dateCodeFormat, dateCodeWeekConvention } from "../config.js";
-import { toBrandDateCode } from "./dateCode.js";
+import { toBrandDateCode, toBrandDateCodeDisplay } from "./dateCode.js";
 
 /** Canonical YYWW → the display string for a part's brand: the brand's
  *  dateCodeBrandFormats override (brand_config / flow config) when set, else
  *  the warehouse-wide dateCodeFormat; the week convention renders inside
  *  toBrandDateCode for the week-shaped formats. Non-4-digit / invalid codes
- *  pass through unchanged (same policy as the client chain). When the
- *  conversion changed the value, toBrandDateCode appends the canonical
- *  code — `converted(canonical)`, e.g. "1126(2648)" — matching the admin/PDA
- *  UI (2026-12-18 owner request). */
+ *  pass through unchanged (same policy as the client chain). When the brand
+ *  format differs from the warehouse default, the display carries the
+ *  default-format render of the same canonical in parentheses —
+ *  "1126(4826)" — matching the admin/PDA UI (2026-12-18 owner rule 1); the
+ *  put-away records export opts out (`canonicalHint: false`) and renders a
+ *  single value instead. */
 export function brandDateCodeDisplay(
   code: string | null | undefined,
-  brand: string | null | undefined
+  brand: string | null | undefined,
+  opts: { canonicalHint?: boolean } = {}
 ): string | null {
   if (!code) return code ?? null;
   const formats = dateCodeBrandFormats();
   const format = (brand && formats[brand]) || dateCodeFormat();
-  return toBrandDateCode(code, format, { convention: dateCodeWeekConvention() });
+  const render = { convention: dateCodeWeekConvention() };
+  if (opts.canonicalHint === false) return toBrandDateCode(code, format, render);
+  return toBrandDateCodeDisplay(code, format, dateCodeFormat(), render);
 }

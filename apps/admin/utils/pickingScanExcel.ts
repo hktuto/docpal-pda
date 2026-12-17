@@ -1,5 +1,5 @@
 import type { PickingOrderDetail } from "~/utils/flowApi";
-import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat, type DateCodeRender } from "~/utils/dateCode";
+import { toBrandDateCodeDisplay, type BrandDateCodeFormat, type DateCodeFormat, type DateCodeRender } from "~/utils/dateCode";
 import type { CustItemLookupResult } from "~/utils/customLabelCsv";
 
 /**
@@ -109,7 +109,7 @@ export function buildPickingScanAoa(
     const exactYyww = p.dateCodeExact ? dateCodeOfExact(p.dateCodeExact) : null;
     const anchor = exactYyww ?? canonical;
     const yyyymmdd = (p.dateCodeExact?.replaceAll("-", "")) || canonicalDateCodeToYyyymmdd(canonical) || "";
-    const original = anchor ? (toBrandDateCode(anchor, resolveFormat(p.partBrand), dateCodeRender?.(p.dateCodeExact)) ?? anchor) : "";
+    const original = anchor ? (toBrandDateCodeDisplay(anchor, resolveFormat(p.partBrand), dateCodeFormat, dateCodeRender?.(p.dateCodeExact)) ?? anchor) : "";
     const cust = wcl ? input.custItemByWcl?.[wcl] : undefined;
     rows.push([
       seq++,

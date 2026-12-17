@@ -53,7 +53,6 @@
 </template>
 
 <script setup lang="ts">
-import { toBrandDateCode } from "~/utils/dateCode";
 
 export interface PickFromBoxEntry {
   itemId: string;
@@ -76,12 +75,13 @@ const props = defineProps<{
 }>();
 
 const { t } = useI18n();
-const { dateCodeFormat, dateCodeFormatFor, dateCodeRender } = useFlowSteps();
+const { dateCodeDisplayFor } = useFlowSteps();
 
 // Allocation lots store canonical YYWW — render the date code in the label
-// format (spec 2026-10-22).
+// format (spec 2026-10-22; parenthetical default-format hint when the brand
+// format differs from the warehouse default).
 function labelDateCode(code: string | null, brand?: string | null): string {
-  return toBrandDateCode(code, dateCodeFormatFor(brand), dateCodeRender()) || t('common.stateNone');
+  return dateCodeDisplayFor(brand, code) || t('common.stateNone');
 }
 
 const emit = defineEmits<{

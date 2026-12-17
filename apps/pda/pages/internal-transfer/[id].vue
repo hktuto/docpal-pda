@@ -79,7 +79,7 @@ import { useBrandSymbologyScope } from "~/composables/useScannerConfig";
 import { captureLabel, captureRawLabelValue, ocrResultToInput, useLabelScan } from "~/composables/useLabelScan";
 import { I18nError } from "~/composables/i18nError";
 import { ApiError } from "~/services/apiClient";
-import { toBrandDateCode, toLabelDateCode } from "~/utils/dateCode";
+import { toLabelDateCode } from "~/utils/dateCode";
 import { filterScannedPartMatches } from "~/utils/text";
 import {
   filterInternalTransferGroups,
@@ -107,7 +107,7 @@ import type {
 } from "~/services/types";
 
 const { t } = useI18n();
-const { dateCodeFormat, dateCodeFormatFor, dateCodeRender } = useFlowSteps();
+const { dateCodeFormat, dateCodeDisplayFor } = useFlowSteps();
 
 definePageMeta({ title: "meta.internalTransferDetail" });
 useHead({ title: t("internalTransfer.pda.detailTitle") });
@@ -272,7 +272,7 @@ function openManual(group: InternalTransferItemGroup, row: InternalTransferDateR
   };
   entryDialogLockGroup.value = true;
   entryDialogLockDate.value = true;
-  entryDialogDateDisplay.value = toBrandDateCode(row.dateCode, dateCodeFormatFor(row.brand), dateCodeRender()) ?? "";
+  entryDialogDateDisplay.value = dateCodeDisplayFor(row.brand, row.dateCode) ?? "";
   entryDialogOpen.value = true;
 }
 

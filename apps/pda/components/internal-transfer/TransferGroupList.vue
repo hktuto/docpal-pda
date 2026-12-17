@@ -80,7 +80,6 @@ import type {
   InternalTransferPackageRow,
   InternalTransferPickingAllocation,
 } from "~/services/types";
-import { toBrandDateCode } from "~/utils/dateCode";
 import {
   internalTransferDateRows,
   internalTransferEntryCapacity,
@@ -105,7 +104,7 @@ const emit = defineEmits<{
   manual: [group: InternalTransferItemGroup, row: InternalTransferDateRow];
 }>();
 
-const { dateCodeFormatFor, dateCodeRender } = useFlowSteps();
+const { dateCodeDisplayFor } = useFlowSteps();
 const { t } = useI18n();
 const expanded = ref(new Set<string>());
 
@@ -175,7 +174,7 @@ function dateRows(group: InternalTransferItemGroup): InternalTransferDateRow[] {
 }
 
 function dateRowLabel(row: InternalTransferDateRow): string {
-  return toBrandDateCode(row.dateCode, dateCodeFormatFor(row.brand), dateCodeRender()) || t("internalTransfer.batch.dateFifo");
+  return dateCodeDisplayFor(row.brand, row.dateCode) || t("internalTransfer.batch.dateFifo");
 }
 
 function entryBatch(entry: InternalTransferBatchEntryInput): string {

@@ -177,7 +177,6 @@ import type { PickingOrderDetail } from "~/services/types";
 import type { ScanQueueRow } from "~/composables/usePickingScanQueue";
 import type { PdaDetailCollapsedStyle } from "~/utils/viewConfig";
 import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
-import { toBrandDateCode } from "~/utils/dateCode";
 import {
   pendingScanGroups,
   unifiedCollapsedMeta,
@@ -218,7 +217,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const { viewConfig } = useViewConfig();
-const { dateCodeFormat, dateCodeBrandFormats, dateCodeFormatFor, dateCodeRender } = useFlowSteps();
+const { dateCodeFormat, dateCodeBrandFormats, dateCodeDisplayFor, dateCodeRender } = useFlowSteps();
 
 // Collapsed meta + expanded allocation rows are driven by
 // pdaViewConfig.pickingDetail (spec 2026-10-04; collapsedStyle knob spec
@@ -408,7 +407,7 @@ const showAllocBatch = computed(() => {
 function allocBatchLabel(lot: { dateCode: string | null; dateCodeExact?: string | null; lotCode: string | null; coo: string | null; cow: string | null; brand?: string | null }): string {
   const fields = detailConfig.value.expandedFields;
   const parts: string[] = [];
-  if (fields.includes("date_code")) parts.push(toBrandDateCode(lot.dateCode, dateCodeFormatFor(lot.brand), dateCodeRender(lot.dateCodeExact)) || t("common.noData"));
+  if (fields.includes("date_code")) parts.push(dateCodeDisplayFor(lot.brand, lot.dateCode, lot.dateCodeExact) || t("common.noData"));
   if (fields.includes("lot_code")) parts.push(lot.lotCode || t("common.noData"));
   if (fields.includes("coo")) parts.push(lot.coo || t("common.noData"));
   if (fields.includes("cow")) parts.push(lot.cow || t("common.noData"));
@@ -416,7 +415,7 @@ function allocBatchLabel(lot: { dateCode: string | null; dateCodeExact?: string 
 }
 
 function formatLotFields(source: { dateCode: string | null; dateCodeExact?: string | null; lotCode: string | null; coo: string | null; cow: string | null; brand?: string | null }): string {
-  return `${toBrandDateCode(source.dateCode, dateCodeFormatFor(source.brand), dateCodeRender(source.dateCodeExact)) || t('common.noData')} / ${source.lotCode || t('common.noData')} / ${source.coo || t('common.noData')} / ${source.cow || t('common.noData')}`;
+  return `${dateCodeDisplayFor(source.brand, source.dateCode, source.dateCodeExact) || t('common.noData')} / ${source.lotCode || t('common.noData')} / ${source.coo || t('common.noData')} / ${source.cow || t('common.noData')}`;
 }
 </script>
 

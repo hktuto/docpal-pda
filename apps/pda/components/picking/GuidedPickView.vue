@@ -86,7 +86,6 @@
 
 <script setup lang="ts">
 import type { GuidedStep } from "~/composables/useGuidedPicking";
-import { toBrandDateCode } from "~/utils/dateCode";
 
 /**
  * Guided picking view (spec 2026-12-01-picking-guided-scan-mode): the
@@ -118,10 +117,12 @@ const activeStep = computed(() =>
 
 const current = computed(() => props.steps[0] ?? null);
 
-// Date code renders in the label format (canonical YYWW stored source-side).
-const { dateCodeFormat, dateCodeFormatFor, dateCodeRender } = useFlowSteps();
+// Date code renders in the label format (canonical YYWW stored source-side);
+// parenthetical default-format hint when the brand format differs from the
+// warehouse default (2026-12-18 owner rule 1).
+const { dateCodeDisplayFor } = useFlowSteps();
 function labelDateCode(code: string | null | undefined, brand?: string | null): string {
-  return code ? toBrandDateCode(code, dateCodeFormatFor(brand), dateCodeRender()) || code : "";
+  return code ? dateCodeDisplayFor(brand, code) || code : "";
 }
 
 /** 7000 → "7K", 2600 → "2.6K", 800 → "800". */

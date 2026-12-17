@@ -43,7 +43,6 @@ import type {
   InternalTransferBatchRequest,
   InternalTransferBatchSplit,
 } from "~/services/types";
-import { toBrandDateCode } from "~/utils/dateCode";
 import type { InternalTransferItemGroup } from "~/utils/internalTransferBatch";
 
 export interface InternalTransferBatchReview {
@@ -64,7 +63,7 @@ const emit = defineEmits<{
   cancel: [];
 }>();
 
-const { dateCodeFormatFor, dateCodeRender } = useFlowSteps();
+const { dateCodeDisplayFor } = useFlowSteps();
 const { t } = useI18n();
 
 const entryReviews = computed(() => {
@@ -86,7 +85,7 @@ function groupTitle(groupKey: string): string {
 }
 
 function splitLabel(split: InternalTransferBatchSplit): string {
-  const date = toBrandDateCode(split.dateCode, dateCodeFormatFor(split.brand), dateCodeRender());
+  const date = dateCodeDisplayFor(split.brand, split.dateCode);
   const source = split.sourceShelfCode ?? split.sourceBoxId ?? split.sourceType;
   return [`#${split.lineNumber ?? "—"}`, date, split.lotCode, source].filter(Boolean).join(" · ");
 }

@@ -9,7 +9,7 @@ import type { ScanQueueRow } from "~/composables/usePickingScanQueue";
 import type { PdaDetailCollapsedStyle } from "~/utils/viewConfig";
 import { formatCompactQtyUpper } from "~/utils/formatNumber";
 import { normalizePartNo, reelRecordPartKeys } from "~/utils/text";
-import { toBrandDateCode, type BrandDateCodeFormat, type DateCodeFormat, type DateCodeRender } from "~/utils/dateCode";
+import { toBrandDateCodeDisplay, type BrandDateCodeFormat, type DateCodeFormat, type DateCodeRender } from "~/utils/dateCode";
 import { IDENTITY_DETAIL_FIELDS, PICKING_GROUP_FIELDS } from "~/utils/viewConfig";
 
 type PickingItem = PickingOrderDetail["items"][number];
@@ -100,7 +100,10 @@ export function unifiedCollapsedMeta(args: UnifiedCollapsedMetaArgs, t: Translat
             a,
             t,
             (a.lot?.brand && args.dateCodeBrandFormats?.[a.lot.brand]) || args.dateCodeFormat,
-            args.dateCodeRender?.(a.lot?.dateCodeExact)
+            args.dateCodeRender?.(a.lot?.dateCodeExact),
+            // Warehouse default for the parenthetical hint (2026-12-18 owner
+            // rule 1) — the chip format above is the brand resolution.
+            args.dateCodeFormat ?? "wwyy"
           )
         }`
     );
@@ -114,15 +117,20 @@ export function unifiedCollapsedMeta(args: UnifiedCollapsedMetaArgs, t: Translat
  *  id for receiving-carton sources, the transfer order no for transfer
  *  promises, or the receiving-area label. The lot's date
  *  code stores canonical YYWW — it renders in the label format (spec
- *  2026-10-22; `format` defaults to the flow-config default "wwyy"). */
+ *  2026-10-22; `format` defaults to the flow-config default "wwyy"). When
+ *  `defaultFormat` is supplied and differs from `format`, the date renders
+ *  with the default-format value parenthesized (2026-12-18 owner rule 1). */
 export function allocationChipLabel(
   a: UnifiedAllocation,
   t: TranslateFn,
   format: DateCodeFormat | BrandDateCodeFormat = "wwyy",
-  render?: DateCodeRender
+  render?: DateCodeRender,
+  defaultFormat?: BrandDateCodeFormat
 ): string {
   if (a.lot) {
-    return [a.lot.lotCode, a.lot.shelfCode, toBrandDateCode(a.lot.dateCode, format, render), a.lot.coo, a.lot.cow]
+    // defaultFormat undefined → treated as equal to format → single value.
+    const date = toBrandDateCodeDisplay(a.lot.dateCode, format, defaultFormat ?? format, render);
+    return [a.lot.lotCode, a.lot.shelfCode, date, a.lot.coo, a.lot.cow]
       .filter((v): v is string => !!v && v.trim() !== "")
       .join("-");
   }

@@ -79,7 +79,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { ShelfExchangePreview } from "~/services/types";
-import { toBrandDateCode } from "~/utils/dateCode";
 
 // Confirm dialog for a batch shelf exchange (spec
 // 2026-12-03-shelf-exchange-batch-design.md): shows every queued lot + qty
@@ -100,13 +99,14 @@ const emit = defineEmits<{
 
 const totalQty = computed(() => props.items.reduce((sum, i) => sum + i.qty, 0));
 
-const { dateCodeFormatFor, dateCodeRender } = useFlowSteps();
+const { dateCodeDisplayFor } = useFlowSteps();
 
 // The preview's date code is the canonical YYWW lot value from the backend —
 // render it in the label format, or the per-brand override when configured
-// (NCC reels print YYMM; spec 2026-11-24).
+// (NCC reels print YYMM; spec 2026-11-24; parenthetical default-format hint,
+// 2026-12-18 owner rule 1).
 function labelDateCode(code: string | null, brand?: string | null): string {
-  return toBrandDateCode(code, dateCodeFormatFor(brand), dateCodeRender()) ?? "";
+  return dateCodeDisplayFor(brand, code) ?? "";
 }
 </script>
 

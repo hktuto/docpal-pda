@@ -1,5 +1,6 @@
 import type { FlowStep } from "~/services/types";
 import type { BrandDateCodeFormat, DateCodeFormat, DateCodeRender, WeekConvention } from "~/utils/dateCode";
+import { toBrandDateCodeDisplay } from "~/utils/dateCode";
 import { applyListTemplates } from "~/composables/useListTemplates";
 import { applyLegacyListTemplates, applyViewConfig } from "~/composables/useViewConfig";
 
@@ -164,6 +165,18 @@ async function loadFlowSteps(): Promise<void> {
 }
 
 export function useFlowSteps() {
+  /** Display date-code format for a brand: the per-brand override when
+   *  configured, else the warehouse-wide format (spec 2026-11-24). */
+  function dateCodeFormatFor(brand?: string | null): BrandDateCodeFormat {
+    if (brand && dateCodeBrandFormats.value[brand]) return dateCodeBrandFormats.value[brand];
+    return dateCodeFormat.value;
+  }
+  /** Week-convention render context for toBrandDateCode/toLabelDateCode:
+   *  the resolved convention plus the row's exact date when the backend
+   *  payload carries one (spec 2026-12-02). */
+  function dateCodeRender(exactDate?: string | null): DateCodeRender {
+    return { convention: dateCodeWeekConvention.value, exactDate };
+  }
   return {
     flowSteps: readonly(steps),
     putAwayConfig: readonly(putAwayConfig),
@@ -172,17 +185,15 @@ export function useFlowSteps() {
     dateCodeFormat: readonly(dateCodeFormat),
     dateCodeWeekConvention: readonly(dateCodeWeekConvention),
     dateCodeBrandFormats: readonly(dateCodeBrandFormats),
-    /** Display date-code format for a brand: the per-brand override when
-     *  configured, else the warehouse-wide format (spec 2026-11-24). */
-    dateCodeFormatFor(brand?: string | null): BrandDateCodeFormat {
-      if (brand && dateCodeBrandFormats.value[brand]) return dateCodeBrandFormats.value[brand];
-      return dateCodeFormat.value;
-    },
-    /** Week-convention render context for toBrandDateCode/toLabelDateCode:
-     *  the resolved convention plus the row's exact date when the backend
-     *  payload carries one (spec 2026-12-02). */
-    dateCodeRender(exactDate?: string | null): DateCodeRender {
-      return { convention: dateCodeWeekConvention.value, exactDate };
+    dateCodeFormatFor,
+    dateCodeRender,
+    /** Parenthetical brand display (2026-12-18 owner rule 1): the brand's
+     *  render when the brand format differs from the warehouse default, with
+     *  the default-format render of the SAME canonical in parentheses —
+     *  "1126(4826)" (not the raw canonical); no override / same format →
+     *  single value. The shared display helper for every PDA screen. */
+    dateCodeDisplayFor(brand: string | null | undefined, code: string | null | undefined, exactDate?: string | null): string | null {
+      return toBrandDateCodeDisplay(code, dateCodeFormatFor(brand), dateCodeFormat.value, dateCodeRender(exactDate));
     },
     pickingScanRecord: readonly(pickingScanRecord),
     labelingApplyMode: readonly(labelingApplyMode),

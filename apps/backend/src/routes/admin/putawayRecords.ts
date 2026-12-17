@@ -36,7 +36,9 @@ function attachment(buffer: Buffer | Uint8Array, fileName: string) {
  *  example put-away-record.xlsx (plain text, no merges, no formatting).
  *  The Shelf-date code cell renders the lot's canonical date code through the
  *  per-brand display chain (2026-12-19 — same as the admin/pda screens; the
- *  sheet is printed for the warehouse staff). */
+ *  sheet is printed for the warehouse staff) as a SINGLE value — brand
+ *  override when set, else the warehouse default, never the parenthetical
+ *  hint (2026-12-18 owner rule 2). */
 async function renderPutawayRecords(
   batchNo: string,
   rows: { wclItemNo: string | null; shelfCode: string | null; dateCode: string | null; brand: string | null; qty: number; invoiceNo: string }[]
@@ -47,7 +49,7 @@ async function renderPutawayRecords(
   for (const r of rows) {
     ws.addRow([
       r.wclItemNo ?? "",
-      [r.shelfCode ?? "", brandDateCodeDisplay(r.dateCode, r.brand) ?? ""].join("-"),
+      [r.shelfCode ?? "", brandDateCodeDisplay(r.dateCode, r.brand, { canonicalHint: false }) ?? ""].join("-"),
       r.qty,
       r.invoiceNo,
       batchNo,

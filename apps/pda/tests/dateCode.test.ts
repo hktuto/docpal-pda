@@ -6,6 +6,7 @@ import {
   parseDateCode,
   swapDateCode,
   toBrandDateCode,
+  toBrandDateCodeDisplay,
   toCanonicalDateCode,
   toLabelDateCode,
   ymdQuickEntryDateCode,
@@ -67,42 +68,62 @@ describe('toCanonicalDateCode', () => {
 });
 
 describe('toBrandDateCode', () => {
-  it('wwyy renders converted(canonical); yyww is the identity (no parentheses)', () => {
-    expect(toBrandDateCode('2646', 'wwyy')).toBe('4626(2646)');
-    expect(toBrandDateCode('2650', 'wwyy')).toBe('5026(2650)');
+  it('wwyy/yyww behave like toLabelDateCode (pure)', () => {
+    expect(toBrandDateCode('2646', 'wwyy')).toBe('4626');
+    expect(toBrandDateCode('2650', 'wwyy')).toBe('5026');
     expect(toBrandDateCode('2646', 'yyww')).toBe('2646');
   });
-  it('yymm renders the week\'s Thursday month (NCC reel: 2646 → 2611) with the canonical hint', () => {
+  it('yymm renders the week\'s Thursday month (NCC reel: 2646 → 2611)', () => {
     // Week 46 of 2026: Thursday 2026-11-12 → YYMM 2611.
-    expect(toBrandDateCode('2646', 'yymm')).toBe('2611(2646)');
-    expect(toBrandDateCode('2333', 'yymm')).toBe('2308(2333)'); // week 33 2023 → Aug
-    // Boundary: week 1 of 2026 renders "2601" — equals the canonical → no parentheses.
-    expect(toBrandDateCode('2601', 'yymm')).toBe('2601');
+    expect(toBrandDateCode('2646', 'yymm')).toBe('2611');
+    expect(toBrandDateCode('2601', 'yymm')).toBe('2601'); // week 1 2026 → Jan
+    expect(toBrandDateCode('2333', 'yymm')).toBe('2308'); // week 33 2023 → Aug
   });
   it('yymmdd renders the week\'s Thursday date', () => {
-    expect(toBrandDateCode('2646', 'yymmdd')).toBe('261112(2646)');
+    expect(toBrandDateCode('2646', 'yymmdd')).toBe('261112');
   });
-  it('mmyy renders the week\'s Thursday month FIRST, year second (2026-11 → 1126) + canonical hint', () => {
+  it('mmyy renders the week\'s Thursday month FIRST, year second (2026-11 → 1126)', () => {
     // Week 46 of 2026: Thursday 2026-11-12 → MMYY 1126 (month first).
-    expect(toBrandDateCode('2648', 'mmyy')).toBe('1126(2648)'); // NCC display: converted(canonical)
-    expect(toBrandDateCode('2646', 'mmyy')).toBe('1126(2646)');
-    expect(toBrandDateCode('2601', 'mmyy')).toBe('0126(2601)'); // week 1 2026 → Jan
-    expect(toBrandDateCode('2333', 'mmyy')).toBe('0823(2333)'); // week 33 2023 → Aug
+    expect(toBrandDateCode('2648', 'mmyy')).toBe('1126');
+    expect(toBrandDateCode('2646', 'mmyy')).toBe('1126');
+    expect(toBrandDateCode('2601', 'mmyy')).toBe('0126'); // week 1 2026 → Jan
+    expect(toBrandDateCode('2333', 'mmyy')).toBe('0823'); // week 33 2023 → Aug
     // Same week→date helper as yymm — only the pair order differs.
-    const yymm = toBrandDateCode('2646', 'yymm')!; // "2611(2646)"
-    expect(toBrandDateCode('2646', 'mmyy')).toBe(`${yymm.slice(2, 4)}${yymm.slice(0, 2)}${yymm.slice(4)}`);
+    expect(toBrandDateCode('2646', 'mmyy')).toBe(toBrandDateCode('2646', 'yymm')!.slice(2) + toBrandDateCode('2646', 'yymm')!.slice(0, 2));
   });
-  it('mmyy non-4-digit / invalid codes pass through unchanged (no parentheses)', () => {
+  it('mmyy non-4-digit / invalid codes pass through unchanged', () => {
     expect(toBrandDateCode(null, 'mmyy')).toBeNull();
     expect(toBrandDateCode('', 'mmyy')).toBe('');
     expect(toBrandDateCode('9999', 'mmyy')).toBe('9999'); // week 99 invalid
     expect(toBrandDateCode('AB12', 'mmyy')).toBe('AB12');
   });
-  it('non-4-digit / invalid codes pass through unchanged (no parentheses)', () => {
+  it('non-4-digit / invalid codes pass through unchanged', () => {
     expect(toBrandDateCode(null, 'yymm')).toBeNull();
     expect(toBrandDateCode('', 'yymm')).toBe('');
     expect(toBrandDateCode('9999', 'yymm')).toBe('9999'); // week 99 invalid
     expect(toBrandDateCode('AB12', 'yymm')).toBe('AB12');
+  });
+});
+
+// 2026-12-18 owner rule 1: the parenthetical inner value is the SAME canonical
+// rendered in the WAREHOUSE DEFAULT format (not the raw canonical); brand
+// render = default render → a single value.
+describe('toBrandDateCodeDisplay (parenthetical default-format hint)', () => {
+  it('inner value is the default-format render of the same canonical', () => {
+    // Owner example: NCC brand mmyy + warehouse default wwyy, 2648 → 1126(4826).
+    expect(toBrandDateCodeDisplay('2648', 'mmyy', 'wwyy')).toBe('1126(4826)');
+    expect(toBrandDateCodeDisplay('2648', 'yyww', 'wwyy')).toBe('2648(4826)');
+    expect(toBrandDateCodeDisplay('2648', 'yymm', 'wwyy')).toBe('2611(4826)');
+  });
+  it('brand render equals the default render → single value', () => {
+    expect(toBrandDateCodeDisplay('2650', 'wwyy', 'wwyy')).toBe('5026');
+    expect(toBrandDateCodeDisplay('2648', 'yyww', 'yyww')).toBe('2648');
+    expect(toBrandDateCodeDisplay('2648', 'mmyy', 'mmyy')).toBe('1126');
+    expect(toBrandDateCodeDisplay('2601', 'yymm', 'yymm')).toBe('2601'); // coincidental
+  });
+  it('null-safe / invalid pass-through unchanged', () => {
+    expect(toBrandDateCodeDisplay(null, 'mmyy', 'wwyy')).toBeNull();
+    expect(toBrandDateCodeDisplay('9999', 'mmyy', 'wwyy')).toBe('9999');
   });
 });
 
