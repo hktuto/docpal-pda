@@ -54,6 +54,12 @@ const warehouse = argVal("warehouse") ?? "sh";
 const url = process.env.DATABASE_URL ?? argVal("url") ?? WAREHOUSE_URLS[warehouse];
 const limit = argVal("limit") ? Number(argVal("limit")) : undefined;
 const batchId = argVal("batch-id");
+// Owner cutoff (2026-12-18, SH amendment): only batches whose created_date
+// falls AFTER this instant are replenished — everything earlier stays out
+// (owner: 「只要補 HKT 2026/12/15 14:37 後的庫存，其它都不用補回」). Optional
+// --after <ISO> overrides; HKT = UTC+8 so 14:37 HKT = 06:37Z.
+const afterRaw = argVal("after");
+const after = afterRaw ? new Date(afterRaw) : undefined;
 
 if (!url || !WAREHOUSE_URLS[warehouse]) {
   console.error(`ERROR: unknown warehouse '${warehouse}' and no --url/DATABASE_URL`);
@@ -61,6 +67,10 @@ if (!url || !WAREHOUSE_URLS[warehouse]) {
 }
 if (limit !== undefined && (!Number.isFinite(limit) || limit <= 0)) {
   console.error(`ERROR: --limit must be a positive number`);
+  process.exit(2);
+}
+if (afterRaw !== undefined && (Number.isNaN(after!.getTime()))) {
+  console.error(`ERROR: --after is not a valid ISO timestamp: ${afterRaw}`);
   process.exit(2);
 }
 
@@ -72,8 +82,14 @@ console.log(`mode  : ${APPLY ? "APPLY" : "DRY RUN"}\n`);
 try {
   const all = await loadReplayBatches(db);
   let batches = all;
+  const excludedByCutoff = after ? all.filter((b) => b.createdDate <= after!).length : 0;
+  if (after) batches = batches.filter((b) => b.createdDate > after!);
   if (batchId) batches = batches.filter((b) => b.id === batchId);
   if (limit !== undefined) batches = batches.slice(0, limit);
+  if (after)
+    console.log(
+      `cutoff : created_date > ${after.toISOString()} — ${excludedByCutoff} batch(es) EXCLUDED (owner: 補 cutoff 後庫存)`
+    );
 
   const already = new Map<string, number>(); // batch id → replayed ledger rows
   for (const b of batches) already.set(b.id, await replayedLedgerCount(db, b.id));
@@ -128,7 +144,7 @@ try {
     for (const it of b.items)
       lotKeys.add(JSON.stringify([it.partNo, b.shelfCode, it.dateCode, it.lotCode, it.coo, it.cow, b.orgId, b.subInventoryCode]));
 
-  console.log(`batches read        : ${batches.length}${batchId ? ` (filtered by --batch-id)` : ""}${limit ? ` (limit ${limit})` : ""}`);
+  console.log(`batches read        : ${batches.length}${batchId ? ` (filtered by --batch-id)` : ""}${limit ? ` (limit ${limit})` : ""}${after ? ` (created_date > ${after.toISOString()})` : ""}`);
   console.log(`  already replayed  : ${done.length} (ledger rows present — will be skipped)`);
   console.log(`  to replay         : ${todo.length}`);
   console.log(`items               : ${sumItemsLen} stored (item_count Σ ${sumItemCount})`);
@@ -219,8 +235,37 @@ try {
   if (totals.qty !== sumBatchQty)
     console.error(`  WARNING: Σ total_qty mismatch — expected ${sumBatchQty}, actual ${totals.qty}`);
 
+  // ---- post-apply verification (owner request 2026-12-18) -----------------
+  // 1. Idempotency: re-running every batch must SKIP (no double credit).
+  // 2. Lot timestamps: created_date = the batch's first credit (min ledger
+  //    txn_at), last_update_date = the last credit (max ledger txn_at) —
+  //    for lots fully built by this replay (a fresh wipe rebuild). Run the
+  //    NCC date-code conversion AFTER this check — it intentionally moves
+  //    last_update_date on the rows it converts.
+  let idemFail = 0;
+  for (const b of batches) {
+    const res = await replayBatch(db, b as AdHocReplayBatch);
+    if (res.status !== "skipped") idemFail++;
+  }
+  const tsRows = await pg<{ id: string; created: Date; lud: Date; mn: Date; mx: Date }[]>`
+    SELECT il.id, il.created_date AS created, il.last_update_date AS lud,
+           MIN(t.txn_at) AS mn, MAX(t.txn_at) AS mx
+    FROM inventory_lots il
+    JOIN inventory_transactions t
+      ON t.inventory_lot_id = il.id AND t.reference_type = 'ad_hoc_put_away'
+    GROUP BY il.id, il.created_date, il.last_update_date`;
+  const tsBad = tsRows.filter(
+    (r) => r.created.getTime() !== r.mn.getTime() || r.lud.getTime() !== r.mx.getTime()
+  );
+  console.log(`\nVERIFY idempotent re-run : ${idemFail === 0 ? "OK (all batches skipped)" : `${idemFail} batch(es) re-credited!`}`);
+  console.log(`VERIFY lot timestamps    : ${tsRows.length} replay-built lots, ${tsBad.length} timestamp mismatch(es)`);
+  for (const r of tsBad.slice(0, 10))
+    console.error(`  MISMATCH ${r.id}: created ${r.created.toISOString()} vs min txn_at ${r.mn.toISOString()}; lud ${r.lud.toISOString()} vs max txn_at ${r.mx.toISOString()}`);
+
   await pg.end();
-  process.exit(failures.length || totals.qty !== sumBatchQty ? 5 : 0);
+  process.exit(
+    failures.length || totals.qty !== sumBatchQty || idemFail > 0 || tsBad.length > 0 ? 5 : 0
+  );
 } catch (err) {
   console.error(`FAILED — nothing committed: ${(err as Error).message ?? err}`);
   await pg.end();
