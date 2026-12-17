@@ -58,6 +58,12 @@
 // Safety: --apply writes in ONE transaction; built-in checks (per-part totals
 // == max(upstream, clone) for every non-ambiguous part, no over-allocation)
 // throw and roll back everything on mismatch. Dry run is the default.
+//
+// If this runs as part of the nightly wipe/restore chain, follow it with the
+// NCC MMYY→YYWW date-code conversion (restore matches lots by business key
+// incl. date_code, so the conversion must come after): scripts/
+// convert-ncc-datecodes-after-restore.ts --warehouse <wh> --after <backup ISO>
+// --apply — see that script's header for the full contract.
 
 import postgres from "postgres";
 

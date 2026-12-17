@@ -63,6 +63,15 @@
 // 21:00; observed prod lot rebuild takes ~5 min, upstream re-import +
 // reconcile completes within ~30 min). Earlier observation: wipe ~18:30 HKT,
 // rebuild complete ~18:35.
+//
+// AFTER this restore, the nightly chain continues with the NCC date-code
+// conversion — upstream re-import writes NCC lots as MMYY and the restore
+// matches lots by business key (incl. date_code), so the conversion must run
+// LAST. Pass the same backup instant as --after so the upstream-sync gate can
+// decide (no sync since backup → exit 3, owner notified by the scheduler):
+//   node_modules/.bin/tsx scripts/convert-ncc-datecodes-after-restore.ts \
+//     --warehouse hk --after <same 20:30 backup ISO> --apply
+// See that script's header for the full contract.
 
 import postgres from "postgres";
 import "dotenv/config";

@@ -74,3 +74,17 @@ Effective nightly order (all HKT): 20:30 allocation+transaction backup →
 21:00 wipe starts (lot rebuild observed ~5 min) → 21:30 restore (completes
 within ~30 min) → 08:00 next day (00:00 UTC) goods-verify cron reads the
 restored, complete UTC-day ledger.
+
+## 2026-12-17 update — NCC date-code conversion as the final nightly step
+
+The upstream re-import writes NCC lots (`wcl_item_no LIKE 'NCC%'`) with MMYY
+date codes while canonical storage is YYWW, and both restore scripts match
+lots by business key (which includes `date_code`) — so the conversion must
+run AFTER the restore, as the last step of the night:
+`scripts/convert-ncc-datecodes-after-restore.ts --warehouse <hk|sz>
+--after <same 20:30 backup ISO> --apply` (SZ schedule mirrors HK). The script
+gates on the owner's upstream-sync check — no `inventory_lots` row newer than
+the backup instant means upstream did not sync: it prints「upstream 沒有 sync
+新數據」and exits 3 for the scheduler to notify the owner (it never sends
+notifications itself). Full contract, detection rule and data findings in the
+script header; logic under test in `src/db/nccDateCodeConvert.test.ts`.
