@@ -10,6 +10,7 @@ import {
   validateLabelMappingName,
   validateLabelMappingContent,
   validateLabelMappingKeyFields,
+  validateLabelMappingValueFields,
   validateLabelLookups,
   parseLabelLookups,
   resolveLabelLookup,
@@ -49,6 +50,59 @@ test("validateLabelMappingContent: scalars and flat string objects pass; junk fa
   assert.ok(validateLabelMappingContent({ A: null }).length > 0);
   assert.ok(validateLabelMappingContent({ A: [1, 2] }).length > 0);
   assert.ok(validateLabelMappingContent({ A: { nested: { deep: "x" } } }).length > 0);
+});
+
+test("validateLabelMappingValueFields: optional ordered declaration (owner 2026-12-18)", () => {
+  // Absent/null/empty = scalar mode.
+  assert.equal(validateLabelMappingValueFields(undefined), null);
+  assert.equal(validateLabelMappingValueFields(null), null);
+  assert.equal(validateLabelMappingValueFields([]), null);
+  assert.equal(validateLabelMappingValueFields(["partName", "code"]), null);
+  // Junk: non-array, blank names, duplicates, "|" (the composite key
+  // separator), over-long names, more than 16 fields.
+  assert.ok(validateLabelMappingValueFields("partName")!.length > 0);
+  assert.ok(validateLabelMappingValueFields(["partName", ""])!.length > 0);
+  assert.ok(validateLabelMappingValueFields(["partName", "partName"])!.length > 0);
+  assert.ok(validateLabelMappingValueFields(["part|Name"])!.length > 0);
+  assert.ok(validateLabelMappingValueFields(["x".repeat(65)])!.length > 0);
+  assert.ok(validateLabelMappingValueFields(Array.from({ length: 17 }, (_, i) => `f${i}`))!.length > 0);
+});
+
+test("validateLabelMappingContent with declared value_fields: flat objects ⊆ declaration only", () => {
+  const declared = ["partName", "code"];
+  assert.deepEqual(
+    validateLabelMappingContent({ "TE-A": { partName: "電阻", code: "C-1" } }, declared),
+    []
+  );
+  // Partial entries (blank unused fields omitted) pass.
+  assert.deepEqual(validateLabelMappingContent({ "TE-B": { code: "C-2" } }, declared), []);
+  // A declared table demands object values — scalars (incl. string-encoded
+  // objects, the admin flatten bug) are rejected.
+  assert.ok(validateLabelMappingContent({ "TE-A": "電阻" }, declared).length > 0);
+  assert.ok(
+    validateLabelMappingContent({ "TE-A": '{"partName":"電阻"}' }, declared).some((e) =>
+      e.includes("flat object")
+    )
+  );
+  // Undeclared entry / empty object / junk sub-values fail.
+  assert.ok(validateLabelMappingContent({ "TE-A": { nope: "x" } }, declared).length > 0);
+  assert.ok(validateLabelMappingContent({ "TE-A": {} }, declared).length > 0);
+  assert.ok(validateLabelMappingContent({ "TE-A": { partName: { deep: 1 } } }, declared).length > 0);
+  assert.ok(validateLabelMappingContent({ "TE-A": { partName: "" } }, declared).length > 0);
+});
+
+test("validateLabelMappingContent without declaration: string-encoded objects rejected (flatten bug)", () => {
+  // The admin UI once JSON.stringify'd object values into a text input and
+  // saved them back as plain strings — such values must never save again.
+  assert.ok(
+    validateLabelMappingContent({ "TE-A": '{"partName":"電阻"}' }).some((e) =>
+      e.includes("string-encoded")
+    )
+  );
+  assert.ok(validateLabelMappingContent({ "TE-A": "{bad json" }).length === 0);
+  assert.ok(validateLabelMappingContent({ "TE-A": "[1,2]" }).length === 0);
+  // Legit scalars still pass.
+  assert.deepEqual(validateLabelMappingContent({ "TE-A": "電阻", "TE-B": "{" }), []);
 });
 
 test("validateLabelLookups: shape, catalog names and collisions", () => {

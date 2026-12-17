@@ -131,3 +131,14 @@ New `src/db/labelPrintMapping.ts`:
 - **Rule 側極簡**：`"lookups": { "partName": { "table": "rifeng_names" } }`——淨係虛擬欄位名 + 表名，engine 用表定義嘅 key_fields 自動砌 key 換 value。`from` 降級做 optional 單欄位 override；`field` 照舊揀 object value 入面嘅 entry。
 - Migration 合併：0097/0098 從未 push，squash 成一條乾淨 `0097_label_mapping.sql`（本機兩個 DB 已 drop 重 apply）。
 - **修咗一個舊 bug**：label-print-rules 嘅 generic CRUD router `GET /:id` 食咗 extras 嘅 `GET /field-catalog`（永遠 404 → rule editor field picker 同新 key 欄位下拉空）——extras route 而家掛喺 CRUD 前面。
+
+## 2026-12-18 補充：value_fields 多欄位 value（owner 拍板解讀 a）
+
+可行性研究（admin label-mapping multiple value，2026-12-18）三種解讀評估後，owner 揀解讀 a——同一 key 多個「欄位→值」pair（engine 本身早已支援：`lookups` 條目用 `field` 揀 object entry），只補聲明＋UI。
+
+- **Schema**：`label_mapping` 加 `value_fields` jsonb（可選，migration `0108_loud_marvex.sql`）——聲明每 key 對應嘅 value 欄位名（次序＝詳情頁欄位次序）。規則：1–16 個、非空、≤64 字、無重複、唔含 `|`（composite key 分隔符）。**冇聲明＝scalar 模式**（現狀：scalar／legacy flat object 照用）；**有聲明＝multi-field 模式**：每個 content value 必須係 flat object、keys ⊆ 聲明、至少一個 entry、sub-value 非空。
+- **防打扁**：scalar 模式下 string-encoded object（`'{"a":"b"}'` 形狀嘅 string）一律拒收——舊 admin UI 曾把 object value JSON.stringify 塞入單一 input、儲存打扁做 string（2026-12-18 發現嘅 latent bug）；UI 修復：scalar 模式 input 載入時 stringify 顯示、儲存時若 parse 得到 flat object 就送返 object（round-trip 保住）。現有 prod 數據（SZ 兩張 scalar 表）完全唔受影響，**唔做自動 migration**。
+- **Admin**：列表頁定義 dialog 加 value fields 輸入（逗號分隔）＋「value 欄位」欄（scalar 模式顯示標記）；detail 頁 multi-field 模式每個聲明欄位一欄（空白欄位＝唔用，儲存時略過；至少一欄要填）。Row 邏輯抽入 `utils/labelMappingRows.ts`（vitest）。
+- **Rule editor**：lookups 嘅 `field` 揀 entry 加 datalist（揀咗嘅表有聲明就用 `value_fields`）；**同場修一個 latent bug**——editor 讀 `keyField`/`fields`（round-2 舊形狀），backend 回傳嘅係 `keyFields`，由 round-3 定義反轉起 `from` prefill 同 value-field 建議一直靜默失效；而家改讀 `keyFields`（單欄位 key 先 prefill `from`，composite 留空由 engine 自動砌）。
+- **Engine 零改動**：`resolveLabelLookup`／`buildMappedLabelPrintParams` 唔掂。
+- **Tests**：backend（value_fields 校驗、declared content 形狀、string-encoded 拒收、CRUD route round-trip＋declared 拒收）；admin vitest（多欄 CRUD、flatten-bug regression、i18n parity）。並行規矩：唔跑 full suite。

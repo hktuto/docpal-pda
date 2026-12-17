@@ -109,3 +109,52 @@ test("label-mapping: keyFields declaration round-trips; content-only PUT keeps i
   assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad2", keyFields: ["nope"], content: {} })).status, 400);
   assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad3", keyFields: "wcl_item_no", content: {} })).status, 400);
 });
+
+test("label-mapping: value_fields declaration round-trips; declared content shape enforced (owner 2026-12-18)", async () => {
+  await reseed(client);
+  const created = await authed("POST", "/admin/label-mapping", {
+    name: "rt_multi",
+    keyFields: ["wcl_item_no"],
+    valueFields: ["partName", "code"],
+    content: { "TE-1": { partName: "電阻", code: "C-1" } },
+  });
+  assert.equal(created.status, 201);
+  const body = await created.json();
+  assert.deepEqual(body.valueFields, ["partName", "code"]);
+
+  // Declared mode rejects scalar / string-encoded-object values (the admin
+  // flatten bug) and undeclared entries.
+  assert.equal(
+    (await authed("PUT", "/admin/label-mapping/rt_multi", { content: { "TE-1": "電阻" } })).status,
+    400
+  );
+  assert.equal(
+    (await authed("PUT", "/admin/label-mapping/rt_multi", { content: { "TE-1": '{"partName":"電阻"}' } })).status,
+    400
+  );
+  assert.equal(
+    (await authed("PUT", "/admin/label-mapping/rt_multi", { content: { "TE-1": { nope: "x" } } })).status,
+    400
+  );
+
+  // Partial entries pass; the declaration round-trips through a content-only PUT.
+  const okContent = await authed("PUT", "/admin/label-mapping/rt_multi", {
+    content: { "TE-1": { code: "C-2" } },
+  });
+  assert.equal(okContent.status, 200);
+  const after = await okContent.json();
+  assert.deepEqual(after.valueFields, ["partName", "code"]);
+  assert.deepEqual(after.content["TE-1"], { code: "C-2" });
+
+  // Clearing the declaration (valueFields: []) puts the table back in
+  // scalar mode — object values stay stored (legacy shape) until rewritten.
+  const cleared = await authed("PUT", "/admin/label-mapping/rt_multi", { valueFields: [] });
+  assert.equal(cleared.status, 200);
+  const scalarMode = await authed("GET", "/admin/label-mapping/rt_multi");
+  assert.deepEqual((await scalarMode.json()).valueFields, []);
+
+  // Bad declarations → 400: duplicate / "|" separator / blank names.
+  assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad4", valueFields: ["a", "a"], content: {} })).status, 400);
+  assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad5", valueFields: ["a|b"], content: {} })).status, 400);
+  assert.equal((await authed("POST", "/admin/label-mapping", { name: "rt_bad6", valueFields: [""], content: {} })).status, 400);
+});

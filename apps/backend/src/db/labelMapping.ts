@@ -66,9 +66,54 @@ export function validateLabelMappingKeyFields(keyFields: unknown): string | null
   return null;
 }
 
+/** value_fields (owner 2026-12-18, multi-field values): optional ordered
+ *  declaration of the per-key value entry names. Rules: 1–16 fields, each a
+ *  non-empty string (≤64 chars), unique, and never containing "|" (the
+ *  composite key separator). Absent/null/empty = scalar mode. */
+export function validateLabelMappingValueFields(valueFields: unknown): string | null {
+  if (valueFields === undefined || valueFields === null) return null;
+  if (!Array.isArray(valueFields)) return "value_fields must be an array of field names";
+  if (valueFields.length === 0) return null;
+  if (valueFields.length > 16) return "value_fields: at most 16 fields";
+  const seen = new Set<string>();
+  for (const f of valueFields) {
+    if (typeof f !== "string" || f.trim() === "") {
+      return "value_fields: field names must be non-empty strings";
+    }
+    if (f.includes("|")) {
+      return `value_fields: "${f}" must not contain "|" (the composite key separator)`;
+    }
+    if (f.length > 64) return "value_fields: field names must be at most 64 characters";
+    if (seen.has(f)) return `value_fields: duplicate field "${f}"`;
+    seen.add(f);
+  }
+  return null;
+}
+
+/** A scalar string that parses as a JSON object is almost always the
+ *  admin UI's flattened object value (the 2026-12-18 round-trip bug) —
+ *  reject it so the corruption can never be saved. */
+function isStringEncodedObject(value: string): boolean {
+  const t = value.trim();
+  if (!(t.startsWith("{") && t.endsWith("}"))) return false;
+  try {
+    const parsed = JSON.parse(t);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed);
+  } catch {
+    return false;
+  }
+}
+
 /** content: a plain object; every value a scalar (→ string) or a flat
- *  object whose own values are all scalars (legacy multi-entry rows). */
-export function validateLabelMappingContent(content: unknown): string[] {
+ *  object whose own values are all scalars (legacy multi-entry rows).
+ *  When value_fields is DECLARED (multi-field mode) every value must be a
+ *  flat object with non-empty keys ⊆ value_fields (at least one entry) and
+ *  scalar sub-values. */
+export function validateLabelMappingContent(
+  content: unknown,
+  valueFields?: string[] | null
+): string[] {
+  const declared = Array.isArray(valueFields) && valueFields.length > 0 ? valueFields : null;
   const errors: string[] = [];
   if (typeof content !== "object" || content === null || Array.isArray(content)) {
     return ["content must be an object of key → value"];
@@ -87,15 +132,41 @@ export function validateLabelMappingContent(content: unknown): string[] {
         errors.push(`content.${key}: arrays are not supported — use a flat object`);
         continue;
       }
-      for (const [sub, subValue] of Object.entries(value as Record<string, unknown>)) {
-        if (typeof subValue !== "string" && typeof subValue !== "number") {
-          errors.push(`content.${key}.${sub}: must be a string or number`);
+      const entries = Object.entries(value as Record<string, unknown>);
+      if (declared) {
+        for (const [sub, subValue] of entries) {
+          if (!declared.includes(sub)) {
+            errors.push(`content.${key}.${sub}: not a declared value field (declared: ${declared.join(", ")})`);
+            continue;
+          }
+          if (typeof subValue !== "string" && typeof subValue !== "number") {
+            errors.push(`content.${key}.${sub}: must be a string or number`);
+          } else if (String(subValue).trim() === "") {
+            errors.push(`content.${key}.${sub}: must not be empty`);
+          }
+        }
+        if (entries.length === 0) {
+          errors.push(`content.${key}: multi-field value must have at least one entry`);
+        }
+      } else {
+        for (const [sub, subValue] of entries) {
+          if (typeof subValue !== "string" && typeof subValue !== "number") {
+            errors.push(`content.${key}.${sub}: must be a string or number`);
+          }
         }
       }
       continue;
     }
+    if (declared) {
+      errors.push(`content.${key}: table declares value_fields — the value must be a flat object`);
+      continue;
+    }
     if (typeof value !== "string" && typeof value !== "number") {
       errors.push(`content.${key}: must be a string, number, or flat object of strings`);
+      continue;
+    }
+    if (typeof value === "string" && isStringEncodedObject(value)) {
+      errors.push(`content.${key}: string-encoded object not allowed — send the object itself`);
     }
   }
   return errors;
@@ -196,12 +267,14 @@ export interface LabelMappingRow {
   name: string;
   description: string | null;
   keyFields: string[] | null;
+  valueFields: string[] | null;
   content: MappingContent;
   createdDate: Date;
   lastUpdateDate: Date;
 }
 
 const ROW_SELECT = sql`SELECT id, name, description, key_fields AS "keyFields",
+        value_fields AS "valueFields",
         content, created_date AS "createdDate", last_update_date AS "lastUpdateDate"
         FROM label_mapping`;
 
@@ -217,13 +290,20 @@ export async function getLabelMappingByName(db: DbOrTx, name: string): Promise<L
 
 export async function createLabelMapping(
   db: DbOrTx,
-  input: { name: string; description?: string | null; keyFields?: string[] | null; content: unknown }
+  input: {
+    name: string;
+    description?: string | null;
+    keyFields?: string[] | null;
+    valueFields?: string[] | null;
+    content: unknown;
+  }
 ): Promise<LabelMappingRow> {
   const row = {
     id: newId(),
     name: input.name,
     description: input.description ?? null,
     keyFields: input.keyFields ?? null,
+    valueFields: input.valueFields ?? null,
     content: input.content as MappingContent,
     createdDate: now(),
     lastUpdateDate: now(),
@@ -235,13 +315,19 @@ export async function createLabelMapping(
 export async function updateLabelMapping(
   db: DbOrTx,
   id: string,
-  input: { description?: string | null; keyFields?: string[] | null; content?: unknown }
+  input: {
+    description?: string | null;
+    keyFields?: string[] | null;
+    valueFields?: string[] | null;
+    content?: unknown;
+  }
 ): Promise<void> {
   await db
     .update(labelMapping)
     .set({
       ...(input.description !== undefined ? { description: input.description } : {}),
       ...(input.keyFields !== undefined ? { keyFields: input.keyFields } : {}),
+      ...(input.valueFields !== undefined ? { valueFields: input.valueFields } : {}),
       ...(input.content !== undefined ? { content: input.content as MappingContent } : {}),
       lastUpdateDate: now(),
     })

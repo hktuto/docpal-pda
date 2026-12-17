@@ -1,13 +1,17 @@
 <script setup lang="ts">
 // Label Mapping — user-maintained lookup tables for label print rules
 // (owner 2026-12-08). This page manages the table DEFINITIONS (name, the
-// catalog key field, the value entry names); the content rows are CRUDed on
-// the detail page (label-mapping/[name]) row-by-row instead of raw JSON.
+// catalog key fields, the optional value_fields declaration); the content
+// rows are CRUDed on the detail page (label-mapping/[name]) row-by-row
+// instead of raw JSON. value_fields (owner 2026-12-18) switches the table
+// to multi-field mode: one value column per declared field on the detail
+// page, content values stored as flat objects.
 interface MappingRow {
   id: string;
   name: string;
   description: string | null;
   keyFields: string[] | null;
+  valueFields: string[] | null;
   content: Record<string, unknown>;
   createdDate: string;
   lastUpdateDate: string;
@@ -26,6 +30,8 @@ const editing = ref<MappingRow | null>(null); // null = create
 const editName = ref("");
 const editDescription = ref("");
 const editKeyFields = ref<string[]>([]);
+/** Comma-separated value_fields declaration (empty = scalar mode). */
+const editValueFields = ref("");
 const saving = ref(false);
 const saveError = ref("");
 const dlg = useOverlayDismiss(closeEdit);
@@ -57,6 +63,7 @@ function openCreate() {
   editName.value = "";
   editDescription.value = "";
   editKeyFields.value = [];
+  editValueFields.value = "";
   saveError.value = "";
   showEdit.value = true;
 }
@@ -66,6 +73,7 @@ function openEdit(row: MappingRow) {
   editName.value = row.name;
   editDescription.value = row.description ?? "";
   editKeyFields.value = [...(row.keyFields ?? [])];
+  editValueFields.value = (row.valueFields ?? []).join(", ");
   saveError.value = "";
   showEdit.value = true;
 }
@@ -91,16 +99,22 @@ async function save() {
   }
   saving.value = true;
   try {
+    const valueFields = editValueFields.value
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s !== "");
     if (editing.value) {
       await api.put(`/admin/label-mapping/${encodeURIComponent(editing.value.name)}`, {
         description: editDescription.value.trim() || null,
         keyFields: editKeyFields.value,
+        valueFields,
       });
     } else {
       await api.post("/admin/label-mapping", {
         name,
         description: editDescription.value.trim() || null,
         keyFields: editKeyFields.value,
+        valueFields,
         content: {},
       });
     }
@@ -150,6 +164,7 @@ onMounted(() => {
           <th>{{ t("admin.fields.name") }}</th>
           <th>{{ t("admin.fields.description") }}</th>
           <th>{{ t("admin.pages.labelMapping.keyFields") }}</th>
+          <th>{{ t("admin.pages.labelMapping.valueFieldsColumn") }}</th>
           <th>{{ t("admin.pages.labelMapping.entries") }}</th>
           <th></th>
         </tr>
@@ -159,6 +174,10 @@ onMounted(() => {
           <td><code>{{ row.name }}</code></td>
           <td>{{ row.description }}</td>
           <td><code v-if="row.keyFields?.length">{{ row.keyFields.join(" + ") }}</code><span v-else>—</span></td>
+          <td>
+            <code v-if="row.valueFields?.length">{{ row.valueFields.join(" + ") }}</code>
+            <span v-else class="hint">{{ t("admin.pages.labelMapping.scalarMode") }}</span>
+          </td>
           <td>{{ entryCount(row) }}</td>
           <td>
             <NuxtLink :to="`/label-mapping/${encodeURIComponent(row.name)}`" class="btn btn-sm">
@@ -202,6 +221,12 @@ onMounted(() => {
             </label>
           </div>
           <p class="hint">{{ t("admin.pages.labelMapping.keyFieldsHint") }}</p>
+        </div>
+
+        <div class="form-row">
+          <label for="lm-value-fields">{{ t("admin.pages.labelMapping.valueFieldsColumn") }}</label>
+          <input id="lm-value-fields" v-model="editValueFields" type="text" placeholder="partName, code" />
+          <p class="hint">{{ t("admin.pages.labelMapping.valueFieldsHint") }}</p>
         </div>
 
         <div v-if="saveError" class="error-banner">{{ saveError }}</div>
