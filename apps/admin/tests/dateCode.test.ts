@@ -49,21 +49,47 @@ describe('toWeekConventionDateCode (Sunday convention)', () => {
 // mmyy = month-first MMYY render of the canonical YYWW — the SAME week→date
 // helper as yymm (the week's Thursday anchors the month), only the pair
 // order differs (2026-11 → 1126, e.g. week 46's Thursday 2026-11-12).
+// 2026-12-18: when the conversion changes the value the display carries the
+// canonical code alongside — `converted(canonical)`, e.g. mmyy 2648 → 1126(2648).
 describe('toBrandDateCode (mmyy)', () => {
-  it('renders the week\'s Thursday month first, year second', () => {
-    expect(toBrandDateCode('2646', 'mmyy')).toBe('1126');
-    expect(toBrandDateCode('2601', 'mmyy')).toBe('0126'); // week 1 2026 → Jan
-    expect(toBrandDateCode('2333', 'mmyy')).toBe('0823'); // week 33 2023 → Aug
-    const yymm = toBrandDateCode('2646', 'yymm')!;
-    expect(toBrandDateCode('2646', 'mmyy')).toBe(yymm.slice(2) + yymm.slice(0, 2));
+  it('renders the week\'s Thursday month first, year second + the canonical in parentheses', () => {
+    expect(toBrandDateCode('2648', 'mmyy')).toBe('1126(2648)'); // week 48's Thursday 2026-11-26 → NCC-style display
+    expect(toBrandDateCode('2646', 'mmyy')).toBe('1126(2646)');
+    expect(toBrandDateCode('2601', 'mmyy')).toBe('0126(2601)'); // week 1 2026 → Jan
+    expect(toBrandDateCode('2333', 'mmyy')).toBe('0823(2333)'); // week 33 2023 → Aug
+    const yymm = toBrandDateCode('2646', 'yymm')!; // "2611(2646)"
+    expect(toBrandDateCode('2646', 'mmyy')).toBe(`${yymm.slice(2, 4)}${yymm.slice(0, 2)}${yymm.slice(4)}`);
   });
   it('does not apply the week convention (renders calendar dates, not weeks)', () => {
-    expect(toBrandDateCode('2646', 'mmyy', { convention: 'sunday' })).toBe('1126');
+    expect(toBrandDateCode('2646', 'mmyy', { convention: 'sunday' })).toBe('1126(2646)');
   });
-  it('non-4-digit / invalid codes pass through unchanged', () => {
+  it('non-4-digit / invalid codes pass through unchanged (no parentheses)', () => {
     expect(toBrandDateCode(null, 'mmyy')).toBeNull();
     expect(toBrandDateCode('', 'mmyy')).toBe('');
     expect(toBrandDateCode('9999', 'mmyy')).toBe('9999'); // week 99 invalid
     expect(toBrandDateCode('AB12', 'mmyy')).toBe('AB12');
+  });
+});
+
+// 2026-12-18 parenthetical display: `converted(canonical)` whenever the
+// output differs from the input canonical code; identical output stands alone.
+describe('toBrandDateCode (parenthetical canonical hint)', () => {
+  it('wwyy renders the swapped code with the canonical alongside', () => {
+    expect(toBrandDateCode('2650', 'wwyy')).toBe('5026(2650)');
+    expect(toBrandDateCode('2646', 'wwyy')).toBe('4626(2646)');
+  });
+  it('yyww is the identity — no parentheses', () => {
+    expect(toBrandDateCode('2650', 'yyww')).toBe('2650');
+    expect(toBrandDateCode('2646', 'yyww')).toBe('2646');
+  });
+  it('yymm boundary: when the render happens to equal the canonical code, no parentheses', () => {
+    // Week 1 of 2026 (Thursday 2026-01-01) → YYMM "2601" — equals the canonical.
+    expect(toBrandDateCode('2601', 'yymm')).toBe('2601');
+    // Any other week differs → parenthesized.
+    expect(toBrandDateCode('2646', 'yymm')).toBe('2611(2646)');
+  });
+  it('sunday-convention conversion under yyww also parenthesizes when it changes the value', () => {
+    // Week 40 2026 ISO → exact date 2026-10-04 is Sunday-week 41.
+    expect(toBrandDateCode('2640', 'yyww', { convention: 'sunday', exactDate: '2026-10-04' })).toBe('2641(2640)');
   });
 });
