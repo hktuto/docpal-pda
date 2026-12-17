@@ -52,6 +52,10 @@ const { table, pagination, resetColumnState } = useAdminTable({
   tableId: "ad-hoc-put-aways-list",
   columns: columnDefs,
   rows,
+  // Server mode: the rows are the backend's current page (BUG: without this
+  // the table ran in client mode, whose autoResetPageIndex bounced the page
+  // back to 1 after every server refetch).
+  server: { total },
   getRowId: (r) => r.id,
 });
 
