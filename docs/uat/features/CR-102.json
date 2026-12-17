@@ -1,0 +1,14 @@
+{
+  "id": "CR-102",
+  "dateRaised": "2026-12-18",
+  "raisedBy": "Sean",
+  "app": "Admin",
+  "functionId": "ADM-048",
+  "feature": "Label-mapping multi-field values (owner picked interpretation a from the 2026-12-18 feasibility study): label_mapping gains an optional value_fields jsonb declaration (migration 0108) — declared tables are multi-field mode, every content value must be a flat object keyed ⊆ declaration (partial entries allowed, blank fields omitted on save); undeclared tables stay scalar mode unchanged (no auto migration of the existing SZ scalar rows). Admin: definition dialog gains a comma-separated value-fields input + a value-fields column with a scalar-mode marker; the detail page renders one value column per declared field (row-based CRUD unchanged). Rule editor: the lookups `field` entry picker gets a datalist fed from the picked table's declared value_fields. Engine untouched (resolveLabelLookup already picks one object entry via `field`). Two latent bugs fixed along the way: (1) the detail page used to JSON.stringify object values into the single value input and save them back as plain strings — the server now rejects string-encoded objects everywhere and the scalar input round-trips object values as objects; (2) the rule editor read keyField/fields (the round-2 shape) while the backend returns keyFields — the from prefill and value-field suggestions had been silently dead since the round-3 inversion; it now reads keyFields (single-field keys prefill `from`, composite keys stay empty for the engine's automatic key build).",
+  "owner": "dev",
+  "priority": "Should have",
+  "reason": "Owner wanted one lookup key to feed several printable fields (e.g. one part → name + code + description) without hand-typing JSON; feasibility study 2026-12-18 recommended interpretation a as the cheapest engine-zero-change option.",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Spec docs/superpowers/specs/2026-12-02-label-print-field-mapping-design.md (2026-12-18 section); backend validateLabelMappingValueFields + declared-content shape + isStringEncodedObject guard (db/labelMapping.ts), CRUD passthrough (routes/admin/labelMapping.ts); admin utils/labelMappingRows.ts (extracted row logic) + label-mapping/[name].vue multi-field columns + index.vue declaration editor + label-print-rules/[id].vue datalist + keyFields fix; i18n en-US/zh-CN/zh-HK. Tests: backend labelMapping.test.ts (validators), routes/admin/labelMapping.test.ts (declared round-trip + rejections), labelPrintMapping.test.ts engine regression, admin tests/labelMappingRows.test.ts (21 incl. i18n parity); admin vitest 179 pass; backend tsc clean; no full-suite run (parallel-task rule)."
+}

@@ -856,5 +856,16 @@
     "result": "",
     "bugIds": "",
     "remarks": "Spec docs/superpowers/specs/2026-12-18-stock-search-delete-stock.md; backend POST /admin/inventory-lots/delete-stock"
+  },
+  {
+    "id": "ADM-048",
+    "app": "Admin",
+    "module": "Warehouse & labels",
+    "name": "Label mapping tables (標籤對照表) — table definitions (catalog key fields + optional value_fields declaration), row-based content CRUD; multi-field mode stores key → flat object per declared value field",
+    "tester": "",
+    "testDate": "",
+    "result": "",
+    "bugIds": "",
+    "remarks": "Owner 2026-12-08 (base, spec docs/superpowers/specs/2026-12-02-label-print-field-mapping-design.md); 2026-12-18 multi-field values (CR-102)"
   }
 ]

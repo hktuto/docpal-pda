@@ -541,28 +541,33 @@ function removeLookupRow(i: number) {
 }
 
 // label_mapping table definitions for the lookups editor's table picker —
-// keyField/fields prefill the from/value-field picks.
-const mappingTables = ref<{ name: string; keyField: string | null; fields: string[] | null }>([]);
+// keyFields prefill the from pick, valueFields feed the value-field datalist.
+// (Backend rows carry keyFields/valueFields — the pre-2026-12-18 shape read
+// keyField/fields, which never matched and silently disabled both.)
+const mappingTables = ref<{ name: string; keyFields: string[] | null; valueFields: string[] | null }>([]);
 
-const allMappingFields = computed(() => [
-  ...new Set(mappingTables.value.flatMap((m) => m.fields ?? [])),
-]);
+/** The selected table's declared value fields (datalist suggestions). */
+function valueFieldsOf(tableName: string): string[] {
+  return mappingTables.value.find((m) => m.name === tableName)?.valueFields ?? [];
+}
 
 async function loadMappingTables() {
   try {
-    const res = await api.get<{ mappings: { name: string; keyField: string | null; fields: string[] | null }[] }>(
-      "/admin/label-mapping"
-    );
+    const res = await api.get<{
+      mappings: { name: string; keyFields: string[] | null; valueFields: string[] | null }[];
+    }>("/admin/label-mapping");
     mappingTables.value = res.mappings;
   } catch {
     mappingTables.value = [];
   }
 }
 
-/** Table picked → default the join key to the mapping's declared keyField. */
+/** Table picked → default a single-field key to the mapping's declared
+ *  key field; composite keys stay empty (the engine joins on the table's
+ *  declared key_fields automatically). */
 function onLookupTableChange(row: { table: string; from: string }) {
   const m = mappingTables.value.find((x) => x.name === row.table);
-  if (m?.keyField && row.from === "") row.from = m.keyField;
+  if (m?.keyFields?.length === 1 && row.from === "") row.from = m.keyFields[0];
 }
 
 /** Field picker: append `[name]` to the row's expression. */
@@ -759,8 +764,12 @@ async function previewMapping() {
                   v-model="row.valueField"
                   type="text"
                   class="mapping-row__param"
+                  :list="row.table && valueFieldsOf(row.table).length ? `lookup-value-fields-${i}` : undefined"
                   :placeholder="$t('admin.pages.labelPrintRules.lookupValueFieldPlaceholder')"
                 />
+                <datalist v-if="row.table && valueFieldsOf(row.table).length" :id="`lookup-value-fields-${i}`">
+                  <option v-for="f in valueFieldsOf(row.table)" :key="f" :value="f" />
+                </datalist>
               </template>
               <button type="button" class="btn btn-sm" @click="removeLookupRow(i)">×</button>
             </div>

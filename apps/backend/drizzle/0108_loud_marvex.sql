@@ -1,0 +1,1 @@
+ALTER TABLE "label_mapping" ADD COLUMN "value_fields" jsonb;
