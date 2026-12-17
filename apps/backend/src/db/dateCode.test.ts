@@ -8,6 +8,7 @@ import {
   toCanonicalDateCode,
   toLabelDateCode,
   toWeekConventionDateCode,
+  toBrandDateCode,
   outdatedThresholdRank,
   outdatedThresholdRankMonths,
   isOutdatedRank,
@@ -169,4 +170,40 @@ test("outdated thresholds rank below recent codes", () => {
   assert.ok(dateCodeRank("2544", REF)! > thresholdMonths);
   assert.ok(isOutdatedRank(dateCodeRank("2440", REF), threshold));
   assert.ok(!isOutdatedRank(null, threshold));
+});
+
+// --- per-brand display formats (mirrors apps/admin + apps/pda dateCode.ts) ---
+
+test("toBrandDateCode: wwyy/yyww follow toLabelDateCode incl. the convention", () => {
+  assert.equal(toBrandDateCode("2646", "wwyy"), "4626");
+  assert.equal(toBrandDateCode("2646", "yyww"), "2646");
+  assert.equal(
+    toBrandDateCode("2646", "wwyy", { convention: "sunday", exactDate: "2026-11-08" }),
+    toLabelDateCode("2646", "wwyy", { convention: "sunday", exactDate: "2026-11-08" })
+  );
+});
+
+test("toBrandDateCode: yymm renders the week's Thursday month (lossy)", () => {
+  // Week 46 of 2026: Thursday 2026-11-12 → YYMM 2611.
+  assert.equal(toBrandDateCode("2646", "yymm"), "2611");
+  assert.equal(toBrandDateCode("2601", "yymm"), "2601");
+});
+
+test("toBrandDateCode: mmyy renders the week's Thursday month FIRST, year second", () => {
+  // Week 46 of 2026: Thursday 2026-11-12 → MMYY 1126 (month first).
+  assert.equal(toBrandDateCode("2646", "mmyy"), "1126");
+  assert.equal(toBrandDateCode("2601", "mmyy"), "0126"); // week 1 2026 → Jan
+  assert.equal(toBrandDateCode("2333", "mmyy"), "0823"); // week 33 2023 → Aug
+  // Same week→date helper as yymm — only the pair order differs.
+  const yymm = toBrandDateCode("2646", "yymm")!;
+  assert.equal(toBrandDateCode("2646", "mmyy"), yymm.slice(2) + yymm.slice(0, 2));
+  // Ignores the week convention (renders calendar dates, not weeks).
+  assert.equal(toBrandDateCode("2646", "mmyy", { convention: "sunday" }), "1126");
+});
+
+test("toBrandDateCode: non-4-digit / invalid codes pass through unchanged", () => {
+  assert.equal(toBrandDateCode(null, "mmyy"), null);
+  assert.equal(toBrandDateCode("", "mmyy"), "");
+  assert.equal(toBrandDateCode("9999", "mmyy"), "9999"); // week 99 invalid
+  assert.equal(toBrandDateCode("AB12", "mmyy"), "AB12");
 });

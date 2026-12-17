@@ -32,6 +32,10 @@ export interface PickingListGroup {
   // manufacturer's part no; mfrPartNo carries that.
   partNo: string;
   mfrPartNo: string | null; // parts master part_no (real manufacturer part no)
+  // parts.brand via the deduped parts master — the per-brand date-code
+  // DISPLAY render already applied to the lot allocs' dateCode by data
+  // assembly (carried for renderers / the admin print document).
+  brand: string | null;
   qty: number;
   allocatedQty: number;
   pickedQty: number;

@@ -80,6 +80,20 @@ describe('toBrandDateCode', () => {
   it('yymmdd renders the week\'s Thursday date', () => {
     expect(toBrandDateCode('2646', 'yymmdd')).toBe('261112');
   });
+  it('mmyy renders the week\'s Thursday month FIRST, year second (2026-11 → 1126)', () => {
+    // Week 46 of 2026: Thursday 2026-11-12 → MMYY 1126 (month first).
+    expect(toBrandDateCode('2646', 'mmyy')).toBe('1126');
+    expect(toBrandDateCode('2601', 'mmyy')).toBe('0126'); // week 1 2026 → Jan
+    expect(toBrandDateCode('2333', 'mmyy')).toBe('0823'); // week 33 2023 → Aug
+    // Same week→date helper as yymm — only the pair order differs.
+    expect(toBrandDateCode('2646', 'mmyy')).toBe(toBrandDateCode('2646', 'yymm')!.slice(2) + toBrandDateCode('2646', 'yymm')!.slice(0, 2));
+  });
+  it('mmyy non-4-digit / invalid codes pass through unchanged', () => {
+    expect(toBrandDateCode(null, 'mmyy')).toBeNull();
+    expect(toBrandDateCode('', 'mmyy')).toBe('');
+    expect(toBrandDateCode('9999', 'mmyy')).toBe('9999'); // week 99 invalid
+    expect(toBrandDateCode('AB12', 'mmyy')).toBe('AB12');
+  });
   it('non-4-digit / invalid codes pass through unchanged', () => {
     expect(toBrandDateCode(null, 'yymm')).toBeNull();
     expect(toBrandDateCode('', 'yymm')).toBe('');

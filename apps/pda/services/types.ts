@@ -2019,10 +2019,10 @@ export interface FlowConfig {
    *  predating the key omit it (= "iso"). */
   dateCodeWeekConvention?: "iso" | "sunday";
   /** Per-brand display date-code formats (spec 2026-11-24):
-   *  parts.brand → "wwyy" | "yyww" | "yymm" | "yymmdd"; display-only,
+   *  parts.brand → "wwyy" | "yyww" | "yymm" | "yymmdd" | "mmyy"; display-only,
    *  canonical storage stays YYWW. Optional — backends predating the key
    *  omit it (= {}). */
-  dateCodeBrandFormats?: Record<string, "wwyy" | "yyww" | "yymm" | "yymmdd">;
+  dateCodeBrandFormats?: Record<string, "wwyy" | "yyww" | "yymm" | "yymmdd" | "mmyy">;
   /** Resolved pdaViewConfig (spec 2026-10-04-pda-app-rewrite-design.md):
    *  per-list {title, meta[1-2], chip} + detail field lists. Optional —
    *  backends predating the key omit it and the legacy listTemplates render

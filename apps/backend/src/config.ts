@@ -4,12 +4,12 @@ import { eq, sql } from "drizzle-orm";
 import type { AppDb } from "./db.js";
 import { warehouseConfig } from "./db/schema/config.js";
 import type { DateCodeFormat, WeekConvention } from "./db/dateCode.js";
-import { WEEK_CONVENTIONS } from "./db/dateCode.js";
+import { WEEK_CONVENTIONS, BRAND_DATE_CODE_FORMATS, type BrandDateCodeFormat } from "./db/dateCode.js";
 
-/** Per-brand display date-code formats (spec 2026-11-24): the warehouse-wide
- *  DateCodeFormat values plus the display-only month/day forms. */
-export type BrandDateCodeFormat = DateCodeFormat | "yymm" | "yymmdd";
-export const BRAND_DATE_CODE_FORMATS: readonly BrandDateCodeFormat[] = ["wwyy", "yyww", "yymm", "yymmdd"];
+// Re-exported for the admin CRUD validation + clients that read the
+// vocabulary off the config module (same list as db/dateCode.ts).
+export { BRAND_DATE_CODE_FORMATS };
+export type { BrandDateCodeFormat };
 
 // Secret used to sign/verify HS256 JWTs. Set AUTH_SECRET in any real
 // deployment; the built-in default keeps local dev zero-config.
@@ -294,7 +294,8 @@ export function docpalGroupMapping(): Record<string, string[]> {
 //
 // dateCodeBrandFormats (spec 2026-11-24-brand-datecode-display-design.md):
 // per-brand DISPLAY date-code formats — parts.brand → "wwyy" | "yyww" |
-// "yymm" | "yymmdd" (e.g. {"NCC":"yymm"} so NCC reels render 2611, matching
+// "yymm" | "yymmdd" | "mmyy" (e.g. {"NCC":"yymm"} so NCC reels render 2611,
+// matching
 // the YYMM printed on the physical label). Display-only: canonical storage,
 // compares and scan validation stay YYWW; clients resolve the override via
 // GET /config and fall back to dateCodeFormat for brands not listed.
@@ -517,8 +518,8 @@ export interface FlowConfig {
    *  [date_code] [lot_code] [coo] [cow], empty field renders empty. */
   dateCodeDisplayTemplate: string;
   /** Per-brand display date-code formats (spec 2026-11-24): brand →
-   *  "wwyy" | "yyww" | "yymm" | "yymmdd". Display-only — canonical storage
-   *  stays YYWW; {} = every brand uses dateCodeFormat. */
+   *  "wwyy" | "yyww" | "yymm" | "yymmdd" | "mmyy". Display-only — canonical
+   *  storage stays YYWW; {} = every brand uses dateCodeFormat. */
   dateCodeBrandFormats: Record<string, BrandDateCodeFormat>;
   /** Display template for the receiving order name on PDA + admin screens;
    *  placeholders [batch_no] [invoice_no] [supplier_code] [supplier_name]

@@ -17,14 +17,14 @@ const HEAD: PickingListDocument["head"] = {
 
 // The default (merged) layout ignores mfrPartNo/lines — fixtures only set
 // them when they exercise the SZ variant.
-type GroupFixture = Omit<PickingListGroup, "mfrPartNo" | "lines"> &
-  Partial<Pick<PickingListGroup, "mfrPartNo" | "lines">>;
+type GroupFixture = Omit<PickingListGroup, "mfrPartNo" | "brand" | "lines"> &
+  Partial<Pick<PickingListGroup, "mfrPartNo" | "brand" | "lines">>;
 
 function doc(groups: GroupFixture[], warehouse?: string): PickingListDocument {
   return {
     head: HEAD,
     generatedAt: "2026-11-06T08:00:00Z",
-    groups: groups.map((g) => ({ mfrPartNo: null, lines: [], ...g })),
+    groups: groups.map((g) => ({ mfrPartNo: null, brand: null, lines: [], ...g })),
     ...(warehouse ? { warehouse } : {}),
   };
 }

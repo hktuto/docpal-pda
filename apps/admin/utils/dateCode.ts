@@ -159,8 +159,8 @@ export function toLabelDateCode(
 
 /** Display date-code formats: the warehouse-wide values plus the
  *  display-only month/day forms resolved per brand. */
-export type BrandDateCodeFormat = DateCodeFormat | "yymm" | "yymmdd";
-export const BRAND_DATE_CODE_FORMATS: readonly BrandDateCodeFormat[] = ["wwyy", "yyww", "yymm", "yymmdd"];
+export type BrandDateCodeFormat = DateCodeFormat | "yymm" | "yymmdd" | "mmyy";
+export const BRAND_DATE_CODE_FORMATS: readonly BrandDateCodeFormat[] = ["wwyy", "yyww", "yymm", "yymmdd", "mmyy"];
 
 /** The Thursday of a canonical YYWW code's ISO week (UTC) — the inverse of
  *  dateToDateCode and the fixed point for the lossy month/day renders.
@@ -182,18 +182,21 @@ function yywwToDate(code: string | null | undefined, ref: Date = new Date()): Da
 }
 
 /** Canonical YYWW → a display format. "wwyy"/"yyww" behave like
- *  toLabelDateCode (including the week convention); "yymm"/"yymmdd" render
- *  the week's Thursday month/date (lossy — see above) and ignore the
- *  convention. Null-safe; invalid codes pass through unchanged. */
+ *  toLabelDateCode (including the week convention); "yymm"/"mmyy"/"yymmdd"
+ *  render the week's Thursday month/date (lossy — see above) through the
+ *  SAME week→date helper (yymm = YYMM, mmyy = the month-first MMYY shape,
+ *  e.g. 2026-11 → 1126) and ignore the convention. Null-safe; invalid codes
+ *  pass through unchanged. */
 export function toBrandDateCode(
   code: string | null | undefined,
   format: BrandDateCodeFormat,
   render?: DateCodeRender
 ): string | null {
-  if (format === "yymm" || format === "yymmdd") {
+  if (format === "yymm" || format === "yymmdd" || format === "mmyy") {
     const d = yywwToDate(code);
     if (!d) return code ?? null;
     const yymmdd = `${String(d.getUTCFullYear() % 100).padStart(2, "0")}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
+    if (format === "mmyy") return `${yymmdd.slice(2, 4)}${yymmdd.slice(0, 2)}`;
     return format === "yymm" ? yymmdd.slice(0, 4) : yymmdd;
   }
   return toLabelDateCode(code, format, render);

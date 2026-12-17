@@ -1373,9 +1373,10 @@ export interface FlowConfigState {
      *  storage and supplier decode stay ISO (spec 2026-12-02). */
     dateCodeWeekConvention?: "iso" | "sunday";
     /** Per-brand display date-code formats (spec 2026-11-24): parts.brand →
-     *  "wwyy" | "yyww" | "yymm" | "yymmdd"; display-only, canonical storage
-     *  stays YYWW. Optional — backends predating the key omit it (= {}). */
-    dateCodeBrandFormats?: Record<string, "wwyy" | "yyww" | "yymm" | "yymmdd">;
+     *  "wwyy" | "yyww" | "yymm" | "yymmdd" | "mmyy"; display-only, canonical
+     *  storage stays YYWW. Optional — backends predating the key omit it (=
+     *  {}). */
+    dateCodeBrandFormats?: Record<string, "wwyy" | "yyww" | "yymm" | "yymmdd" | "mmyy">;
     /** Admin picking-list download options (spec 2026-12-15): item order +
      *  whether the 同行/分行 date-code picker shows at download. Optional —
      *  backends predating the key omit it (= defaults). */

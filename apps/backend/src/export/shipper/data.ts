@@ -32,6 +32,7 @@ import type { ShipperDocument, ShipperGroup, ShipperSlot } from "./model.js";
 import { businessDateText } from "../../db/dates.js";
 import { loadTransferReservationSegments } from "../../db/transferReservationDisplay.js";
 import { partsMasterByWcl } from "../../db/partsMaster.js";
+import { brandDateCodeDisplay } from "../../db/brandDateCodeDisplay.js";
 
 interface OrderHeadRow {
   orderId: string;
@@ -459,15 +460,19 @@ function buildShipperDocument(
   // (shelf/date — spec 2026-09-21-shipper-split-by-location-design.md):
   // summed per (shelf, date_code), sorted qty desc then shelf then
   // date_code. Live mode only — finished mode has no group header cell.
+  // The date code renders through the per-brand display chain (2026-12-19:
+  // same as the picking list — the header is printed for the warehouse
+  // staff, not the raw canonical YYWW); sorting stays canonical.
   const relatedSourcesByGroup = new Map<string, { qty: number; shelfCode: string | null; dateCode: string | null }[]>();
   for (const group of groups) {
+    const brand = group.items[0]?.brand ?? null;
     const byLocation = new Map<string, { qty: number; shelfCode: string | null; dateCode: string | null }>();
     for (const r of relatedAllocs) {
       if (!group.items.some((i) => i.partNo === r.demandPartNo || i.wclItemNo === r.demandPartNo)) continue;
       const key = `${r.shelfCode ?? ""}::${r.dateCode ?? ""}`;
       const entry = byLocation.get(key);
       if (entry) entry.qty += r.qty;
-      else byLocation.set(key, { qty: r.qty, shelfCode: r.shelfCode, dateCode: r.dateCode });
+      else byLocation.set(key, { qty: r.qty, shelfCode: r.shelfCode, dateCode: brandDateCodeDisplay(r.dateCode, brand) });
     }
     relatedSourcesByGroup.set(
       group.partKey,
