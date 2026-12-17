@@ -238,18 +238,36 @@ function yywwToDate(code: string | null | undefined, ref: Date = new Date()): Da
  *  SAME week→date helper (yymm = YYMM, mmyy = the month-first MMYY shape,
  *  e.g. 2026-11 → 1126) and ignore the convention. Null-safe; invalid codes
  *  pass through unchanged. Mirrors toBrandDateCode in apps/admin/utils and
- *  apps/pda/utils dateCode.ts. */
+ *  apps/pda/utils dateCode.ts.
+ *
+ *  2026-12-18 owner request: when the conversion actually changed the value
+ *  (output ≠ the input canonical code) the display carries the stored code
+ *  alongside — `converted(canonical)`, e.g. NCC mmyy `2648` → "1126(2648)",
+ *  wwyy `2650` → "5026(2650)"; when the output equals the canonical code
+ *  (yyww identity, invalid pass-through, a yymm render that happens to
+ *  equal the code) a single value stands. The backend display exports
+ *  (picking list / shipper / put-away records, via brandDateCodeDisplay)
+ *  follow the UI; label printing and verify derive stay unparenthesized
+ *  (they use toLabelDateCode / toWeekConventionDateCode directly). */
 export function toBrandDateCode(
   code: string | null | undefined,
   format: BrandDateCodeFormat,
   render?: DateCodeRender
 ): string | null {
+  let out: string | null;
   if (format === "yymm" || format === "yymmdd" || format === "mmyy") {
     const d = yywwToDate(code);
-    if (!d) return code ?? null;
-    const yymmdd = `${String(d.getUTCFullYear() % 100).padStart(2, "0")}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
-    if (format === "mmyy") return `${yymmdd.slice(2, 4)}${yymmdd.slice(0, 2)}`;
-    return format === "yymm" ? yymmdd.slice(0, 4) : yymmdd;
+    if (!d) {
+      out = code ?? null;
+    } else {
+      const yymmdd = `${String(d.getUTCFullYear() % 100).padStart(2, "0")}${String(d.getUTCMonth() + 1).padStart(2, "0")}${String(d.getUTCDate()).padStart(2, "0")}`;
+      out = format === "mmyy"
+        ? `${yymmdd.slice(2, 4)}${yymmdd.slice(0, 2)}`
+        : format === "yymm" ? yymmdd.slice(0, 4) : yymmdd;
+    }
+  } else {
+    out = toLabelDateCode(code, format, render);
   }
-  return toLabelDateCode(code, format, render);
+  // Parenthetical display: only when the conversion changed the value.
+  return out !== null && out !== code ? `${out}(${code})` : out;
 }

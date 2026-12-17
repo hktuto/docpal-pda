@@ -18,7 +18,10 @@ import { toBrandDateCode } from "./dateCode.js";
  *  dateCodeBrandFormats override (brand_config / flow config) when set, else
  *  the warehouse-wide dateCodeFormat; the week convention renders inside
  *  toBrandDateCode for the week-shaped formats. Non-4-digit / invalid codes
- *  pass through unchanged (same policy as the client chain). */
+ *  pass through unchanged (same policy as the client chain). When the
+ *  conversion changed the value, toBrandDateCode appends the canonical
+ *  code — `converted(canonical)`, e.g. "1126(2648)" — matching the admin/PDA
+ *  UI (2026-12-18 owner request). */
 export function brandDateCodeDisplay(
   code: string | null | undefined,
   brand: string | null | undefined
