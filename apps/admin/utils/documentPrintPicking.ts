@@ -59,6 +59,7 @@ export interface PickingListDocument {
 export interface PickingListGroup {
   partNo: string; // the WCL item no (picking_items.part_no)
   mfrPartNo: string | null; // parts master part_no (real manufacturer part no)
+  brand: string | null; // parts.brand — the per-brand date-code render context
   qty: number;
   allocatedQty: number;
   pickedQty: number;

@@ -7,6 +7,7 @@ import {
   getCnOrderPutAwayRecords,
   getReceivingOrderPutAwayRecords,
 } from "../../db/putawayRecords.js";
+import { brandDateCodeDisplay } from "../../db/brandDateCodeDisplay.js";
 
 // Put-away records (上貨記錄) xlsx download (owner 2026-12-11): one flat
 // Sheet1 — header + one row per (put-away lot × source invoice) — served for
@@ -32,10 +33,13 @@ function attachment(buffer: Buffer | Uint8Array, fileName: string) {
 }
 
 /** Flat one-row-per-(lot × invoice) sheet — column semantics from the owner's
- *  example put-away-record.xlsx (plain text, no merges, no formatting). */
+ *  example put-away-record.xlsx (plain text, no merges, no formatting).
+ *  The Shelf-date code cell renders the lot's canonical date code through the
+ *  per-brand display chain (2026-12-19 — same as the admin/pda screens; the
+ *  sheet is printed for the warehouse staff). */
 async function renderPutawayRecords(
   batchNo: string,
-  rows: { wclItemNo: string | null; shelfCode: string | null; dateCode: string | null; qty: number; invoiceNo: string }[]
+  rows: { wclItemNo: string | null; shelfCode: string | null; dateCode: string | null; brand: string | null; qty: number; invoiceNo: string }[]
 ): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet("Sheet1");
@@ -43,7 +47,7 @@ async function renderPutawayRecords(
   for (const r of rows) {
     ws.addRow([
       r.wclItemNo ?? "",
-      [r.shelfCode ?? "", r.dateCode ?? ""].join("-"),
+      [r.shelfCode ?? "", brandDateCodeDisplay(r.dateCode, r.brand) ?? ""].join("-"),
       r.qty,
       r.invoiceNo,
       batchNo,

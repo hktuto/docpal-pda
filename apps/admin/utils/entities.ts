@@ -310,6 +310,7 @@ export const entities: Record<string, EntityConfig> = {
           { value: "yyww", label: "yyww" },
           { value: "yymm", label: "yymm" },
           { value: "yymmdd", label: "yymmdd" },
+          { value: "mmyy", label: "mmyy" },
         ],
       },
       {

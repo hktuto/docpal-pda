@@ -2,6 +2,7 @@ import { HTTPException } from "hono/http-exception";
 import { sql } from "drizzle-orm";
 import type { AppDb } from "../db.js";
 import { queryAll, queryGet } from "./query.js";
+import { partsMasterByWcl } from "./partsMaster.js";
 
 // ---------------------------------------------------------------------------
 // Put-away records export (owner 2026-12-11): the "上貨記錄" sheet — one row
@@ -29,6 +30,10 @@ export interface PutAwayRecordRow {
   wclItemNo: string | null;
   shelfCode: string | null;
   dateCode: string | null;
+  // parts.brand of the lot's part (deduped parts master) — the date code is
+  // DISPLAY-rendered per brand at render time (same chain as the admin/pda
+  // screens); sorting stays on the canonical value.
+  brand: string | null;
   qty: number;
   invoiceNo: string;
 }
@@ -54,6 +59,7 @@ export async function getReceivingOrderPutAwayRecords(db: AppDb, orderId: string
         MIN(COALESCE(il.wcl_item_no, rii.wcl_item_no, rii.part_no)) AS "wclItemNo",
         il.shelf_code AS "shelfCode",
         il.date_code AS "dateCode",
+        MIN(pm.brand) AS "brand",
         SUM(it.qty_delta)::int AS "qty",
         ri.invoice_no AS "invoiceNo",
         il.id AS "lotId"
@@ -61,6 +67,11 @@ export async function getReceivingOrderPutAwayRecords(db: AppDb, orderId: string
       JOIN inventory_lots il ON il.id = it.inventory_lot_id
       JOIN receiving_invoice_items rii ON rii.id = it.receiving_invoice_item_id
       JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
+      -- Brand for the per-brand date-code display render (deduped parts
+      -- master — parts.wcl_item_no is NOT unique; a plain join would fan the
+      -- SUM out once per duplicate parts row).
+      LEFT JOIN ${partsMasterByWcl} pm
+        ON pm.wcl_item_no = COALESCE(il.wcl_item_no, rii.wcl_item_no, rii.part_no)
       WHERE ri.receiving_order_id = ${orderId}
         AND it.txn_type = 'PUT_AWAY' AND it.qty_type = 'on_hand' AND it.qty_delta > 0
       GROUP BY il.id, ri.invoice_no
@@ -85,6 +96,7 @@ export async function getCnOrderPutAwayRecords(db: AppDb, batchNo: string): Prom
         MIN(COALESCE(il.wcl_item_no, rii.wcl_item_no, rii.part_no)) AS "wclItemNo",
         il.shelf_code AS "shelfCode",
         il.date_code AS "dateCode",
+        MIN(pm.brand) AS "brand",
         SUM(it.qty_delta)::int AS "qty",
         ri.invoice_no AS "invoiceNo",
         il.id AS "lotId"
@@ -92,6 +104,8 @@ export async function getCnOrderPutAwayRecords(db: AppDb, batchNo: string): Prom
       JOIN inventory_lots il ON il.id = it.inventory_lot_id
       JOIN receiving_invoice_items_cn rii ON rii.id = it.metadata->>'receivingInvoiceItemCnId'
       JOIN receiving_invoices_cn ri ON ri.id = rii.receiving_invoice_id
+      LEFT JOIN ${partsMasterByWcl} pm
+        ON pm.wcl_item_no = COALESCE(il.wcl_item_no, rii.wcl_item_no, rii.part_no)
       WHERE ri.receiving_order_id = (
               SELECT id FROM receiving_orders_cn WHERE batch_no = ${batchNo}
             )

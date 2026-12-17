@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { toLabelDateCode, toWeekConventionDateCode } from '../utils/dateCode';
+import { toLabelDateCode, toWeekConventionDateCode, toBrandDateCode } from '../utils/dateCode';
 
 // Sunday week-convention render (spec 2026-12-02-datecode-week-convention-
 // design.md): Jan 1 always week 1, each following Sunday opens a new week,
@@ -42,5 +42,28 @@ describe('toWeekConventionDateCode (Sunday convention)', () => {
     expect(toWeekConventionDateCode('2640', { exactDate: '2026-10-04' })).toBe('2640');
     expect(toWeekConventionDateCode('not-a-code', { convention: 'sunday' })).toBe('not-a-code');
     expect(toWeekConventionDateCode(null, { convention: 'sunday' })).toBeNull();
+  });
+});
+
+// Per-brand display formats (spec 2026-11-24-brand-datecode-display-design.md):
+// mmyy = month-first MMYY render of the canonical YYWW — the SAME week→date
+// helper as yymm (the week's Thursday anchors the month), only the pair
+// order differs (2026-11 → 1126, e.g. week 46's Thursday 2026-11-12).
+describe('toBrandDateCode (mmyy)', () => {
+  it('renders the week\'s Thursday month first, year second', () => {
+    expect(toBrandDateCode('2646', 'mmyy')).toBe('1126');
+    expect(toBrandDateCode('2601', 'mmyy')).toBe('0126'); // week 1 2026 → Jan
+    expect(toBrandDateCode('2333', 'mmyy')).toBe('0823'); // week 33 2023 → Aug
+    const yymm = toBrandDateCode('2646', 'yymm')!;
+    expect(toBrandDateCode('2646', 'mmyy')).toBe(yymm.slice(2) + yymm.slice(0, 2));
+  });
+  it('does not apply the week convention (renders calendar dates, not weeks)', () => {
+    expect(toBrandDateCode('2646', 'mmyy', { convention: 'sunday' })).toBe('1126');
+  });
+  it('non-4-digit / invalid codes pass through unchanged', () => {
+    expect(toBrandDateCode(null, 'mmyy')).toBeNull();
+    expect(toBrandDateCode('', 'mmyy')).toBe('');
+    expect(toBrandDateCode('9999', 'mmyy')).toBe('9999'); // week 99 invalid
+    expect(toBrandDateCode('AB12', 'mmyy')).toBe('AB12');
   });
 });

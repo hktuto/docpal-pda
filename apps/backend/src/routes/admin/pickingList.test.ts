@@ -17,7 +17,7 @@ import { queryGet } from "../../db/query.js";
 import { confirmReceivingArrival } from "../../db/receiving.js";
 import { insertReceivingOrder, insertPickingOrder } from "../../db/test-fixtures.js";
 import { allocateAll } from "../../db/allocate.js";
-import { _setPickingListForTests, _setPickingShelfScanForTests } from "../../config.js";
+import { _setPickingListForTests, _setPickingShelfScanForTests, loadBrandDateCodeFormats } from "../../config.js";
 
 // Legacy shelf-scan mode for these tests — they predate the pickingShelfScan
 // require-match default (2026-12-01) and scan without a shelf.
@@ -207,7 +207,7 @@ test("GET picking-list: items sharing a part number merge into one block", async
     return block;
   };
   assert.deepEqual(itemBlock(250), [
-    [250, 250, 0, "Shelf", "A0405", "2601", "LOT-G", "HK / CN"],
+    [250, 250, 0, "Shelf", "A0405", "0126", "LOT-G", "HK / CN"],
   ]);
 
   // The other part is a regular single-line block.
@@ -339,8 +339,8 @@ test("GET picking-list: order-info block and flat allocation rows", async () => 
 
   // Item 1: two lot-sourced allocation rows; item columns only on the first.
   assert.deepEqual(itemBlock(300), [
-    [300, 300, 0, "Shelf", "A0405", "2601", "LOT-X", "HK / CN"],
-    ["", "", "", "Shelf", "W-01-01", "2602", "LOT-Y", "HK / CN"],
+    [300, 300, 0, "Shelf", "A0405", "0126", "LOT-X", "HK / CN"],
+    ["", "", "", "Shelf", "W-01-01", "0226", "LOT-Y", "HK / CN"],
   ]);
 
   // Item 2: receiving-sourced dock row plus the UNALLOCATED shortfall
@@ -624,7 +624,7 @@ test("GET picking-list: ?dateCodes=same-row collapses each SZ line into one row"
     assert.equal(data.length, 1);
     assert.deepEqual(data[0]!.slice(0, 11), [
       "RK73H2ATTD1372F", "", "", "", "", 150, 150, 0,
-      "A0405BOX-SR-1-2601HK x 100, W-01-01BOX-SR-2-2602HK x 50",
+      "A0405BOX-SR-1-0126HK x 100, W-01-01BOX-SR-2-0226HK x 50",
       "LOT-SRX, LOT-SRY",
       "HK / CN, HK / CN",
     ]);
@@ -670,8 +670,8 @@ test("GET picking-list: SZ per-row merges Source/Shelf/DateCode into a tooltip-f
     // line-total row — every row's qty IS that allocation's qty (Allocated
     // Qty), Item/Picked stay blank — allocation order is shelf asc.
     assert.deepEqual(data.map((r) => r.slice(0, 11)), [
-      ["RK73H2ATTD1372F", "", "", "", "", "", 100, "", "A0405BOX-SR-1-2601HK x 100", "LOT-SRX", "HK / CN"],
-      ["RK73H2ATTD1372F", "", "", "", "", "", 50, "", "W-01-01BOX-SR-2-2602HK x 50", "LOT-SRY", "HK / CN"],
+      ["RK73H2ATTD1372F", "", "", "", "", "", 100, "", "A0405BOX-SR-1-0126HK x 100", "LOT-SRX", "HK / CN"],
+      ["RK73H2ATTD1372F", "", "", "", "", "", 50, "", "W-01-01BOX-SR-2-0226HK x 50", "LOT-SRY", "HK / CN"],
     ]);
   } finally {
     process.env.WAREHOUSE_CODE = "hk";
@@ -703,4 +703,50 @@ test("GET picking-list: per-row stays the default and ?dateCodes=bogus is reject
   // print renders client-side from this field).
   const res2 = await req(`/admin/picking-orders/${orderId}/picking-list-document?dateCodes=same-row`);
   assert.equal((await res2.json()).dateCodeLayout, "same-row");
+});
+
+// --- per-brand date-code display render (2026-12-19) -------------------------
+
+test("GET picking-list: brand_config date_code_format drives the Date Code column (mmyy)", async () => {
+  await reseed(client);
+  const orderId = await seedScenario();
+  // Brand_config override for KOA — MMYY (month first, year second; the
+  // week's Thursday anchors the month, same as yymm). brand_config wins
+  // over the warehouse dateCodeFormat in the render chain (display-only;
+  // storage stays canonical). Move LOT-PL-02 into a distinct month:
+  // 2601 → Thursday 2026-01-01 → "0126"; 2630 → Thursday 2026-07-23 → "0726".
+  await client.db.execute(sql`UPDATE inventory_lots SET date_code = '2630' WHERE id = 'LOT-PL-02'`);
+  // The seed already carries a KOA brand_config row — override its format.
+  await client.db.execute(sql`
+    INSERT INTO brand_config (id, brand, date_code_format, creation_date, last_update_date)
+    VALUES (${randomUUID()}, 'KOA', 'mmyy', now(), now())
+    ON CONFLICT (brand) DO UPDATE SET date_code_format = 'mmyy', last_update_date = now()
+  `);
+  try {
+    await loadBrandDateCodeFormats(client.db);
+    const res = await req(`/admin/picking-orders/${orderId}/picking-list`);
+    assert.equal(res.status, 200);
+    const rows = await sheetRows(await res.arrayBuffer());
+    const data = rows
+      .slice(8)
+      .filter((r) => r[0] !== "Generated At" && !r.every((c) => c === ""));
+    const rk73 = data.filter((r) => r[3] === "Shelf");
+    assert.deepEqual(
+      rk73.map((r) => [r[4], r[5]]),
+      [
+        ["A0405", "0126"],
+        ["W-01-01", "0726"],
+      ]
+    );
+    // The document JSON (admin PNG print) renders the same converted codes.
+    const doc = await (await req(`/admin/picking-orders/${orderId}/picking-list-document`)).json();
+    const docCodes = doc.groups
+      .flatMap((g: { allocs: { kind: string; dateCode: string | null }[] }) => g.allocs)
+      .filter((a: { kind: string }) => a.kind === "lot")
+      .map((a: { dateCode: string | null }) => a.dateCode);
+    assert.deepEqual(docCodes, ["0126", "0726"]);
+  } finally {
+    await client.db.execute(sql`UPDATE brand_config SET date_code_format = NULL WHERE brand = 'KOA'`);
+    await loadBrandDateCodeFormats(client.db);
+  }
 });

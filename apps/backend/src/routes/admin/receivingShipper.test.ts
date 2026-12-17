@@ -320,9 +320,9 @@ test("GET shipper: group header counts stock-sourced allocations on related orde
 
   // RK73H1JTTD3302F: only shelf stock shows — 80 from the lot traced back to
   // this batch (no date_code → no dash) and 50 from the plain stock lot
-  // (date_code 2436), qty desc. Excluded: the 200 own-order whole-order
+  // (date_code 2436 → WWYY render 3624), qty desc. Excluded: the 200 own-order whole-order
   // source and the 120 dock carton from the other receiving order.
-  assert.deepEqual(rows[8], ["", "A0405/80, A0405-2436/50", "", "", "", "", "", ""]);
+  assert.deepEqual(rows[8], ["", "A0405/80, A0405-3624/50", "", "", "", "", "", ""]);
   // RK73H2ATTD1372F: own-carton sources excluded, SO-PL-009 is not related —
   // the cell is empty.
   assert.deepEqual(rows[16], ["INV-PL-01 7001", "RK73H2ATTD1372F", 1000, "", 1000, "", "", "KOA-2"]);
@@ -697,8 +697,8 @@ test("GET shipper split: two sections → zip of per-section xlsx, item-level sl
   const wstore1 = members[1]![1]!;
   assert.equal(wstore1[2]![0], "Total Ctn: 1");
   assert.deepEqual(wstore1[7], ["", "", "", "", "SO-SP-002", "", ""]);
-  // LOT-SP-W1 (WSTORE1, date_code 2510) appears ONLY in this member.
-  assert.deepEqual(wstore1[8], ["", "A0405-2510/30", "", "", "SO-SP-002", "", ""]);
+  // LOT-SP-W1 (WSTORE1, date_code 2510 → WWYY render 1025) appears ONLY in this member.
+  assert.deepEqual(wstore1[8], ["", "A0405-1025/30", "", "", "SO-SP-002", "", ""]);
   assert.deepEqual(wstore1[9], ["INV-SP-01 9002", "PART-B-1", 200, 200, 80, 120, "2"]);
   assert.equal(wstore1.length, 10);
 });

@@ -285,6 +285,10 @@ test("parseFlowConfig: dateCodeBrandFormats merges over the default", () => {
   assert.deepEqual(parseFlowConfig('{"dateCodeBrandFormats":{" NCC ":"yymm"}}').dateCodeBrandFormats, {
     NCC: "yymm",
   });
+  // mmyy (month-first MMYY render) is part of the display vocabulary.
+  assert.deepEqual(parseFlowConfig('{"dateCodeBrandFormats":{"NCC":"mmyy"}}').dateCodeBrandFormats, {
+    NCC: "mmyy",
+  });
 });
 
 test("parseFlowConfig: dateCodeBrandFormats validation", () => {

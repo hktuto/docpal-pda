@@ -100,9 +100,9 @@ export function reqBool(body: Record<string, unknown>, field: string): boolean {
 }
 
 // Brand config: per-brand display date-code format
-// ("wwyy"|"yyww"|"yymm"|"yymmdd" — same vocabulary as flow config
+// ("wwyy"|"yyww"|"yymm"|"yymmdd"|"mmyy" — same vocabulary as flow config
 // dateCodeBrandFormats; null = fall back to the warehouse dateCodeFormat).
-const BRAND_DATE_CODE_FORMATS = new Set(["wwyy", "yyww", "yymm", "yymmdd"]);
+const BRAND_DATE_CODE_FORMATS = new Set(["wwyy", "yyww", "yymm", "yymmdd", "mmyy"]);
 
 export function optDateCodeFormat(body: Record<string, unknown>, field: string): string | null {
   const v = optStr(body, field);

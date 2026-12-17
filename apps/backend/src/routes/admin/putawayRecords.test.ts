@@ -221,9 +221,9 @@ test("GET receiving putaway-records: header + rows aggregated per (lot × invoic
   assert.equal(rows.length, 4); // header + 3 data rows
   // Sorted by wcl asc (H1 < H2), then shelf asc (A0101 < A0405) for the two
   // RK73H2 rows — one per source invoice.
-  assert.deepEqual(rows[1], ["KOA/RK73H1JTTD 3302F", "A0405-2647", 500, "INV-PA-1", "PL-PA-01"]);
-  assert.deepEqual(rows[2], ["KOA/RK73H2ATTD 1372F", "A0101-2648", 800, "INV-PA-2", "PL-PA-01"]);
-  assert.deepEqual(rows[3], ["KOA/RK73H2ATTD 1372F", "A0405-2647", 1500, "INV-PA-1", "PL-PA-01"]);
+  assert.deepEqual(rows[1], ["KOA/RK73H1JTTD 3302F", "A0405-4726", 500, "INV-PA-1", "PL-PA-01"]);
+  assert.deepEqual(rows[2], ["KOA/RK73H2ATTD 1372F", "A0101-4826", 800, "INV-PA-2", "PL-PA-01"]);
+  assert.deepEqual(rows[3], ["KOA/RK73H2ATTD 1372F", "A0405-4726", 1500, "INV-PA-1", "PL-PA-01"]);
 });
 
 test("GET receiving putaway-records: 404 for an unknown receiving order", async () => {
@@ -279,7 +279,7 @@ test("GET CN putaway-records: rows via the ledger metadata item id", async () =>
   assert.match(res.headers.get("Content-Disposition") ?? "", /putaway-records-CN-PA-01\.xlsx/);
   const rows = await sheetRows(await res.arrayBuffer());
   assert.deepEqual(rows[0], ["WCL Item No", "Shelf-date code", "qty", "invoice No", "Batch No"]);
-  assert.deepEqual(rows[1], ["KOA/RK73H2ATTD 1372F", "A0405-2647", 2000, "SZ-26120099", "CN-PA-01"]);
+  assert.deepEqual(rows[1], ["KOA/RK73H2ATTD 1372F", "A0405-4726", 2000, "SZ-26120099", "CN-PA-01"]);
 });
 
 test("GET CN putaway-records: 404 for an unknown batch no", async () => {

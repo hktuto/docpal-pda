@@ -12,6 +12,7 @@ import { inArray, sql } from "drizzle-orm";
 import type { AppDb } from "../../db.js";
 import { queryAll, queryGet } from "../../db/query.js";
 import { partsMasterByWcl } from "../../db/partsMaster.js";
+import { brandDateCodeDisplay } from "../../db/brandDateCodeDisplay.js";
 import type { PickingListItemOrder } from "../../config.js";
 import type { PickingListAlloc, PickingListDocument } from "./model.js";
 import { businessDateText, deliveryDateText } from "../../db/dates.js";
@@ -37,6 +38,10 @@ interface ItemRow {
   id: string;
   partNo: string; // picking_items.part_no — the WCL item no
   mfrPartNo: string | null; // parts master part_no (real manufacturer part no)
+  // parts.brand via the deduped parts master — drives the per-brand
+  // date-code DISPLAY render on the lot allocations (same chain as the
+  // admin/pda screens; display-only, storage stays canonical).
+  brand: string | null;
   qty: number;
   allocatedQty: number;
   pickedQty: number;
@@ -111,6 +116,7 @@ export async function loadPickingListDocument(
       SELECT
         pi.id, pi.part_no AS "partNo",
         pm.part_no AS "mfrPartNo",
+        pm.brand AS "brand",
         pi.qty, pi.allocated_qty AS "allocatedQty", pi.picked_qty AS "pickedQty",
         pi.line_number AS "lineNumber",
         pi.additional_data->>'order_no' AS "orderNo",
@@ -199,13 +205,17 @@ export async function loadPickingListDocument(
     return [...merged.values()];
   }
 
-  function toAlloc(a: AllocRow): PickingListAlloc {
+  function toAlloc(a: AllocRow, brand: string | null): PickingListAlloc {
     return a.lotId
       ? {
           kind: "lot",
           shelfCode: a.shelfCode,
           boxId: a.boxId,
-          dateCode: a.dateCode,
+          // Display-only render (2026-12-19): the sheet is printed for the
+          // warehouse staff, so the Date Code column follows the same
+          // per-brand display chain as the admin/pda screens instead of the
+          // raw canonical YYWW. Merging/sorting above stay canonical.
+          dateCode: brandDateCodeDisplay(a.dateCode, brand),
           lotCode: a.lotCode,
           coo: a.coo,
           cow: a.cow,
@@ -222,10 +232,13 @@ export async function loadPickingListDocument(
     groups: groups.map((group) => ({
       partNo: group.partNo,
       mfrPartNo: group.items[0]!.mfrPartNo,
+      // The group's brand — the first item's parts-master brand (all items
+      // of a merged block share the wcl_item_no, so the brand is common).
+      brand: group.items[0]!.brand,
       qty: group.qty,
       allocatedQty: group.allocatedQty,
       pickedQty: group.pickedQty,
-      allocs: mergeAllocs(group.items.flatMap((item) => allocsByItem.get(item.id) ?? [])).map(toAlloc),
+      allocs: mergeAllocs(group.items.flatMap((item) => allocsByItem.get(item.id) ?? [])).map((a) => toAlloc(a, group.items[0]!.brand)),
       // Per-line rows keep their own order_no / line_number and their own
       // merged allocation rows — the SZ layout prints these instead of the
       // merged group block.
@@ -245,7 +258,7 @@ export async function loadPickingListDocument(
         qty: item.qty,
         allocatedQty: item.allocatedQty,
         pickedQty: item.pickedQty,
-        allocs: mergeAllocs(allocsByItem.get(item.id) ?? []).map(toAlloc),
+        allocs: mergeAllocs(allocsByItem.get(item.id) ?? []).map((a) => toAlloc(a, item.brand)),
       })),
     })),
   };
