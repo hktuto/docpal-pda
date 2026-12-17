@@ -93,10 +93,9 @@ async function loadFilterOptions() {
   }
 }
 
-function applyFilters() {
-  pagination.value = { ...pagination.value, pageIndex: 0 };
-  load();
-}
+// Page/page-size changes reload via the shared pagination watcher; filter
+// changes reset to page 1 (watcher performs the single reload).
+const { resetPageAndLoad } = usePaginationReload(pagination, load);
 
 // Export ALL batches matching the current filters (server ignores paging) as
 // an xlsx download — backend GET /admin/ad-hoc-put-aways/export.
@@ -154,7 +153,7 @@ onMounted(() => {
         :all-label="$t('admin.pages.adHocPutAways.filterSupplier')"
         :aria-label="$t('admin.pages.adHocPutAways.filterSupplier')"
         :multiple="false"
-        @update:model-value="applyFilters"
+        @update:model-value="resetPageAndLoad"
       />
       <SearchableSelect
         v-model="filterShelf"
@@ -162,15 +161,15 @@ onMounted(() => {
         :all-label="$t('admin.pages.adHocPutAways.filterShelf')"
         :aria-label="$t('admin.pages.adHocPutAways.filterShelf')"
         :multiple="false"
-        @update:model-value="applyFilters"
+        @update:model-value="resetPageAndLoad"
       />
       <label class="filter-date">
         <span>{{ $t("admin.pages.adHocPutAways.filterFrom") }}</span>
-        <input v-model="filterFrom" type="date" @change="applyFilters" />
+        <input v-model="filterFrom" type="date" @change="resetPageAndLoad" />
       </label>
       <label class="filter-date">
         <span>{{ $t("admin.pages.adHocPutAways.filterTo") }}</span>
-        <input v-model="filterTo" type="date" @change="applyFilters" />
+        <input v-model="filterTo" type="date" @change="resetPageAndLoad" />
       </label>
       <button class="btn" :disabled="exporting" @click="exportExcel">
         {{ $t("admin.pages.adHocPutAways.exportExcel") }}
