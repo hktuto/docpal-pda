@@ -43,3 +43,25 @@ export function buildReelIdentity(input: ReelIdentityInput): string | null {
   if (!part || !lot || !serial || qty == null || !Number.isInteger(qty) || qty <= 0) return null;
   return `${part}|${lot.toUpperCase()}|${serial.toUpperCase()}|${qty}`;
 }
+
+export interface ProductReelIdentityInput {
+  partNo?: string | null;
+  /** Empty lot is allowed — it becomes the empty middle segment (owner
+   *  2026-12-21: lot 空用空段 sentinel; no dateCode stand-in here — the
+   *  product reel's identity is the physical serial, not the label chunk). */
+  lotCode?: string | null;
+  serialNo?: string | null;
+}
+
+/** Composite PRODUCT-reel identity `part|LOT|SERIAL` (owner 2026-12-21,
+ *  KOA 三段規矩): part + lot + serial — a serial alone is not unique across
+ *  the order, so the pair needs all three. Lot may be empty (empty segment
+ *  sentinel). NULL when the part or the serial is missing — applies without
+ *  a full identity skip the dedup (legacy behavior, 冇 serial 放行). */
+export function buildProductReelIdentity(input: ProductReelIdentityInput): string | null {
+  const part = input.partNo?.trim() ? normalizePartNo(input.partNo) : "";
+  const lot = (input.lotCode ?? "").trim().toUpperCase();
+  const serial = (input.serialNo ?? "").trim().toUpperCase();
+  if (!part || !serial) return null;
+  return `${part}|${lot}|${serial}`;
+}

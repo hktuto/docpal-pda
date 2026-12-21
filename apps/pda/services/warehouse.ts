@@ -19,6 +19,7 @@ import type {
   LabelingApplyEntry,
   LabelingApplyList,
   LabelingVerifyResult,
+  FinishLabelCheckResult,
   PrintPickingLabelResult,
   AutoLabelingJob,
   LabelingOrderListQuery,
@@ -189,6 +190,7 @@ export interface WarehouseService {
   // orders with printed inner labels after 貼標 confirm (label-check step on);
   // reuses the labeling apply-list/verify endpoints for the pairing scans.
   getLabelCheckOrders(query?: LabelingOrderListQuery): Promise<ListPage<LabelingOrderRow>>;
+  finishLabelCheck(orderId: string): Promise<FinishLabelCheckResult>;
   reportPickingOrderIssues(
     entries: ReportPickingIssueEntry[]
   ): Promise<ReportPickingIssuesResult>;

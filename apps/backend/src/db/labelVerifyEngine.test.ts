@@ -10,10 +10,10 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { setupTestDb, reseed, type TestDb } from "./test-helper.js";
-import { queryGet } from "./query.js";
+import { queryGet, queryAll } from "./query.js";
 import { allocateAll } from "./allocate.js";
 import { finishLabeling, finishPickingOrder, scanPickingItem } from "./picking.js";
-import { labelingApplyGate, listExternalVerifyTargets, verifyLabelApply } from "./labelApply.js";
+import { labelingApplyGate, listExternalVerifyTargets, verifyLabelApply, finishLabelCheck } from "./labelApply.js";
 import {
   _setFlowStepsDisabledForTests,
   _setFlowStepsEnabledForTests,
@@ -170,7 +170,10 @@ test("internal rule: template parse applies the payload row and verifies the pac
   assert.ok(linkage?.labelPrintId);
   assert.equal(linkage!.qty, PART_QTY);
   assert.equal(await labelVerifiedOf(fx.packageIds[0]!), true);
-  // The last pairing clears the check task (pack unlocks).
+  // Pairing no longer auto-clears the check task (owner 2026-12-21) — the
+  // manual finish does.
+  assert.equal(await labelCheckPendingOf(fx.orderId), true);
+  await finishLabelCheck(client.db, { orderId: fx.orderId, actorId: fx.actorId });
   assert.equal(await labelCheckPendingOf(fx.orderId), false);
   assert.equal(await labelingApplyGate(client.db, fx.orderId), 0);
 });
@@ -419,6 +422,117 @@ test("external rule: no serial in the template → the brand QR decode fills the
   // A serial-less template keeps the legacy behavior (no dedup without a
   // full identity) — covered by the qty-budget test above, whose raws carry
   // no serial and apply freely.
+});
+
+// Owner 2026-12-21: the PRODUCT reel gets its own dedup in the external
+// pairing branch — re-scanning one physical reel (same part+lot+serial, KOA
+// 三段規矩; the serial alone is not unique across the order) must never pair
+// a second label against it (409 product_already_paired). Raws that decode
+// no serial keep the legacy behavior. Internal applies are exempt: one reel
+// legitimately carries several printed labels of its package.
+test("external rule: product-reel dedup blocks re-pairing the same reel (part+lot+serial)", async () => {
+  await insertRule("SO-DEMO-*", { source: "external", template: "P:[part_no];Q:[qty]" });
+  const fx = await finishedOrder();
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  // First pairing of reel S111 against a label — credited.
+  const first = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};Q:300`,
+    productRaw: `:${PART}::4000:X:L2603A:S111:KOA+${PART}`,
+    actorId: fx.actorId,
+  });
+  assert.equal(first.applied, 1);
+  const identity = await queryGet<{ productIdentity: string | null }>(
+    client.db,
+    sql`SELECT product_identity AS "productIdentity" FROM label_apply_records
+        WHERE package_id = ${fx.packageIds[0]!}`
+  );
+  // KOA decodes the date segment as the lot code — the full three-segment
+  // identity (the empty-lot sentinel is unit-covered in reelIdentity.test).
+  assert.equal(identity!.productIdentity, `${PART}|L2603A|S111`);
+
+  // The SAME reel (different raw noise, same part+serial) pairing another
+  // label of the same part → blocked before it double-credits.
+  const dup = await catchHttp(
+    verifyLabelApply(client.db, {
+      orderId: fx.orderId,
+      raw: `P:${PART};Q:600`,
+      productRaw: `:${PART}::4000:X:L2603A:S111:KOA+${PART} R2`,
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(dup.status, 409);
+  assert.equal((await structuredBody(dup)).error, "product_already_paired");
+
+  // A DIFFERENT serial on the same part = a different physical reel → pairs.
+  const other = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};Q:300`,
+    productRaw: `:${PART}::4000:X:L2603A:S222:KOA+${PART}`,
+    actorId: fx.actorId,
+  });
+  assert.equal(other.applied, 1);
+
+  // A serial-less product raw (the KOA decode refuses the empty serial
+  // segment → matched:false; the heuristic pairing passes) carries no
+  // identity → legacy behavior, still applies.
+  const noSerial = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};Q:400`,
+    productRaw: `:${PART}::4000:X:L2603A::KOA+${PART}`,
+    actorId: fx.actorId,
+  });
+  assert.equal(noSerial.applied, 1);
+  const none = await queryGet<{ productIdentity: string | null }>(
+    client.db,
+    sql`SELECT product_identity AS "productIdentity" FROM label_apply_records
+        WHERE package_id = ${fx.packageIds[0]!} AND product_identity IS NULL`
+  );
+  assert.ok(none);
+});
+
+test("internal rule: no product-reel dedup — one reel may carry several printed labels", async () => {
+  const ruleId = await insertRule("SO-DEMO-*", { template: "P:[part_no];Q:[qty]" });
+  const fx = await finishedOrder();
+  // Two printed labels of the SAME reel (the package's full qty in two
+  // chunks) — ONE batch run, two payload rows (a second run would supersede
+  // the first, 2026-12-08): both pair against the same product raw
+  // legitimately.
+  await client.db.execute(sql`
+    INSERT INTO label_prints (id, picking_order_id, rule_id, label_type, print_template_id, print_mode, expected_label_count, payload, printed_by, created_date, last_update_date)
+    VALUES (${randomUUID()}, ${fx.orderId}, ${ruleId}, 'item', 'tpl-x', 'batch', 2,
+            ${JSON.stringify([
+              { packageId: fx.packageIds[0], shippingBoxId: null, params: { barcodeValue: "RAW-INNER-1", qty: PART_QTY } },
+              { packageId: fx.packageIds[0], shippingBoxId: null, params: { barcodeValue: "RAW-INNER-2", qty: PART_QTY } },
+            ])}::jsonb,
+            ${await actorIdOf()}, now(), now())
+  `);
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  const reel = `:${PART}::4000:X:L2603A:S111:KOA+${PART}`;
+  const first = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};Q:${PART_QTY}`,
+    productRaw: reel,
+    actorId: fx.actorId,
+  });
+  assert.equal(first.applied, 1);
+  const second = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};Q:${PART_QTY}`,
+    productRaw: reel,
+    actorId: fx.actorId,
+  });
+  assert.equal(second.applied, 1);
+  // Both applies pair the SAME reel — the product dedup is external-only.
+  const rows = await queryAll<{ productIdentity: string | null }>(
+    client.db,
+    sql`SELECT product_identity AS "productIdentity" FROM label_apply_records
+        WHERE package_id = ${fx.packageIds[0]!}`
+  );
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((r) => r.productIdentity === null)); // internal applies store no product identity
 });
 
 test("derive rule: the template derives from print_params at resolve time (spec 2026-12-06)", async () => {

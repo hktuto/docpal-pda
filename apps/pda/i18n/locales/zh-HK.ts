@@ -83,6 +83,7 @@ export default {
         productSet: "產品已標記待配對：{part}",
         partMismatch: "產品同標籤唔係同一件貨品 — 請核對後再掃",
         productUnknown: "掃描內容唔係本單產品 QR — 請掃產品卷標（reel）",
+        productAlreadyPaired: "呢個 reel 已配對過 — 唔使再掃",
         unparsable: "標籤內容拆解失敗 — 請檢查是否掃錯標籤或規則 template 有誤",
         diffTitle: "標籤驗證失敗",
         diffField: "欄位",
@@ -97,10 +98,14 @@ export default {
     empty: "沒有待檢查的訂單",
     progressLabel: "檢查進度",
     progress: "已檢查 {done}/{total} 張",
-    hint: "逐件配對：先掃產品卷標，再掃印出嚟嘅內標 QR。全部檢查完會自動去裝箱。",
+    hint: "逐件配對：先掃產品卷標，再掃印出嚟嘅內標 QR。全部配對完按「完成檢查」先交去裝箱。",
     checkedOne: "已檢查一張標籤",
     nothingToCheck: "此訂單沒有需要檢查的標籤",
-    alreadyDone: "該訂單已完成檢查"
+    alreadyDone: "該訂單已完成檢查",
+    finishBtn: "完成檢查",
+    finishRemaining: "仲有 {n} 未配對 — 未完成檢查",
+    finishIncomplete: "仲有 {n} 未配對，未完成檢查",
+    finished: "檢查完成 — 訂單交俾包裝"
   },
   packaging: {
     title: "打包",

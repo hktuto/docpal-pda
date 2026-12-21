@@ -1,9 +1,10 @@
 // Standalone label-check step (檢查, spec
 // 2026-12-01-label-check-step-design.md): with steps["label-check"] on, 貼標
 // finish is confirm-only and orders with printed inner labels enter the
-// check queue (label_check_pending); the last verifyLabelApply clears the
-// task and the order surfaces in the pack queue. With the step off, today's
-// behavior (apply gate at 貼標 finish) is unchanged.
+// check queue (label_check_pending); since owner 2026-12-21 the task clears
+// only via the manual 完成檢查 finish (finishLabelCheck — pairing no longer
+// auto-clears) and the order then surfaces in the pack queue. With the step
+// off, today's behavior (apply gate at 貼標 finish) is unchanged.
 
 import { test, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +23,7 @@ import {
   scanPickingItem,
 } from "./picking.js";
 import { createPackBox, listPackOrders, scanPack } from "./pack.js";
-import { verifyLabelApply, listPrintedLabels, unappliedLabelCount } from "./labelApply.js";
+import { verifyLabelApply, listPrintedLabels, unappliedLabelCount, finishLabelCheck } from "./labelApply.js";
 import {
   _setFlowStepsDisabledForTests,
   _setFlowStepsEnabledForTests,
@@ -171,13 +172,23 @@ test("label-check on: 貼標 finish is confirm-only and queues the check task", 
   assert.equal(gatedBody.error, "labeling_pending");
 });
 
-test("label-check on: the last pairing clears the check task; pack unlocks", async () => {
+test("label-check on: the last pairing keeps the task pending; 完成檢查 clears it (owner 2026-12-21)", async () => {
   await reset({ labelCheck: true });
   const fx = await labeledOrder();
   await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
 
   const applied = await verifyLabelApply(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", productRaw: null, actorId: fx.actorId });
   assert.equal(applied.packageVerified, true);
+  // Pairing no longer auto-clears: the fully-paired order stays in the
+  // check queue and out of the pack queue until the manual finish.
+  assert.equal(await labelCheckPendingOf(fx.orderId), true);
+  assert.deepEqual((await listLabelCheckOrders(client.db)).rows.map((r) => r.id), [fx.orderId]);
+  assert.equal((await listPackOrders(client.db)).rows.length, 0);
+
+  // Finish while not fully paired would 409 — here the pairing IS complete,
+  // but the not-pending / incomplete guards are covered in the finish tests.
+  const finished = await finishLabelCheck(client.db, { orderId: fx.orderId, actorId: fx.actorId });
+  assert.deepEqual(finished, { id: fx.orderId, labelCheckPending: false });
   assert.equal(await labelCheckPendingOf(fx.orderId), false);
   assert.equal((await listLabelCheckOrders(client.db)).rows.length, 0);
   assert.deepEqual((await listPackOrders(client.db)).rows.map((r) => r.id), [fx.orderId]);
@@ -185,6 +196,35 @@ test("label-check on: the last pairing clears the check task; pack unlocks", asy
   // The package's labels are all applied — the apply list is empty of work.
   const labels = await listPrintedLabels(client.db, fx.orderId);
   assert.equal(labels.every((l) => l.applied), true);
+});
+
+test("label-check finish: not fully paired → 409 with the remaining count", async () => {
+  await reset({ labelCheck: true });
+  const fx = await labeledOrder();
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  const err = await catchHttp(
+    finishLabelCheck(client.db, { orderId: fx.orderId, actorId: fx.actorId })
+  );
+  assert.equal(err.status, 409);
+  const body = (await err.getResponse().json()) as { error: string; remaining: number };
+  assert.equal(body.error, "label_check_incomplete");
+  assert.equal(body.remaining, 1);
+  assert.equal(await labelCheckPendingOf(fx.orderId), true); // still queued
+});
+
+test("label-check finish: already finished (another operator) → 409 label_check_not_pending", async () => {
+  await reset({ labelCheck: true });
+  const fx = await labeledOrder();
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+  await verifyLabelApply(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", productRaw: null, actorId: fx.actorId });
+  await finishLabelCheck(client.db, { orderId: fx.orderId, actorId: fx.actorId });
+
+  const err = await catchHttp(
+    finishLabelCheck(client.db, { orderId: fx.orderId, actorId: fx.actorId })
+  );
+  assert.equal(err.status, 409);
+  assert.equal((await err.getResponse().json() as { error: string }).error, "label_check_not_pending");
 });
 
 test("label-check on: duplicate printed raws check the un-applied twin, not the applied one", async () => {
@@ -212,6 +252,9 @@ test("label-check on: duplicate printed raws check the un-applied twin, not the 
   // bounce off the applied first row (label_already_applied).
   const second = await verifyLabelApply(client.db, { orderId: fx.orderId, raw: "RAW-INNER-1", productRaw: null, actorId: fx.actorId });
   assert.equal(second.packageVerified, true);
+  // Pairing no longer auto-clears the task (owner 2026-12-21).
+  assert.equal(await labelCheckPendingOf(fx.orderId), true);
+  await finishLabelCheck(client.db, { orderId: fx.orderId, actorId: fx.actorId });
   assert.equal(await labelCheckPendingOf(fx.orderId), false);
 
   // Both twins applied now — a further scan of the raw is already-applied.

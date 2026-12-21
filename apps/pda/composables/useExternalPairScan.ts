@@ -32,7 +32,7 @@ export interface ExternalPairScanDeps {
   decode: (raw: string, targets: string[]) => Promise<{ matched: boolean; partKey: string | null }>;
   reload: () => Promise<void>;
   toast: (
-    kind: "productSet" | "partMismatch" | "productUnknown" | "checkedOne" | "packageDone",
+    kind: "productSet" | "partMismatch" | "productUnknown" | "productAlreadyPaired" | "checkedOne" | "packageDone",
     part?: string
   ) => void;
   /** Structured verify 409 handler (diff overlay / unparsable toast);
@@ -75,6 +75,17 @@ export function useExternalPairScan(deps: ExternalPairScanDeps): ExternalPairSca
     return body?.error === "product_mismatch" || body?.message === "product_mismatch";
   }
 
+  /** The held reel was already paired elsewhere on the order (owner
+   *  2026-12-21 product-reel dedup, 409 product_already_paired): toast and
+   *  KEEP the pending product (唔清除 pending) so the operator can clear it
+   *  manually or scan the right label — same recovery as partMismatch. */
+  function isProductAlreadyPaired(e: unknown): boolean {
+    const code = (e as { code?: unknown } | null)?.code;
+    if (typeof code === "string") return code === "product_already_paired"; // I18nError
+    const body = (e as { body?: { error?: unknown; message?: unknown } } | null)?.body;
+    return body?.error === "product_already_paired" || body?.message === "product_already_paired";
+  }
+
   function isUnparsable(e: unknown): boolean {
     return extractVerifyDiff(e)?.kind === "unparsable";
   }
@@ -112,6 +123,10 @@ export function useExternalPairScan(deps: ExternalPairScanDeps): ExternalPairSca
   function handlePairError(e: unknown): void {
     if (isProductMismatch(e)) {
       deps.toast("partMismatch"); // keep the pending product — scan the matching label
+      return;
+    }
+    if (isProductAlreadyPaired(e)) {
+      deps.toast("productAlreadyPaired"); // keep the pending product — 唔清除 pending
       return;
     }
     if (!deps.diff(e)) deps.error(e);

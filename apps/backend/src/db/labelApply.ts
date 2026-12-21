@@ -8,13 +8,12 @@ import { HTTPException } from "hono/http-exception";
 import { sql } from "drizzle-orm";
 import type { AppDb } from "../db.js";
 import type { DbOrTx } from "./query.js";
-import { isStepEnabled } from "../config.js";
 import { labelApplyRecords } from "./schema/index.js";
 import { queryAll, queryGet, queryRun } from "./query.js";
 import { newId } from "./id.js";
 import { now } from "./now.js";
 import { normalizePartNo } from "../decode/codecs.js";
-import { buildReelIdentity } from "./reelIdentity.js";
+import { buildProductReelIdentity, buildReelIdentity } from "./reelIdentity.js";
 import { emitEvent } from "./events.js";
 import { partsMasterByWcl } from "./partsMaster.js";
 import { resolveLabelPrintRulesForOrder, type LabelPrintRuleMatch } from "./labelPrint.js";
@@ -661,6 +660,12 @@ async function verifyLabelApplyTemplate(
   // TE product+label pairing 409'd product_mismatch). Best-effort brand
   // decode fills batch expected gaps.
   let productFields: { qty?: number | null; coo?: string | null; dateCode?: string | null; lotCode?: string | null } | null = null;
+  /** The paired product reel's three-segment identity `part|LOT|SERIAL`
+   *  (owner 2026-12-21, KOA 三段規矩) — set only when the product raw decodes
+   *  to a full identity with a serial; without one no dedup (冇 serial 放
+   *  行). External pairing only: internal applies may legitimately pair one
+   *  reel against several printed labels of its package. */
+  let productIdentity: string | null = null;
   if (input.productRaw?.trim()) {
     const prod = input.productRaw.trim();
     const keys = [target.wclItemNo, target.partNo].filter((v): v is string => !!v).map(normalizePartNo);
@@ -684,6 +689,19 @@ async function verifyLabelApplyTemplate(
           dateCode: decoded.parsed.dateCode ?? null,
           lotCode: decoded.parsed.lotCode ?? null,
         };
+        if (rule.source === "external") {
+          // The part component must be the decoded key that actually matched
+          // the target's part keys — brand templates decode a prefixed
+          // wclItemNo (KOA: "KOA+PART") that must not enter the identity
+          // verbatim, or two raws of one reel would disagree.
+          const decodedPart = [decoded.parsed.itemId, decoded.parsed.wclItemNo]
+            .find((v) => v && keys.includes(normalizePartNo(v))) ?? null;
+          productIdentity = buildProductReelIdentity({
+            partNo: decodedPart ?? target.partNo,
+            lotCode: decoded.parsed.lotCode,
+            serialNo: decoded.parsed.serialNo,
+          });
+        }
       }
     } catch {
       // Best effort — the heuristic verdict stands.
@@ -710,6 +728,25 @@ async function verifyLabelApplyTemplate(
     throw verifyError(409, { error: "label_verify_mismatch", fields: mismatches });
   }
 
+  // Duplicate product-reel guard (owner 2026-12-21): at a successful pairing
+  // the reel's identity may appear on exactly ONE apply record of the order —
+  // a re-held reel (重掃同一 reel 再配多一張) would otherwise credit another
+  // package's budget with goods that physically sit elsewhere. Pairs whose
+  // product raw decodes no serial (or no part) carry no identity and keep
+  // the legacy behavior.
+  if (productIdentity) {
+    const dupProduct = await queryGet<{ id: string }>(
+      tx,
+      sql`SELECT lap.id FROM label_apply_records lap
+          JOIN picking_packages pp ON pp.id = lap.package_id
+          WHERE pp.picking_order_id = ${input.orderId} AND lap.product_identity = ${productIdentity}
+          LIMIT 1`
+    );
+    if (dupProduct) {
+      throw verifyError(409, { error: "product_already_paired", message: "the same product reel was already paired" });
+    }
+  }
+
   // Record the apply. Internal rows keep the payload linkage + row qty;
   // external rows are NULL-pair with the parsed qty (budget bookkeeping).
   const appliedQty = rule.source === "internal" ? targetRow!.qtyPerLabel : Number(parsed[keysByRole.get("qty")?.[0] ?? ""]) || 1;
@@ -720,6 +757,7 @@ async function verifyLabelApplyTemplate(
     packageId: target.id,
     productRaw: input.productRaw?.trim() || null,
     labelIdentity,
+    productIdentity,
     qty: appliedQty,
     appliedBy: input.actorId,
     appliedAt: now(),
@@ -743,28 +781,10 @@ async function verifyLabelApplyTemplate(
     data: { orderId: input.orderId, packageId: target.id, packageVerified, actorId: input.actorId },
   });
 
-  // Standalone label-check: the LAST pairing of the order clears its task
-  // (same trigger as the legacy branch).
-  const orderUnapplied = await unappliedLabelCount(tx, input.orderId);
-  if (isStepEnabled("label-check") && orderUnapplied === 0) {
-    await queryRun(
-      tx,
-      sql`UPDATE picking_orders SET label_check_pending = false, last_update_date = ${now()}
-          WHERE id = ${input.orderId} AND label_check_pending = true`
-    );
-    await logTransition(tx, {
-      entityType: "picking_order",
-      entityId: input.orderId,
-      fromState: "label_check_pending",
-      toState: "label_check_done",
-      actorId: input.actorId,
-    });
-    await emitEvent(tx, {
-      type: "picking.label_check_finished",
-      topics: ["/picking-orders", "/label-check-orders", "/pack-orders"],
-      data: { orderId: input.orderId, actorId: input.actorId },
-    });
-  }
+  // Standalone label-check (owner 2026-12-21): pairing NO LONGER auto-clears
+  // the check task — a fully-paired order stays in the label-check queue
+  // (label_check_pending stays true) until an operator presses 完成檢查
+  // (finishLabelCheck). The pack gate keeps hiding the order while pending.
 
   const moq = target.moq != null ? target.moq : 0;
   return {
@@ -903,29 +923,10 @@ export async function verifyLabelApply(
     });
 
     // Standalone label-check (檢查, spec 2026-12-01-label-check-step-design.md):
-    // the LAST pairing of the order clears its check task — the order
-    // surfaces in the pack queue. With the step off the pairing runs inside
-    // 貼標 and label_check_pending stays false (nothing to clear).
-    const orderLabels = labels.filter((l) => l.labelPrintId !== target.labelPrintId || l.rowIndex !== target.rowIndex);
-    if (isStepEnabled("label-check") && !orderLabels.some((l) => !l.applied)) {
-      await queryRun(
-        tx,
-        sql`UPDATE picking_orders SET label_check_pending = false, last_update_date = ${now()}
-            WHERE id = ${input.orderId} AND label_check_pending = true`
-      );
-      await logTransition(tx, {
-        entityType: "picking_order",
-        entityId: input.orderId,
-        fromState: "label_check_pending",
-        toState: "label_check_done",
-        actorId: input.actorId,
-      });
-      await emitEvent(tx, {
-        type: "picking.label_check_finished",
-        topics: ["/picking-orders", "/label-check-orders", "/pack-orders"],
-        data: { orderId: input.orderId, actorId: input.actorId },
-      });
-    }
+    // pairing NO LONGER auto-clears the check task (owner 2026-12-21) — a
+    // fully-paired order stays in the label-check queue until an operator
+    // presses 完成檢查 (finishLabelCheck). With the step off the pairing runs
+    // inside 貼標 and label_check_pending stays false (nothing to finish).
 
     const moq = pkg.moq != null ? pkg.moq : 0;
     return {
@@ -945,4 +946,49 @@ export async function verifyLabelApply(
 export async function labelingApplyGate(db: AppDb, orderId: string): Promise<number> {
   if (!(await isLabelRequiredOrder(db, orderId))) return 0;
   return unappliedLabelCount(db, orderId);
+}
+
+/** Manual label-check finish (owner 2026-12-21): pairing no longer clears
+ *  the check task automatically — the operator presses 完成檢查 on the
+ *  label-check page when every pairing is done. Guard: orderUnapplied == 0
+ *  (未配齊 → 409 with the remaining count). Success clears
+ *  label_check_pending (the order leaves the check queue into pack) with the
+ *  same transition/event the old auto-clear emitted. Already-finished (e.g.
+ *  another operator pressed first) → 409 label_check_not_pending. */
+export async function finishLabelCheck(
+  db: AppDb,
+  input: { orderId: string; actorId: string }
+): Promise<{ id: string; labelCheckPending: false }> {
+  return db.transaction(async (tx) => {
+    const order = await queryGet<{ labelCheckPending: boolean }>(
+      tx,
+      sql`SELECT label_check_pending AS "labelCheckPending" FROM picking_orders WHERE id = ${input.orderId}`
+    );
+    if (!order) throw new HTTPException(404, { message: "order_not_found" });
+    if (!order.labelCheckPending) {
+      throw verifyError(409, { error: "label_check_not_pending", message: "the label-check task is not pending" });
+    }
+    const remaining = await unappliedLabelCount(tx, input.orderId);
+    if (remaining > 0) {
+      throw verifyError(409, { error: "label_check_incomplete", message: "pairing is not complete", remaining });
+    }
+    await queryRun(
+      tx,
+      sql`UPDATE picking_orders SET label_check_pending = false, last_update_date = ${now()}
+          WHERE id = ${input.orderId} AND label_check_pending = true`
+    );
+    await logTransition(tx, {
+      entityType: "picking_order",
+      entityId: input.orderId,
+      fromState: "label_check_pending",
+      toState: "label_check_done",
+      actorId: input.actorId,
+    });
+    await emitEvent(tx, {
+      type: "picking.label_check_finished",
+      topics: ["/picking-orders", "/label-check-orders", "/pack-orders"],
+      data: { orderId: input.orderId, actorId: input.actorId },
+    });
+    return { id: input.orderId, labelCheckPending: false as const };
+  });
 }

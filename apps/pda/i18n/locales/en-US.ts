@@ -83,6 +83,7 @@ export default {
         productSet: "Product marked pending pair: {part}",
         partMismatch: "Product and label are not the same item — check and scan again",
         productUnknown: "Scan is not this order's product QR — scan the product reel",
+        productAlreadyPaired: "This reel was already paired — no need to scan it again",
         unparsable: "Label content could not be parsed — check the label or the rule template",
         diffTitle: "Label verify failed",
         diffField: "Field",
@@ -97,10 +98,14 @@ export default {
     empty: "No orders waiting for label check",
     progressLabel: "Check progress",
     progress: "{done}/{total} labels checked",
-    hint: "Pair one by one: scan the product reel first, then each printed inner-label QR. The order moves to packing automatically when everything is checked.",
+    hint: "Pair one by one: scan the product reel first, then each printed inner-label QR. When everything is paired, press Finish check to hand the order to packing.",
     checkedOne: "One label checked",
     nothingToCheck: "No labels to check on this order",
-    alreadyDone: "This order has already been checked"
+    alreadyDone: "This order has already been checked",
+    finishBtn: "Finish check",
+    finishRemaining: "{n} unpaired — check not finished",
+    finishIncomplete: "{n} unpaired — check not finished",
+    finished: "Check finished — order handed to packing"
   },
   packaging: {
     title: "Packaging",

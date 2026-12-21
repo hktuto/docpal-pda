@@ -678,6 +678,16 @@ export interface FinishLabelPrintingResult {
   labelingPending: boolean;
 }
 
+/** POST /picking-orders/:id/label-check-finish result (owner 2026-12-21):
+ *  the manual 完成檢查 — pairing no longer auto-clears the check task, so
+ *  the operator finishes it explicitly once every pairing is done. 409
+ *  label_check_incomplete {remaining} until fully paired;
+ *  label_check_not_pending when already finished (another operator). */
+export interface FinishLabelCheckResult {
+  id: string;
+  labelCheckPending: false;
+}
+
 export interface PickingAllocationLot {
   id: string;
   shelfCode: string | null;

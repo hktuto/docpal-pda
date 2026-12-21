@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildReelIdentity } from "./reelIdentity.js";
+import { buildProductReelIdentity, buildReelIdentity } from "./reelIdentity.js";
 
 // Pure unit tests — no database. Identity rule (owner decision 2026-12):
 // part + lot + serial + qty, four equal fields = the SAME label; a different
@@ -47,5 +47,39 @@ test("case/whitespace-insensitive on lot + serial, part normalization applies", 
   assert.equal(
     buildReelIdentity({ partNo: " p1 ", lotCode: " lot9 ", serialNo: " s1 ", qty: 5 }),
     buildReelIdentity({ partNo: "P1", lotCode: "LOT9", serialNo: "S1", qty: 5 })
+  );
+});
+
+// ---------------------------------------------------------------------------
+// PRODUCT-reel identity (owner 2026-12-21, KOA 三段規矩): part + lot + serial —
+// the serial alone is not unique across the order; the lot may be EMPTY
+// (empty middle-segment sentinel, no dateCode stand-in here) and there is NO
+// qty component. Missing part or serial → NULL (冇 serial 放行).
+// ---------------------------------------------------------------------------
+
+test("product identity: three segments part|LOT|SERIAL", () => {
+  assert.equal(buildProductReelIdentity({ partNo: "RK73H1JTTD1002F", lotCode: "L2603A", serialNo: "S111" }), "RK73H1JTTD1002F|L2603A|S111");
+});
+
+test("product identity: empty lot → empty middle segment (sentinel)", () => {
+  assert.equal(buildProductReelIdentity({ partNo: "P1", lotCode: null, serialNo: "S1" }), "P1||S1");
+  assert.equal(buildProductReelIdentity({ partNo: "P1", lotCode: "  ", serialNo: "S1" }), "P1||S1");
+});
+
+test("product identity: missing part or serial → NULL (no dedup, 冇 serial 放行)", () => {
+  assert.equal(buildProductReelIdentity({ partNo: "P1", serialNo: "S1" }), "P1||S1");
+  assert.equal(buildProductReelIdentity({ partNo: "", serialNo: "S1" }), null);
+  assert.equal(buildProductReelIdentity({ partNo: "P1", lotCode: "L", serialNo: "" }), null);
+  assert.equal(buildProductReelIdentity({ serialNo: "S1" }), null);
+});
+
+test("product identity: case/whitespace-insensitive lot + serial, different lot = different identity", () => {
+  assert.equal(
+    buildProductReelIdentity({ partNo: " p1 ", lotCode: " lot9 ", serialNo: " s1 " }),
+    buildProductReelIdentity({ partNo: "P1", lotCode: "LOT9", serialNo: "S1" })
+  );
+  assert.notEqual(
+    buildProductReelIdentity({ partNo: "P1", lotCode: "L1", serialNo: "S1" }),
+    buildProductReelIdentity({ partNo: "P1", lotCode: "L2", serialNo: "S1" })
   );
 });

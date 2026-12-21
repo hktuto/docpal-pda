@@ -32,6 +32,14 @@ export const labelApplyRecords = pgTable(
      *  the budget. NULL for internal applies (their uniqueness rides the
      *  payload-row linkage) and applies without a full decoded identity. */
     labelIdentity: text("label_identity"),
+    /** Composite PRODUCT-reel identity (owner 2026-12-21): "part|LOT|SERIAL"
+     *  (buildProductReelIdentity — three segments, empty-lot sentinel, no qty;
+     *  serial 唔全單唯一 so the pair needs part+lot+serial). The external
+     *  pairing branch dedupes on this so re-scanning one product reel never
+     *  pairs a second label against it (409 product_already_paired). NULL on
+     *  internal applies (multi-label-per-reel is legitimate there) and
+     *  applies whose product raw decodes no serial. */
+    productIdentity: text("product_identity"),
     appliedBy: text("applied_by").references(() => users.id).notNull(),
     appliedAt: timestamp("applied_at", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),
