@@ -140,6 +140,12 @@ export const pickingItems = pgTable(
     // 0092). Name/casing follows the live column and the existing
     // cust_part_no usage in custRefs.ts / custPartRefs.ts.
     custPartNo: varchar("cust_part_no"),
+    // Customer PO number (owner request 2026-12-21: the picked-scan excel's
+    // customer_po_no column). Present on the live DBs (HK/SZ/SH) + local dev
+    // — added by hand ahead of the repo, so migration 0110 uses an idempotent
+    // ADD (pattern of 0095). All-null today (populated by upstream/VMI later);
+    // the excel still emits the column with blank values.
+    custPoNumber: varchar("cust_po_number"),
     status: text("status").notNull().default("pending"), // pending | picked — backend-maintained from picked_qty vs qty
     additionalData: jsonb("additional_data"), // 上游额外字段透传（无固定结构）
     createdDate: timestamp("created_date", { mode: "date" }).notNull().defaultNow().$defaultFn(now),

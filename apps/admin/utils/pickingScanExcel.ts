@@ -13,6 +13,7 @@ export const PICKING_SCAN_EXCEL_HEADERS = [
   "#",
   "order_no",
   "po_no",
+  "customer_po_no",
   "cus_item_no",
   "wcl_item_no",
   "moq",
@@ -98,7 +99,7 @@ export function buildPickingScanAoa(
     (brand && dateCodeBrandFormats?.[brand]) || dateCodeFormat;
   const rows: (string | number)[][] = [[...PICKING_SCAN_EXCEL_HEADERS]];
   let seq = 1;
-  const emit = (wcl: string, p: PickingPackage, poNo: string | null | undefined) => {
+  const emit = (wcl: string, p: PickingPackage, poNo: string | null | undefined, custPoNo: string | null | undefined) => {
     const canonical = p.scannedDateCode ?? p.dateCode;
     // Scan-truth anchor (2026-12-15 SZ2612-0152): when the backend recovered
     // the day-precision date from the lot (KOA-type brands), the date-code
@@ -115,6 +116,7 @@ export function buildPickingScanAoa(
       seq++,
       order.orderNo,
       poNo ?? "",
+      custPoNo ?? "",
       cust?.custItemNumber ?? "",
       wcl,
       cust?.moq ?? "",
@@ -132,10 +134,10 @@ export function buildPickingScanAoa(
   // one-line-per-scan truth.
   for (const item of order.items ?? []) {
     if (item.status === "cancelled") continue;
-    for (const p of item.packages ?? []) emit(item.wclItemNo ?? item.partNo, p, item.itemOrderNo);
+    for (const p of item.packages ?? []) emit(item.wclItemNo ?? item.partNo, p, item.itemOrderNo, item.custPoNumber);
   }
   for (const p of order.orderScanRecord ?? []) {
-    emit(p.scannedWclItemNo ?? p.scannedPartNo ?? "", p, p.itemOrderNo);
+    emit(p.scannedWclItemNo ?? p.scannedPartNo ?? "", p, p.itemOrderNo, p.itemCustPoNumber);
   }
   return rows;
 }

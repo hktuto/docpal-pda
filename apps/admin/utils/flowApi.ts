@@ -77,6 +77,10 @@ export interface PickingItemRow {
    *  Distinct from the order-level poNo (picking_orders.po_no). Optional —
    *  backends predating the field omit it. */
   itemOrderNo?: string | null;
+  /** Customer PO number — picking_items.cust_po_number (owner request
+   *  2026-12-21: the picked-scan excel's customer_po_no column). All-null on
+   *  today's data. Optional — backends predating the column omit it. */
+  custPoNumber?: string | null;
   allocations: {
     id: string;
     qty: number;
@@ -201,6 +205,11 @@ export interface PickingItemRow {
      *  additional_data.order_no (part-level association; the package itself
      *  is unbound). Null on item-bound rows — the parent item carries it. */
     itemOrderNo?: string | null;
+    /** orderScanRecord rows only: the matching picking item's cust_po_number
+     *  (part-level association, same rule as itemOrderNo). Null on item-bound
+     *  rows — the parent item carries it. Optional — backends predating the
+     *  field omit it. */
+    itemCustPoNumber?: string | null;
   }[];
   /** Order-level scan record (2026-11-19 aggregate scan-record): unbound
    *  reel-scan packages — one row per scan, independent of line items. */
