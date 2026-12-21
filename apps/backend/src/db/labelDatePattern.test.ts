@@ -7,6 +7,9 @@ import {
   isDatePatternTransform,
   formatDatePattern,
   datePatternToRegexSource,
+  parseDatePatternWithOffset,
+  shiftDateValue,
+  unshiftDatePatternValue,
 } from "./labelDatePattern.js";
 
 test("isDatePatternTransform recognises token/separator-only names", () => {
@@ -55,4 +58,35 @@ test("datePatternToRegexSource builds anchored digit-class shapes", () => {
   assert.equal(new RegExp(`^${datePatternToRegexSource("dd.mm.yy")}$`).test("08.12.26"), true);
   assert.equal(new RegExp(`^${datePatternToRegexSource("yymmdd")}$`).test("261208"), true);
   assert.equal(new RegExp(`^${datePatternToRegexSource("yymmdd")}$`).test("2612"), false);
+});
+
+test("parseDatePatternWithOffset splits a pattern + integer day offset", () => {
+  assert.deepEqual(parseDatePatternWithOffset("yyyymmdd,364"), { pattern: "yyyymmdd", offset: 364 });
+  assert.deepEqual(parseDatePatternWithOffset("yyyy/mm/dd,+364"), { pattern: "yyyy/mm/dd", offset: 364 });
+  assert.deepEqual(parseDatePatternWithOffset("yyyy/mm/dd,-7"), { pattern: "yyyy/mm/dd", offset: -7 });
+  assert.deepEqual(parseDatePatternWithOffset("yymmdd,0"), { pattern: "yymmdd", offset: 0 });
+  // Not a pattern / not an integer / no comma → null.
+  assert.equal(parseDatePatternWithOffset("upper,364"), null);
+  assert.equal(parseDatePatternWithOffset("yyyymmdd,abc"), null);
+  assert.equal(parseDatePatternWithOffset("yyyymmdd"), null);
+});
+
+test("shiftDateValue adds N days to the underlying date (UTC; YYWW → Monday anchor)", () => {
+  assert.equal(shiftDateValue("2026-12-02", 364), "2027-12-01");
+  assert.equal(shiftDateValue("2026-12-02", -7), "2026-11-25");
+  // Monday of ISO week 48 2026 = 2026-11-23; +364 crosses into 2027.
+  assert.equal(shiftDateValue("2648", 364), "2027-11-22");
+  // Non-date values never shift (the render passes them through unchanged).
+  assert.equal(shiftDateValue("LOT-9", 364), null);
+  assert.equal(shiftDateValue("", 1), null);
+});
+
+test("unshiftDatePatternValue rewinds a pattern-formatted value to the underlying date", () => {
+  assert.equal(unshiftDatePatternValue("20271201", "yyyymmdd", 364), "2026-12-02");
+  assert.equal(unshiftDatePatternValue("271122", "yymmdd", 364), "2026-11-23");
+  assert.equal(unshiftDatePatternValue("22.11.2027", "dd.mm.yyyy", 364), "2026-11-23");
+  assert.equal(unshiftDatePatternValue("2027/11/22", "yyyy/mm/dd", 364), "2026-11-23");
+  // Wrong shape / non-date passthroughs → null (the parsed value stays as-is).
+  assert.equal(unshiftDatePatternValue("2612", "yymmdd", 364), null);
+  assert.equal(unshiftDatePatternValue("LOT-9", "yymmdd", 364), null);
 });

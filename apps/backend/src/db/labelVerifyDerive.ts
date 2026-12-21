@@ -25,7 +25,7 @@ import {
   type Validation,
 } from "./labelVerify.js";
 
-import { isDatePatternTransform } from "./labelDatePattern.js";
+import { isDatePatternTransform, parseDatePatternWithOffset } from "./labelDatePattern.js";
 
 /** Expression transform → verify inline format specifier. Both grammars
  *  validate the same value shapes, so the names carry over directly
@@ -92,8 +92,16 @@ export function deriveVerifyTemplateFromExpression(expr: string): DeriveResult {
     if (transform) {
       // Named transforms map through TRANSFORM_TO_FORMAT; a generic date
       // pattern (yyyy/mm/dd …) is its own verify format — the verify grammar
-      // compiles the same digit-class regex (labelDatePattern.ts).
-      format = TRANSFORM_TO_FORMAT[transform] ?? (isDatePatternTransform(transform) ? transform : null);
+      // compiles the same digit-class regex (labelDatePattern.ts). A date
+      // pattern with an integer day offset carries the offset into the
+      // format specifier ("yyyymmdd,364") so the verify side un-shifts the
+      // scanned value back to the underlying date before compare.
+      const shifted = parseDatePatternWithOffset(transform);
+      if (shifted) {
+        format = `${shifted.pattern},${shifted.offset}`;
+      } else {
+        format = TRANSFORM_TO_FORMAT[transform] ?? (isDatePatternTransform(transform) ? transform : null);
+      }
       if (!format) {
         return {
           ok: false,

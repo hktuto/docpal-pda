@@ -95,6 +95,45 @@ test("renderExpression: substitution, literals, transforms, seq counters, unknow
   );
 });
 
+test("validatePrintParams: date pattern offset args — integers accepted, everything else rejected", () => {
+  assert.deepEqual(
+    validatePrintParams({
+      a: "[delivery_date(yyyymmdd,+364)]",
+      b: "[date_code(yyyy/mm/dd,364)]",
+      c: "[date_code(yymmdd,-7)]",
+      d: "[delivery_date(yyyy/mm/dd,0)]",
+    }),
+    { ok: true, errors: [] }
+  );
+  // Non-integer / multi-arg / named-transform args are rejected.
+  assert.ok(validatePrintParams({ a: "[delivery_date(yyyy/mm/dd,abc)]" }).errors[0].includes("offset must be an integer"));
+  assert.ok(validatePrintParams({ a: "[delivery_date(yyyymmdd,364,7)]" }).errors[0].includes("takes at most one offset argument"));
+  assert.ok(validatePrintParams({ a: "[date_code(slashDate,364)]" }).errors[0].includes("takes no argument"));
+  assert.ok(validatePrintParams({ a: "[qty(upper,364)]" }).errors[0].includes("takes no argument"));
+  // The no-arg forms keep their existing acceptance.
+  assert.deepEqual(
+    validatePrintParams({ a: "[delivery_date(yyyymmdd)]", b: "[date_code(slashDate)]" }),
+    { ok: true, errors: [] }
+  );
+});
+
+test("renderExpression: date pattern + day offset shifts the underlying date (2026-12-21)", () => {
+  const row = { values: { delivery_date: "2026-12-02", date_code: "2648", lot_code: "LOT-9" } };
+  // Bare number = positive: 2026-12-02 + 364 → 2027-12-01.
+  assert.equal(renderExpression("[delivery_date(yyyymmdd,+364)]", row, () => "1"), "20271201");
+  // YYWW base resolves to the week's Monday first (same anchor as
+  // slashDate/yymmdd): Monday(2648) = 2026-11-23, +364 crosses into 2027.
+  assert.equal(renderExpression("[date_code(yyyy/mm/dd,364)]", row, () => "1"), "2027/11/22");
+  assert.equal(renderExpression("[date_code(yymmdd,364)]", row, () => "1"), "271122");
+  // Negative offset: 2026-12-02 - 7 → 2026-11-25; YYWW Monday - 7 → 2026-11-16.
+  assert.equal(renderExpression("[delivery_date(yyyymmdd,-7)]", row, () => "1"), "20261125");
+  assert.equal(renderExpression("[date_code(yymmdd,-7)]", row, () => "1"), "261116");
+  // Zero offset renders like no offset.
+  assert.equal(renderExpression("[delivery_date(yyyymmdd,0)]", row, () => "1"), "20261202");
+  // Non-date values pass through unshifted (the shift never invents a date).
+  assert.equal(renderExpression("[lot_code(yyyy/mm/dd,364)]", row, () => "1"), "LOT-9");
+});
+
 test("renderExpression: Sunday convention renders the bare [date_code], transforms stay canonical", () => {
   const row = {
     values: { date_code: "2640", lot_code: "LOT-1" },
