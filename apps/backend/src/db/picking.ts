@@ -950,6 +950,11 @@ export interface PickingPackageDetail {
    *  association — the package itself is unbound). Null on item-bound rows
    *  (the item payload carries it) and when no matching item holds one. */
   itemOrderNo?: string | null;
+  /** Order-level scan record only (2026-12-21 owner request): the customer
+   *  PO number from the FIRST matching picking item's cust_po_number
+   *  (part-level association, same rule as itemOrderNo). Null on item-bound
+   *  rows (the item payload carries it) and when no matching item holds one. */
+  itemCustPoNumber?: string | null;
   shippingBoxId: string | null;
   sourceType: string;
   sourceId: string;
@@ -985,6 +990,10 @@ export interface PickingItemDetail {
    *  column). Named itemOrderNo — distinct from the order-level poNo
    *  (picking_orders.po_no) and from additional_data's own 'po_no' key. */
   itemOrderNo: string | null;
+  /** Customer PO number — picking_items.cust_po_number (owner request
+   *  2026-12-21: the picked-scan excel's customer_po_no column). All-null on
+   *  today's data; the excel emits the column with blank values. */
+  custPoNumber: string | null;
   allocations: PickingAllocationDetail[];
   /** History of this item's removed/shrunk-away allocations (allocation
    *  history archive, 2026-12-13) — released/picked/stolen/… rows stay
@@ -1179,7 +1188,8 @@ export async function getPickingOrderDetail(
         pi.line_id AS "lineId", pi.line_number AS "lineNumber",
         pi.shipment_number AS "shipmentNumber", pi.status,
         pi.cust_part_no AS "custPartNo",
-        pi.additional_data ->> 'order_no' AS "itemOrderNo"
+        pi.additional_data ->> 'order_no' AS "itemOrderNo",
+        pi.cust_po_number AS "custPoNumber"
       FROM picking_items pi
       -- Upstream-synced DBs may carry duplicate parts rows per wcl_item_no
       -- (the unique constraint is not enforced everywhere — observed on the
@@ -1404,6 +1414,10 @@ export async function getPickingOrderDetail(
          WHERE pi.picking_order_id = pp.picking_order_id AND pi.part_no = pp.picking_part_no
            AND pi.additional_data ->> 'order_no' IS NOT NULL
          ORDER BY pi.created_date, pi.id LIMIT 1) AS "itemOrderNo",
+        (SELECT pi.cust_po_number FROM picking_items pi
+         WHERE pi.picking_order_id = pp.picking_order_id AND pi.part_no = pp.picking_part_no
+           AND pi.cust_po_number IS NOT NULL
+         ORDER BY pi.created_date, pi.id LIMIT 1) AS "itemCustPoNumber",
         il.drawing_no AS "drawingNo",
         il.shelf_code AS "sourceShelfCode",
         ro.batch_no AS "sourceBatchNo",
