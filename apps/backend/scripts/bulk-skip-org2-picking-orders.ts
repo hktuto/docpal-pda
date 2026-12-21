@@ -126,13 +126,18 @@ if (process.env.ACTOR) {
 
 let skippedOrders = 0;
 let releasedRows = 0;
-const failures: { orderNo: string; error: string }[] = [];
+
+/** Postgres error code from a drizzle-wrapped error chain. */
+function pgErrorCode(e: unknown): string | undefined {
+  const err = e as { code?: string; cause?: { code?: string } };
+  return err?.cause?.code ?? err?.code;
+}
 
 for (let i = 0; i < affected.length; i += BATCH_SIZE) {
   const batch = affected.slice(i, i + BATCH_SIZE);
   const batchLabel = `batch ${Math.floor(i / BATCH_SIZE) + 1}/${Math.ceil(affected.length / BATCH_SIZE)} (${batch[0].order_no}..${batch[batch.length - 1].order_no})`;
 
-  await db.transaction(async (tx) => {
+  const runBatchTx = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
     for (const order of batch) {
       // Re-check inside the tx: never touch an order that is no longer a
       // target (cancelled/shipped by upstream sync in the meantime).
@@ -175,7 +180,24 @@ for (let i = 0; i < affected.length; i += BATCH_SIZE) {
       });
       skippedOrders++;
     }
-  });
+  };
+
+  const MAX_ATTEMPTS = 4;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await db.transaction(runBatchTx);
+      break;
+    } catch (e) {
+      const code = pgErrorCode(e);
+      if ((code === "40P01" || code === "40001") && attempt < MAX_ATTEMPTS) {
+        const waitMs = 2000 * attempt;
+        console.log(`${batchLabel}: deadlock/serialization failure (${code}), retry ${attempt}/${MAX_ATTEMPTS - 1} in ${waitMs}ms`);
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+      throw e;
+    }
+  }
 
   // Per-batch verification after commit.
   const ids = sql.raw(`ARRAY[${batch.map((o) => `'${o.id}'`).join(",")}]::text[]`);
@@ -191,11 +213,6 @@ for (let i = 0; i < affected.length; i += BATCH_SIZE) {
     process.exit(3);
   }
   console.log(`${batchLabel}: ok (skip total ${skippedOrders}, released rows total ${releasedRows})`);
-}
-
-if (failures.length > 0) {
-  console.error(`failures: ${JSON.stringify(failures, null, 2)}`);
-  process.exit(4);
 }
 
 console.log(`DONE: ${skippedOrders} orders → skip, ${releasedRows} allocation rows released, ${ignoreList.length} exemptions untouched.`);
