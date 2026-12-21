@@ -374,3 +374,82 @@ test("direct @table form: validatePrintParams accepts it, engine resolves the wh
   assert.equal(rows[0].params.partName, "電阻 0603");
   assert.equal(rows[0].params.qtyText, "100 PCS");
 });
+
+test("validatePrintParams: @table.field direct form shape checks (owner 2026-12-21)", () => {
+  // Valid shapes: bare @table (existing) and @table.field.
+  assert.deepEqual(validatePrintParams({ a: "@lk_direct_tbl", b: "@CHANGDA-01-desc.desc" }), {
+    ok: true,
+    errors: [],
+  });
+  // Bad field charset (hyphen not allowed in the field part).
+  assert.ok(validatePrintParams({ a: "@lk_direct_tbl.bad-field" }).errors[0].includes("invalid @table[.field]"));
+  // Double dot / trailing dot.
+  assert.ok(validatePrintParams({ a: "@lk_direct_tbl.a.b" }).errors[0].includes("invalid @table[.field]"));
+  assert.ok(validatePrintParams({ a: "@lk_direct_tbl." }).errors[0].includes("invalid @table[.field]"));
+  // Expressions with spaces/brackets are NOT @-lookup shaped — untouched
+  // (literal rendering, as before).
+  assert.deepEqual(validatePrintParams({ a: "@ foo", b: "x@tbl.f" }), { ok: true, errors: [] });
+});
+
+test("direct @table.field form: object value renders the entry, scalar/missing render blank (owner 2026-12-21)", async () => {
+  const client2 = await setupTestDb();
+  const wcl = `TE-DF-${randomUUID().slice(0, 8)}`;
+  const orderId = randomUUID();
+  await client2.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand, moq, description)
+    VALUES (${randomUUID()}, 'AMP-TEST-DF', ${wcl}, 'TE', 100, 'MOQ=100')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, status, allocation_status)
+    VALUES (${orderId}, 'SO-DF-1', 'picking_finished', 'allocated')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, allocated_qty, status)
+    VALUES (${randomUUID()}, ${orderId}, 'AMP-TEST-DF', 100, 100, 100, 'picked')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_packages
+      (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty,
+       scanned_wcl_item_no, scanned_lot_code)
+    VALUES ('pkg-df-1', NULL, ${orderId}, ${wcl}, 'inventory_lot', ${randomUUID()}, 100, ${wcl}, 'LOT-DF')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO label_mapping (id, name, key_fields, content)
+    VALUES (${randomUUID()}, 'lk_obj_tbl', ${JSON.stringify(["wcl_item_no"])}::jsonb, ${JSON.stringify({
+      [wcl]: { desc: "電阻 0603", alias: "R0603" },
+    })}::jsonb)
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO label_mapping (id, name, key_fields, content)
+    VALUES (${randomUUID()}, 'lk_scalar_tbl', ${JSON.stringify(["wcl_item_no"])}::jsonb, ${JSON.stringify({
+      [wcl]: "plain-scalar",
+    })}::jsonb)
+  `);
+  const match: LabelPrintRuleMatch = {
+    ruleId: randomUUID(),
+    name: "mapped-direct-field-lookup",
+    labelType: "item",
+    printTemplateId: "mapped-direct-tpl",
+    labelSource: "internal",
+    printParams: {
+      a: "@lk_obj_tbl.desc",
+      b: "@lk_obj_tbl.no_entry",
+      c: "@lk_scalar_tbl.desc",
+      // Bare @table regression: object value still renders blank.
+      plain: "@lk_obj_tbl",
+      // Expression form is untouched.
+      qtyText: "[qty] PCS",
+    },
+  };
+  const order = await getPickingOrderDetail(client2.db, orderId);
+  const rows = await buildMappedLabelPrintParams({ db: client2.db, order, match }, {});
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].params.a, "電阻 0603");
+  // Missing entry on an object value → blank (miss convention).
+  assert.equal(rows[0].params.b, "");
+  // Scalar table value hit with a .field form → blank (warns on console).
+  assert.equal(rows[0].params.c, "");
+  // Bare @table unchanged: object value → blank.
+  assert.equal(rows[0].params.plain, "");
+  assert.equal(rows[0].params.qtyText, "100 PCS");
+});
