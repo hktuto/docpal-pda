@@ -217,9 +217,13 @@ function seedKoaCounterPeriods(db: AppDb): void | Promise<unknown> {
 // Keyed sequence counters (plan docs/superpowers/plans/2026-11-12-seq-counters.md):
 // custom_label_weekly_serial — REEL NO serial for the admin custom-label CSV
 // converter, resets every Monday (weekly, interval 1 = Mon).
+// changda_daily_serial — @CHANGDA-01-desc label serial for the mapped
+// print engine ([seq(counter:changda_daily_serial,3)]), resets every day
+// (days, interval 1).
 function seedSeqCounters(db: AppDb): void | Promise<unknown> {
   return db.insert(seqCounters).values([
     { id: newId(), key: "custom_label_weekly_serial", resetSchedule: "weekly", resetInterval: 1 },
+    { id: newId(), key: "changda_daily_serial", resetSchedule: "days", resetInterval: 1 },
   ]);
 }
 
