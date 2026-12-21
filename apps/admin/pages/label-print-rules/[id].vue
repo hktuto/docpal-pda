@@ -148,25 +148,26 @@ const verifyPreviewRows = ref<{ field: string; value: string | null }[] | null>(
 /** A passing sample trial is required before a verify template can save. */
 const verifySamplePassed = ref(false);
 
-import { builtinRoleI18nKey, VERIFY_ROLE_I18N } from "../../utils/verifyRoles";
+import { builtinRoleI18nKey, verifyRoleOptionValues, VERIFY_ROLE_I18N } from "../../utils/verifyRoles";
 
 /** Role dropdown for a manual-template field row. An empty role is NOT
  *  custom: the engine falls back to the builtin role named by the key
  *  (labelVerify.ts roleOf()). When the key hits a builtin role name, the
- *  empty option shows that builtin role labelled as auto-matched instead of
- *  misleadingly showing 自訂. */
+ *  empty option shows that builtin role labelled as auto-matched; when it
+ *  does not, the empty option is not offered at all (empty = the engine
+ *  treats the key as the role → save-time "unknown role") and 「Custom
+ *  (display only)」 maps to the real `role: "custom"` value instead. */
 function roleOptions(row: { key: string; role: string }): { value: string; label: string }[] {
   const autoKey = builtinRoleI18nKey(row.key);
-  const emptyLabel = autoKey
-    ? `${t(`pack.labelFields.${autoKey}`)} · ${t("admin.pages.labelPrintRules.verifyRoleAuto")}`
-    : t("admin.pages.labelPrintRules.verifyRoleCustom");
-  return [
-    { value: "", label: emptyLabel },
-    ...Object.keys(VERIFY_ROLE_I18N).map((r) => ({
-      value: r,
-      label: t(`pack.labelFields.${VERIFY_ROLE_I18N[r]}`),
-    })),
-  ];
+  return verifyRoleOptionValues(row.key).map((value) => ({
+    value,
+    label:
+      value === ""
+        ? `${t(`pack.labelFields.${autoKey}`)} · ${t("admin.pages.labelPrintRules.verifyRoleAuto")}`
+        : value === "custom"
+          ? t("admin.pages.labelPrintRules.verifyRoleCustom")
+          : t(`pack.labelFields.${VERIFY_ROLE_I18N[value]}`),
+  }));
 }
 
 /** Display label for a derived field's auto-matched role (readonly —
