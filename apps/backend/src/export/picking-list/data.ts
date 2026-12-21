@@ -71,14 +71,54 @@ interface AllocRow {
   receivingBatchNo: string | null;
 }
 
+/** Explicit sort override (query params ?sort=&dir= — the admin detail
+ *  page's current TanStack column sort, owner request 2026-12-21): the keys
+ *  mirror the admin detail flat table's sortable columns (counts / status /
+ *  transfer stay client-side — they are display-derived and not exported).
+ *  Ties break part_no, created_date, id so the sheet stays deterministic;
+ *  the DB collation applies to text keys (same as the itemOrder=partNo
+ *  branch — a JS alphanumeric sort may disagree on punctuation). */
+export const PICKING_LIST_SORT_KEYS = [
+  "partNo",
+  "custPartNo",
+  "line",
+  "qty",
+  "allocatedQty",
+  "pickedQty",
+] as const;
+export type PickingListSortKey = (typeof PICKING_LIST_SORT_KEYS)[number];
+
+export interface PickingListSort {
+  key: PickingListSortKey;
+  dir: "asc" | "desc";
+}
+
+function sortOrderExpr(sort: PickingListSort) {
+  const key = sort.key;
+  const dir = sort.dir === "desc" ? sql`DESC` : sql`ASC`;
+  const tiebreak = sql`pi.part_no ASC, pi.created_date, pi.id`;
+  if (key === "partNo") return sql`ORDER BY pi.part_no ${dir}, pi.created_date, pi.id`;
+  if (key === "custPartNo") {
+    // Same source the admin page's custPartNo accessor reads: the upload
+    // column with the legacy additional_data passthrough fallback.
+    return sql`ORDER BY COALESCE(pi.cust_part_no, pi.additional_data->>'customerItem') ${dir} NULLS LAST, ${tiebreak}`;
+  }
+  if (key === "line") return sql`ORDER BY pi.line_number ${dir} NULLS LAST, ${tiebreak}`;
+  if (key === "qty") return sql`ORDER BY pi.qty ${dir}, ${tiebreak}`;
+  if (key === "allocatedQty") return sql`ORDER BY pi.allocated_qty ${dir}, ${tiebreak}`;
+  return sql`ORDER BY pi.picked_qty ${dir}, ${tiebreak}`;
+}
+
 /** itemOrder "partNo" orders the items like the admin detail flat view:
  *  ORDER BY part_no (the DB's collation — a JS localeCompare disagrees with
  *  it on punctuation like KOA+ vs KOA/, CR-080 follow-up 2026-12-03);
- *  "line" (default) keeps the created_date entry order. */
+ *  "line" (default) keeps the created_date entry order. An explicit sort
+ *  (the admin page's current column sort, passed through the export
+ *  endpoints) wins over itemOrder. */
 export async function loadPickingListDocument(
   db: AppDb,
   id: string,
-  opts: { itemOrder?: PickingListItemOrder } = {}
+  opts: { itemOrder?: PickingListItemOrder; sort?: PickingListSort } = {}
 ): Promise<PickingListDocument> {
   const head = await queryGet<OrderHeadRow>(
     db,
@@ -129,9 +169,11 @@ export async function loadPickingListDocument(
       -- part missing from parts is still listed.
       LEFT JOIN ${partsMasterByWcl} pm ON pm.wcl_item_no = pi.part_no
       WHERE pi.picking_order_id = ${id}
-      ${opts.itemOrder === "partNo"
-        ? sql`ORDER BY pi.part_no ASC, pi.created_date, pi.id`
-        : sql`ORDER BY pi.created_date, pi.id`}
+      ${opts.sort
+        ? sortOrderExpr(opts.sort)
+        : opts.itemOrder === "partNo"
+          ? sql`ORDER BY pi.part_no ASC, pi.created_date, pi.id`
+          : sql`ORDER BY pi.created_date, pi.id`}
     `
   );
   const itemIds = items.map((i) => i.id);

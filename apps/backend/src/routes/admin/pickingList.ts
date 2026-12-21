@@ -2,7 +2,11 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { db } from "../../db.js";
-import { loadPickingListDocument } from "../../export/picking-list/data.js";
+import {
+  loadPickingListDocument,
+  PICKING_LIST_SORT_KEYS,
+  type PickingListSort,
+} from "../../export/picking-list/data.js";
 import { enrichCustRefs } from "../../export/picking-list/custRefs.js";
 import "../../export/picking-list/render/default.js"; // registers the default renderer
 import "../../export/picking-list/render/sz.js"; // registers the warehouse-scoped SZ variant
@@ -37,9 +41,37 @@ function dateCodeLayoutParam(c: Context): PickingListDateCodeLayout {
   throw new HTTPException(400, { message: `invalid dateCodes "${raw}" — use per-row | same-row` });
 }
 
+/** ?sort=&dir= item-order override (owner request 2026-12-21): the admin
+ *  detail page's current TanStack column sort rides along so the download /
+ *  PNG print follow the page. Absent → the flow-config pickingList.itemOrder
+ *  default. Unknown keys → 400 (the frontend only sends whitelisted ids). */
+function sortParam(c: Context): PickingListSort | undefined {
+  const raw = c.req.query("sort");
+  if (raw === undefined || raw === "") {
+    // dir without sort is meaningless — still validated so a typo surfaces
+    // as 400 instead of being silently ignored.
+    const orphan = c.req.query("dir");
+    if (orphan !== undefined && orphan !== "" && orphan !== "asc" && orphan !== "desc") {
+      throw new HTTPException(400, { message: `invalid dir "${orphan}" — use asc | desc` });
+    }
+    return undefined;
+  }
+  if (!(PICKING_LIST_SORT_KEYS as readonly string[]).includes(raw)) {
+    throw new HTTPException(400, {
+      message: `invalid sort "${raw}" — use ${PICKING_LIST_SORT_KEYS.join(" | ")}`,
+    });
+  }
+  const dirRaw = c.req.query("dir");
+  if (dirRaw !== undefined && dirRaw !== "" && dirRaw !== "asc" && dirRaw !== "desc") {
+    throw new HTTPException(400, { message: `invalid dir "${dirRaw}" — use asc | desc` });
+  }
+  return { key: raw as PickingListSort["key"], dir: dirRaw === "desc" ? "desc" : "asc" };
+}
+
 adminPickingListRoute.get("/picking-orders/:id/picking-list", async (c) => {
   const doc = await loadPickingListDocument(db, c.req.param("id"), {
     itemOrder: pickingListConfig().itemOrder,
+    sort: sortParam(c),
   });
   doc.dateCodeLayout = dateCodeLayoutParam(c);
   const warehouse = exportWarehouseCode();
@@ -62,6 +94,7 @@ adminPickingListRoute.get("/picking-orders/:id/picking-list", async (c) => {
 adminPickingListRoute.get("/picking-orders/:id/picking-list-document", async (c) => {
   const doc = await loadPickingListDocument(db, c.req.param("id"), {
     itemOrder: pickingListConfig().itemOrder,
+    sort: sortParam(c),
   });
   doc.dateCodeLayout = dateCodeLayoutParam(c);
   const warehouse = exportWarehouseCode();

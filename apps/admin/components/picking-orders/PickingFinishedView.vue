@@ -529,7 +529,7 @@ const detailColumnDefs = computed<AdminColumnDef<PickingItemRow>[]>(() => [
   { key: "transfer", label: t("admin.pages.pickingOrders.transferCol"), accessor: (i) => transferLabel(i) ?? "", size: 160 },
 ]);
 
-const { table: detailTable, resetColumnState: resetDetailColumns } = useAdminTable({
+const { table: detailTable, sorting: detailSortingRef, resetColumnState: resetDetailColumns } = useAdminTable({
   tableId: "picking-detail-finished-items",
   columns: detailColumnDefs,
   rows: detailItems,
@@ -574,6 +574,9 @@ const { table: boxesTable, resetColumnState: resetBoxesColumns } = useAdminTable
 
 defineExpose({
   changeBusy: computed(() => false),
+  // Same export-sort pass-through as OrderDetailView (owner request
+  // 2026-12-21): the finished view's read-only detail table also sorts.
+  itemsSorting: computed(() => detailSortingRef.value[0] ?? null),
 });
 </script>
 

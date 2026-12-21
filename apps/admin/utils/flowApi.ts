@@ -1447,11 +1447,24 @@ function cnAuthHeaders(): Record<string, string> {
  *  helpers. */
 export async function getPickingListDocument(
   orderId: string,
-  opts: { dateCodes?: "per-row" | "same-row" } = {}
+  opts: {
+    dateCodes?: "per-row" | "same-row";
+    /** Current admin items-table column sort (owner request 2026-12-21) —
+     *  the download / PNG print follow the page order. Omit → the flow
+     *  config pickingList.itemOrder default. */
+    sort?: string;
+    dir?: "asc" | "desc";
+  } = {}
 ): Promise<PickingListDocument> {
-  const qs = opts.dateCodes === "same-row" ? "?dateCodes=same-row" : "";
+  const qs = new URLSearchParams();
+  if (opts.dateCodes === "same-row") qs.set("dateCodes", "same-row");
+  if (opts.sort) {
+    qs.set("sort", opts.sort);
+    qs.set("dir", opts.dir === "desc" ? "desc" : "asc");
+  }
+  const query = qs.toString();
   const res = await fetch(
-    `${cnApiBaseUrl()}/admin/picking-orders/${encodeURIComponent(orderId)}/picking-list-document${qs}`,
+    `${cnApiBaseUrl()}/admin/picking-orders/${encodeURIComponent(orderId)}/picking-list-document${query ? `?${query}` : ""}`,
     { headers: cnAuthHeaders() }
   );
   if (!res.ok) {
