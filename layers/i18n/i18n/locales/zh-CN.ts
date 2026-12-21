@@ -176,6 +176,7 @@ export default {
     no_match: "订单上没有匹配的项目",
     drawno_not_found: "图纸编号 {drawingNo} 不在物料主档中 — 请管理员补充数据",
     part_not_found: "扫描的零件名称在物料主档中找不到，未作任何记录",
+    part_ambiguous: "零件 {partNo} 对应多个 WCL 物料编号（{candidates}）——未作任何记录；请改扫带 WCL 编号的标签，或找 owner 确认用哪个",
     ambiguous_part_name: "零件名称条码对应多个零件，未能确定，未作任何记录",
     part_not_on_order: "扫描到的零件不在此单上，未作任何记录",
     box_id_exists: "此箱号已存在",

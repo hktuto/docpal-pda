@@ -175,6 +175,7 @@ export default {
     no_match: "訂單上沒有匹配的項目",
     drawno_not_found: "圖紙編號 {drawingNo} 不在物料主檔中 — 請管理員補充資料",
     part_not_found: "掃描嘅零件名稱喺物料主檔中搵唔到，未作任何記錄",
+    part_ambiguous: "零件 {partNo} 對到多個 WCL 物料編號（{candidates}）——未作任何記錄；請改掃帶 WCL 編號嘅標籤，或搵 owner 確認用邊個",
     ambiguous_part_name: "零件名稱條碼對應多個零件，未能確定，未作任何記錄",
     part_not_on_order: "掃描到嘅零件不在此單上，未作任何記錄",
     box_id_exists: "此箱號已存在",

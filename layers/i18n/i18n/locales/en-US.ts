@@ -176,6 +176,7 @@ export default {
     no_match: "No matching item on this order",
     drawno_not_found: "Drawing no {drawingNo} not found in the parts master — ask an admin to add it",
     part_not_found: "The scanned part name is not in the parts master — nothing was recorded",
+    part_ambiguous: "Part {partNo} matches several WCL item numbers ({candidates}) — nothing was recorded; scan a label carrying the WCL item no, or ask the owner which one applies",
     ambiguous_part_name: "The part name barcode matches several parts — nothing was recorded",
     part_not_on_order: "The scanned part is not on this order — nothing was recorded",
     box_id_exists: "This box id already exists",
