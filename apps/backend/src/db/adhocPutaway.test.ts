@@ -419,6 +419,98 @@ test("ad-hoc put-away", async () => {
     );
   });
 
+  await test("wcl-first part matching + part_ambiguous flag (owner 2026-12-21)", async () => {
+    // parts.part_no is NOT unique: the same MPN sits under two WCL keys.
+    const SHARED_PART_NO = "SHARED-PART-001";
+    await db.insert(parts).values([
+      {
+        id: "part-test-shared-a",
+        brand: TEST_BRAND,
+        partNo: SHARED_PART_NO,
+        wclItemNo: "WCL-SHARED-A",
+        description: "Shared part sibling A",
+      },
+      {
+        id: "part-test-shared-b",
+        brand: TEST_BRAND,
+        partNo: SHARED_PART_NO,
+        wclItemNo: "WCL-SHARED-B",
+        description: "Shared part sibling B",
+      },
+    ]).onConflictDoNothing();
+    const item = (wclItemNo: string | null, partNo = SHARED_PART_NO) => ({
+      partNo,
+      wclItemNo,
+      qty: 5,
+      dateCode: null,
+      lotCode: null,
+      coo: null,
+      cow: null,
+      serialNo: null,
+      orgId: TEST_ORG_ID,
+      subInventoryCode: TEST_SUB_INVENTORY,
+    });
+
+    // ① scan carries the wcl key → must match THAT wcl row. The old
+    // part_no-first normalizedMap let the later sibling overwrite the
+    // shared part_no entry, backfilling the WRONG wcl_item_no.
+    const result = await commitAdHocPutAway(db, {
+      brand: TEST_BRAND,
+      shelfCode: TEST_SHELF_CODE,
+      items: [item("WCL-SHARED-A")],
+      actorId: await actorId(),
+    });
+    const lots = await db.select().from(inventoryLots).where(eq(inventoryLots.partNo, SHARED_PART_NO));
+    assert.equal(lots.length, 1);
+    assert.equal(lots[0].wclItemNo, "WCL-SHARED-A");
+    const audits = await db.select().from(adHocPutAways).where(eq(adHocPutAways.id, result.id));
+    assert.equal(audits[0].items[0].wclItemNo, "WCL-SHARED-A");
+    assert.equal(audits[0].items[0].partNo, SHARED_PART_NO);
+
+    // ② bare part_no that hits BOTH siblings → part_ambiguous flag (with
+    // the candidate wcl keys), nothing commits.
+    await assert.rejects(
+      commitAdHocPutAway(db, {
+        brand: TEST_BRAND,
+        shelfCode: TEST_SHELF_CODE,
+        items: [item(null)],
+        actorId: await actorId(),
+      }),
+      (err: Error) => {
+        assert.match(err.message, /part_ambiguous:SHARED-PART-001/);
+        assert.match(err.message, /WCL-SHARED-A/);
+        assert.match(err.message, /WCL-SHARED-B/);
+        return true;
+      }
+    );
+    const lotsAfterReject = await db.select().from(inventoryLots).where(eq(inventoryLots.partNo, SHARED_PART_NO));
+    assert.equal(lotsAfterReject.length, 1); // only ①'s lot — the flagged commit wrote nothing
+    const auditsAfterReject = await db.select().from(adHocPutAways);
+    assert.equal(auditsAfterReject.length, 1); // only ①'s audit row
+
+    // ③ bare part_no that is unique → the part_no fallback still commits.
+    await db.insert(parts).values({
+      id: "part-test-unique-fallback",
+      brand: TEST_BRAND,
+      partNo: "UNIQUE-FALLBACK-001",
+      wclItemNo: "WCL-UNIQUE-FALLBACK",
+      description: "Unique fallback part",
+    }).onConflictDoNothing();
+    await commitAdHocPutAway(db, {
+      brand: TEST_BRAND,
+      shelfCode: TEST_SHELF_CODE,
+      items: [item(null, "UNIQUE-FALLBACK-001")],
+      actorId: await actorId(),
+    });
+    const fallbackLots = await db
+      .select()
+      .from(inventoryLots)
+      .where(eq(inventoryLots.partNo, "UNIQUE-FALLBACK-001"));
+    assert.equal(fallbackLots.length, 1);
+    // Backfilled from the master: the lot carries the canonical wcl key.
+    assert.equal(fallbackLots[0].wclItemNo, "WCL-UNIQUE-FALLBACK");
+  });
+
   await test("throws on unknown shelf", async () => {
     await assert.rejects(
       commitAdHocPutAway(db, {

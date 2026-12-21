@@ -290,7 +290,7 @@ import { useToast } from "~/composables/useToast";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import { useDrawnoFallback } from "~/composables/useDrawnoFallback";
 import { useBrandSymbologyScope, brandWhitelistUnion } from "~/composables/useScannerConfig";
-import { I18nError } from "~/composables/i18nError";
+import { useErrorMessage } from "~/composables/errorMessage";
 import { parseAndIdentify, type OcrParseResult } from "~/utils/parseOcrScan";
 import { decodeLabel } from "~/utils/labelDecode";
 import { resolveBatchDateCode } from "~/utils/adHocPutAwayDateCode";
@@ -974,7 +974,9 @@ async function confirmCommit() {
     selectedBrand.value = "";
     shelfScanMode.value = false;
   } catch (err) {
-    const msg = err instanceof I18nError ? err.message : (err instanceof Error ? err.message : "unknown error");
+    // useErrorMessage translates snake_case server codes through errors.*
+    // (structured 409 bodies carry {partNo, candidates} as i18n params).
+    const msg = errorMessage(err);
     // Server-side required gate (spec 2026-12-17): the HTTP 409 body carries
     // the missing enum members — same dialog, then stamp + retry.
     const missing = missingFieldsFromError(err);

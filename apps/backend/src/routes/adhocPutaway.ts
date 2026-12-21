@@ -7,6 +7,7 @@ import {
   listAdHocPutAwayLocations,
   listAdHocPutAwayBrands,
   lookupAdHocPutAwayPart,
+  parsePartAmbiguous,
 } from "../db/adhocPutaway.js";
 import { actorFrom } from "../auth/middleware.js";
 
@@ -111,6 +112,22 @@ adHocPutAwayRoute.post("/ad-hoc-put-away", async (c) => {
     }
     if (message.startsWith("part_not_found:")) {
       throw new HTTPException(404, { message: "part_not_found" });
+    }
+    // part_no fallback hit several master rows (same MPN under different
+    // wcl keys) — structured 409 so the PDA surfaces the part + candidates
+    // instead of a silent sibling pick (owner decision 2026-12-21).
+    if (message.startsWith("part_ambiguous:")) {
+      const parsed = parsePartAmbiguous(message) ?? { partNo: "", candidates: [] };
+      throw new HTTPException(409, {
+        res: new Response(
+          JSON.stringify({
+            message: "part_ambiguous",
+            partNo: parsed.partNo,
+            candidates: parsed.candidates.join(", "),
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } }
+        ),
+      });
     }
     if (message.startsWith("ad-hoc put-away requires")) {
       throw new HTTPException(400, { message });

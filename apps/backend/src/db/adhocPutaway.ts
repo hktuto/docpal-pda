@@ -95,8 +95,54 @@ export async function lookupAdHocPutAwayPart(
       sql`${normPartExpr(parts.partNo)} = ${needle}`,
       sql`${normPartExpr(parts.wclItemNo)} = ${needle}`
     ))
+    // wcl_item_no is the business key (part_no is NOT unique): when the
+    // needle matches one row's part_no and another row's wcl_item_no, the
+    // wcl row wins (owner decision 2026-12-21, mirrors commitAdHocPutAway).
+    .orderBy(sql`CASE WHEN ${normPartExpr(parts.wclItemNo)} = ${needle} THEN 0 ELSE 1 END, ${parts.wclItemNo}`)
     .limit(1);
   return rows[0] ?? null;
+}
+
+/** One parts-master row as fetched for the commit match. */
+interface MasterRow {
+  partNo: string;
+  wclItemNo: string;
+  brand: string;
+}
+
+/** Add one master row under a normalized key — arrays, never overwrite
+ *  (a part_no shared by sibling rows must keep all of them). */
+function pushMasterRow(map: Map<string, MasterRow[]>, key: string, row: MasterRow): void {
+  if (!key) return;
+  const rows = map.get(key);
+  if (!rows) map.set(key, [row]);
+  else if (!rows.includes(row)) rows.push(row);
+}
+
+/** Collapse master rows that share one wcl_item_no (upstream fan-out
+ *  duplicates of the same business item) into one candidate each. */
+function distinctByWclKey(rows: MasterRow[]): MasterRow[] {
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    const k = normalizePartNo(r.wclItemNo);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/** part_no fallback hit several master rows under different wcl keys —
+ *  flag it (nothing commits) instead of silently picking a sibling. */
+function partAmbiguousError(partNo: string, candidates: string[]): Error {
+  return new Error(`part_ambiguous:${partNo} (wcl candidates: ${candidates.join(", ")})`);
+}
+
+/** Parse a part_ambiguous error message back into its fields — the commit
+ *  route turns it into a structured 409 body for the PDA. */
+export function parsePartAmbiguous(message: string): { partNo: string; candidates: string[] } | null {
+  const m = /^part_ambiguous:(.+?) \(wcl candidates: (.*)\)$/.exec(message);
+  if (!m) return null;
+  return { partNo: m[1], candidates: m[2] ? m[2].split(", ").filter(Boolean) : [] };
 }
 
 /**
@@ -207,38 +253,70 @@ export async function commitAdHocPutAway(
       throw new Error(`shelf_not_found:${shelfCode}`);
     }
 
-    // 2. Validate each item's part exists — normalize scanned part numbers
-    // (strip spaces, uppercase) and match against both part_no and
-    // wcl_item_no. QR labels often print part numbers without the spaces
-    // the master carries, or only carry one of the two keys. NCC labels
-    // carry the numeric drawing code as the identity (item.partNo) while
-    // the wcl_item_no is already resolved client-side — so wclItemNo is a
-    // matching key too; either key finding the master row is enough.
-    const partKeys = [
-      ...new Set(
-        items
-          .flatMap((item) => [normalizePartNo(item.partNo), normalizePartNo(item.wclItemNo ?? "")])
-          .filter(Boolean)
-      ),
-    ];    const matchedParts = await tx
-      .select({ partNo: parts.partNo, wclItemNo: parts.wclItemNo, brand: parts.brand })
-      .from(parts)
-      .where(or(
-        inArray(normPartExpr(parts.partNo), partKeys),
-        inArray(normPartExpr(parts.wclItemNo), partKeys)
-      ));
-    const normalizedMap = new Map<string, { partNo: string; wclItemNo: string; brand: string | null }>();
+    // 2. Validate each item's part exists — wcl_item_no FIRST (owner
+    // decision 2026-12-21): parts.part_no is NOT unique (the same MPN can
+    // sit under several WCL item numbers) while wcl_item_no is the business
+    // key, so a scan that carries a wcl_item_no must match on it before
+    // part_no is considered at all (mirrors receiving.ts scan matching and
+    // the PDA's filterScannedPartMatches). The part_no fallback stays for
+    // labels that carry no usable wcl key; when THAT fallback is ambiguous
+    // — several master rows share the normalized part_no under different
+    // wcl keys — the item is flagged part_ambiguous instead of silently
+    // picking a sibling (nothing commits, same guard shape as
+    // part_not_found).
+    const wclKeys = [...new Set(items.map((i) => normalizePartNo(i.wclItemNo ?? "")).filter(Boolean))];
+    const partKeys = [...new Set(items.map((i) => normalizePartNo(i.partNo)).filter(Boolean))];
+    const matchConds = [
+      wclKeys.length ? inArray(normPartExpr(parts.wclItemNo), wclKeys) : null,
+      partKeys.length ? inArray(normPartExpr(parts.partNo), partKeys) : null,
+      // The fallback keys ride the SAME union as before: a scanned part_no
+      // string can actually be a wcl_item_no (the PDA derives
+      // "<brand>/<mpn>" and manual entry copies partNo into wclItemNo).
+      partKeys.length ? inArray(normPartExpr(parts.wclItemNo), partKeys) : null,
+    ].filter((c): c is SQL => c !== null);
+    const matchedParts = matchConds.length
+      ? await tx
+          .select({ partNo: parts.partNo, wclItemNo: parts.wclItemNo, brand: parts.brand })
+          .from(parts)
+          .where(or(...matchConds))
+      : [];
+    // Group the master rows by BOTH normalized keys — arrays, so a part_no
+    // shared by sibling rows no longer lets the last row clobber the others
+    // (the old single-row normalizedMap did exactly that).
+    const byWcl = new Map<string, MasterRow[]>();
+    const byPart = new Map<string, MasterRow[]>();
     for (const p of matchedParts) {
-      normalizedMap.set(normalizePartNo(p.partNo), { partNo: p.partNo, wclItemNo: p.wclItemNo, brand: p.brand });
-      normalizedMap.set(normalizePartNo(p.wclItemNo), { partNo: p.partNo, wclItemNo: p.wclItemNo, brand: p.brand });
+      pushMasterRow(byWcl, normalizePartNo(p.wclItemNo), p);
+      pushMasterRow(byPart, normalizePartNo(p.partNo), p);
     }
+    // Per-item parts-master brand (required_fields brand_config key; the
+    // batch brand is only the fallback for brandless master rows) — set
+    // from the matched row right in the loop below.
+    const itemMasterBrands = new Map<string, string | null>();
     for (const item of items) {
-      let match = normalizedMap.get(normalizePartNo(item.partNo));
-      if (!match && item.wclItemNo) {
-        match = normalizedMap.get(normalizePartNo(item.wclItemNo));
+      let match: MasterRow | undefined;
+      const wclKey = item.wclItemNo ? normalizePartNo(item.wclItemNo) : "";
+      if (wclKey && byWcl.has(wclKey)) {
+        // wcl hit — same-wcl duplicates are upstream fan-out of one item;
+        // the first row backfills.
+        match = byWcl.get(wclKey)![0];
       }
       if (!match) {
-        throw new Error(`part_not_found:${item.partNo}`);
+        // Fallback on the scanned part_no: union of the part_no and
+        // wcl_item_no groups (the needle may be either key — same union as
+        // the old map and the receiving scan fallback).
+        const partKey = normalizePartNo(item.partNo);
+        const candidates = distinctByWclKey([
+          ...(byPart.get(partKey) ?? []),
+          ...(byWcl.get(partKey) ?? []),
+        ]);
+        if (candidates.length === 0) {
+          throw new Error(`part_not_found:${item.partNo}`);
+        }
+        if (candidates.length > 1) {
+          throw partAmbiguousError(item.partNo, candidates.map((r) => r.wclItemNo));
+        }
+        match = candidates[0];
       }
       // Backfill canonical part_no and wcl_item_no from the master — the
       // master is authoritative once the part is matched: client-side single
@@ -246,14 +324,7 @@ export async function commitAdHocPutAway(
       // has a different shape (TE-AMP(<pn>) / TE+<pn>).
       item.partNo = match.partNo;
       item.wclItemNo = match.wclItemNo;
-    }
-    // Per-item parts-master brand (required_fields brand_config key; the
-    // batch brand is only the fallback for brandless master rows).
-    const itemMasterBrands = new Map<string, string | null>();
-    for (const item of items) {
-      const match = normalizedMap.get(normalizePartNo(item.partNo)) ??
-        (item.wclItemNo ? normalizedMap.get(normalizePartNo(item.wclItemNo)) : undefined);
-      itemMasterBrands.set(item.partNo, match?.brand ?? null);
+      itemMasterBrands.set(item.partNo, match.brand);
     }
 
     // 3. For each item: find-or-create lot, increment qty, write ledger
