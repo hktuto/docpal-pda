@@ -83,6 +83,7 @@ export default {
         productSet: "产品已标记待配对：{part}",
         partMismatch: "产品和标签不是同一货品 — 请核对后再扫",
         productUnknown: "扫描内容不是本单产品 QR — 请扫产品卷标（reel）",
+        productAlreadyPaired: "这个 reel 已配对过 — 无需再扫",
         unparsable: "标签内容拆解失败 — 请检查是否扫错标签或规则 template 有误",
         diffTitle: "标签验证未通过",
         diffField: "字段",
@@ -97,10 +98,14 @@ export default {
     empty: "没有待检查的订单",
     progressLabel: "检查进度",
     progress: "已检查 {done}/{total} 张",
-    hint: "逐件配对：先扫产品卷标，再扫打印出来的内标 QR。全部检查完会自动去装箱。",
+    hint: "逐件配对：先扫产品卷标，再扫打印出来的内标 QR。全部配对完按「完成检查」才交去装箱。",
     checkedOne: "已检查一张标签",
     nothingToCheck: "此订单没有需要检查的标签",
-    alreadyDone: "该订单已完成检查"
+    alreadyDone: "该订单已完成检查",
+    finishBtn: "完成检查",
+    finishRemaining: "还有 {n} 未配对 — 未完成检查",
+    finishIncomplete: "还有 {n} 未配对，未完成检查",
+    finished: "检查完成 — 订单交给包装"
   },
   packaging: {
     title: "打包",

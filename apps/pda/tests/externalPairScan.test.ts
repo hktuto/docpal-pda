@@ -107,6 +107,40 @@ describe('external pair scan', () => {
     expect(deps.error).not.toHaveBeenCalled();
   });
 
+  // Owner 2026-12-21 product-reel dedup: the held reel was already paired
+  // elsewhere on the order (409 product_already_paired) — toast and KEEP the
+  // pending product (唔清除 pending), same recovery as partMismatch.
+  it('product_already_paired keeps the pending product and toasts the duplicate-reel hint', async () => {
+    const { deps } = makeDeps({
+      decode: vi.fn(async (raw: string) =>
+        raw.includes('RK73H1JTTD1002F') ? { matched: true, partKey: 'RK73H1JTTD1002F' } : { matched: false, partKey: null }
+      ),
+      verify: vi.fn(async (raw: string) => {
+        if (!raw.startsWith('P:')) throw unparsable;
+        throw new ApiError('dup', 409, { error: 'product_already_paired', message: 'the same product reel was already paired' });
+      }),
+    });
+    const pair = useExternalPairScan(deps);
+    await pair.onScan(':RK73H1JTTD1002F::4000:X:1'); // reel held
+    await pair.onScan('P:RK73H1JTTD1002F;Q:400'); // label pairs the already-paired reel
+    expect(deps.toast).toHaveBeenCalledWith('productAlreadyPaired');
+    expect(pair.pendingProduct.value).toBe(':RK73H1JTTD1002F::4000:X:1'); // kept
+    expect(deps.error).not.toHaveBeenCalled();
+    expect(deps.reload).not.toHaveBeenCalled(); // nothing applied
+  });
+
+  it('product_already_paired through an I18nError code is recognized too', async () => {
+    const { deps } = makeDeps({
+      verify: vi.fn(async () => {
+        throw new I18nError('product_already_paired');
+      }),
+    });
+    const pair = useExternalPairScan(deps);
+    await pair.onScan('P:RK73H1JTTD1002F;Q:400');
+    expect(deps.toast).toHaveBeenCalledWith('productAlreadyPaired');
+    expect(deps.error).not.toHaveBeenCalled();
+  });
+
   it('a decoded product of a part that is not on the order is rejected', async () => {
     const { deps, toasts } = makeDeps({
       decode: vi.fn(async () => ({ matched: true, partKey: 'OTHER-PART' })),

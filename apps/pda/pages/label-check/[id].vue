@@ -23,7 +23,8 @@
       <!-- Pairing check (spec 2026-12-01-label-check-step-design): the 貼標
            apply UI reused — scan the product reel (sticky), then one printed
            label QR per check (one scan = one label = one MOQ). Completion is
-           automatic server-side: the last check clears the task to pack. -->
+           manual since owner 2026-12-21: the last pairing no longer clears
+           the task — 完成檢查 below does. -->
       <div v-if="labels.length > 0 || externalTargets.length > 0" class="apply-section">
         <!-- codeType is free-form admin text (2026-12) — "qr" (any case) gets
              the QR prompt, everything else falls back to the generic one. -->
@@ -72,6 +73,20 @@
       </div>
       <p v-else class="hint-line">{{ $t('labelCheck.nothingToCheck') }}</p>
 
+      <!-- Manual finish (owner 2026-12-21): pairing no longer auto-clears
+           the task — the operator presses 完成檢查 once every pairing is
+           done; until then the order stays in the label-check queue and the
+           button shows the remaining count. -->
+      <div class="finish-section">
+        <button
+          class="btn btn--primary finish-section__btn"
+          :disabled="!allPaired || finishing"
+          @click="finishCheck"
+        >
+          {{ allPaired ? $t('labelCheck.finishBtn') : $t('labelCheck.finishRemaining', { n: finishRemaining }) }}
+        </button>
+      </div>
+
       <VerifyDiffDialog :open="diffOpen" :fields="diffFields" :message="diffMessage" @close="diffOpen = false" />
     </template>
   </div>
@@ -81,13 +96,16 @@
 // Label-check detail (檢查, spec 2026-12-01-label-check-step-design.md):
 // standalone pairing verify for orders with printed inner labels — the
 // labeling apply section's scans moved into their own queue (貼標 stays
-// confirm-only when the label-check step is on). No finish button: the
-// server clears the check task when the last label is paired, the order
-// surfaces in the pack queue via SSE.
+// confirm-only when the label-check step is on). Manual finish (owner
+// 2026-12-21): pairing no longer clears the task automatically — the
+// 完成檢查 button (enabled once every pairing is done) calls
+// /label-check-finish; a fully-paired order stays in the queue until then.
 import EmptyState from "~/components/EmptyState.vue";
 import DetailRow from "~/components/DetailRow.vue";
 import VerifyDiffDialog from "~/components/labeling/VerifyDiffDialog.vue";
 import { badgeClass } from "~/composables/useStatusBadge";
+import { useBrandSymbologyScope } from "~/composables/useScannerConfig";
+import { labelCheckSymbologyBrands, labelCheckFinishState } from "~/utils/labelCheck";
 import { computed, ref } from "vue";
 import { extractVerifyDiff } from "~/utils/labelVerifyDiff";
 import { decodeLabel } from "~/utils/labelDecode";
@@ -120,6 +138,10 @@ const externalTargets = ref<ExternalVerifyTarget[]>([]);
 const codeType = ref<string | null>(null);
 const verifyMode = ref<LabelingApplyList["verifyMode"]>("raw");
 const checking = ref(false);
+/** Un-applied pairing work (printed labels + external qty budgets) — the
+ *  finish button's gate; 0 = 完成檢查 enabled. */
+const unappliedCount = ref(0);
+const finishing = ref(false);
 
 // External (customer label) pairing state machine — owner 2026-12-11: the
 // external check pairs like the internal one (product reel first, then the
@@ -155,6 +177,7 @@ const {
       productSet: ["labeling.apply.productSet", { part: part ?? "" }],
       partMismatch: ["labeling.apply.partMismatch", {}],
       productUnknown: ["labeling.apply.productUnknown", {}],
+      productAlreadyPaired: ["labeling.apply.productAlreadyPaired", {}],
       checkedOne: ["labelCheck.checkedOne", {}],
       packageDone: ["labeling.apply.packageDone", {}],
     } as const;
@@ -170,6 +193,23 @@ const {
 const externalActive = computed(
   () => verifyMode.value === "external-template" && externalTargets.value.length > 0
 );
+
+// Symbology gate (owner 2026-12-21, BUG-072 reactive pattern): while the
+// external pair flow expects a PRODUCT reel scan (nothing held yet), the
+// hardware decoder is restricted to the order brands' barcode-type union —
+// wrong-symbology scans never decode. When a reel is held (the customer
+// LABEL is expected) the restriction lifts — customer label scans are never
+// gated. Internal-rule orders have no product-reel stage → no gate. Pure
+// keyboard wedges report no symbology: they stay unrestricted (known
+// limitation); the camera path doesn't exist on this page, so no ML Kit
+// software gate is needed.
+const orderBrands = computed(() =>
+  (order.value?.items ?? []).map((i) => i.brand)
+);
+const symbologyBrands = computed(() =>
+  labelCheckSymbologyBrands(orderBrands.value, externalActive.value, !!pendingProduct.value)
+);
+useBrandSymbologyScope(symbologyBrands);
 
 // Per-part progress (owner 2026-12-11: 追蹤每個產品的總量) — the per-package
 // budgets summed over the packages of the same part: 已配對 qty / 需要量.
@@ -239,11 +279,42 @@ async function loadLabels() {
     externalTargets.value = list.externalTargets ?? [];
     codeType.value = list.codeType ?? null;
     verifyMode.value = list.verifyMode;
+    unappliedCount.value = list.unapplied ?? 0;
   } catch {
+    // Keep the last known unapplied count — a failed reload must not
+    // enable the finish button on unknown state.
     labels.value = [];
     externalTargets.value = [];
     codeType.value = null;
     verifyMode.value = "raw";
+  }
+}
+
+const allPaired = computed(() => labelCheckFinishState(unappliedCount.value).canFinish);
+const finishRemaining = computed(() => labelCheckFinishState(unappliedCount.value).remaining);
+
+/** 完成檢查 (owner 2026-12-21): manually clear the check task once every
+ *  pairing is done. 409 label_check_incomplete carries the remaining count;
+ *  label_check_not_pending = another operator finished first. */
+async function finishCheck() {
+  if (finishing.value || !allPaired.value) return;
+  finishing.value = true;
+  try {
+    await warehouse.finishLabelCheck(orderId);
+    showToast(t("labelCheck.finished"));
+    await navigateTo("/label-check");
+  } catch (e) {
+    const body = (e as { body?: { error?: unknown; remaining?: unknown } } | null)?.body;
+    if (body?.error === "label_check_incomplete") {
+      showToast(t("labelCheck.finishIncomplete", { n: Number(body.remaining) || 0 }));
+    } else if (body?.error === "label_check_not_pending") {
+      showToast(t("labelCheck.alreadyDone"));
+      await navigateTo("/label-check");
+    } else {
+      showToast(errorMessage(e));
+    }
+  } finally {
+    finishing.value = false;
   }
 }
 
@@ -452,5 +523,17 @@ useVisibleReload(load, ["/label-check-orders", "/picking-orders"]);
 .apply-list__done {
   color: var(--success, #12b76a);
   font-weight: 700;
+}
+
+.finish-section {
+  margin-bottom: 1rem;
+}
+.finish-section__btn {
+  width: 100%;
+  padding: 0.75rem;
+  font-size: 1rem;
+}
+.finish-section__btn:disabled {
+  opacity: 0.55;
 }
 </style>

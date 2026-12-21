@@ -27,6 +27,7 @@ import { resolveLabelPrintRulesForOrder } from "../db/labelPrint.js";
 import { labelCountForMatch, printOrderLabel } from "../db/labelPrintParams.js";
 import { summarizeMappedRule } from "../db/labelPrintMapping.js";
 import {
+  finishLabelCheck,
   verifyLabelApply,
   listPrintedLabels,
   labelingApplyGate,
@@ -411,6 +412,14 @@ pickingRoute.post("/picking-orders/:id/labeling-finish", async (c) => {
 // queue (labeling step on) or runs the deferred post-finish progression.
 pickingRoute.post("/picking-orders/:id/label-printing-finish", async (c) => {
   const result = await finishLabelPrinting(db, { pickingOrderId: c.req.param("id"), actorId: actorFrom(c).id });
+  return c.json(result, 200);
+});
+
+// Label-check finish (owner 2026-12-21): the manual 完成檢查 button — pairing
+// no longer auto-clears the check task, so the operator finishes it here
+// (409 label_check_incomplete with the remaining count until fully paired).
+pickingRoute.post("/picking-orders/:id/label-check-finish", async (c) => {
+  const result = await finishLabelCheck(db, { orderId: c.req.param("id"), actorId: actorFrom(c).id });
   return c.json(result, 200);
 });
 

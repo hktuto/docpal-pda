@@ -27,6 +27,7 @@ import type {
   LabelPrintingOrderRow,
   FinishPickingOrderResult,
   FinishLabelPrintingResult,
+  FinishLabelCheckResult,
   ScanPickingItemInput,
   ScanPickingOrderReelInput,
   PickingShelfStockQuery,
@@ -442,6 +443,11 @@ export function createBackendWarehouseService(
     },
     async finishLabeling(orderId: string): Promise<{ id: string; status: string; labelingPending: boolean }> {
       return client.post(`/picking-orders/${orderId}/labeling-finish`, {});
+    },
+    // Label-check manual finish (owner 2026-12-21): 完成檢查 — pairing no
+    // longer auto-clears the check task; see FinishLabelCheckResult.
+    async finishLabelCheck(orderId: string): Promise<FinishLabelCheckResult> {
+      return client.post(`/picking-orders/${orderId}/label-check-finish`, {});
     },
     // Label-check queue (檢查, spec 2026-12-01): standalone pairing check —
     // same row shape as the labeling queue over label_check_pending.
