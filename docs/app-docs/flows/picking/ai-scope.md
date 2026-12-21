@@ -534,6 +534,11 @@
   date-code picker whose choice rides `?dateCodes=per-row|same-row` on both
   picking-list endpoints (xlsx + the PNG print document;
   `same-row` = one collapsed row per line, allocation cells comma-joined).
+  Sort pass-through (spec follow-up 2026-12-21): the detail page's current
+  items-table column sort rides `?sort=&dir=` on both endpoints
+  (whitelist partNo/custPartNo/line/qty/allocatedQty/pickedQty, backend
+  400 on unknown; admin side `utils/pickingListExport.ts`) — with no
+  active column sort the flow-config `itemOrder` default applies.
 - Admin picking-detail items table view toggle: the items table has two
   modes — "By line" (the original one row per order line, with the per-row
   availability search + per-allocation remove actions) and "By part no"

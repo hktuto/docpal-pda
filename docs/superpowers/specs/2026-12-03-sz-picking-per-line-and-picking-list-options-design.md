@@ -108,3 +108,37 @@
 - Guided pick view stays part-stepped (its steps are per part + shelf).
 - The default (HK) picking-list renderer ignores `dateCodeLayout`.
 - The picking scan Excel (`picking-scan-*.xlsx`) is untouched.
+
+## Follow-up 2026-12-21 — sort pass-through (follow the page's current sort)
+
+Owner report (remote SZ): the page shows an order but the excel / PNG print
+came out different. Source of the "page order": the admin detail items
+table is a TanStack client-sorted table — its default order is the backend
+payload's `part_no, created_date, id` (= `itemOrder: "partNo"` on SZ, so
+the config-driven export already matched when nobody clicked a header),
+but a user-clicked column sort is client-side only (persisted per browser
+in localStorage) and the export never saw it.
+
+Fix: the current column sort rides the export calls.
+
+- Backend: both picking-list endpoints accept `?sort=<key>&dir=asc|desc`
+  (whitelist `partNo | custPartNo | line | qty | allocatedQty | pickedQty`
+  — the sortable columns whose values are exported; unknown → 400, an
+  orphan `dir` without `sort` → 400 too). `loadPickingListDocument` gains a
+  `sort` option that replaces the itemOrder-derived ORDER BY entirely
+  (ties break `part_no, created_date, id`; DB collation applies to text
+  keys — the same convention as the `itemOrder=partNo` branch).
+  Merge-by-part grouping and the per-line/allocation merge semantics are
+  untouched — the sort applies to the item query, groups follow first-seen
+  order.
+- Admin: `OrderDetailView` / `PickingFinishedView` expose the items
+  table's current first sort entry (`itemsSorting`); `[id].vue` passes it
+  to both the xlsx fetch and the PNG print document fetch through
+  `utils/pickingListExport.ts` (whitelist mirror + query builder). Columns
+  that are display-derived on the page (status, allocation/package counts,
+  transfer) are never sent — the export keeps the config default then.
+
+Caveat: a *clicked* text-column sort on the page is TanStack's JS
+comparison, while the export sorts in DB collation — punctuation edge
+cases (KOA+ vs KOA/) may still differ; the default (unclicked) order
+matches exactly.

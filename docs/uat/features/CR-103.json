@@ -1,0 +1,14 @@
+{
+  "id": "CR-103",
+  "dateRaised": "2026-12-21",
+  "raisedBy": "Sean",
+  "app": "Admin",
+  "functionId": "ADM-026",
+  "feature": "Admin picking-list download + PNG print follow the picking-order detail page's current item order: the items table's active TanStack column sort (part no / cust part no / line / qty / allocated / picked, either direction) rides ?sort=&dir= on both export endpoints (GET /admin/picking-orders/:id/picking-list xlsx + /picking-list-document JSON) and the backend orders the exported rows by that column (part-block grouping and merge semantics untouched; ties break part_no + created_date + id). With no active column sort the flow-config pickingList.itemOrder default still applies (SZ partNo = the page's default backend order). Non-exported display columns (status, allocation/package counts, transfer) are never sent and keep the config default.",
+  "owner": "dev",
+  "priority": "Should have",
+  "reason": "Owner (2026-12-21, remote SZ): the page shows a sort but the excel/PNG downloads ignored it, so the sheet came out in a different order than the screen.",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Spec docs/superpowers/specs/2026-12-03-sz-picking-per-line-and-picking-list-options-design.md (2026-12-21 sort pass-through section); backend src/export/picking-list/data.ts PICKING_LIST_SORT_KEYS + sortOrderExpr, routes/admin/pickingList.ts sortParam (400 on unknown sort/dir, both endpoints); admin utils/pickingListExport.ts (whitelist + query builder), pages/picking-orders/[id].vue passes the exposed itemsSorting (OrderDetailView flat table + PickingFinishedView detail table), utils/flowApi.ts getPickingListDocument sort/dir opts. Tests: backend pickingList.test.ts 4 new cases (qty asc/desc, line/partNo, xlsx column order, sort-overrides-itemOrder, 400 whitelists); admin tests/pickingListExportQuery.test.ts. Caveat: text columns sort in DB collation while the page's clicked sort is TanStack's JS comparison — punctuation edge cases (KOA+ vs KOA/) may still differ; the default (unclicked) order matches exactly."
+}

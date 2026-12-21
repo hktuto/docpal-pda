@@ -583,6 +583,101 @@ test("GET picking-list: itemOrder=partNo orders rows like the admin detail flat 
   );
 });
 
+// --- sort-param pass-through (owner request 2026-12-21): the admin detail
+// page's current TanStack column sort rides ?sort=&dir= on the xlsx +
+// document endpoints so the downloads follow the page order -----------------
+
+/** Three single-line parts, created in line order 1/2/3 with qty 100/300/200
+ *  and alphabetically ordered part nos — so every sort key orders the rows
+ *  differently and no tie-break matters. */
+async function seedSortScenario(): Promise<string> {
+  await reseed(client);
+  await client.db.execute(sql`DELETE FROM picking_orders`);
+  const orderId = randomUUID();
+  await insertPickingOrder(client.db, orderId, {
+    order: { orderNo: "SO-PLIST-SORT", customerCode: "ACME", orgId: 2, subInventoryCode: "STORE1" },
+    items: [
+      { partNo: "RK73H1JTTD3302F", qty: 100, lineNumber: 1 },
+      { partNo: "RK73H2ATTD1372F", qty: 300, lineNumber: 2 },
+      { partNo: "RK73H2BTTD1004F", qty: 200, lineNumber: 3 },
+    ],
+  });
+  // Same-transaction inserts share created_date and the uuidv7 tie-break is
+  // arbitrary within one millisecond — stamp distinct created_dates so the
+  // no-sort (line/created_date) assertion is deterministic.
+  for (const [part, minute] of [
+    ["RK73H1JTTD3302F", 0],
+    ["RK73H2ATTD1372F", 1],
+    ["RK73H2BTTD1004F", 2],
+  ] as const) {
+    await client.db.execute(sql`
+      UPDATE picking_items SET created_date = ${`2026-12-21 10:0${minute}:00+08`}
+      WHERE picking_order_id = ${orderId} AND part_no = ${part}
+    `);
+  }
+  return orderId;
+}
+
+const SORT_DOC_PARTS = (doc: { groups: { partNo: string }[] }) => doc.groups.map((g) => g.partNo);
+
+test("GET picking-list-document: ?sort=qty&dir=desc/asc orders groups by that column", async () => {
+  const orderId = await seedSortScenario();
+  const desc = await (await req(`/admin/picking-orders/${orderId}/picking-list-document?sort=qty&dir=desc`)).json();
+  assert.deepEqual(SORT_DOC_PARTS(desc), ["RK73H2ATTD1372F", "RK73H2BTTD1004F", "RK73H1JTTD3302F"]);
+  const asc = await (await req(`/admin/picking-orders/${orderId}/picking-list-document?sort=qty`)).json();
+  assert.deepEqual(SORT_DOC_PARTS(asc), ["RK73H1JTTD3302F", "RK73H2BTTD1004F", "RK73H2ATTD1372F"]);
+});
+
+test("GET picking-list-document: ?sort=line / ?sort=partNo follow the page columns", async () => {
+  const orderId = await seedSortScenario();
+  const lineDesc = await (await req(`/admin/picking-orders/${orderId}/picking-list-document?sort=line&dir=desc`)).json();
+  assert.deepEqual(SORT_DOC_PARTS(lineDesc), ["RK73H2BTTD1004F", "RK73H2ATTD1372F", "RK73H1JTTD3302F"]);
+  const partDesc = await (await req(`/admin/picking-orders/${orderId}/picking-list-document?sort=partNo&dir=desc`)).json();
+  assert.deepEqual(SORT_DOC_PARTS(partDesc), ["RK73H2BTTD1004F", "RK73H2ATTD1372F", "RK73H1JTTD3302F"]);
+  const custPartAsc = await (await req(`/admin/picking-orders/${orderId}/picking-list-document?sort=custPartNo`)).json();
+  // No cust part numbers on any row — NULLS LAST keeps the deterministic
+  // part_no/created_date/id tie-break, so the groups come out in part order.
+  assert.deepEqual(SORT_DOC_PARTS(custPartAsc), ["RK73H1JTTD3302F", "RK73H2ATTD1372F", "RK73H2BTTD1004F"]);
+});
+
+test("GET picking-list: ?sort overrides the flow-config itemOrder and reaches the xlsx", async () => {
+  const orderId = await seedSortScenario();
+  _setPickingListForTests({ itemOrder: "partNo" });
+  try {
+    // Explicit sort wins over itemOrder even when partNo is configured.
+    const doc = await (await req(`/admin/picking-orders/${orderId}/picking-list-document?sort=line&dir=desc`)).json();
+    assert.deepEqual(SORT_DOC_PARTS(doc), ["RK73H2BTTD1004F", "RK73H2ATTD1372F", "RK73H1JTTD3302F"]);
+    // The xlsx endpoint prints the same sorted group order. The HK slim
+    // layout has no part-number column — col 0 is Item Qty, so the line-desc
+    // order (line 3 → 200 first) reads as the qty sequence.
+    const res = await req(`/admin/picking-orders/${orderId}/picking-list?sort=line&dir=desc`);
+    assert.equal(res.status, 200);
+    const rows = await sheetRows(await res.arrayBuffer());
+    const firstCol = rows.slice(8).map((r) => r[0]).filter((v) => v !== "" && v !== "Generated At");
+    assert.deepEqual(firstCol, [200, 300, 100]);
+  } finally {
+    _setPickingListForTests({ itemOrder: "line" });
+  }
+  // No sort params → the config default (partNo set above is reset) keeps
+  // the line/created_date order.
+  const doc2 = await (await req(`/admin/picking-orders/${orderId}/picking-list-document`)).json();
+  assert.deepEqual(SORT_DOC_PARTS(doc2), ["RK73H1JTTD3302F", "RK73H2ATTD1372F", "RK73H2BTTD1004F"]);
+});
+
+test("GET picking-list: ?sort/?dir whitelists reject unknown values on both endpoints", async () => {
+  const orderId = await seedSortScenario();
+  const badSort = await req(`/admin/picking-orders/${orderId}/picking-list?sort=bogus`);
+  assert.equal(badSort.status, 400);
+  assert.match(await badSort.text(), /invalid sort/);
+  const badDir = await req(`/admin/picking-orders/${orderId}/picking-list?sort=qty&dir=sideways`);
+  assert.equal(badDir.status, 400);
+  assert.match(await badDir.text(), /invalid dir/);
+  const badDocSort = await req(`/admin/picking-orders/${orderId}/picking-list-document?sort=pickedQtyX`);
+  assert.equal(badDocSort.status, 400);
+  const badDocDir = await req(`/admin/picking-orders/${orderId}/picking-list-document?dir=up`);
+  assert.equal(badDocDir.status, 400);
+});
+
 test("GET picking-list: ?dateCodes=same-row collapses each SZ line into one row", async () => {
   await reseed(client);
   await client.db.execute(sql`DELETE FROM picking_orders`);

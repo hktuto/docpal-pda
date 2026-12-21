@@ -341,7 +341,7 @@ function transferLabel(item: ItemsViewRow): string | null {
   return list.map((tr) => (tr.sourceItemId === item.id ? tr.targetOrderNo : tr.sourceOrderNo)).join(", ");
 }
 
-const { table: itemsTable, resetColumnState: resetItemsColumns } = useAdminTable({
+const { table: itemsTable, sorting: itemsSortingRef, resetColumnState: resetItemsColumns } = useAdminTable({
   tableId: "picking-detail-items",
   columns: itemsColumnDefs,
   rows: itemsViewRows,
@@ -731,6 +731,10 @@ defineExpose({
   reallocate,
   openReportModal,
   confirmAllocation,
+  // The items table's current client sort (owner request 2026-12-21): the
+  // page-head 下載揀貨清單 / 列印 pass it to the export endpoints as
+  // ?sort=&dir= so the xlsx + PNG print follow the page order.
+  itemsSorting: computed(() => itemsSortingRef.value[0] ?? null),
 });
 </script>
 

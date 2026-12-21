@@ -12,6 +12,7 @@ import OrderDetailView from "~/components/picking-orders/OrderDetailView.vue";
 import PickingFinishedView from "~/components/picking-orders/PickingFinishedView.vue";
 import { buildPickingScanAoa } from "~/utils/pickingScanExcel";
 import { lookupCustItemNumbers } from "~/utils/customLabelCsv";
+import { pickingListExportParams, pickingListExportQuery } from "~/utils/pickingListExport";
 
 const route = useRoute();
 const { t } = useI18n();
@@ -91,6 +92,7 @@ const viewEl = ref<{
   reallocate: () => Promise<void>;
   openReportModal: () => void;
   confirmAllocation: () => Promise<void>;
+  itemsSorting?: { id: string; desc: boolean } | null;
 } | null>(null);
 
 // Stage actions — status-specific shortcuts rendered in the page head but
@@ -169,7 +171,9 @@ const printOpen = ref(false);
 async function buildPrintDoc() {
   const { getPickingListDocument } = await import("~/utils/flowApi");
   const { pickingListDocToPrintDoc } = await import("~/utils/documentPrintPicking");
-  return pickingListDocToPrintDoc(await getPickingListDocument(orderId, { dateCodes: dateCodeLayout.value }));
+  return pickingListDocToPrintDoc(
+    await getPickingListDocument(orderId, pickingListExportParams(dateCodeLayout.value, viewEl.value?.itemsSorting))
+  );
 }
 
 async function downloadPickingList() {
@@ -179,9 +183,7 @@ async function downloadPickingList() {
   try {
     const token = localStorage.getItem("admin_token");
     const res = await fetch(
-      `${apiBaseUrl}/admin/picking-orders/${orderId}/picking-list${
-        dateCodeLayout.value === "same-row" ? "?dateCodes=same-row" : ""
-      }`,
+      `${apiBaseUrl}/admin/picking-orders/${orderId}/picking-list${pickingListExportQuery(dateCodeLayout.value, viewEl.value?.itemsSorting)}`,
       {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
       }
