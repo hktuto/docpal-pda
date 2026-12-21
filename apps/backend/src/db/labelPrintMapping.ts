@@ -178,9 +178,21 @@ export function validatePrintParams(printParams: unknown): PrintParamsValidation
       errors.push(`${param}: expression must be a string`);
       continue;
     }
-    // Direct lookup form: "@table" stands alone — the engine resolves the
-    // whole param from that label_mapping table (no [field] tokens here).
+    // Direct lookup form: "@table" / "@table.field" stands alone — the
+    // engine resolves the whole param from that label_mapping table (no
+    // [field] tokens here).
     if (DIRECT_LOOKUP_RE.test(expr.trim())) continue;
+    // An expression that LOOKS like an @-lookup (@ followed only by
+    // name/dot characters) but failed the direct-form regex is almost
+    // certainly a typo (bad table/field charset, double dot, trailing
+    // dot) — reject at save time instead of silently rendering the raw
+    // text as a literal.
+    if (/^@[A-Za-z0-9_.-]+$/.test(expr.trim())) {
+      errors.push(
+        `${param}: invalid @table[.field] lookup — table must match [a-zA-Z0-9_-]{1,64}, field [a-zA-Z0-9_]{1,64}`
+      );
+      continue;
+    }
     let tokens: (ExprToken | string)[];
     try {
       tokens = tokenizeExpression(expr);
@@ -725,20 +737,25 @@ export async function buildMappedLabelPrintParams(
   // key / sub-field renders blank (cus_item_no convention — never block a
   // run over one gap).
   //
-  // Direct form: a param whose whole expression is "@table" resolves from
-  // that table the same way (key from its key_fields) — stored under a
-  // private key and emitted verbatim in the render loop.
-  const directParams = new Map<string, string>(); // param → table
+  // Direct form: a param whose whole expression is "@table" (scalar value)
+  // or "@table.field" (one entry of an object value, owner 2026-12-21)
+  // resolves from that table the same way (key from its key_fields) —
+  // stored under a private key and emitted verbatim in the render loop.
+  const directParams = new Map<string, { table: string; field: string | null }>(); // param → table[.field]
+  // Warn-once per table when a .field param hits a scalar table value —
+  // the value renders blank (never block the run) but the admin must fix
+  // the table (value_fields + object content) for the form to work.
+  const scalarFieldWarned = new Set<string>();
   for (const [param, expr] of Object.entries(printParams)) {
     const m = DIRECT_LOOKUP_RE.exec(expr.trim());
-    if (m) directParams.set(param, m[1]);
+    if (m) directParams.set(param, { table: m[1], field: m[2] ?? null });
   }
   if (lookups || directParams.size > 0) {
     const tables = await loadLabelMappingContents(
       db,
       [
         ...Object.values(lookups ?? {}).map((l) => l.table),
-        ...directParams.values(),
+        ...[...directParams.values()].map((d) => d.table),
       ]
     );
     const keyOf = (def: LabelLookupDef, values: Record<string, string>): string => {
@@ -755,13 +772,35 @@ export async function buildMappedLabelPrintParams(
           def.field
         );
       }
-      for (const [param, table] of directParams) {
-        const t = tables.get(table);
+      for (const [param, direct] of directParams) {
+        const t = tables.get(direct.table);
         const key = t?.keyFields?.length ? t.keyFields.map((f) => rc.values[f] ?? "").join("|") : "";
-        // Scalar values only for the direct form (an object value has no
-        // single string shape — pick an entry via the lookups block instead).
         const raw = t?.content?.[key];
-        rc.values[`@direct:${param}`] = raw === undefined || raw === null || typeof raw === "object" ? "" : String(raw);
+        let value: string;
+        if (direct.field !== null) {
+          // "@table.field": only object-shaped values carry entries (a
+          // declared value_fields table). A scalar value — or a missing
+          // key / entry — renders BLANK (same never-block convention);
+          // a scalar hit warns once per table.
+          if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+            const sub = (raw as Record<string, unknown>)[direct.field];
+            value = sub === undefined || sub === null ? "" : String(sub);
+          } else {
+            if (raw !== undefined && raw !== null && !scalarFieldWarned.has(direct.table)) {
+              scalarFieldWarned.add(direct.table);
+              console.warn(
+                `[labelPrintMapping] param "${param}" uses "@${direct.table}.${direct.field}" but the table's value is scalar — declare value_fields and store flat-object content before the .field form works; rendering blank.`
+              );
+            }
+            value = "";
+          }
+        } else {
+          // Bare "@table": scalar values only (an object value has no
+          // single string shape — pick an entry via the lookups block or
+          // the new .field form instead).
+          value = raw === undefined || raw === null || typeof raw === "object" ? "" : String(raw);
+        }
+        rc.values[`@direct:${param}`] = value;
       }
     }
   }

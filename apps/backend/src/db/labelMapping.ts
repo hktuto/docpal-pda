@@ -25,8 +25,12 @@ export const RESERVED_LOOKUPS_KEY = "lookups";
 /** Direct lookup expression form: a whole param expression of "@table"
  *  resolves the param straight from that label_mapping table (key from the
  *  table's key_fields). The simple path for the common one-param-one-table
- *  case — no `lookups` block / virtual field needed. */
-export const DIRECT_LOOKUP_RE = /^@([a-zA-Z0-9_-]{1,64})$/;
+ *  case — no `lookups` block / virtual field needed.
+ *
+ *  "@table.field" (owner 2026-12-21) additionally picks ONE entry from an
+ *  object-shaped value (the table must declare value_fields and store flat
+ *  object content). The bare "@table" form stays scalar-only. */
+export const DIRECT_LOOKUP_RE = /^@([a-zA-Z0-9_-]{1,64})(?:\.([a-zA-Z0-9_]{1,64}))?$/;
 
 export interface LabelLookupDef {
   table: string;
