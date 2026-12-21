@@ -23,6 +23,8 @@ import {
   type LabelLookupDef,
 } from "./labelMapping.js";
 import { extractMoq, lookupCustItems } from "./custItemLookup.js";
+import { nextSeqValues } from "./sequences.js";
+import type { AppDb } from "../db.js";
 import { dateCodeRank, toWeekConventionDateCode } from "./dateCode.js";
 import { dateCodeWeekConvention } from "../config.js";
 import {
@@ -81,8 +83,14 @@ const CATALOG_NAMES = new Set(FIELD_CATALOG.map((f) => f.name));
  *  shadow catalog fields). */
 export const CATALOG_FIELD_NAMES = CATALOG_NAMES;
 
-/** seq(scope): engine counters — scope ∈ run | package_id | box_id. */
+/** seq(scope): engine counters — in-memory scopes ∈ run | package_id |
+ *  box_id; a persistent `counter:<key>` scope draws serials from the
+ *  seq_counters table (one contiguous block per print run, lazy daily /
+ *  weekly / monthly reset inside nextSeqValues). Optional second arg =
+ *  zero-pad digits applied at render time only. */
 const SEQ_SCOPES = new Set(["run", "package_id", "box_id"]);
+const SEQ_COUNTER_PREFIX = "counter:";
+const SEQ_COUNTER_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
 // ---------------------------------------------------------------------------
 // Grammar: parse + validate + render.
@@ -148,6 +156,41 @@ export interface PrintParamsValidation {
   errors: string[];
 }
 
+/** Save-time validation for one [seq(...)] token: legacy in-memory scopes
+ *  (`run` | `package_id` | `box_id`, single arg) or the persistent counter
+ *  form `[seq(counter:<key>[,pad])]` — key chars `[a-zA-Z0-9_-]{1,64}`, pad
+ *  an integer 1–6 (zero-pad digits; applied at render). Everything else
+ *  fails with a param-named error. */
+function validateSeqToken(param: string, args: { value: string; literal: boolean }[]): string[] {
+  if (
+    args.length === 1 &&
+    !args[0].literal &&
+    SEQ_SCOPES.has(args[0].value)
+  ) {
+    return [];
+  }
+  const generic = `${param}: [seq(...)] needs a scope run|package_id|box_id or [seq(counter:<key>[,pad])]`;
+  if (args.length === 0 || args.length > 2) return [generic];
+  const [scope, pad] = args;
+  if (scope.literal) return [generic];
+  if (SEQ_SCOPES.has(scope.value)) {
+    // run/package_id/box_id take no second argument — pad is a counter option.
+    return [`${param}: [seq(...)] needs a scope run|package_id|box_id (pad applies only to counter:<key>)`];
+  }
+  if (scope.value === "counter") {
+    return [`${param}: [seq(counter)] needs a key — [seq(counter:<key>[,pad])]`];
+  }
+  if (!scope.value.startsWith(SEQ_COUNTER_PREFIX)) return [generic];
+  const key = scope.value.slice(SEQ_COUNTER_PREFIX.length);
+  if (!SEQ_COUNTER_KEY_RE.test(key)) {
+    return [`${param}: seq counter key must match [a-zA-Z0-9_-]{1,64}`];
+  }
+  if (args.length === 2 && (!/^\d+$/.test(pad.value) || Number(pad.value) < 1 || Number(pad.value) > 6)) {
+    return [`${param}: seq counter zero-pad must be an integer 1–6`];
+  }
+  return [];
+}
+
 /** Save-time validation (D7): every param value must be a string expression
  *  referencing catalog fields / known transforms with correct arity. */
 export function validatePrintParams(printParams: unknown): PrintParamsValidation {
@@ -204,9 +247,7 @@ export function validatePrintParams(printParams: unknown): PrintParamsValidation
       if (typeof token === "string") continue;
       const { field, transform, args } = token;
       if (field === "seq") {
-        if (args.length !== 1 || args[0].literal || !SEQ_SCOPES.has(args[0].value)) {
-          errors.push(`${param}: [seq(...)] needs a scope run|package_id|box_id`);
-        }
+        errors.push(...validateSeqToken(param, args));
         continue;
       }
       if (field !== "pipejoin" && !isKnownField(field)) errors.push(`${param}: unknown field "${field}"`);
@@ -298,7 +339,7 @@ const str = (v: string | number | null | undefined): string =>
 export function renderExpression(
   expr: string,
   row: MappedRowContext,
-  seq: (scope: string) => string
+  seq: (scope: string, padArg?: string) => string
 ): string {
   const tokens = tokenizeExpression(expr);
   let out = "";
@@ -307,7 +348,7 @@ export function renderExpression(
       out += token;
       continue;
     }
-    if (token.field === "seq") out += seq(token.args[0].value);
+    if (token.field === "seq") out += seq(token.args[0].value, token.args[1]?.value);
     else if (token.field === "pipejoin") {
       // [pipejoin('#',field,'lit',…)] — join the listed items with the quoted
       // separator, skipping empty field values: the converters' QR
@@ -552,6 +593,24 @@ function finalizeRows(
  *  off per print run — D3. */
 const RESERVED_CHUNK_KEY = "chunkBy";
 
+/** seq_counters keys referenced by a mapping's `[seq(counter:<key>)]`
+ *  tokens (the optional zero-pad arg is render-only and not needed here).
+ *  Tokenize errors bubble up — the same uncaught syntax failure the render
+ *  loop would raise. */
+function collectSeqCounterKeys(printParams: Record<string, string>): Set<string> {
+  const keys = new Set<string>();
+  for (const expr of Object.values(printParams)) {
+    for (const token of tokenizeExpression(expr)) {
+      if (typeof token === "string" || token.field !== "seq") continue;
+      const scope = token.args[0]?.value ?? "";
+      if (scope.startsWith(SEQ_COUNTER_PREFIX)) {
+        keys.add(scope.slice(SEQ_COUNTER_PREFIX.length));
+      }
+    }
+  }
+  return keys;
+}
+
 export async function buildMappedLabelPrintParams(
   ctx: LabelPrintContext,
   opts: { chunkBy?: string | null; overrides?: MappedPrintOverride[] } = {}
@@ -574,6 +633,16 @@ export async function buildMappedLabelPrintParams(
   // (owner 2026-12-08). Resolved into row values after the contexts build.
   const lookups = parseLabelLookups(rawParams);
   delete printParams[RESERVED_LOOKUPS_KEY];
+  // Persistent counter scan ([seq(counter:<key>),pad)]): collect every
+  // referenced seq_counters key up-front so a run that cannot issue counter
+  // blocks (a tx-scoped db handle) fails fast with a clean 400 instead of
+  // crashing mid-build; rules without counter scopes are untouched.
+  const counterKeys = collectSeqCounterKeys(printParams);
+  if (counterKeys.size > 0 && typeof (db as AppDb).transaction !== "function") {
+    throw new HTTPException(400, {
+      message: "print_params_invalid: [seq(counter:…)] needs a database-backed print run",
+    });
+  }
   const effectiveChunkBy = opts.chunkBy || chunkDefault;
   const entries = await printablePackages(db, order);
   const keys = entries.map((e) => partKeyOf(e.item));
@@ -828,14 +897,35 @@ export async function buildMappedLabelPrintParams(
   let runCounter = 0;
   const pkgCounters = new Map<string, number>();
   const boxCounters = new Map<string, number>();
+  // Persistent counters: the row count is final here — reserve ONE
+  // contiguous block per referenced key for the whole run (atomic gap-free
+  // via nextSeqValues; lazy daily/weekly/monthly reset happens inside).
+  // Row i of the render loop draws block.start + i — precomputed per row so
+  // two params referencing the same key print the SAME serial (the pad is
+  // per-token formatting). The counter never wraps: values past the pad
+  // width print at full width (e.g. 4 digits after 999 with pad 3).
+  const counterRowNumbers = new Map<string, number[]>();
+  if (counterKeys.size > 0 && rowContexts.length > 0) {
+    for (const key of counterKeys) {
+      const block = await nextSeqValues(db as AppDb, key, rowContexts.length);
+      counterRowNumbers.set(key, Array.from({ length: block.count }, (_, i) => block.start + i));
+    }
+  }
   const rows: { shippingBoxId: string | null; packageId: string | null; params: Record<string, unknown> }[] = [];
   for (const rc of rowContexts) {
     runCounter += 1;
     if (rc.packageId) pkgCounters.set(rc.packageId, (pkgCounters.get(rc.packageId) ?? 0) + 1);
     if (rc.shippingBoxId) boxCounters.set(rc.shippingBoxId, (boxCounters.get(rc.shippingBoxId) ?? 0) + 1);
-    const seq = (scope: string): string => {
+    const seq = (scope: string, padArg?: string): string => {
       if (scope === "run") return String(runCounter);
       if (scope === "package_id") return String(rc.packageId ? (pkgCounters.get(rc.packageId) ?? 0) : runCounter);
+      if (scope.startsWith(SEQ_COUNTER_PREFIX)) {
+        const nums = counterRowNumbers.get(scope.slice(SEQ_COUNTER_PREFIX.length));
+        if (!nums) throw new HTTPException(400, { message: `print_params_unknown_seq_counter: ${scope.slice(SEQ_COUNTER_PREFIX.length)}` });
+        const n = nums[runCounter - 1] ?? 0;
+        const pad = padArg ? Number(padArg) : 0;
+        return pad > 0 ? String(n).padStart(pad, "0") : String(n);
+      }
       return String(rc.shippingBoxId ? (boxCounters.get(rc.shippingBoxId) ?? 0) : runCounter);
     };
     if (referencedEngineFields.has("page") && !("page" in rc.values)) rc.values.page = String(runCounter);

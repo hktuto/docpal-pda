@@ -55,6 +55,28 @@ test("validatePrintParams: catalog fields, transforms and literals pass", () => 
   );
 });
 
+test("validatePrintParams: seq counter scopes + zero-pad pass", () => {
+  assert.deepEqual(
+    validatePrintParams({
+      a: "[seq(counter:changda_daily_serial)]",
+      b: "[seq(counter:changda_daily_serial,3)]",
+      c: "[seq(counter:CHANGDA_D1,6)]",
+    }),
+    { ok: true, errors: [] }
+  );
+});
+
+test("validatePrintParams: bad seq counter forms fail with named errors", () => {
+  assert.ok(validatePrintParams({ a: "[seq(counter)]" }).errors[0].includes("needs a key"));
+  assert.ok(validatePrintParams({ a: "[seq(counter:BAD KEY!)]" }).errors[0].includes("counter key must match"));
+  assert.ok(validatePrintParams({ a: "[seq(counter:k,0)]" }).errors[0].includes("zero-pad must be an integer 1–6"));
+  assert.ok(validatePrintParams({ a: "[seq(counter:k,7)]" }).errors[0].includes("zero-pad must be an integer 1–6"));
+  assert.ok(validatePrintParams({ a: "[seq(counter:k,abc)]" }).errors[0].includes("zero-pad must be an integer 1–6"));
+  assert.ok(validatePrintParams({ a: "[seq(counter:k,3,4)]" }).errors[0].includes("needs a scope"));
+  assert.ok(validatePrintParams({ a: "[seq(run,3)]" }).errors[0].includes("needs a scope"));
+  assert.ok(validatePrintParams({ a: "[seq(counter:k,3)] and [seq(nope)]" }).errors[0].includes("needs a scope"));
+});
+
 test("validatePrintParams: unknown field / transform / seq scope / bad syntax fail with param names", () => {
   assert.deepEqual(validatePrintParams({ a: "[nope]" }), {
     ok: false,
@@ -411,6 +433,126 @@ test("mapped render: rule mapping page/total/show_tail_box renders engine counte
   assert.ok(rows.every((r) => r.params.tail === "true"));
   assert.equal(rows[0].params.page, "1");
   assert.equal(rows[0].params.total, "3");
+});
+
+test("mapped render: persistent counter block dispatch, no-reset continuation, db value stamps (owner 2026-12-21)", async () => {
+  await client.db.execute(sql`
+    INSERT INTO seq_counters (id, key, reset_schedule)
+    VALUES (${randomUUID()}, 'test_counter_a', 'never')
+  `);
+  const orderId = await moqWorld("SO-COUNTER-1", "TE-TEST-COUNTER", [14000, 14000, 14000]);
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const mapping = mappedMatch({ serial: "[seq(counter:test_counter_a)]" });
+  const rows = await buildMappedLabelPrintParams({ db: client.db, order, match: mapping }, {});
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map((r) => r.params.serial), ["1", "2", "3"]);
+  // One reservation for the whole run; the db counter advanced once, not per row.
+  const after1 = await queryGet<{ value: number }>(
+    client.db,
+    sql`SELECT value FROM seq_counters WHERE key = 'test_counter_a'`
+  );
+  assert.equal(after1?.value, 3);
+  // Second run: no reset (schedule 'never') → the next contiguous block.
+  const rows2 = await buildMappedLabelPrintParams({ db: client.db, order, match: mapping }, {});
+  assert.deepEqual(rows2.map((r) => r.params.serial), ["4", "5", "6"]);
+});
+
+test("mapped render: counter zero-pad 3 renders 007-style at render time only", async () => {
+  await client.db.execute(sql`
+    INSERT INTO seq_counters (id, key, reset_schedule)
+    VALUES (${randomUUID()}, 'test_counter_pad', 'never')
+  `);
+  const orderId = await moqWorld("SO-COUNTER-2", "TE-TEST-COUNTERPAD", [14000, 14000]);
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const rows = await buildMappedLabelPrintParams(
+    { db: client.db, order, match: mappedMatch({ serial: "[seq(counter:test_counter_pad,3)]" }) },
+    {}
+  );
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((r) => r.params.serial), ["001", "002"]);
+  const after = await queryGet<{ value: number }>(
+    client.db,
+    sql`SELECT value FROM seq_counters WHERE key = 'test_counter_pad'`
+  );
+  assert.equal(after?.value, 2);
+});
+
+test("mapped render: multiple counter keys in one run reserve separate blocks; same key in two params = same serial", async () => {
+  await client.db.execute(sql`
+    INSERT INTO seq_counters (id, key, reset_schedule) VALUES
+      (${randomUUID()}, 'test_counter_m1', 'never'),
+      (${randomUUID()}, 'test_counter_m2', 'never')
+  `);
+  const orderId = await moqWorld("SO-COUNTER-3", "TE-TEST-COUNTERMULTI", [14000, 14000]);
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const rows = await buildMappedLabelPrintParams(
+    {
+      db: client.db,
+      order,
+      match: mappedMatch({
+        s1: "[seq(counter:test_counter_m1)]",
+        s2: "[seq(counter:test_counter_m2,2)]",
+        same: "[seq(counter:test_counter_m1,3)]",
+      }),
+    },
+    {}
+  );
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((r) => r.params.s1), ["1", "2"]);
+  assert.deepEqual(rows.map((r) => r.params.s2), ["01", "02"]);
+  // Same key referenced twice on one row: identical number, different pads.
+  assert.deepEqual(rows.map((r) => r.params.same), ["001", "002"]);
+  const m2 = await queryGet<{ value: number }>(
+    client.db,
+    sql`SELECT value FROM seq_counters WHERE key = 'test_counter_m2'`
+  );
+  assert.equal(m2?.value, 2);
+});
+
+test("mapped render: daily counter (days interval 1) resets when last_reset_on is yesterday", async () => {
+  const orderId = await moqWorld("SO-COUNTER-4", "TE-TEST-COUNTERDAY", [14000, 14000]);
+  await client.db.execute(sql`
+    INSERT INTO seq_counters (id, key, value, reset_schedule, reset_interval, last_reset_on)
+    VALUES (${randomUUID()}, 'test_counter_daily', 50, 'days', 1, CURRENT_DATE - 1)
+  `);
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const rows = await buildMappedLabelPrintParams(
+    { db: client.db, order, match: mappedMatch({ serial: "[seq(counter:test_counter_daily,3)]" }) },
+    {}
+  );
+  assert.equal(rows.length, 2);
+  // Lazy daily reset: value 50 from yesterday rolls back to 0 → serials 1, 2.
+  assert.deepEqual(rows.map((r) => r.params.serial), ["001", "002"]);
+  const after = await queryGet<{ value: number; lastResetOn: string }>(
+    client.db,
+    sql`SELECT value, last_reset_on AS "lastResetOn" FROM seq_counters WHERE key = 'test_counter_daily'`
+  );
+  assert.equal(after?.value, 2);
+  assert.equal(after?.lastResetOn, new Date().toISOString().slice(0, 10));
+});
+
+test("mapped render: counter scope with a non-pool db handle fails with a clean 400", async () => {
+  const orderId = await moqWorld("SO-COUNTER-5", "TE-TEST-COUNTERNODB", [14000]);
+  const order = await getPickingOrderDetail(client.db, orderId);
+  await assert.rejects(
+    buildMappedLabelPrintParams(
+      { db: {} as unknown as typeof client.db, order, match: mappedMatch({ serial: "[seq(counter:test_counter_a)]" }) },
+      {}
+    ),
+    (e: unknown) => e instanceof HTTPException && e.message.includes("needs a database-backed print run")
+  );
+});
+
+test("mapped render: unknown counter key surfaces nextSeqValues' 404 (rows are seeded)", async () => {
+  const orderId = await moqWorld("SO-COUNTER-6", "TE-TEST-COUNTER404", [14000]);
+  const order = await getPickingOrderDetail(client.db, orderId);
+  await assert.rejects(
+    buildMappedLabelPrintParams(
+      { db: client.db, order, match: mappedMatch({ serial: "[seq(counter:test_counter_missing)]" }) },
+      {}
+    ),
+    (e: unknown) => e instanceof HTTPException && e.message.includes("unknown_seq_key")
+  );
 });
 
 test("summarizeMappedRule: per-part qty / MOQ / MPQ / counts under both modes", async () => {
