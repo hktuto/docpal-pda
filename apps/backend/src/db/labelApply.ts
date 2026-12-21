@@ -28,6 +28,7 @@ import {
   parseLabelWithTemplate,
   roleOf,
   tokenizeVerifyTemplate,
+  unshiftOffsetPatternValues,
   VERIFY_IDENTITY_ROLES,
   type VerifyConfig,
   type VerifyRole,
@@ -482,9 +483,15 @@ async function verifyLabelApplyTemplate(
   rule: VerifyRuleSelection
 ): Promise<VerifyLabelApplyResult> {
   const { config } = rule;
+  let tokens: ReturnType<typeof tokenizeVerifyTemplate>;
+  try {
+    tokens = tokenizeVerifyTemplate(config.template);
+  } catch (e) {
+    throw verifyError(409, { error: "label_unparsable", message: (e as Error).message });
+  }
   let parsedLabel: ReturnType<typeof parseLabelWithTemplate>;
   try {
-    parsedLabel = parseLabelWithTemplate(tokenizeVerifyTemplate(config.template), input.raw);
+    parsedLabel = parseLabelWithTemplate(tokens, input.raw);
   } catch (e) {
     throw verifyError(409, { error: "label_unparsable", message: (e as Error).message });
   }
@@ -492,6 +499,11 @@ async function verifyLabelApplyTemplate(
     throw verifyError(409, { error: "label_unparsable", ...parsedLabel.error });
   }
   const parsed = parsedLabel.parsed.values;
+  // Date patterns with an offset arg: the printed value was the underlying
+  // date shifted by +N days — rewind to the underlying date before any
+  // compare (mirror of the print render, 2026-12-21; non-date passthroughs
+  // re-parse to null inside the helper and stay untouched).
+  unshiftOffsetPatternValues(tokens, parsed);
   const keysByRole = fieldKeysByRole(config);
 
   // Identity: resolve cus_item_no → our wcl item no (reverse chain) so the

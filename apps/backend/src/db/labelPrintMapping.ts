@@ -12,7 +12,7 @@
 import { sql } from "drizzle-orm";
 import { HTTPException } from "hono/http-exception";
 import { queryAll, type DbOrTx } from "./query.js";
-import { isDatePatternTransform, formatDatePattern } from "./labelDatePattern.js";
+import { isDatePatternTransform, formatDatePattern, parseDatePatternWithOffset, shiftDateValue } from "./labelDatePattern.js";
 import {
   RESERVED_LOOKUPS_KEY,
   DIRECT_LOOKUP_RE,
@@ -214,8 +214,29 @@ export function validatePrintParams(printParams: unknown): PrintParamsValidation
       }
       // A transform is either a registered named transform or a generic
       // date pattern ([delivery_date(yyyy/mm/dd)] — see labelDatePattern.ts).
-      if (transform !== null && !TRANSFORMS[transform] && !isDatePatternTransform(transform)) {
-        errors.push(`${param}: unknown transform "${transform}"`);
+      // A date pattern may carry ONE optional integer day-offset argument
+      // ("yyyymmdd,364" / "yyyy/mm/dd,-7" — the underlying date shifts by N
+      // days before formatting; 2026-12-21). Every other transform takes no
+      // argument.
+      if (transform !== null) {
+        if (transform.includes(",")) {
+          const [name, ...rest] = transform.split(",");
+          const trimmed = name.trim();
+          const args = rest.map((a) => a.trim());
+          if (!TRANSFORMS[trimmed] && !isDatePatternTransform(trimmed)) {
+            errors.push(`${param}: unknown transform "${trimmed}"`);
+          } else if (!isDatePatternTransform(trimmed)) {
+            errors.push(`${param}: transform "${trimmed}" takes no argument`);
+          } else if (args.length > 1) {
+            errors.push(`${param}: transform "${trimmed}" takes at most one offset argument`);
+          } else if (!/^[+-]?\d+$/.test(args[0])) {
+            errors.push(`${param}: transform "${trimmed}" offset must be an integer day count (364 / +364 / -7)`);
+          }
+        } else {
+          if (!TRANSFORMS[transform] && !isDatePatternTransform(transform)) {
+            errors.push(`${param}: unknown transform "${transform}"`);
+          }
+        }
       }
       if (args.length > 0) errors.push(`${param}: transform "${transform}" takes no argument`);
     }
@@ -307,7 +328,16 @@ export function renderExpression(
           }) ?? "";
       } else if (token.transform) {
         const named = TRANSFORMS[token.transform];
-        out += named ? named(raw) : formatDatePattern(raw, token.transform);
+        if (named) {
+          out += named(raw);
+        } else {
+          // A date pattern with an offset arg shifts the underlying date by
+          // N days BEFORE the pattern formats it ("yyyymmdd,364" — 2026-12-21).
+          // Non-date values never shift (shiftDateValue null → passthrough).
+          const shifted = parseDatePatternWithOffset(token.transform);
+          const value = shifted ? (shiftDateValue(raw, shifted.offset) ?? raw) : raw;
+          out += formatDatePattern(value, shifted ? shifted.pattern : token.transform);
+        }
       } else {
         out += raw;
       }

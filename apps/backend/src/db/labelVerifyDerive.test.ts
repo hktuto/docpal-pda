@@ -5,7 +5,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { deriveVerifyTemplateFromExpression, effectiveDeriveConfig, validateVerifyConfigDraft } from "./labelVerifyDerive.js";
-import { MAX_CODE_TYPE_LENGTH, validateVerifyConfig } from "./labelVerify.js";
+import {
+  MAX_CODE_TYPE_LENGTH,
+  validateVerifyConfig,
+  dateCodeCompareKey,
+  parseLabelWithTemplate,
+  tokenizeVerifyTemplate,
+  unshiftOffsetPatternValues,
+} from "./labelVerify.js";
 
 test("derive: flat prefix-marker expression mirrors into a template", () => {
   const r = deriveVerifyTemplateFromExpression("P:[part_no];Q:[qty];DC:[date_code(yyyymmdd)];C:[batch_ref]");
@@ -40,6 +47,37 @@ test("derive: untransformed [date_code] auto-fills the yyww format", () => {
   const r = deriveVerifyTemplateFromExpression("P:[part_no];DC:[date_code]");
   assert.ok(r.ok);
   assert.equal(r.derived.template, "P:[part_no];DC:[date_code(yyww)]");
+});
+
+test("derive: date pattern with a day offset carries the offset into the format specifier", () => {
+  const r = deriveVerifyTemplateFromExpression("P:[part_no];DC:[date_code(yyyymmdd,364)]");
+  assert.ok(r.ok);
+  assert.equal(r.derived.template, "P:[part_no];DC:[date_code(yyyymmdd,364)]");
+  // +364 normalizes to 364; a negative offset keeps its sign.
+  const plus = deriveVerifyTemplateFromExpression("[delivery_date(yyyy-mm-dd,+364)]");
+  assert.ok(plus.ok);
+  assert.equal(plus.derived.template, "[delivery_date(yyyy-mm-dd,364)]");
+  const neg = deriveVerifyTemplateFromExpression("[delivery_date(yyyy/mm/dd,-7)]");
+  assert.ok(neg.ok);
+  assert.equal(neg.derived.template, "[delivery_date(yyyy/mm/dd,-7)]");
+  // The derived template passes the standard verify validation.
+  assert.deepEqual(validateVerifyConfig(r.derived), { ok: true, errors: [] });
+});
+
+test("derive: offset round trip — the printed value parses back and un-shifts to the underlying date", () => {
+  const r = deriveVerifyTemplateFromExpression("P:[part_no];DC:[date_code(yyyymmdd,364)]");
+  assert.ok(r.ok);
+  const tokens = tokenizeVerifyTemplate(r.derived.template);
+  // Printed render for canonical date_code 2648 (YYWW base): the week's
+  // Monday 2026-11-23 + 364 days → 2027-11-22, cross-year (render vector in
+  // labelPrintMapping.test.ts). The scan re-parses the shifted date, then
+  // the offset unwinds to the underlying date before compare.
+  const parsed = parseLabelWithTemplate(tokens, "P:ABC;DC:20271122");
+  assert.ok(parsed.ok);
+  unshiftOffsetPatternValues(tokens, parsed.parsed.values);
+  assert.equal(parsed.parsed.values.date_code, "2026-11-23");
+  // The underlying date compares equal to the canonical YYWW week code.
+  assert.equal(dateCodeCompareKey(parsed.parsed.values.date_code), dateCodeCompareKey("2648"));
 });
 
 test("derive: non-invertible structures are rejected with a named error", () => {

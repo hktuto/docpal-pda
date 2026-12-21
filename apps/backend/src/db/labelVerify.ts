@@ -13,7 +13,12 @@
 // labelApply.ts.
 
 import { dateCodeRank } from "./dateCode.js";
-import { isDatePatternTransform, datePatternToRegexSource } from "./labelDatePattern.js";
+import {
+  isDatePatternTransform,
+  datePatternToRegexSource,
+  parseDatePatternWithOffset,
+  unshiftDatePatternValue,
+} from "./labelDatePattern.js";
 
 // ---------------------------------------------------------------------------
 // Built-in field roles
@@ -131,8 +136,9 @@ export function tokenizeVerifyTemplate(template: string): TemplateToken[] {
     if (close < 0) throw new Error(`unclosed "[" (position ${open})`);
     const inner = template.slice(open + 1, close);
     // Format charset: named formats ([A-Za-z0-9_]) plus generic date patterns
-    // ([date_code(yyyy/mm/dd)] — see labelDatePattern.ts).
-    const m = inner.match(/^([A-Za-z0-9_]+)(?:\(([A-Za-z0-9_\/.-]+)\))?$/);
+    // ([date_code(yyyy/mm/dd)] — see labelDatePattern.ts), including an
+    // integer day-offset arg ([date_code(yyyymmdd,364)] / ,+364 / ,-7).
+    const m = inner.match(/^([A-Za-z0-9_]+)(?:\(([A-Za-z0-9_,+./-]+)\))?$/);
     if (!m) {
       throw new Error(`invalid field "${inner}" (expected [key] or [key(format)] at position ${open})`);
     }
@@ -179,12 +185,16 @@ export const VERIFY_FORMATS = Object.keys(FORMAT_PATTERNS);
  *  A generic date pattern (yyyy/mm/dd …) compiles to its digit-class regex.
  */
 function formatMatches(format: string, value: string): boolean {
-  if (isDatePatternTransform(format)) {
-    return new RegExp(`^${datePatternToRegexSource(format)}$`).test(value);
+  // A date pattern may carry an integer day offset — the offset does not
+  // change the parsed value's shape (the un-shift to the underlying date
+  // happens in the apply path, unshiftOffsetPatternValues).
+  const pattern = parseDatePatternWithOffset(format)?.pattern ?? format;
+  if (isDatePatternTransform(pattern)) {
+    return new RegExp(`^${datePatternToRegexSource(pattern)}$`).test(value);
   }
-  const pattern = FORMAT_PATTERNS[format];
-  if (!pattern) return false;
-  if (!pattern.test(value)) return false;
+  const named = FORMAT_PATTERNS[format];
+  if (!named) return false;
+  if (!named.test(value)) return false;
   // Week formats validate the week range (dateCodeRank rejects week > 53).
   if ((format === "yyww" || format === "wwyy") && dateCodeRank(value) === null) return false;
   return true;
@@ -224,8 +234,13 @@ export function validateVerifyConfig(config: unknown): Validation {
   for (const token of tokens) {
     if (typeof token === "string") continue;
     if (!keys.has(token.key)) errors.push(`template: field "[${token.key}]" is not in the field list`);
-    if (token.format && !FORMAT_PATTERNS[token.format] && !isDatePatternTransform(token.format)) {
-      errors.push(`template: unknown format "${token.format}" on [${token.key}]`);
+    if (token.format) {
+      // A date pattern's optional offset arg ("yyyymmdd,364") rides inside
+      // the format — only the pattern part is a format name.
+      const pattern = parseDatePatternWithOffset(token.format)?.pattern ?? token.format;
+      if (!FORMAT_PATTERNS[pattern] && !isDatePatternTransform(pattern)) {
+        errors.push(`template: unknown format "${token.format}" on [${token.key}]`);
+      }
     }
   }
   const fieldTokens = tokens.filter((t): t is TemplateFieldToken => typeof t !== "string");
@@ -387,4 +402,25 @@ export function looseEqual(a: string | null | undefined, b: string | null | unde
   const va = (a ?? "").trim().toUpperCase();
   const vb = (b ?? "").trim().toUpperCase();
   return va !== "" && vb !== "" && va === vb;
+}
+
+/** Un-shift parsed values whose template format is a date pattern with an
+ *  integer day offset (the verify-side mirror of the print render: the
+ *  printed value was the underlying date shifted by +N days, so the parsed
+ *  value is rewound to the underlying date before any compare — 2026-12-21).
+ *  Mutates `values` in place; values that do not re-parse under the pattern
+ *  (non-date passthroughs) are left as-is. */
+export function unshiftOffsetPatternValues(
+  tokens: TemplateToken[],
+  values: Record<string, string | null>
+): void {
+  for (const token of tokens) {
+    if (typeof token === "string") continue;
+    const shifted = token.format ? parseDatePatternWithOffset(token.format) : null;
+    if (!shifted || shifted.offset === 0) continue;
+    const v = values[token.key];
+    if (v == null) continue;
+    const base = unshiftDatePatternValue(v, shifted.pattern, shifted.offset);
+    if (base !== null) values[token.key] = base;
+  }
 }
