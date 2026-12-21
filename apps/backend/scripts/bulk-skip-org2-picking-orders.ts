@@ -21,8 +21,9 @@
  * by picking_item_id).
  *
  * Ignore list (exempt, never touched): 15 explicit order numbers + the
- * inclusive range HK2709-0048..HK2709-0088 (41). Dry-run verifies the 56
- * exemptions exist before applying.
+ * inclusive range HK2701-0048..HK2701-0088 (41) — owner corrected the prefix
+ * from HK2709 to HK2701 on 2026-12-21. Dry-run verifies the 56 exemptions
+ * exist before applying.
  *
  * Batches of ~200 orders, one transaction per batch, verified after each
  * commit: batch ids are all status='skip' and hold 0 allocation rows.
@@ -48,10 +49,10 @@ const DRY_RUN_TOLERANCE_NOTE = "guard: stop if any guard fails";
 
 const IGNORE_EXPLICIT = [
   "HK2612-0387", "HK2612-0388", "HK2612-0504", "HK2612-0505", "HK2612-0506",
-  "HK2612-0507", "HK2612-0508", "HK2709-0019", "HK2709-0026", "HK2709-0028",
-  "HK2709-0029", "HK2709-0030", "HK2709-0031", "HK2709-0032", "HK2709-0033",
+  "HK2612-0507", "HK2612-0508", "HK2701-0019", "HK2701-0026", "HK2701-0028",
+  "HK2701-0029", "HK2701-0030", "HK2701-0031", "HK2701-0032", "HK2701-0033",
 ];
-const IGNORE_RANGE: [string, string] = ["HK2709-0048", "HK2709-0088"];
+const IGNORE_RANGE: [string, string] = ["HK2701-0048", "HK2701-0088"];
 
 const { db } = createDb();
 
