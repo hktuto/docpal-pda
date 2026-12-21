@@ -21,3 +21,20 @@ export const VERIFY_ROLE_I18N: Record<string, string> = {
 export function builtinRoleI18nKey(key: string): string | null {
   return VERIFY_ROLE_I18N[key.trim()] ?? null;
 }
+
+/** Ordered role dropdown option VALUES for a manual verify-field row.
+ *
+ *  When the key names a builtin role, an empty role auto-matches it (the
+ *  engine falls back to the key, `labelVerify.ts roleOf()`) — the empty
+ *  option comes first. When the key is NOT a builtin role name, an empty
+ *  role is rejected at save (`fields.<key>: unknown role "<key>"`) — the
+ *  empty option must NOT be offered and `"custom"` (display-only, parsed
+ *  but never compared) comes first instead. `"custom"` is offered in both
+ *  cases: `roleOf()` returns it verbatim, so even a builtin-named key can
+ *  be downgraded to display-only. */
+export function verifyRoleOptionValues(key: string): string[] {
+  const builtinRoles = Object.keys(VERIFY_ROLE_I18N);
+  return builtinRoleI18nKey(key)
+    ? ["", ...builtinRoles, "custom"]
+    : ["custom", ...builtinRoles];
+}

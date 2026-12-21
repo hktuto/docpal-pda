@@ -150,6 +150,19 @@ test("validate: template must reference listed fields and an identity role", () 
   assert.equal(badFormat.ok, false);
 });
 
+test("validate: role=\"custom\" is accepted; an empty role on a non-builtin key falls back to the key and is rejected", () => {
+  // Custom (display only) — parsed + shown, never compared (BUG 2026-12-21:
+  // remote SZ rule picked Custom but the old editor sent an empty role).
+  assert.deepEqual(
+    validateVerifyConfig({ fields: [{ key: "uis", role: "custom" }, { key: "print", role: "custom" }, { key: "part_no" }], template: "P:[part_no];UIS:[uis];PRINT:[print]" }),
+    { ok: true, errors: [] }
+  );
+  // Empty role on a non-builtin key → roleOf() falls back to the key name.
+  const emptyRole = validateVerifyConfig({ fields: [{ key: "uis" }, { key: "part_no" }], template: "P:[part_no];UIS:[uis]" });
+  assert.equal(emptyRole.ok, false);
+  assert.ok(emptyRole.errors.some((e) => e.includes('fields.uis: unknown role "uis"')));
+});
+
 test("dateCodeCompareKey reconciles week codes and exact dates", () => {
   // Week 50 of 2025 starts Monday 2025-12-15.
   assert.equal(dateCodeCompareKey("2550"), "20251208"); // week 50 of 2025 starts Mon 2025-12-08

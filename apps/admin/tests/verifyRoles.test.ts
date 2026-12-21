@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { builtinRoleI18nKey, VERIFY_ROLE_I18N } from '../utils/verifyRoles';
+import { builtinRoleI18nKey, verifyRoleOptionValues, VERIFY_ROLE_I18N } from '../utils/verifyRoles';
 
 // Manual verify-template role display: an empty role is NOT custom — the
 // engine (apps/backend/src/db/labelVerify.ts roleOf()) falls back to the
@@ -22,5 +22,40 @@ describe('builtinRoleI18nKey (auto-match by field key)', () => {
     expect(builtinRoleI18nKey('uis')).toBeNull();
     expect(builtinRoleI18nKey('vendar')).toBeNull();
     expect(builtinRoleI18nKey('')).toBeNull();
+  });
+});
+
+// BUG (2026-12-21, remote SZ rule 63dd611f): a non-builtin-key row picked
+// 「Custom (display only)」 sent an empty role — the engine then used the key
+// as the role and the save failed with `fields.uis: unknown role "uis"`.
+// The dropdown must offer the real `custom` value, and must NOT offer the
+// empty (auto-match) value for keys that are not builtin role names.
+describe('verifyRoleOptionValues (role dropdown option values)', () => {
+  it('non-builtin keys start with custom and never offer the empty value', () => {
+    for (const key of ['uis', 'print', 'vendar']) {
+      const values = verifyRoleOptionValues(key);
+      expect(values[0]).toBe('custom');
+      expect(values).not.toContain('');
+    }
+  });
+
+  it('builtin keys keep the empty auto-match value first, custom last', () => {
+    for (const key of Object.keys(VERIFY_ROLE_I18N)) {
+      const values = verifyRoleOptionValues(key);
+      expect(values[0]).toBe('');
+      expect(values).toContain('custom');
+      expect(values[values.length - 1]).toBe('custom');
+    }
+  });
+
+  it('every option value passes backend roleOf semantics (non-builtin = custom or a builtin role)', () => {
+    // Mirrors apps/backend/src/db/labelVerify.ts: roleOf() = role || key;
+    // validation accepts "custom" or one of VERIFY_ROLES.
+    for (const key of ['uis', 'part_no', 'print']) {
+      for (const value of verifyRoleOptionValues(key)) {
+        const roleOf = value === '' ? key : value;
+        expect(roleOf === 'custom' || Object.keys(VERIFY_ROLE_I18N).includes(roleOf)).toBe(true);
+      }
+    }
   });
 });
