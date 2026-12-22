@@ -82,6 +82,33 @@ export async function deleteAdHocPutAwayBatch(
       .groupBy(inventoryTransactions.inventoryLotId);
     const lotCredits: LotCredit[] = creditRows.map((r) => ({ lotId: r.lotId as string, credit: r.credit }));
 
+    // Net against the admin-edit reversal rows keyed to this batch
+    // (adhocAdminEdit.ts: shelf move / item delete / item edit reverse this
+    // batch's credits with negative ADJUST rows, metadata.batchId = batch id).
+    // Without this netting, an edited batch's surviving OLD positive rows
+    // would double-count on delete (the edit already reversed them and
+    // re-credited under the same batch id).
+    const reversalRows = await tx
+      .select({
+        lotId: inventoryTransactions.inventoryLotId,
+        credit: sql<number>`SUM(${inventoryTransactions.qtyDelta})::int`,
+      })
+      .from(inventoryTransactions)
+      .where(
+        and(
+          eq(inventoryTransactions.referenceType, "ad_hoc_edit"),
+          sql`${inventoryTransactions.metadata}->>'batchId' = ${id}`,
+          sql`${inventoryTransactions.inventoryLotId} IS NOT NULL`
+        )
+      )
+      .groupBy(inventoryTransactions.inventoryLotId);
+    for (const r of reversalRows) {
+      if (r.lotId === null) continue;
+      const existing = lotCredits.find((c) => c.lotId === r.lotId);
+      if (existing) existing.credit += r.credit;
+      else lotCredits.push({ lotId: r.lotId, credit: r.credit });
+    }
+
     const at = now();
     let lotsDeleted = 0;
     let deductedQty = 0;

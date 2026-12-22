@@ -551,6 +551,8 @@ export interface AdHocPutAwayListRow {
   actorId: string;
   actorName: string | null;
   createdDate: string;
+  /** Optimistic-guard stamp for the admin maintenance ops (shelf move). */
+  lastUpdateDate: string;
 }
 
 export interface AdHocPutAwayDetail extends AdHocPutAwayListRow {
@@ -572,6 +574,7 @@ function adHocPutAwayFilter(opts: {
   shelfCode?: string;
   from?: string;
   to?: string;
+  q?: string;
 }): SQL | undefined {
   const { supplierCode, shelfCode, from, to } = opts;
   const conditions: SQL[] = [];
@@ -579,6 +582,17 @@ function adHocPutAwayFilter(opts: {
   if (shelfCode) conditions.push(eq(adHocPutAways.shelfCode, shelfCode));
   if (from) conditions.push(sql`${adHocPutAways.createdDate} >= ${from}`);
   if (to) conditions.push(sql`${adHocPutAways.createdDate} <= ${to}`);
+  // Keyword search (owner request 2026-12-23): shelf_code match OR any item
+  // in the jsonb snapshot matching (part_no / wcl_item_no / any other field
+  // — the batch volume is small, an items::text ILIKE scan is enough). LIKE
+  // wildcards in the needle are escaped so "%" searches literally.
+  const q = opts.q?.trim();
+  if (q) {
+    const needle = `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+    conditions.push(
+      sql`(${adHocPutAways.shelfCode} ILIKE ${needle} OR ${adHocPutAways.items}::text ILIKE ${needle})`
+    );
+  }
   return conditions.length > 0 ? and(...conditions) : undefined;
 }
 
@@ -595,10 +609,11 @@ export async function listAdHocPutAways(
     shelfCode?: string;
     from?: string;
     to?: string;
+    q?: string;
   } = {}
 ): Promise<{ rows: AdHocPutAwayListRow[]; total: number }> {
-  const { page = 1, pageSize = 20, supplierCode, shelfCode, from, to } = opts;
-  const where = adHocPutAwayFilter({ supplierCode, shelfCode, from, to });
+  const { page = 1, pageSize = 20, supplierCode, shelfCode, from, to, q } = opts;
+  const where = adHocPutAwayFilter({ supplierCode, shelfCode, from, to, q });
 
   const rows = await db
     .select({
@@ -612,6 +627,7 @@ export async function listAdHocPutAways(
       actorId: adHocPutAways.actorId,
       actorName: users.displayName,
       createdDate: adHocPutAways.createdDate,
+      lastUpdateDate: adHocPutAways.lastUpdateDate,
     })
     .from(adHocPutAways)
     .leftJoin(users, eq(users.id, adHocPutAways.actorId))
@@ -626,7 +642,7 @@ export async function listAdHocPutAways(
     .where(where);
 
   return {
-    rows: rows.map((r) => ({ ...r, createdDate: r.createdDate.toISOString() })),
+    rows: rows.map((r) => ({ ...r, createdDate: r.createdDate.toISOString(), lastUpdateDate: r.lastUpdateDate.toISOString() })),
     total: countRow[0]?.count ?? 0,
   };
 }
@@ -661,6 +677,7 @@ export async function exportAdHocPutAways(
     shelfCode?: string;
     from?: string;
     to?: string;
+    q?: string;
   } = {}
 ): Promise<AdHocPutAwayExportRow[]> {
   const where = adHocPutAwayFilter(opts);
@@ -751,6 +768,7 @@ export async function getAdHocPutAwayDetail(
       actorId: adHocPutAways.actorId,
       actorName: users.displayName,
       createdDate: adHocPutAways.createdDate,
+      lastUpdateDate: adHocPutAways.lastUpdateDate,
       items: adHocPutAways.items,
     })
     .from(adHocPutAways)
@@ -761,6 +779,7 @@ export async function getAdHocPutAwayDetail(
   return {
     ...row[0],
     createdDate: row[0].createdDate.toISOString(),
+    lastUpdateDate: row[0].lastUpdateDate.toISOString(),
     items: row[0].items as AdHocPutAwayDetail["items"],
   };
 }
