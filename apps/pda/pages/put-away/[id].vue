@@ -218,6 +218,7 @@ import { listCnBoxes, parseCnBoxQr, resolveCnBox, type CnBoxEntry, type CnBoxQr 
 import { planCnPendingRelease } from "~/utils/cnPendingRescan";
 import { cnSerialGuardKey } from "~/utils/cnSerialGuard";
 import { findCnPutAwayTargets, findPutAwayTargets, matchPutAwayCarton } from "~/utils/putAwayScan";
+import { settleStickyShelf } from "~/utils/putAwayStickyShelf";
 import {
   groupPutAwayItems,
   hidePutAwayDoneGroups,
@@ -603,6 +604,10 @@ async function commitPutAwayPortions(
         portionIdx === 0 ? raw : null
       );
     }
+    // Owner 2026-12-23: the sticky shelf's job ended with this commit —
+    // clear it (label scan AND missing-fields retry both land here; the
+    // 409 branch below returns false and keeps the shelf for the retry).
+    settleStickyShelf(selectedShelf, true);
     return true;
   } catch (e) {
     const code = (e as { body?: { message?: string } }).body?.message;
@@ -665,6 +670,9 @@ const multiApplying = ref(false);
 const visiblePartNos = computed(() => visibleItems.value.map((i) => i.partNo));
 
 async function onApplied() {
+  // Camera-path apply (review modal) committed onto the sticky shelf —
+  // clear it after the success (owner 2026-12-23).
+  settleStickyShelf(selectedShelf, true);
   reviewOpen.value = false;
   review.value = null;
   await load();
@@ -938,6 +946,11 @@ async function shelveSelected(code: string) {
       );
     }
     selectedKeys.value = new Set();
+    // Skip-scan committed onto the just-scanned shelf, but a previously
+    // selected sticky shelf would silently keep consuming later scans —
+    // clear the leftover (owner 2026-12-23; CN staging returns above and
+    // keeps its shelf for the batch confirm).
+    settleStickyShelf(selectedShelf, true);
     showToast(t("putAway.pendingPanel.commitDone", { count: totalQty, shelf: code }));
     await load();
   } catch (e) {
@@ -979,6 +992,9 @@ async function handleCartonScan(raw: string, cartonItems: PutAwayExpectedItem[])
     );
   }
   cartonScannedRaws.add(raw);
+  // The carton committed onto the sticky shelf — clear it (owner 2026-12-23;
+  // a mid-loop throw propagates and keeps the shelf, staging is untouched).
+  settleStickyShelf(selectedShelf, true);
   showToast(t("putAway.carton.recorded", { carton: raw, count: cartonItems.length, qty: totalQty }));
   const hitGroup = groups.value.find((g) =>
     g.items.some((i) => i.id === cartonItems[0].id)
@@ -1854,6 +1870,9 @@ async function commitCn() {
     // (load() reseeds them from scannedLabels anyway) so a re-scan of a
     // just-committed label is rejected at scan time.
     scans.value = [];
+    // The batch confirm consumed the staged pieces' shelves — the sticky
+    // shelf's job is done too (owner 2026-12-23); the next scan re-selects.
+    settleStickyShelf(selectedShelf, true);
     await load();
   } catch (e) {
     // Brand required_fields (spec 2026-12-17-brand-required-fields): the
@@ -1915,6 +1934,9 @@ async function addPendingToShelf(scanId: string) {
   error.value = null;
   try {
     await warehouse.commitPutAwayToShelf(orderId, selectedShelf.value, [scanId]);
+    // The pending piece committed onto the sticky shelf — clear it
+    // (owner 2026-12-23).
+    settleStickyShelf(selectedShelf, true);
     showToast(t("common.scanSuccess"));
     await load();
   } catch (e) {
@@ -2288,6 +2310,9 @@ async function onApplyMulti(entries: { row: ScanMultiRow; index: number }[]) {
       multiOpen.value = false;
       multiReview.value = null;
       multiResults.value = null;
+      // Every row committed onto the sticky shelf — clear it
+      // (owner 2026-12-23); a partial run keeps it for the failed rows' retry.
+      settleStickyShelf(selectedShelf, true);
       showToast(t("common.scanSuccess"));
     }
   } finally {
