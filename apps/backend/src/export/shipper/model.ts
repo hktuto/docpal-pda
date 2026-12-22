@@ -13,8 +13,8 @@ export interface ShipperDocument {
     supplierName: string | null;
     deliveryDate: string; // yyyy-mm-dd or ""
     totalCtn: number | null;
-    /** receiving_orders.org_id + its org_info.office_code (null when the
-     *  synced org_info row carries no office_code) — the header prints
+    /** org_id of the order's FIRST receiving_invoice (owner 2026-12-23) +
+     *  its org_info.office_code (null when absent) — the header prints
      *  `[orgId]. [office_code]` beside the order-link QR. */
     orgId: number | null;
     orgCode: string | null;
@@ -31,8 +31,10 @@ export interface ShipperGroup {
     drawingNo: string | null;
     ctnNo: string | null;
     qty: number;
-    /** `[brand]-[orgId(office_code)]` tag for the row-end column (owner
-     *  feedback 2026-12-18); empty when neither resolves. */
+    /** `[brand]-[sub_inventory]` tag for the row-end column (owner
+     *  feedback 2026-12-23; sub-inventory from the receivingSubInventoryRules
+     *  flow config on the item's org_id + po_no); empty when neither
+     *  resolves. */
     brandOrg: string;
     slots: ShipperSlot[]; // live: this carton's allocations; empty in finished
   }[];

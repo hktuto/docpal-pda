@@ -33,6 +33,8 @@ import { businessDateText } from "../../db/dates.js";
 import { loadTransferReservationSegments } from "../../db/transferReservationDisplay.js";
 import { partsMasterByWcl } from "../../db/partsMaster.js";
 import { brandDateCodeDisplay } from "../../db/brandDateCodeDisplay.js";
+import { matchSubInventoryRule } from "../../db/receiving.js";
+import { receivingSubInventoryRules } from "../../config.js";
 
 interface OrderHeadRow {
   orderId: string;
@@ -44,9 +46,11 @@ interface OrderHeadRow {
   supplierCode: string | null;
   supplierName: string | null;
   totalCtn: number | null;
-  /** receiving_orders.org_id + its org_info.office_code (nullable — synced
-   *  org_info rows may leave it empty; the header shows the bare org id). */
-  orgId: number;
+  /** org_id of the order's FIRST receiving_invoice (created_date, id order
+   *  — owner decision 2026-12-23: the invoice carries the shipper's issuing
+   *  office, not the receiving_orders row) + that org's office_code
+   *  (nullable — synced org_info rows may leave it empty). */
+  orgId: number | null;
   orgCode: string | null;
 }
 
@@ -66,9 +70,6 @@ interface ItemRow {
   /** parts.brand via the item's part key (COALESCE(wcl_item_no, part_no)) —
    *  null when no parts master row matches (test-only/ad-hoc parts). */
   brand: string | null;
-  /** org_info.office_code of the item's own (org_id, sub_inventory_code)
-   *  pair — the display form of the item row's stock partition. */
-  officeCode: string | null;
 }
 
 interface AllocRow {
@@ -128,9 +129,20 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
         ro.supplier_code AS "supplierCode",
         s.name AS "supplierName",
         (SELECT SUM(ri.total_ctn)::int FROM receiving_invoices ri WHERE ri.receiving_order_id = ro.id) AS "totalCtn",
-        ro.org_id AS "orgId",
+        -- Head org = the FIRST invoice's org (owner 2026-12-23): id is a
+        -- time-ordered UUID v7, so (created_date, id) picks the earliest
+        -- invoice deterministically even when rows share a timestamp.
+        (SELECT ri2.org_id FROM receiving_invoices ri2
+         WHERE ri2.receiving_order_id = ro.id
+         ORDER BY ri2.created_date, ri2.id LIMIT 1) AS "orgId",
+        -- office_code of that same first-invoice org (independent subquery so
+        -- an org whose org_info row lacks office_code does not skip to the
+        -- NEXT invoice's org).
         (SELECT oi.office_code FROM org_info oi
-         WHERE oi.org_id = ro.org_id AND oi.office_code IS NOT NULL LIMIT 1) AS "orgCode"
+         WHERE oi.org_id = (SELECT ri3.org_id FROM receiving_invoices ri3
+                            WHERE ri3.receiving_order_id = ro.id
+                            ORDER BY ri3.created_date, ri3.id LIMIT 1)
+           AND oi.office_code IS NOT NULL LIMIT 1) AS "orgCode"
       FROM receiving_orders ro
       LEFT JOIN suppliers s ON s.code = ro.supplier_code
       WHERE ro.id = ${id}
@@ -154,8 +166,7 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
         rii.received_qty AS "receivedQty",
         rii.org_id AS "orgId",
         rii.sub_inventory_code AS "subInventoryCode",
-        COALESCE(pbw.brand, pbn.brand) AS "brand",
-        oi.office_code AS "officeCode"
+        COALESCE(pbw.brand, pbn.brand) AS "brand"
       FROM receiving_invoice_items rii
       JOIN receiving_invoices ri ON ri.id = rii.receiving_invoice_id
       -- Brand via the part key (allocate.ts COALESCE rule): the wcl match
@@ -168,16 +179,6 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
       LEFT JOIN LATERAL (
         SELECT p.brand FROM parts p WHERE p.part_no = rii.part_no ORDER BY p.id LIMIT 1
       ) pbn ON rii.wcl_item_no IS NULL
-      -- office_code of the item's own stock partition (org_info is keyed by
-      -- the (org_id, secondary_inventory_name) pair and may carry NULL
-      -- office_code on synced rows).
-      LEFT JOIN LATERAL (
-        SELECT oi.office_code FROM org_info oi
-        WHERE oi.org_id = rii.org_id
-          AND oi.secondary_inventory_name = rii.sub_inventory_code
-          AND oi.office_code IS NOT NULL
-        LIMIT 1
-      ) oi ON TRUE
       WHERE ri.receiving_order_id = ${id}
       ORDER BY COALESCE(rii.wcl_item_no, rii.part_no), rii.po_no, rii.po_line, rii.ctn_no, rii.id
     `
@@ -373,16 +374,19 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
 //   carton's row (order ref above, customer two above); finished mode:
 //   the slot rows overlay the block's last three rows
 // Slot count = the widest block's merged slot count.
-// `[brand]-[orgId(office_code)]` tag printed at the end of every item row
-// (owner feedback 2026-12-18), e.g. `KOA-2(NHK)`. The org is the ITEM's own
-// stock partition (rii.org_id + org_info.office_code) — the row describes
-// the received carton; allocation targets get their own slot columns.
-// Missing pieces drop out: no brand → `2(NHK)`, no office_code → `KOA-2`,
-// neither → empty string.
-function brandOrgTag(brand: string | null, orgId: number | null, officeCode: string | null): string {
-  const orgPart = orgId === null ? "" : officeCode ? `${orgId}(${officeCode})` : `${orgId}`;
-  if (brand && orgPart) return `${brand}-${orgPart}`;
-  return brand ?? orgPart;
+// `[brand]-[sub_inventory]` tag printed at the end of every item row (owner
+// feedback 2026-12-23, supersedes the 2026-12-18 `[brand]-[orgId(office)]`
+// form). The sub-inventory is derived the same way confirm-arrival stamps
+// it: flow config receivingSubInventoryRules matched on the ITEM's
+// (org_id, po_no) — first pattern hit wins, else the group's default, else
+// null. Missing pieces drop out: only brand → `[brand]`, only sub-inv →
+// `[sub-inv]`, neither → empty string.
+function brandOrgTag(
+  brand: string | null,
+  subInventoryCode: string | null
+): string {
+  if (brand && subInventoryCode) return `${brand}-${subInventoryCode}`;
+  return brand ?? subInventoryCode ?? "";
 }
 
 function buildShipperDocument(
@@ -402,6 +406,9 @@ function buildShipperDocument(
     prioritySeq: number;
     orderNo: string;
   }
+
+  // Sub-inventory rules read once per document build (in-memory flow config).
+  const subInvRules = receivingSubInventoryRules();
 
   function toSlot(a: AllocRow): SlotAlloc {
     return {
@@ -546,7 +553,13 @@ function buildShipperDocument(
           drawingNo: item.drawingNo,
           ctnNo: item.ctnNo,
           qty: item.receivedQty,
-          brandOrg: brandOrgTag(item.brand, item.orgId, item.officeCode),
+          brandOrg: brandOrgTag(
+            item.brand,
+            // Same sub-inventory derivation as confirm-arrival's stamping:
+            // item org + po_no against the flow-config rules. An item without
+            // an org can never match a group → null.
+            item.orgId === null ? null : matchSubInventoryRule(item.orgId, item.poNo, subInvRules)
+          ),
           slots: finished ? [] : allocsByItem.get(item.id) ?? [],
         });
       }
