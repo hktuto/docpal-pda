@@ -32,8 +32,8 @@ export interface ShipperGroup {
     ctnNo: string | null;
     qty: number;
     /** `[brand]-[sub_inventory]` tag for the row-end column (owner
-     *  feedback 2026-12-23; sub-inventory from the receivingSubInventoryRules
-     *  flow config on the item's org_id + po_no); empty when neither
+     *  feedback 2026-12-23; sub-inventory from a fixed po_no prefix map
+     *  — 31→SZ / 32→GZ / 33→SH / 34→BJ / 11→HK); empty when neither
      *  resolves. */
     brandOrg: string;
     slots: ShipperSlot[]; // live: this carton's allocations; empty in finished

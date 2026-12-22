@@ -33,8 +33,6 @@ import { businessDateText } from "../../db/dates.js";
 import { loadTransferReservationSegments } from "../../db/transferReservationDisplay.js";
 import { partsMasterByWcl } from "../../db/partsMaster.js";
 import { brandDateCodeDisplay } from "../../db/brandDateCodeDisplay.js";
-import { matchSubInventoryRule } from "../../db/receiving.js";
-import { receivingSubInventoryRules } from "../../config.js";
 
 interface OrderHeadRow {
   orderId: string;
@@ -376,10 +374,10 @@ async function loadShipperData(db: AppDb, id: string, finished: boolean): Promis
 // Slot count = the widest block's merged slot count.
 // `[brand]-[sub_inventory]` tag printed at the end of every item row (owner
 // feedback 2026-12-23, supersedes the 2026-12-18 `[brand]-[orgId(office)]`
-// form). The sub-inventory is derived the same way confirm-arrival stamps
-// it: flow config receivingSubInventoryRules matched on the ITEM's
-// (org_id, po_no) — first pattern hit wins, else the group's default, else
-// null. Missing pieces drop out: only brand → `[brand]`, only sub-inv →
+// form). The sub-inventory part comes from a FIXED po_no prefix map (owner
+// follow-up 2026-12-23: NOT the flow-config receivingSubInventoryRules the
+// confirm-arrival stamping uses): two-digit po_no prefixes, first match
+// wins. Missing pieces drop out: only brand → `[brand]`, only sub-inv →
 // `[sub-inv]`, neither → empty string.
 function brandOrgTag(
   brand: string | null,
@@ -387,6 +385,26 @@ function brandOrgTag(
 ): string {
   if (brand && subInventoryCode) return `${brand}-${subInventoryCode}`;
   return brand ?? subInventoryCode ?? "";
+}
+
+// po_no prefix → sub-inventory short code for the row-end tag (owner
+// 2026-12-23). Two-digit prefixes are enough (317… → SZ via "31", 327… → GZ
+// via "32"); po_no outside the table (HWN/ZTE-style suffixes, or empty)
+// yields no sub-inventory part.
+const PO_PREFIX_SUB_INVENTORY: [prefix: string, sub: string][] = [
+  ["31", "SZ"],
+  ["32", "GZ"],
+  ["33", "SH"],
+  ["34", "BJ"],
+  ["11", "HK"],
+];
+
+function poPrefixSubInventory(poNo: string | null): string | null {
+  if (!poNo) return null;
+  for (const [prefix, sub] of PO_PREFIX_SUB_INVENTORY) {
+    if (poNo.startsWith(prefix)) return sub;
+  }
+  return null;
 }
 
 function buildShipperDocument(
@@ -406,9 +424,6 @@ function buildShipperDocument(
     prioritySeq: number;
     orderNo: string;
   }
-
-  // Sub-inventory rules read once per document build (in-memory flow config).
-  const subInvRules = receivingSubInventoryRules();
 
   function toSlot(a: AllocRow): SlotAlloc {
     return {
@@ -555,10 +570,8 @@ function buildShipperDocument(
           qty: item.receivedQty,
           brandOrg: brandOrgTag(
             item.brand,
-            // Same sub-inventory derivation as confirm-arrival's stamping:
-            // item org + po_no against the flow-config rules. An item without
-            // an org can never match a group → null.
-            item.orgId === null ? null : matchSubInventoryRule(item.orgId, item.poNo, subInvRules)
+            // Fixed po_no prefix map (owner 2026-12-23) — org-independent.
+            poPrefixSubInventory(item.poNo)
           ),
           slots: finished ? [] : allocsByItem.get(item.id) ?? [],
         });
