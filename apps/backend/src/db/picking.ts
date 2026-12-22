@@ -2450,15 +2450,20 @@ async function consumeAllocationSource(
 // oldest-first, and the physical reel's code can be older than anything on
 // record. Cases:
 //   A. exact match → consume THAT allocation (any scan order);
-//   B. the code exists in in-scope stock but is not allocated to this order →
-//      409 date_code_not_allocated (strict policy — admin re-allocates);
-//   C. the code exists nowhere (physical reels may only be EARLIER than
-//      system data) → tolerate (2026-10-14 policy): consume the oldest
-//      allocation, but the package + PICK ledger record the SCANNED code
-//      (system lot rows are never rewritten); the supplier outdated-warning
-//      flow still flags it;
+//   C. scanned OLDER than the posted allocation's code → tolerate (FIFO,
+//      owner 2026-12-23 policy — HK 01MA41PGC4Q20K92EZ0BEW62AS: allocated
+//      5226, operator scans 4926): consume the posted allocation, but the
+//      package + PICK ledger record the SCANNED code (system lot rows are
+//      never rewritten); the supplier outdated-warning flow still flags it.
+//      Presence of the code elsewhere in stock no longer matters — an older
+//      physical reel is always released;
 //   scanned newer than the target → 409 date_code_newer (now enforced
-//      server-side too — aggregate mode previously had no date check at all).
+//      server-side too — aggregate mode previously had no date check at all);
+//   B. rank unresolvable on either side (odd code, no comparable posted
+//      code) → the legacy strict policy: the code exists in in-scope stock
+//      but is not allocated to this order → 409 date_code_not_allocated
+//      (admin re-allocates); exists nowhere → tolerate (the original
+//      2026-10-14 Case C).
 // ---------------------------------------------------------------------------
 
 /** Enclave → canonical for a receiving-line date-code snapshot landing on a
@@ -2700,25 +2705,33 @@ export async function scanPickingItem(
           itemAllocs.find((a) => a.id === postedAllocId) ?? {},
           fmt
         );
-        // Case B: the code exists in in-scope stock outside this order.
-        if (
-          await scannedCodeExistsOutsideOrder(tx, {
-            partNo: item.partNo,
-            orderId: order.id,
-            itemId: item.id,
-            order,
-            scanned: scannedLabelDateCode,
-            fmt,
-          })
-        ) {
-          throw new HTTPException(409, { message: "date_code_not_allocated" });
+        // Rank comparison first (owner 2026-12-23 FIFO policy): scanned older
+        // than the posted allocation's code → tolerate (Case C path) even
+        // when the code exists elsewhere in stock; scanned newer → wrong reel.
+        const postedRank = postedCode != null ? dateCodeRank(postedCode) : null;
+        if (postedRank != null) {
+          if (dateCodeRank(scannedLabelDateCode)! > postedRank) {
+            throw new HTTPException(409, { message: "date_code_newer" });
+          }
+          caseC = true;
+        } else {
+          // Rank unresolvable on the posted side → legacy strict policy: the
+          // code exists in in-scope stock outside this order.
+          if (
+            await scannedCodeExistsOutsideOrder(tx, {
+              partNo: item.partNo,
+              orderId: order.id,
+              itemId: item.id,
+              order,
+              scanned: scannedLabelDateCode,
+              fmt,
+            })
+          ) {
+            throw new HTTPException(409, { message: "date_code_not_allocated" });
+          }
+          // Case C: exists nowhere (or no comparable target) — tolerated.
+          caseC = true;
         }
-        // Newer than the target (and not an exact match anywhere) = wrong reel.
-        if (postedCode && dateCodeRank(scannedLabelDateCode)! > dateCodeRank(postedCode)!) {
-          throw new HTTPException(409, { message: "date_code_newer" });
-        }
-        // Case C: older than the records (or no comparable target) — tolerated.
-        caseC = true;
       }
     }
 
@@ -3122,26 +3135,33 @@ export async function scanPickingOrderReel(
         const isExact = (a: (typeof allocs)[number]) => (codeOf(a) === scannedLabelDateCode ? 0 : 1);
         allocs.sort((a, b) => isExact(a) - isExact(b));
       } else {
-        // Case B: the code exists in in-scope stock outside this order.
-        if (
-          await scannedCodeExistsOutsideOrder(tx, {
-            partNo,
-            orderId,
-            order,
-            scanned: scannedLabelDateCode,
-            fmt,
-          })
-        ) {
-          throw new HTTPException(409, { message: "date_code_not_allocated" });
-        }
-        // Newer than the oldest allocated code (and not an exact match
-        // anywhere) = wrong reel.
+        // Rank comparison first (owner 2026-12-23 FIFO policy): scanned older
+        // than the earliest allocated code → tolerate (Case C path) even when
+        // the code exists elsewhere in stock; scanned newer → wrong reel.
         const earliestCode = allocs.map(codeOf).find((c): c is string => c != null);
-        if (earliestCode && dateCodeRank(scannedLabelDateCode)! > dateCodeRank(earliestCode)!) {
-          throw new HTTPException(409, { message: "date_code_newer" });
+        const earliestRank = earliestCode != null ? dateCodeRank(earliestCode) : null;
+        if (earliestRank != null) {
+          if (dateCodeRank(scannedLabelDateCode)! > earliestRank) {
+            throw new HTTPException(409, { message: "date_code_newer" });
+          }
+          caseC = true;
+        } else {
+          // Rank unresolvable → legacy strict policy: the code exists in
+          // in-scope stock outside this order.
+          if (
+            await scannedCodeExistsOutsideOrder(tx, {
+              partNo,
+              orderId,
+              order,
+              scanned: scannedLabelDateCode,
+              fmt,
+            })
+          ) {
+            throw new HTTPException(409, { message: "date_code_not_allocated" });
+          }
+          // Case C: exists nowhere (or nothing comparable) — tolerated.
+          caseC = true;
         }
-        // Case C: older than the records (or nothing comparable) — tolerated.
-        caseC = true;
       }
     }
     const portions: PackagePortion[] = [];
