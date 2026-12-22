@@ -18,6 +18,7 @@
  3.4 Net Weight Formula
  3.5 Box Types
  3.6 Country List
+ 3.7 Scan Part Exceptions (manual source-key → target wcl_item_no map)
 
 4. Invoice/Picking Management
  4.1 Change Item DateCode
@@ -63,6 +64,8 @@
       - detail ( update label )
   - Stock Search
     - search stock by supplier and/or part no ( parts summary + lot list )
+  - Scan Part Exceptions
+    - list/search the manual "source key → target wcl_item_no" map for scans that match no parts-master row; create (with parts-master picker) / edit / deactivate; sort by use_count to review what the operators actually hit
   - Item Ledger
     - pick a part (search by wcl item no / part no), view current stock lots + totals and the full in/out transaction history (receiving order in, picking order out, date code / lot code / COO / COW per record)
 - Invoice/Picking Management

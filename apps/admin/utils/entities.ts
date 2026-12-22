@@ -397,6 +397,7 @@ export const navSections: { title: string; links: { route: string; title: string
     links: [
       { route: "/shelves", title: "admin.navLinks.shelves" },
       { route: "/sub-inventories", title: "admin.navLinks.subInventories" },
+      { route: "/scan-part-exceptions", title: "admin.navLinks.scanPartExceptions" },
       { route: "/inventory-labels", title: "admin.navLinks.inventoryLabels" },
       { route: "/parts", title: "admin.navLinks.parts" },
       { route: "/stock-search", title: "admin.navLinks.stockSearch" },

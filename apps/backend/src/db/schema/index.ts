@@ -25,3 +25,4 @@ export * from "./scanEvents.js";
 export * from "./internalTransferBatch.js";
 export * from "./manualReceiving.js";
 export * from "./customLabelPrints.js";
+export * from "./scanPartExceptions.js";

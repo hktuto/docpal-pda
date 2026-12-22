@@ -867,5 +867,16 @@
     "result": "",
     "bugIds": "",
     "remarks": "Owner 2026-12-08 (base, spec docs/superpowers/specs/2026-12-02-label-print-field-mapping-design.md); 2026-12-18 multi-field values (CR-102)"
+  },
+  {
+    "id": "ADM-049",
+    "app": "Admin",
+    "module": "Warehouse & labels",
+    "name": "Scan part exceptions — manual source-key → target wcl_item_no exception map for scans that match no parts-master row",
+    "tester": "",
+    "testDate": "",
+    "result": "",
+    "bugIds": "",
+    "remarks": ""
   }
 ]

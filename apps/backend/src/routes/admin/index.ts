@@ -62,6 +62,7 @@ import { adminBugReportsRoute } from "./bugReports.js";
 import { adminSequencesRoute } from "./sequences.js";
 import { adminCustomLabelPrintsRoute } from "./customLabelPrints.js";
 import { uatInventoryWipeRoute } from "./uatInventoryWipe.js";
+import { adminScanPartExceptionsRoute } from "./scanPartExceptions.js";
 import { shelfInventoryImportRoute } from "./shelfInventoryImport.js";
 import { parseScopeEntries, type UserScopeEntry } from "../../db/user-scope.js";
 
@@ -622,6 +623,11 @@ adminRoute.route("/shelves/import-inventory", shelfInventoryImportRoute);
 // stock-search UI's type-"DELETE" confirm dialog is the safeguard. Must be
 // removed or re-gated before a production release.
 adminRoute.route("/uat/inventory-wipe", uatInventoryWipeRoute);
+
+// Scan part exceptions (scan_part_exceptions, owner decision 2026-12-22) —
+// manual "source key → target wcl_item_no" map for scans that match no
+// parts-master row; consumed by the scan flows as the last resolver net.
+adminRoute.route("/scan-part-exceptions", adminScanPartExceptionsRoute);
 
 // DocPal console link for the admin user popover — null when DOCPAL_URL is
 // not configured (login itself requires it, so real deployments always have it).

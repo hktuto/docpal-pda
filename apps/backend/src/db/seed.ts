@@ -142,6 +142,9 @@ export const ALL_TABLES = [
   "brand_config",
   "net_weight_formula",
   "parts",
+  // scan part-exception map (owner decision 2026-12-22): no inbound FK —
+  // list it explicitly or rows leak across re-seeds.
+  "scan_part_exceptions",
   "supplier_profiles",
   "suppliers",
   "user_group_members",

@@ -308,7 +308,12 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
   function addScan(
     parsed: OcrInput,
     raw: string,
-    source: ScanQueueRow["source"]
+    source: ScanQueueRow["source"],
+    /** Effective part identity for MATCHING only (scan part exceptions,
+     *  owner 2026-12-22 — the exception's target wcl key replaces the scan's
+     *  wcl key while part_no stays the union fallback). Omitted = parsed
+     *  itself; the scan-truth fields below still record the scanned values. */
+    match?: { partNo: string; wclItemNo?: string | null }
   ): { ok: boolean; message?: string; params?: Record<string, string> } {
     const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
     const identity = buildReelIdentity({
@@ -332,7 +337,7 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
       return { ok: false, message: "invalid" };
     }
     const target = findTargets(
-      { partNo: String(parsed.partNo ?? ""), wclItemNo: parsed.wclItemNo, dateCode: parsed.dateCode ? String(parsed.dateCode) : null },
+      { partNo: String((match ?? parsed).partNo ?? ""), wclItemNo: (match ?? parsed).wclItemNo, dateCode: parsed.dateCode ? String(parsed.dateCode) : null },
       qty
     );
     if (!target) return { ok: false, message: "no_match" };
@@ -397,7 +402,9 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
   function addScanAggregate(
     parsed: OcrInput,
     raw: string,
-    source: ScanQueueRow["source"]
+    source: ScanQueueRow["source"],
+    /** Matching-only identity override — see addScan. */
+    match?: { partNo: string; wclItemNo?: string | null }
   ): { ok: boolean; message?: string; params?: Record<string, string> } {
     const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
     const identity = buildReelIdentity({
@@ -421,7 +428,7 @@ export function usePickingScanQueue(items: Ref<OrderItems>, options?: PickingSca
       return { ok: false, message: "invalid" };
     }
     if (!Number.isInteger(qty) || qty <= 0) return { ok: false, message: "invalid" };
-    const scanned = { partNo: String(parsed.partNo ?? ""), wclItemNo: parsed.wclItemNo };
+    const scanned = { partNo: String((match ?? parsed).partNo ?? ""), wclItemNo: (match ?? parsed).wclItemNo };
     const matched = matchingItems(scanned);
     if (matched.length === 0) return { ok: false, message: "no_match" };
     const item = matched[0];

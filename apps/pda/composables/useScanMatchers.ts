@@ -7,6 +7,7 @@ import type {
 } from '~/services/types';
 import { rawCode, normalizePartNo, filterScannedPartMatches } from '~/utils/text';
 import { findPutAwayTargets } from '~/utils/putAwayScan';
+import { translateScanKeys } from '~/composables/useScanPartExceptions';
 
 export type ScanTask = 'picking' | 'put-away';
 
@@ -123,12 +124,25 @@ export function useScanMatchers(): ScanMatchers {
       if (!user?.id) return error('operator_not_signed_in');
 
       // Space-insensitive compare; the label's WCL item no is accepted too.
-      const scannedKeys = [parsed.partNo, parsed.wclItemNo]
+      // Scan part exceptions (owner 2026-12-22): a scanned key that matches
+      // no master row is translated through the maintained exception map
+      // (target wcl key prepended, originals kept — the exception only ever
+      // widens matching) BEFORE the allocation compare.
+      const scannedKeys = await translateScanKeys(warehouse,
+        [parsed.partNo, parsed.wclItemNo]
+          .filter((v): v is string => !!v)
+          .map((v) => normalizePartNo(v))
+      );
+      if (scannedKeys.length === 0) return { type: 'none' };
+      const expectedKeys = [
+        pickingItem.partNo,
+        (pickingItem as { wclItemNo?: string | null }).wclItemNo,
+      ]
         .filter((v): v is string => !!v)
         .map((v) => normalizePartNo(v));
-      if (scannedKeys.length === 0) return { type: 'none' };
-      const expectedPartNo = normalizePartNo(pickingItem.partNo ?? '');
-      if (!scannedKeys.includes(expectedPartNo)) return error('scanned_part_does_not_match_allocation');
+      if (!scannedKeys.some((k) => expectedKeys.includes(k))) {
+        return error('scanned_part_does_not_match_allocation');
+      }
 
       // COO/COW check: when the allocation source has a value, the scan must match.
       const cooCheck = checkBatchAttr('coo', allocation.coo, parsed.coo);

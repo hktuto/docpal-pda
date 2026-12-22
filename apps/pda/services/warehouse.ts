@@ -85,6 +85,7 @@ import type {
   SupplierListRow,
   CountryRow,
   SupplierQrcodeTemplate,
+  ScanPartException,
   ScanDecodeInput,
   ScanDecodeResult,
   DrawnoLearnInput,
@@ -388,6 +389,11 @@ export interface WarehouseService {
   // Supplier QR templates — barcode-type whitelists for the hardware
   // scanner (GET /scan-templates). Label decoding moved server-side.
   getSupplierQrTemplates(): Promise<SupplierQrcodeTemplate[]>;
+
+  // Active scan part-exception mappings (GET /scan-part-exceptions, owner
+  // 2026-12-22): manual "source key → target wcl_item_no" map — the picking
+  // scan translates scanned part keys against this cache client-side.
+  getScanPartExceptions(): Promise<ScanPartException[]>;
 
   // Server-side label decode (POST /scan/decode): supplier templates +
   // month-counter periods + NCC drawing-code resolution need DB lookups.

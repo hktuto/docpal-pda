@@ -1,0 +1,14 @@
+{
+  "id": "CR-104",
+  "dateRaised": "2026-12-22",
+  "raisedBy": "Sean",
+  "app": "Admin",
+  "functionId": "ADM-049",
+  "feature": "Scan part-identity exception map (scan_part_exceptions): admin-maintained \"source key → target wcl_item_no\" mappings for QR scans whose decoded part key matches no parts-master row (long-tail 1:1 identities). Purely manual (no auto-learning); save validates the target onto an existing parts.wcl_item_no (FK substitute); exact-normalized lookups only; one ACTIVE mapping per source key; soft-off (active flag, no delete); use_count/last_used_date increment in the consuming tx. Consumed as the LAST net by ad-hoc put-away (commit + canonical display lookup), the receiving scan (after NCC drawno / TE retries, before no_match) and the PDA picking scan (client-side cache translation, scan-truth preserved). Same-wcl parts fan-out stays one part (no new ambiguity).",
+  "owner": "dev",
+  "priority": "Should have",
+  "reason": "Owner decision 2026-12-22: long-tail labels hard-fail part_not_found/no_match; a manual exception net lets operators proceed without corrupting master data.",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Spec docs/superpowers/specs/2026-12-22-scan-part-exceptions-design.md; migration drizzle/0111; backend src/db/scanPartExceptions.ts + routes/admin/scanPartExceptions.ts + /scan-part-exceptions read (routes/scantemplates.ts); PDA composables/useScanPartExceptions.ts + usePickingScanSession/usePickingScanQueue/useScanMatchers hooks; admin pages/scan-part-exceptions.vue. Tests: backend src/db/scanPartExceptions.test.ts (16 cases incl. the multi-row-same-wcl owner premise), admin tests/scanPartExceptions.test.ts."
+}

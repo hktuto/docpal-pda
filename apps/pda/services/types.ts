@@ -31,6 +31,19 @@ export interface SupplierQrcodeTemplate {
   requiredFields?: string[] | null;
 }
 
+/** Active scan part-exception mapping (GET /scan-part-exceptions, owner
+ *  2026-12-22): a scanned part key (normalized) that matches no parts-master
+ *  row maps onto an existing parts.wcl_item_no. Purely manual (admin page);
+ *  the picking scan consults it as the last net. */
+export interface ScanPartException {
+  keyType: 'part_no' | 'wcl_item_no';
+  /** The scanned identity, already normalized (server-stored). */
+  sourceKey: string;
+  /** The parts.wcl_item_no the scan identity maps to. */
+  targetKey: string;
+  brand: string | null;
+}
+
 /** Request for POST /scan/drawno-learn — the NCC fallback scan (owner
  *  2026-12-11): after a `drawno_not_found` hard error the operator scans the
  *  reel's second barcode (parts name / part number) and it is posted here

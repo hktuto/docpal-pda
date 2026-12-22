@@ -210,6 +210,43 @@ sharable.
 | created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
 | last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
 
+## scan_part_exceptions
+
+Scan part-identity exception map (2026-12-22, owner decision; spec
+`docs/superpowers/specs/2026-12-22-scan-part-exceptions-design.md`). A QR
+label's decoded part key (part_no / wcl_item_no) sometimes matches NO
+parts-master row — a long-tail 1:1 identity the upstream sync never carries.
+Admins maintain ONE row per exception ("source key → target wcl_item_no")
+PURELY MANUALLY (admin page `/scan-part-exceptions`, no automatic learning);
+the scan flows (ad-hoc put-away, receiving scan, PDA picking cache) try this
+table as the LAST net after every normal resolver (master match, NCC drawno,
+TE candidates) and before failing with `part_not_found` / `no_match`.
+`source_key` is stored ALREADY NORMALIZED (normalizePartNo: whitespace
+stripped, uppercased, TE `AMP(...)` unwrapped) — lookups are exact equality
+only, never substring/fuzzy. An FK to parts is impossible (`wcl_item_no` is
+not unique on upstream-synced DBs) — save-time backend validation
+(`validateScanExceptionTarget`) enforces that the target normalizes onto ≥1
+existing parts row. One ACTIVE mapping per source key (partial UNIQUE index
+over `WHERE active`); `active=false` retires a mapping (soft-off, never
+physically deleted). `use_count`/`last_used_date` increment in the scan
+transaction that consumes a hit.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| id | text PK | Row id (UUID v7) |
+| key_type | text NOT NULL, CHECK `('part_no','wcl_item_no')` | Which scan group the source key came from |
+| source_key | text NOT NULL, indexed | The scanned identity, stored normalized — the lookup key |
+| target_key | text NOT NULL | The parts.wcl_item_no the identity maps to (validated at save) |
+| brand | text | Optional brand of the target part (backfilled at save; display aid) |
+| note | text | Free-text admin note |
+| active | boolean NOT NULL DEFAULT true | Soft-off flag — retired mappings stay visible |
+| use_count | integer NOT NULL DEFAULT 0 | Hits served (incremented in the consuming tx) |
+| last_used_date | timestamptz | When a scan last consumed this mapping |
+| created_by | text NOT NULL | Admin who created the row |
+| created_date | timestamp NOT NULL DEFAULT now() | Creation time (UTC) |
+| last_update_date | timestamp NOT NULL DEFAULT now() | Last update time (UTC) |
+| updated_by | text | Admin who last updated the row |
+
 ## users
 
 Local users for login (a ucenter/external user-system sync may replace this

@@ -51,6 +51,12 @@ export interface PickingScanSessionOptions {
   /** Flow config pickingScanRecord = "aggregate" → label scans queue against
    *  the ORDER (scan-reel) instead of line items; optional, default false. */
   aggregate?: Ref<boolean>;
+  /** Scan part-exception translator (owner 2026-12-22): rewrites a scanned
+   *  part identity to its mapped target wcl key for MATCHING (identity
+   *  unchanged on no hit / cache failure). The picking page injects
+   *  translateScanIdentity bound to the warehouse service; default = no-op
+   *  (framework-free session, the exceptions never narrow matching). */
+  translateMatch?: (scanned: { partNo?: string | null; wclItemNo?: string | null }) => Promise<{ partNo: string; wclItemNo: string | null }>;
   /** Live ref of the whole order (aggregate completion reads orderScanRecord
    *  per part). Optional — only needed in aggregate mode. */
   order?: Ref<PickingOrderDetail | null>;
@@ -70,6 +76,14 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
   const isAggregate = () => aggregate?.value === true;
   const orderRef = options.order;
   const { parseRawValue } = useLabelScan();
+  const translateMatch =
+    options.translateMatch ??
+    ((scanned: { partNo?: string | null; wclItemNo?: string | null }) =>
+      Promise.resolve({ partNo: String(scanned.partNo ?? ""), wclItemNo: scanned.wclItemNo ?? null }));
+  // Scan part-exception translation (owner 2026-12-22): the page injects the
+  // cache-backed translator (translateScanIdentity + GET /scan-part-
+  // exceptions); absent = identity passes through unchanged (the session
+  // stays framework-free — the hook keeps Nuxt auto-imports out of here).
 
   const {
     rows,
@@ -177,10 +191,23 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
     raw: string,
     source: ScanQueueRow["source"]
   ): Promise<ScanSessionResult> {
+    // Scan part-exception translation (owner 2026-12-22): a scanned key that
+    // matches no parts-master row is rewritten to its mapped target wcl key
+    // for MATCHING (wcl key first, part_no key after — same order as the
+    // backend helper). The scan-truth fields (reel identity, scanned_* row
+    // fields) keep the label's own values; the exception only ever widens
+    // matching (part_no stays the union fallback).
+    const matchParsed = await translateMatch({
+      partNo: String(parsed.partNo ?? ""),
+      wclItemNo: parsed.wclItemNo,
+    });
+    const identityUnchanged =
+      matchParsed.partNo === String(parsed.partNo ?? "") && matchParsed.wclItemNo === (parsed.wclItemNo ?? null);
+    const match = identityUnchanged ? undefined : matchParsed;
     if (requireShelfScan.value) {
       const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
       const targets = findTargets(
-        { partNo: String(parsed.partNo ?? ""), wclItemNo: parsed.wclItemNo },
+        { partNo: matchParsed.partNo, wclItemNo: matchParsed.wclItemNo ?? undefined },
         qty
       );
       const needsShelf = !!targets?.some(
@@ -196,8 +223,8 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
         if (!pendingShelf.value) return { ok: false, message: "scanShelfFirst" };
         if (shelfMode.value === "require-match" && !transferOnly) {
           const stocked = await shelfStockChecker.hasStock({
-            partNo: String(parsed.partNo ?? ""),
-            wclItemNo: parsed.wclItemNo || undefined,
+            partNo: matchParsed.partNo,
+            wclItemNo: matchParsed.wclItemNo || undefined,
             shelfCode: pendingShelf.value.shelfCode ?? undefined,
             boxId: pendingShelf.value.boxId ?? undefined,
             orgId: scope.value.orgId,
@@ -244,7 +271,7 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
     if (options.requiredFieldsFn) {
       const qty = typeof parsed.qty === "number" ? parsed.qty : Number(parsed.qty);
       const targets = findTargets(
-        { partNo: String(parsed.partNo ?? ""), wclItemNo: parsed.wclItemNo, dateCode: parsed.dateCode },
+        { partNo: matchParsed.partNo, wclItemNo: matchParsed.wclItemNo ?? undefined, dateCode: parsed.dateCode },
         qty
       );
       if (targets && targets.length > 0) {
@@ -268,7 +295,9 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
         }
       }
     }
-    const result = isAggregate() ? addScanAggregate(parsed, raw, source) : addScan(parsed, raw, source);
+    const result = isAggregate()
+      ? addScanAggregate(parsed, raw, source, match)
+      : addScan(parsed, raw, source, match);
     return result.ok ? { ok: true, kind: "queued" } : { ok: false, message: result.message, params: result.params };
   }
 
@@ -393,9 +422,21 @@ export function usePickingScanSession(options: PickingScanSessionOptions) {
     if (!parsedResult.matched) return { ok: false, message: "no_match" };
     const parsed = ocrResultToInput(parsedResult.parsed);
     // Unwrapped both sides — a TE label's bare MPN must match the box
-    // entry's wrapped master key (AMP(<mpn>)/TE-AMP(<mpn>)).
-    const wanted = normalizePartNo(String(parsed.partNo ?? ""));
-    const entry = boxPickEntries.value.find((e) => normalizePartNo(e.partNo) === wanted);
+    // entry's wrapped master key (AMP(<mpn>)/TE-AMP(<mpn>)). Scan part
+    // exceptions translate first (owner 2026-12-22): a scanned key that
+    // matches no master row resolves to its target wcl key before the
+    // entry compare, and the entry's wcl key participates too.
+    const matchParsed = await translateMatch({
+      partNo: String(parsed.partNo ?? ""),
+      wclItemNo: parsed.wclItemNo,
+    });
+    const effectiveKeys = [matchParsed.wclItemNo, matchParsed.partNo]
+      .filter((v): v is string => !!v)
+      .map((v) => normalizePartNo(v));
+    const entry = boxPickEntries.value.find((e) =>
+      effectiveKeys.includes(normalizePartNo(e.partNo)) ||
+      (e.wclItemNo != null && effectiveKeys.includes(normalizePartNo(e.wclItemNo)))
+    );
     if (!entry) return { ok: false, message: "part_not_in_box" };
     const result = addAllocationScan(entry.itemId, entry.allocationId, parsed, rawValue, "qr");
     return result.ok ? { ok: true, kind: "queued" } : { ok: false, message: result.message, params: result.params };

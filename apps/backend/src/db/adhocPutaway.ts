@@ -12,6 +12,7 @@ import type { DbOrTx } from "./query.js";
 import { allowedOrgCondition, allowedOrgFilter } from "./org-filter.js";
 import { normalizePartNo } from "../decode/codecs.js";
 import { normPartExpr } from "./partIdentity.js";
+import { resolveScanException } from "./scanPartExceptions.js";
 import { toCanonicalDateCode } from "./dateCode.js";
 import { dateCodeFormat, adhocPutawayDefaultSub } from "../config.js";
 
@@ -100,7 +101,22 @@ export async function lookupAdHocPutAwayPart(
     // wcl row wins (owner decision 2026-12-21, mirrors commitAdHocPutAway).
     .orderBy(sql`CASE WHEN ${normPartExpr(parts.wclItemNo)} = ${needle} THEN 0 ELSE 1 END, ${parts.wclItemNo}`)
     .limit(1);
-  return rows[0] ?? null;
+  if (rows[0]) return rows[0];
+  // LAST NET — scan part-exception map (owner 2026-12-22): a scan that
+  // matches no master row can still be a maintained exception (source key →
+  // target wcl_item_no). Resolve inside a transaction so the hit's
+  // use_count increment is atomic (same helper the commit path uses).
+  const hit = await db.transaction((tx) =>
+    resolveScanException(tx, { partNo: scanned, wclItemNo: scanned })
+  );
+  if (!hit) return null;
+  const targetRows = await db
+    .select({ partNo: parts.partNo, wclItemNo: parts.wclItemNo, brand: parts.brand })
+    .from(parts)
+    .where(sql`${normPartExpr(parts.wclItemNo)} = ${normalizePartNo(hit.targetKey)}`)
+    .orderBy(parts.wclItemNo)
+    .limit(1);
+  return targetRows[0] ?? null;
 }
 
 /** One parts-master row as fetched for the commit match. */
@@ -311,12 +327,41 @@ export async function commitAdHocPutAway(
           ...(byWcl.get(partKey) ?? []),
         ]);
         if (candidates.length === 0) {
-          throw new Error(`part_not_found:${item.partNo}`);
-        }
-        if (candidates.length > 1) {
+          // LAST NET — scan part-exception map (owner 2026-12-22): after the
+          // normal wcl/part union matched nothing, try the maintained
+          // source→target map (wcl key first, part_no key after; exact
+          // normalized; use_count incremented in THIS tx). A hit rewrites
+          // the item keys onto the target's canonical master row — the
+          // exception never introduces new ambiguity (the target is a
+          // single wcl business key; same-wcl fan-out rows are one part).
+          // Miss → the original part_not_found stands.
+          const hit = await resolveScanException(tx, {
+            partNo: item.partNo,
+            wclItemNo: item.wclItemNo,
+          });
+          if (hit) {
+            const targetRows = await tx
+              .select({ partNo: parts.partNo, wclItemNo: parts.wclItemNo, brand: parts.brand })
+              .from(parts)
+              .where(sql`${normPartExpr(parts.wclItemNo)} = ${normalizePartNo(hit.targetKey)}`)
+              .orderBy(parts.wclItemNo);
+            if (targetRows.length > 0) {
+              match = targetRows[0];
+              // Register the canonical row so further items in this batch
+              // resolve from the in-memory maps without re-hitting the
+              // exception table.
+              pushMasterRow(byWcl, normalizePartNo(match.wclItemNo), match);
+              pushMasterRow(byPart, normalizePartNo(match.partNo), match);
+            }
+          }
+          if (!match) {
+            throw new Error(`part_not_found:${item.partNo}`);
+          }
+        } else if (candidates.length > 1) {
           throw partAmbiguousError(item.partNo, candidates.map((r) => r.wclItemNo));
+        } else {
+          match = candidates[0];
         }
-        match = candidates[0];
       }
       // Backfill canonical part_no and wcl_item_no from the master — the
       // master is authoritative once the part is matched: client-side single

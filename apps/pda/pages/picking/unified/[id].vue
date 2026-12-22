@@ -199,6 +199,7 @@ import { useToast } from "~/composables/useToast";
 import { useVisibleReload } from "~/composables/useVisibleReload";
 import { useErrorMessage } from "~/composables/errorMessage";
 import { useWarehouse } from "~/composables/useWarehouse";
+import { translateScanIdentity } from "~/composables/useScanPartExceptions";
 import { usePickingWorkLock } from "~/composables/usePickingWorkLock";
 import { useHardwareScanner } from "~/composables/useHardwareScanner";
 import { useBrandSymbologyScope } from "~/composables/useScannerConfig";
@@ -394,6 +395,10 @@ const session = usePickingScanSession({
     requiredFieldsForBrands(await getCachedSupplierQrTemplates(warehouse), brands),
   aggregate: aggregateScan,
   order: computed(() => order.value ?? null),
+  // Scan part exceptions (owner 2026-12-22): translate a scanned part key
+  // that matches no parts-master row to its mapped target wcl key before
+  // the allocation compare (cache-backed, GET /scan-part-exceptions).
+  translateMatch: (scanned) => translateScanIdentity(warehouse, scanned),
 });
 
 // Required batch fields supplement (spec 2026-12-17-brand-required-fields):

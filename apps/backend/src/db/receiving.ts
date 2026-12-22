@@ -10,6 +10,7 @@ import { emitEvent } from "./events.js";
 import { normalizePartNo, parseQrRaw } from "../decode/codecs.js";
 import { listDateCodePeriods } from "./dateCodePeriods.js";
 import { lookupPartKeyCandidates } from "./partIdentity.js";
+import { resolveScanException } from "./scanPartExceptions.js";
 import { missingRequiredFields, requiredFieldsConflict, requiredFieldsForBrands } from "./requiredFields.js";
 import { isDrawnoTableMissing, lookupPartsByDrawingNo } from "./partDrawno.js";
 import { createPutAwayTaskTx } from "./putawaytasks.js";
@@ -474,6 +475,25 @@ export async function scanReceivingOrder(
       matches = norms.size
         ? items.filter((it) => itemKeys(it).some((v) => v !== null && norms.has(normalizePartNo(v))))
         : [];
+    }
+    // LAST NET — scan part-exception map (scan_part_exceptions, owner
+    // decision 2026-12-22): after every normal resolver (master union, NCC
+    // drawno, TE candidates) matched nothing, try the maintained manual map
+    // (wcl key first, part_no key after; exact normalized; use_count
+    // incremented in THIS tx). A hit rewrites the scanned keys onto the
+    // mapping's target wcl_item_no and re-runs the same union match — the
+    // exception never introduces new ambiguity (order context still decides;
+    // no match on the target keeps the no_match failure). Miss → the
+    // original no_match stands.
+    if (matches.length === 0) {
+      const hit = await resolveScanException(tx, {
+        partNo: input.partNo ?? parsed.partNo ?? null,
+        wclItemNo: parsed.wclItemNo ?? null,
+      });
+      if (hit) {
+        const norms = new Set([normalizePartNo(hit.targetKey)]);
+        matches = items.filter((it) => itemKeys(it).some((v) => v !== null && norms.has(normalizePartNo(v))));
+      }
     }
     if (matches.length === 0) {
       throw matchConflict({ message: "no_match", candidates: items.map(toCandidate) });

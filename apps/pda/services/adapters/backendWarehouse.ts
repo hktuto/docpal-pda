@@ -69,6 +69,7 @@ import type {
   SupplierListRow,
   CountryRow,
   SupplierQrcodeTemplate,
+  ScanPartException,
   ScanDecodeInput,
   ScanDecodeResult,
   DrawnoLearnInput,
@@ -864,6 +865,12 @@ export function createBackendWarehouseService(
         barcodeTypes: row.barcodeTypes ?? null,
         brands: row.brands ?? null,
       }));
+    },
+
+    // Active scan part-exception mappings (GET /scan-part-exceptions) — the
+    // picking scan translates scanned part keys against this cache.
+    async getScanPartExceptions(): Promise<ScanPartException[]> {
+      return client.get<ScanPartException[]>("/scan-part-exceptions");
     },
 
     // Server-side label decode — templates, month-counter periods and NCC
