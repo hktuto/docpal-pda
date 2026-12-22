@@ -20,7 +20,6 @@ import { confirmReceivingArrival } from "../../db/receiving.js";
 import { insertReceivingOrder, insertPickingOrder } from "../../db/test-fixtures.js";
 import { allocateAll } from "../../db/allocate.js";
 import { newId } from "../../db/id.js";
-import { _setReceivingSubInventoryRulesForTests } from "../../config.js";
 
 process.env.DATABASE_URL = TEST_DATABASE_URL;
 
@@ -1355,76 +1354,65 @@ test("GET shipper: head org = the FIRST receiving_invoice's org (earliest wins a
   assert.ok(rows[0]!.includes("143. SHSH1"), JSON.stringify(rows[0]));
 });
 
-test("GET shipper: brandOrg = [brand]-[sub] from receivingSubInventoryRules (pattern hit / group default / no group / brandless)", async () => {
+test("GET shipper: brandOrg = [brand]-[sub] from the fixed po_no prefix map (31→SZ / 32→GZ / 33→SH / 34→BJ / 11→HK / miss / brandless)", async () => {
   await reseed(client);
   await insertPart(client.db, "B-WCL-317", "YAGEO");
-  await insertPart(client.db, "B-WCL-999", "YAGEO");
-  await insertPart(client.db, "B-WCL-ORG2", "YAGEO");
-  // org_info pairs backing the items' stock partitions and the share-group
-  // members below (FK): merging the partitions into one share group keeps
-  // the download a single xlsx (no zip) so all tags land on one sheet.
-  await insertOrgInfo(client.db, 140, "JUNK", "X1");
-  await insertOrgInfo(client.db, 143, "JUNK", "X2");
+  await insertPart(client.db, "B-WCL-327", "YAGEO");
+  await insertPart(client.db, "B-WCL-337", "YAGEO");
+  await insertPart(client.db, "B-WCL-347", "YAGEO");
+  await insertPart(client.db, "B-WCL-11", "YAGEO");
+  await insertPart(client.db, "B-WCL-HWN", "YAGEO");
+  await insertPart(client.db, "B-WCL-NULLPO", "YAGEO");
+  // The prefix map ignores org entirely — all items share one stock
+  // partition so the download stays a single xlsx (no zip).
   await insertOrgInfo(client.db, 2, "STORE1", "NHK");
-  await client.db.execute(sql`DELETE FROM sub_inventory_share_members`);
-  await client.db.execute(sql`
-    INSERT INTO sub_inventory_share_members (id, org_id, code, share_group, created_date, last_update_date)
-    VALUES
-      (${randomUUID()}, 140, 'JUNK', 'G', now(), now()),
-      (${randomUUID()}, 143, 'JUNK', 'G', now(), now()),
-      (${randomUUID()}, 2, 'STORE1', 'G', now(), now())
-  `);
   const orderId = await insertReceivingOrder(client.db, "PL-TEST-TAG", {
     order: { supplierCode: "DAITO", deliveryDate: "2026-12-23" },
     invoices: [
       {
         invoiceNo: "INV-TAG-1",
-        totalCtn: 4,
+        totalCtn: 8,
         items: [
-          // ② pattern hit → SZHK1, joined with the brand.
-          { partNo: "TAG-PART-317", wclItemNo: "B-WCL-317", poNo: "317/2026", lineQty: 100, ctnNo: "T1", orgId: 140, subInventoryCode: "JUNK" },
-          // ③ pattern miss → the group default STORE1.
-          { partNo: "TAG-PART-999", wclItemNo: "B-WCL-999", poNo: "999/XYZ", lineQty: 200, ctnNo: "T2", orgId: 143, subInventoryCode: "JUNK" },
-          // ④ org in no rule group → brand only.
-          { partNo: "TAG-PART-ORG2", wclItemNo: "B-WCL-ORG2", poNo: "317/2026", lineQty: 300, ctnNo: "T3", orgId: 2, subInventoryCode: "STORE1" },
-          // ⑤ no parts master row → no brand → sub-inventory only.
-          { partNo: "TAG-PART-BRANDLESS", poNo: "317/B", lineQty: 400, ctnNo: "T4", orgId: 140, subInventoryCode: "JUNK" },
+          { partNo: "TAG-PART-317", wclItemNo: "B-WCL-317", poNo: "317/2026", lineQty: 100, ctnNo: "T1", orgId: 2, subInventoryCode: "STORE1" },
+          { partNo: "TAG-PART-327", wclItemNo: "B-WCL-327", poNo: "327/2026", lineQty: 100, ctnNo: "T2", orgId: 2, subInventoryCode: "STORE1" },
+          { partNo: "TAG-PART-337", wclItemNo: "B-WCL-337", poNo: "337/2026", lineQty: 100, ctnNo: "T3", orgId: 2, subInventoryCode: "STORE1" },
+          { partNo: "TAG-PART-347", wclItemNo: "B-WCL-347", poNo: "347/2026", lineQty: 100, ctnNo: "T4", orgId: 2, subInventoryCode: "STORE1" },
+          { partNo: "TAG-PART-11", wclItemNo: "B-WCL-11", poNo: "11AB/W", lineQty: 100, ctnNo: "T5", orgId: 2, subInventoryCode: "STORE1" },
+          // HWN-style suffix outside the prefix table → brand only.
+          { partNo: "TAG-PART-HWN", wclItemNo: "B-WCL-HWN", poNo: "HWN123", lineQty: 100, ctnNo: "T6", orgId: 2, subInventoryCode: "STORE1" },
+          // NULL po_no → brand only.
+          { partNo: "TAG-PART-NULLPO", wclItemNo: "B-WCL-NULLPO", lineQty: 100, ctnNo: "T7", orgId: 2, subInventoryCode: "STORE1" },
+          // No parts master row → no brand → sub-inventory only.
+          { partNo: "TAG-PART-BRANDLESS", poNo: "317/B", lineQty: 100, ctnNo: "T8", orgId: 2, subInventoryCode: "STORE1" },
         ],
       },
     ],
   });
 
-  _setReceivingSubInventoryRulesForTests([
-    {
-      orgIds: [140, 143],
-      patterns: [{ poNoPattern: "317*", subInventoryCode: "SZHK1" }],
-      default: "STORE1",
-    },
-  ]);
-  try {
-    const res = await req(`/admin/receiving-orders/${orderId}/shipper`);
-    assert.equal(res.status, 200);
-    const rows = await sheetRows(await res.arrayBuffer());
-    const tagOf = (ctn: string) => {
-      const row = findRow(rows, ctn);
-      return row[row.length - 1];
-    };
-    assert.equal(tagOf("T1"), "YAGEO-SZHK1"); // ② brand + pattern hit
-    assert.equal(tagOf("T2"), "YAGEO-STORE1"); // ③ brand + group default
-    assert.equal(tagOf("T3"), "YAGEO"); // ④ no group for org 2 → brand only
-    assert.equal(tagOf("T4"), "SZHK1"); // ⑤ brandless → sub-inventory only
+  const res = await req(`/admin/receiving-orders/${orderId}/shipper`);
+  assert.equal(res.status, 200);
+  const rows = await sheetRows(await res.arrayBuffer());
+  const tagOf = (ctn: string) => {
+    const row = findRow(rows, ctn);
+    return row[row.length - 1];
+  };
+  assert.equal(tagOf("T1"), "YAGEO-SZ"); // 31 prefix (317…)
+  assert.equal(tagOf("T2"), "YAGEO-GZ"); // 32 prefix (327…)
+  assert.equal(tagOf("T3"), "YAGEO-SH"); // 33 prefix (337…)
+  assert.equal(tagOf("T4"), "YAGEO-BJ"); // 34 prefix (347…)
+  assert.equal(tagOf("T5"), "YAGEO-HK"); // 11 prefix
+  assert.equal(tagOf("T6"), "YAGEO"); // HWN suffix → no prefix hit → brand only
+  assert.equal(tagOf("T7"), "YAGEO"); // null po_no → brand only
+  assert.equal(tagOf("T8"), "SZ"); // brandless → sub-inventory only
 
-    // Finished mode shares the blockItems path — same tags.
-    const finRes = await req(`/admin/receiving-orders/${orderId}/shipper?mode=finished`);
-    assert.equal(finRes.status, 200);
-    const finRows = await sheetRows(await finRes.arrayBuffer());
-    const finTagOf = (ctn: string) => {
-      const row = findRow(finRows, ctn);
-      return row[row.length - 1];
-    };
-    assert.equal(finTagOf("T1"), "YAGEO-SZHK1");
-    assert.equal(finTagOf("T4"), "SZHK1");
-  } finally {
-    _setReceivingSubInventoryRulesForTests([]);
-  }
+  // Finished mode shares the blockItems path — same tags.
+  const finRes = await req(`/admin/receiving-orders/${orderId}/shipper?mode=finished`);
+  assert.equal(finRes.status, 200);
+  const finRows = await sheetRows(await finRes.arrayBuffer());
+  const finTagOf = (ctn: string) => {
+    const row = findRow(finRows, ctn);
+    return row[row.length - 1];
+  };
+  assert.equal(finTagOf("T1"), "YAGEO-SZ");
+  assert.equal(finTagOf("T8"), "SZ");
 });
