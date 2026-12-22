@@ -2,7 +2,18 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { parseCustomLabelCsv, parseCustomLabelAoa, REQUIRED_LABEL_COLUMNS, extractOrderNos, hashCustomLabelRows } from "~/utils/customLabelCsv";
+import {
+  parseCustomLabelCsv,
+  detectLabelDelimiter,
+  chunkRows,
+  isCustomLabelPayloadV2,
+  parseCustomLabelRowError,
+  REQUIRED_LABEL_COLUMNS,
+  extractOrderNos,
+  hashCustomLabelRows,
+  type CustomLabelPayloadV2,
+} from "~/utils/customLabelCsv";
+import { decodeLabelFileBytes } from "~/utils/customLabelCsv";
 
 // The real upload example committed for the custom-print-label handoff
 // (docs/dev-guide-zh/flows/custom-print-label.md §0.1).
@@ -142,38 +153,6 @@ describe("parseCustomLabelCsv", () => {
   });
 });
 
-describe("parseCustomLabelAoa", () => {
-  const HEADER_ZH = ["單號", "物料號", "數量", "物品序列", "標籤一", "LOTNO", "DATECODE"];
-  const HEADER_EN = ["Invoice", "Part Number", "Quantity", "Item Sequence", "Label I", "LOTNO", "DATECODE"];
-
-  it("parses a Chinese Excel export identically to the CSV path", () => {
-    const res = parseCustomLabelAoa([
-      HEADER_ZH,
-      ["A1", "P1", 25000, 1, "lbl;1153;", "L1", "20260907"],
-      ["A1", "P1", 25000, 2, "lbl;1153;", "L1", "20260907"],
-    ]);
-    expect(res.errors).toEqual([]);
-    expect(res.rows).toHaveLength(2);
-    // Numeric cells stringify so downstream Number(...) conversions behave
-    // exactly like the CSV path.
-    expect(res.rows[0]).toMatchObject({ 單號: "A1", 數量: "25000", DATECODE: "20260907" });
-  });
-
-  it("parses an English Excel export through the same header normalization", () => {
-    const res = parseCustomLabelAoa([
-      HEADER_EN,
-      ["A1", "P1", 100, 1, "lbl", "L1", "DC1"],
-    ]);
-    expect(res.errors).toEqual([]);
-    expect(res.rows[0]).toMatchObject({ 單號: "A1", 物料號: "P1", 數量: "100", 標籤一: "lbl" });
-  });
-
-  it("reports empty for a sheet with no data rows", () => {
-    expect(parseCustomLabelAoa([]).errors).toEqual([{ line: 0, kind: "empty" }]);
-    expect(parseCustomLabelAoa([HEADER_EN]).errors).toEqual([{ line: 0, kind: "empty" }]);
-  });
-});
-
 describe("custom label print archive helpers", () => {
   it("extractOrderNos: distinct 單號, blank-skipping, order-preserving", () => {
     expect(
@@ -194,5 +173,86 @@ describe("custom label print archive helpers", () => {
     expect(hashCustomLabelRows(["單號", "數量"], [{ 單號: "A1", 數量: "100" }])).not.toBe(h1);
     expect(hashCustomLabelRows(["單號"], rows)).not.toBe(h1);
     expect(h1).toMatch(/^[0-9a-f]{16}$/);
+  });
+});
+
+describe("TXT delimiter + A4 pagination helpers", () => {
+  it("detectLabelDelimiter: tab = txt, comma = csv, sniff overrides the extension", () => {
+    expect(detectLabelDelimiter("a.txt", "a\tb\n1\t2\n")).toBe("\t");
+    expect(detectLabelDelimiter("a.csv", "a,b\n1,2\n")).toBe(",");
+    // Clear majority of the other separator wins over the extension.
+    expect(detectLabelDelimiter("a.csv", "a\tb\n1\t2\n")).toBe("\t");
+    expect(detectLabelDelimiter("a.txt", "a,b\n1,2\n")).toBe(",");
+    // No separator signal at all → extension decides.
+    expect(detectLabelDelimiter("a.txt", "ab\n12\n")).toBe("\t");
+    expect(detectLabelDelimiter("a.csv", "ab\n12\n")).toBe(",");
+  });
+
+  it("chunkRows: pages of slotCount with a shorter tail", () => {
+    expect(chunkRows([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+    expect(chunkRows<number>([], 12)).toEqual([]);
+    expect(chunkRows([1], 0)).toEqual([[1]]); // slotCount guard ≥ 1
+  });
+});
+
+describe("payload v2 guard", () => {
+  it("isCustomLabelPayloadV2: version 2 + rows array only", () => {
+    const v2: CustomLabelPayloadV2 = {
+      version: 2,
+      header: ["單號"],
+      rows: [{ 單號: "A1" }],
+      overrides: [],
+      inner: null,
+      outer: null,
+    };
+    expect(isCustomLabelPayloadV2(v2)).toBe(true);
+    expect(isCustomLabelPayloadV2({ smalllabel: [], boxLabels: [] })).toBe(false);
+    expect(isCustomLabelPayloadV2({ version: 2, rows: "no" })).toBe(false);
+  });
+});
+
+describe("parseCustomLabelRowError", () => {
+  it("parses the structured 400 body and ignores other errors", () => {
+    const body = { error: "mpq_not_divisible", detail: { part: "P1", row: 3, qty: 750, mpq: 500 } };
+    expect(parseCustomLabelRowError(new Error(JSON.stringify(body)))).toEqual(body);
+    expect(parseCustomLabelRowError(new Error("plain failure"))).toBeNull();
+    expect(parseCustomLabelRowError({ error: "other" })).toBeNull();
+  });
+});
+
+describe("decodeLabelFileBytes (encoding detection)", () => {
+  const te = new TextEncoder();
+
+  it("decodes UTF-8 with and without BOM", () => {
+    const noBom = te.encode("單號,物料號\nA1,P1\n");
+    expect(decodeLabelFileBytes(noBom.buffer as ArrayBuffer)).toEqual({
+      text: "單號,物料號\nA1,P1\n",
+      encoding: "utf-8",
+    });
+    const withBom = new Uint8Array([0xef, 0xbb, 0xbf, ...noBom]);
+    expect(decodeLabelFileBytes(withBom.buffer as ArrayBuffer)).toEqual({
+      text: "單號,物料號\nA1,P1\n",
+      encoding: "utf-8",
+    });
+  });
+
+  it("falls back to GB18030 for GBK-encoded Chinese (no mojibake)", () => {
+    // "單號,物料號\n" in GBK: 86CE CC96 2C CEEF C1CF CC96 0A
+    const gbk = new Uint8Array([0x86, 0xce, 0xcc, 0x96, 0x2c, 0xce, 0xef, 0xc1, 0xcf, 0xcc, 0x96, 0x0a]);
+    const res = decodeLabelFileBytes(gbk.buffer as ArrayBuffer);
+    expect(res.encoding).toBe("gb18030");
+    expect(res.text).toBe("單號,物料號\n");
+  });
+
+  it("treats invalid-UTF8-but-valid-GB18030 bytes as gb18030", () => {
+    // 0x81 0x40 is a two-byte GB18030 sequence (U+0080 area char), invalid UTF-8.
+    const bytes = new Uint8Array([0x81, 0x40, 0x0a]);
+    const res = decodeLabelFileBytes(bytes.buffer as ArrayBuffer);
+    expect(res.encoding).toBe("gb18030");
+  });
+
+  it("pure ASCII decodes as utf-8 (ASCII is a GB18030 subset)", () => {
+    const ascii = te.encode("INVOICE,PART NUMBER\nA1,P1\n");
+    expect(decodeLabelFileBytes(ascii.buffer as ArrayBuffer).encoding).toBe("utf-8");
   });
 });

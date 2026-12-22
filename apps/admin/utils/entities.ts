@@ -217,6 +217,8 @@ export const entities: Record<string, EntityConfig> = {
           { value: "carton", label: "admin.pages.labelPrintRules.labelTypes.carton" },
           { value: "item_box", label: "admin.pages.labelPrintRules.labelTypes.item_box" },
           { value: "item", label: "admin.pages.labelPrintRules.labelTypes.item" },
+          { value: "custom_inner", label: "admin.pages.labelPrintRules.labelTypes.custom_inner" },
+          { value: "custom_outer", label: "admin.pages.labelPrintRules.labelTypes.custom_outer" },
         ],
       },
       {

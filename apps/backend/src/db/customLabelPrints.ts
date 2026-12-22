@@ -14,10 +14,17 @@
 // ---------------------------------------------------------------------------
 
 import { arrayOverlaps, desc, eq } from "drizzle-orm";
+import { HTTPException } from "hono/http-exception";
 import { queryAll, type DbOrTx } from "./query.js";
 import { customLabelPrints, type customLabelPrints as customLabelPrintsTable } from "./schema/index.js";
 import { newId } from "./id.js";
 import { now } from "./now.js";
+import {
+  isCustomLabelPayloadV2,
+  rerenderCustomLabelPayload,
+  type CustomLabelPayloadV2,
+} from "./customLabelEngine.js";
+import type { AppDb } from "../db.js";
 
 type CustomLabelPrintsRow = typeof customLabelPrintsTable.$inferSelect;
 
@@ -33,6 +40,11 @@ export interface CustomLabelPrintSummary {
   orderNos: string[];
   contentHash: string;
   filename: string | null;
+  /** Engine-built batch: the picked 內箱/外箱 rule + template ids (v2); legacy rows are null. */
+  innerRuleId: string | null;
+  outerRuleId: string | null;
+  innerTemplateId: string | null;
+  outerTemplateId: string | null;
   serialStart: number;
   labelCount: number;
   createdBy: string;
@@ -57,6 +69,10 @@ function toSummary(row: CustomLabelPrintsRow): CustomLabelPrintSummary {
     orderNos: row.orderNos,
     contentHash: row.contentHash,
     filename: row.filename,
+    innerRuleId: row.innerRuleId,
+    outerRuleId: row.outerRuleId,
+    innerTemplateId: row.innerTemplateId,
+    outerTemplateId: row.outerTemplateId,
     serialStart: row.serialStart,
     labelCount: row.labelCount,
     createdBy: row.createdBy,
@@ -95,7 +111,7 @@ export interface CreateCustomLabelPrintInput {
   orderNos: string[];
   contentHash: string;
   filename: string | null;
-  payload: CustomLabelPrintPayload;
+  payload: CustomLabelPrintPayload | CustomLabelPayloadV2;
   serialStart: number;
   labelCount: number;
 }
@@ -123,6 +139,15 @@ export async function createCustomLabelPrint(
     contentHash: input.contentHash,
     filename: input.filename,
     payload: input.payload,
+    // v2 lifts the picked 內箱/外箱 rule + template into columns; legacy keeps NULL.
+    ...(isCustomLabelPayloadV2(input.payload)
+      ? {
+          innerRuleId: input.payload.inner?.ruleId ?? null,
+          outerRuleId: input.payload.outer?.ruleId ?? null,
+          innerTemplateId: input.payload.inner?.templateId ?? null,
+          outerTemplateId: input.payload.outer?.templateId ?? null,
+        }
+      : {}),
     serialStart: input.serialStart,
     labelCount: input.labelCount,
     createdBy,
@@ -149,6 +174,10 @@ export async function listCustomLabelPrints(db: DbOrTx): Promise<CustomLabelPrin
       orderNos: customLabelPrints.orderNos,
       contentHash: customLabelPrints.contentHash,
       filename: customLabelPrints.filename,
+      innerRuleId: customLabelPrints.innerRuleId,
+      outerRuleId: customLabelPrints.outerRuleId,
+      innerTemplateId: customLabelPrints.innerTemplateId,
+      outerTemplateId: customLabelPrints.outerTemplateId,
       serialStart: customLabelPrints.serialStart,
       labelCount: customLabelPrints.labelCount,
       createdBy: customLabelPrints.createdBy,
@@ -171,4 +200,31 @@ export async function deleteCustomLabelPrint(db: DbOrTx, id: string): Promise<bo
     .where(eq(customLabelPrints.id, id))
     .returning({ id: customLabelPrints.id });
   return rows.length > 0;
+}
+
+/** Cell-level edit (owner flow 2026-12-23): replace the v2 payload's row
+ *  contexts and re-render both sides. Same row count keeps every serial;
+ *  a grown count reserves a fresh appended block per counter key (old
+ *  serials stay live); shrunk counts leave tail serials unused. Last-write
+ *  semantics — the audit trail lives in transaction_logs. Legacy records
+ *  (payload without version) are rejected — they reprint hardcoded. */
+export async function updateCustomLabelRows(
+  db: AppDb,
+  id: string,
+  rows: Record<string, string>[]
+): Promise<CustomLabelPrintRecord> {
+  const current = await getCustomLabelPrint(db, id);
+  if (!current) throw new HTTPException(404, { message: "not_found: custom label print record" });
+  if (!isCustomLabelPayloadV2(current.payload)) {
+    throw new HTTPException(409, { message: "legacy_payload_not_editable" });
+  }
+  const payload = await rerenderCustomLabelPayload(db, current.payload, rows);
+  const labelCount = payload.inner?.rendered.length ?? 0;
+  const serialStart = payload.inner?.serials[0]?.blocks[0]?.start ?? 0;
+  const updated = await db
+    .update(customLabelPrints)
+    .set({ payload, labelCount, serialStart, lastUpdateDate: now() })
+    .where(eq(customLabelPrints.id, id))
+    .returning();
+  return updated[0] as CustomLabelPrintRecord;
 }

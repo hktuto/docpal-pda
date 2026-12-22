@@ -596,3 +596,29 @@ export async function waitForPrintJob(
     await sleep(intervalMs);
   }
 }
+
+export interface A4TemplateRuntimeInfo {
+  /** A4 grid slots per sheet; null = not an a4-canvas template (label-canvas
+   *  single-slot labels have no runtime entry — one row per page). */
+  slotCount: number | null;
+  labelTemplateId?: string | null;
+}
+
+// A4 templates are static — cache per template for the session (backend
+// caches upstream too; owner 2026-12-23 custom-label pagination).
+const runtimeCache = new Map<string, A4TemplateRuntimeInfo>();
+
+/** GET /print/a4-template-runtime/:templateId — A4 grid slotCount used to
+ *  paginate printingParams into sheets. Backend answers {slotCount: null}
+ *  for label-canvas templates / upstream misses (never throws). */
+export async function a4TemplateRuntime(templateId: string): Promise<A4TemplateRuntimeInfo> {
+  const cached = runtimeCache.get(templateId);
+  if (cached) return cached;
+  const res = await fetch(`${apiBaseUrl()}/print/a4-template-runtime/${encodeURIComponent(templateId)}`, {
+    headers: authHeaders(),
+  });
+  await throwOnError(res);
+  const data = (await res.json()) as A4TemplateRuntimeInfo;
+  runtimeCache.set(templateId, data);
+  return data;
+}

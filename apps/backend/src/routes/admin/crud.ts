@@ -112,13 +112,16 @@ export function optDateCodeFormat(body: Record<string, unknown>, field: string):
   return v;
 }
 
-// Label-print rules: label_type ∈ carton | item_box | item.
-const LABEL_TYPES = new Set(["carton", "item_box", "item"]);
+// Label-print rules: label_type ∈ carton | item_box | item, plus the
+// Custom Print Label upload flow types (owner 2026-12-23) — custom_inner /
+// custom_outer rules render from uploaded TXT/CSV rows, never from picking
+// orders (filtered out of resolveLabelPrintRulesForOrder).
+const LABEL_TYPES = new Set(["carton", "item_box", "item", "custom_inner", "custom_outer"]);
 
 export function reqLabelType(body: Record<string, unknown>, field: string): string {
   const v = reqStr(body, field);
   if (!LABEL_TYPES.has(v)) {
-    throw new HTTPException(400, { message: `${field} must be one of carton|item_box|item` });
+    throw new HTTPException(400, { message: `${field} must be one of carton|item_box|item|custom_inner|custom_outer` });
   }
   return v;
 }

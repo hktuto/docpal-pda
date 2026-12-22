@@ -7,6 +7,7 @@ import {
   listPrinters,
   printFiles,
   renderPreview,
+  a4TemplateRuntime,
   type DynamicPrintBody,
 } from "../print.js";
 
@@ -81,6 +82,13 @@ printRoute.post("/print/files", async (c) => {
 
 printRoute.get("/print/jobs/:jobId", async (c) => {
   return c.json(await getPrintJob(c.req.param("jobId")));
+});
+
+// GET /print/a4-template-runtime/:templateId — A4 grid slotCount for the
+// custom-label pagination (owner 2026-12-23): proxied + cached in
+// src/print.ts; a non-A4 (label-canvas) template answers slotCount: null.
+printRoute.get("/print/a4-template-runtime/:templateId", async (c) => {
+  return c.json(await a4TemplateRuntime(c.req.param("templateId")));
 });
 
 printRoute.post("/print/preview", async (c) => {

@@ -32,13 +32,19 @@ export const adminLabelPrintRulesRoute = new Hono();
 
 /** CRUD create/update hook: absent → NULL (code-converter fallback); present
  *  → validated + normalized mapping (throws 400 with the error list — D7,
- *  a typo must never save). */
+ *  a typo must never save). Rules for the Custom Print Label upload flow
+ *  (labelType custom_inner / custom_outer) may reference the uploaded file's
+ *  CSV column headers directly — unknown non-catalog fields are allowed for
+ *  those types and validated against the real upload header at generate
+ *  time (no catalog can enumerate a file that does not exist yet). */
 export function normalizePrintParams(body: Record<string, unknown>): Record<string, string> | null {
   const raw = body.printParams;
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== "object" || Array.isArray(raw)) {
     throw new HTTPException(400, { message: "print_params must be an object of param name → expression string" });
   }
+  const labelType = typeof body.labelType === "string" ? body.labelType : "";
+  const allowCsvFields = labelType === "custom_inner" || labelType === "custom_outer";
   const entries = Object.entries(raw as Record<string, unknown>);
   const cleaned: Record<string, string> = {};
   let lookups: unknown;
@@ -56,7 +62,9 @@ export function normalizePrintParams(body: Record<string, unknown>): Record<stri
     }
     if (expr.trim() !== "") cleaned[param] = expr;
   }
-  const validation = validatePrintParams(hasLookups ? { ...cleaned, lookups } : cleaned);
+  const validation = allowCsvFields
+    ? validatePrintParams(hasLookups ? { ...cleaned, lookups } : cleaned, { allowAnyField: true })
+    : validatePrintParams(hasLookups ? { ...cleaned, lookups } : cleaned);
   if (!validation.ok) {
     throw new HTTPException(400, { message: `print_params_invalid: ${validation.errors.join("; ")}` });
   }
@@ -140,9 +148,16 @@ adminLabelPrintRulesRoute.get("/field-catalog", (c) => c.json({ fields: FIELD_CA
 
 // Save-time mapping validation: parse + catalog + transform checks, no order
 // needed. Returns ok:false with the error list (admin shows them inline).
+// Custom Print Label rule drafts (labelType custom_inner / custom_outer) may
+// reference CSV column headers — unknown fields are accepted there.
 adminLabelPrintRulesRoute.post("/validate-params", async (c) => {
   const body = await readJson(c);
-  return c.json(validatePrintParams(body.printParams));
+  const labelType = typeof body.labelType === "string" ? body.labelType : "";
+  const opts =
+    labelType === "custom_inner" || labelType === "custom_outer"
+      ? { allowAnyField: true }
+      : {};
+  return c.json(validatePrintParams(body.printParams, opts));
 });
 
 // Verify template validation + the「貼樣本 QR 內容試 parse」preview (spec

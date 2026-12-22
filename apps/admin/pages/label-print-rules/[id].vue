@@ -283,7 +283,7 @@ const saved = ref(false);
 let savedTimer: ReturnType<typeof setTimeout> | undefined;
 
 const labelTypeOptions = computed(() =>
-  ["carton", "item_box", "item"].map((value) => ({
+  ["carton", "item_box", "item", "custom_inner", "custom_outer"].map((value) => ({
     value,
     label: t(`admin.pages.labelPrintRules.labelTypes.${value}`),
   }))
