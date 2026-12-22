@@ -423,6 +423,7 @@ export default {
     colAllocatedQty: "Allocated",
     colItemStatus: "Status",
     colPoNo: "PO no",
+    sortBy: "Sort",
     status: {
       pending: "Pending",
       allocated: "Allocated",

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import type { InternalTransferAllocationRow, InternalTransferItemRow, InternalTransferOrderDetailRow } from "~/utils/flowApi";
+import type { TransferItemSortKey, TransferSortDir } from "~/utils/internalTransferSort";
+import { isTransferSortableKey, nextTransferSortDir, sortInternalTransferItems } from "~/utils/internalTransferSort";
 import TransferAllocateModal from "~/components/internal-transfer-orders/TransferAllocateModal.vue";
 
 // Detail view of one upstream-synced internal transfer order + its item
@@ -50,6 +52,31 @@ function describeError(e: any): string {
     // not JSON — fall through
   }
   return e?.message ?? String(e);
+}
+
+// --- client-side item-table sorting (detail payload is already fully ---
+// --- ordered server-side; sorting is a pure client transform) ---
+
+const sortKey = ref<TransferItemSortKey | null>(null);
+const sortDir = ref<TransferSortDir>("asc");
+const sortedItems = computed(() => sortInternalTransferItems(items.value, sortKey.value, sortDir.value));
+
+function toggleSort(key: string) {
+  if (!isTransferSortableKey(key)) return;
+  if (sortKey.value === key) {
+    const next = nextTransferSortDir(sortDir.value);
+    sortKey.value = next === null ? null : key;
+    sortDir.value = next ?? "asc";
+  } else {
+    sortKey.value = key;
+    sortDir.value = "asc";
+  }
+}
+
+/** th aria-sort value; omitted entirely for unsorted columns. */
+function ariaSort(key: string): "ascending" | "descending" | undefined {
+  if (sortKey.value !== key) return undefined;
+  return sortDir.value === "asc" ? "ascending" : "descending";
 }
 
 // --- Re-allocate (order-scoped wipe/rebuild from the from_ partition) ---
@@ -192,20 +219,52 @@ function allocationSource(a: InternalTransferAllocationRow): string {
         <table class="data">
           <thead>
             <tr>
-              <th>{{ $t("internalTransfer.colLine") }}</th>
-              <th>{{ $t("internalTransfer.colPartNo") }}</th>
-              <th>{{ $t("internalTransfer.colWclItemNo") }}</th>
-              <th class="num">{{ $t("internalTransfer.colQty") }}</th>
-              <th class="num">{{ $t("internalTransfer.colPickedQty") }}</th>
-              <th class="num">{{ $t("internalTransfer.colAllocatedQty") }}</th>
+              <th :aria-sort="ariaSort('lineNumber')">
+                <button type="button" class="th-sort" :title="$t('internalTransfer.sortBy')" @click="toggleSort('lineNumber')">
+                  {{ $t("internalTransfer.colLine") }}<span v-if="sortKey === 'lineNumber'" class="sort-arrow">{{ sortDir === "asc" ? "▲" : "▼" }}</span>
+                </button>
+              </th>
+              <th :aria-sort="ariaSort('partNo')">
+                <button type="button" class="th-sort" :title="$t('internalTransfer.sortBy')" @click="toggleSort('partNo')">
+                  {{ $t("internalTransfer.colPartNo") }}<span v-if="sortKey === 'partNo'" class="sort-arrow">{{ sortDir === "asc" ? "▲" : "▼" }}</span>
+                </button>
+              </th>
+              <th :aria-sort="ariaSort('wclItemNo')">
+                <button type="button" class="th-sort" :title="$t('internalTransfer.sortBy')" @click="toggleSort('wclItemNo')">
+                  {{ $t("internalTransfer.colWclItemNo") }}<span v-if="sortKey === 'wclItemNo'" class="sort-arrow">{{ sortDir === "asc" ? "▲" : "▼" }}</span>
+                </button>
+              </th>
+              <th class="num" :aria-sort="ariaSort('qty')">
+                <button type="button" class="th-sort" :title="$t('internalTransfer.sortBy')" @click="toggleSort('qty')">
+                  {{ $t("internalTransfer.colQty") }}<span v-if="sortKey === 'qty'" class="sort-arrow">{{ sortDir === "asc" ? "▲" : "▼" }}</span>
+                </button>
+              </th>
+              <th class="num" :aria-sort="ariaSort('pickedQty')">
+                <button type="button" class="th-sort" :title="$t('internalTransfer.sortBy')" @click="toggleSort('pickedQty')">
+                  {{ $t("internalTransfer.colPickedQty") }}<span v-if="sortKey === 'pickedQty'" class="sort-arrow">{{ sortDir === "asc" ? "▲" : "▼" }}</span>
+                </button>
+              </th>
+              <th class="num" :aria-sort="ariaSort('allocatedQty')">
+                <button type="button" class="th-sort" :title="$t('internalTransfer.sortBy')" @click="toggleSort('allocatedQty')">
+                  {{ $t("internalTransfer.colAllocatedQty") }}<span v-if="sortKey === 'allocatedQty'" class="sort-arrow">{{ sortDir === "asc" ? "▲" : "▼" }}</span>
+                </button>
+              </th>
               <th>{{ $t("internalTransfer.colAllocations") }}</th>
-              <th>{{ $t("internalTransfer.colItemStatus") }}</th>
-              <th>{{ $t("internalTransfer.colPoNo") }}</th>
+              <th :aria-sort="ariaSort('status')">
+                <button type="button" class="th-sort" :title="$t('internalTransfer.sortBy')" @click="toggleSort('status')">
+                  {{ $t("internalTransfer.colItemStatus") }}<span v-if="sortKey === 'status'" class="sort-arrow">{{ sortDir === "asc" ? "▲" : "▼" }}</span>
+                </button>
+              </th>
+              <th :aria-sort="ariaSort('poNo')">
+                <button type="button" class="th-sort" :title="$t('internalTransfer.sortBy')" @click="toggleSort('poNo')">
+                  {{ $t("internalTransfer.colPoNo") }}<span v-if="sortKey === 'poNo'" class="sort-arrow">{{ sortDir === "asc" ? "▲" : "▼" }}</span>
+                </button>
+              </th>
               <th>{{ $t("internalTransfer.colActions") }}</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in items" :key="item.id">
+            <tr v-for="item in sortedItems" :key="item.id">
               <td>{{ item.lineNumber ?? "—" }}</td>
               <td>{{ item.partNo }}</td>
               <td>{{ item.wclItemNo ?? "—" }}</td>
@@ -277,6 +336,24 @@ function allocationSource(a: InternalTransferAllocationRow): string {
 <style scoped>
 .num {
   text-align: right;
+}
+/* Sortable headers — same affordance as DataTable's .th-title.sortable */
+.th-sort {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+.th-sort:hover {
+  color: var(--brand-teal-dark);
+}
+.sort-arrow {
+  font-size: 0.5625rem;
+  margin-left: 0.1875rem;
 }
 .promise-line {
   font-size: 0.75rem;

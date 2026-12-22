@@ -423,6 +423,7 @@ export default {
     colAllocatedQty: "已分配",
     colItemStatus: "状态",
     colPoNo: "PO 号",
+    sortBy: "排序",
     status: {
       pending: "待处理",
       allocated: "已分配",
