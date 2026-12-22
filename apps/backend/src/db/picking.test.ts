@@ -3200,21 +3200,25 @@ async function packageOf(packageId: string): Promise<{ dateCode: string | null; 
   return row!;
 }
 
-test("scan date-code targeting: out-of-order exact match retargets; case B rejects unallocated stock; case C stamps the scanned code; newer rejects", async () => {
+test("scan date-code targeting: out-of-order exact match retargets; older code passes (FIFO) even when it exists in stock; strict case B only when the posted code is unrankable; newer rejects; case C stamps the scanned code", async () => {
   await reseed(client);
   const actorId = await actorIdOf();
   const orderId = await insertPickingOrder("SO-DCTARGET-1", "pending");
   const itemId = await insertPickingItem(orderId, "RK73H1JTTD1002F", 3000);
   // Allocated across three date codes (canonical 2638/2640/2641 = labels
-  // 3826/4026/4126 under the default wwyy format), plus an unallocated
-  // 2642 reel for the case-B rejection.
+  // 3826/4026/4126 under the default wwyy format), plus an unrankable "9999"
+  // allocation for the case-B rejection and unallocated 2637/2642 reels for
+  // the older-passes and case-B stock witnesses.
   const lot38 = await insertTargetingLot("2638", "L2638", 1000);
   const lot40 = await insertTargetingLot("2640", "L2640", 1000, "A0102");
   const lot41 = await insertTargetingLot("2641", "L2641", 1000, "A0103");
   const lot42 = await insertTargetingLot("2642", "L2642", 500, "A0104");
+  const lot37 = await insertTargetingLot("2637", "L2637", 500);
+  const lotWeird = await insertTargetingLot("9999", "L9999", 200);
   const alloc38 = await insertAllocation(itemId, lot38, 1000);
   const alloc40 = await insertAllocation(itemId, lot40, 1000);
   const alloc41 = await insertAllocation(itemId, lot41, 1000);
+  const allocWeird = await insertAllocation(itemId, lotWeird, 200);
 
   // Scan the NEWEST code first, posted against the OLDEST allocation — the
   // backend retargets to the exact-match allocation (case A).
@@ -3251,12 +3255,28 @@ test("scan date-code targeting: out-of-order exact match retargets; case B rejec
   assert.equal(ledgerC.length, 2);
   assert.ok(ledgerC.every((t) => t.lotId === lot38));
 
-  // Scan a code that EXISTS in stock but is NOT allocated to this order
-  // (case B): strict rejection — admin must re-allocate.
+  // Owner 2026-12-23 FIFO policy (HK 01MA41PGC4Q20K92EZ0BEW62AS): an OLDER
+  // code passes even when it exists in stock outside this order — the posted
+  // allocation is consumed and the package records the SCANNED code.
+  const resOlderInStock = await scanPickingItem(client.db, itemId, {
+    actorId,
+    allocationId: alloc38,
+    qty: 500,
+    dateCode: "3726", // canonical 2637 < posted 2638 — lot37 sits unallocated
+  });
+  assert.equal(await lotQtyOf(lot38), 0);
+  assert.equal(await allocationQtyOf(alloc38), 0);
+  assert.equal(await lotQtyOf(lot37), 500); // the unallocated reel untouched
+  const pkgOlder = await packageOf(resOlderInStock.packageIds[0]);
+  assert.equal(pkgOlder.dateCode, "2637");
+
+  // Case B now fires only when the posted side has no comparable rank: scan
+  // a parseable code against the unrankable "9999" allocation while that
+  // code exists in stock outside this order → strict rejection.
   const resB = await catchHttp(
     scanPickingItem(client.db, itemId, {
       actorId,
-      allocationId: alloc40,
+      allocationId: allocWeird,
       qty: 100,
       dateCode: "4226", // canonical 2642 = the unallocated lot42
     })
@@ -3265,14 +3285,14 @@ test("scan date-code targeting: out-of-order exact match retargets; case B rejec
   assert.equal(resB.message, "date_code_not_allocated");
   assert.equal(await lotQtyOf(lot42), 500);
 
-  // Scan a code NEWER than everything allocated and absent from stock:
-  // wrong reel → date_code_newer.
+  // Scan a code NEWER than the posted allocation's code — wrong reel →
+  // date_code_newer (rank is checked first, stock presence irrelevant).
   const resNewer = await catchHttp(
     scanPickingItem(client.db, itemId, {
       actorId,
       allocationId: alloc40,
       qty: 100,
-      dateCode: "4326", // canonical 2643 — nowhere in stock
+      dateCode: "4326", // canonical 2643 > posted 2640
     })
   );
   assert.equal(resNewer.status, 409);
@@ -3290,6 +3310,7 @@ test("reel scan date-code targeting: exact match first regardless of FIFO order;
   await insertPickingItem(orderId, "RK73H1JTTD1002F", 3000);
   const lot38 = await insertTargetingLot("2638", "L2638R", 1000);
   const lot41 = await insertTargetingLot("2641", "L2641R", 1000, "A0102");
+  const lot37 = await insertTargetingLot("2637", "L2637R", 500);
   await insertAllocation((await pickingItemIdOf(orderId, "RK73H1JTTD1002F")), lot38, 1000);
   await insertAllocation((await pickingItemIdOf(orderId, "RK73H1JTTD1002F")), lot41, 1000);
 
@@ -3319,6 +3340,23 @@ test("reel scan date-code targeting: exact match first regardless of FIFO order;
     sql`SELECT date_code AS "dateCode" FROM picking_packages WHERE id = ${res.packageIds[0]}`
   );
   assert.equal(pkg!.dateCode, "2636");
+
+  // Aggregate flow mirrors the single-item policy (owner 2026-12-23): an
+  // older code passes even when it exists unallocated in stock (lot37), and
+  // the FIFO walk still consumes the oldest allocation.
+  const resOlder = await scanPickingOrderReel(client.db, orderId, {
+    actorId,
+    partNo: "RK73H1JTTD1002F",
+    qty: 500,
+    dateCode: "3726", // canonical 2637 < earliest allocated 2638
+    barcode: "REEL-DCT-3",
+  });
+  assert.equal(await lotQtyOf(lot37), 500); // untouched witness
+  const pkgOlder = await queryGet<{ dateCode: string | null }>(
+    client.db,
+    sql`SELECT date_code AS "dateCode" FROM picking_packages WHERE id = ${resOlder.packageIds[0]}`
+  );
+  assert.equal(pkgOlder!.dateCode, "2637");
 });
 
 // --- reel scan shelf scope (HK 2026-12-18 fix) ----------------------------------
