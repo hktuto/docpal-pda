@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { AdminColumnDef } from "~/composables/useAdminTable";
+import { buildAdHocPutAwayQuery } from "~/utils/adhocPutAwayAdmin";
 
 const { t } = useI18n();
 const api = useApi();
@@ -27,6 +28,10 @@ const filterSupplier = ref("");
 const filterShelf = ref("");
 const filterFrom = ref("");
 const filterTo = ref("");
+// Keyword search (owner request 2026-12-23): matches shelf_code or any item
+// jsonb field (part_no / wcl_item_no / date code / lot code / coo / cow),
+// server-side via the list endpoint's ?q= param.
+const filterKeyword = ref("");
 
 // Supplier options for the filter dropdown
 const supplierOptions = ref<{ value: string; label: string }[]>([]);
@@ -77,15 +82,16 @@ async function load() {
   loading.value = true;
   error.value = "";
   try {
-    const params = new URLSearchParams();
-    params.set("page", String(page.value));
-    params.set("pageSize", String(pageSize.value));
-    if (filterSupplier.value) params.set("supplierCode", filterSupplier.value);
-    if (filterShelf.value) params.set("shelfCode", filterShelf.value);
-    if (filterFrom.value) params.set("from", filterFrom.value);
-    if (filterTo.value) params.set("to", filterTo.value);
     const result = await api.get<{ rows: any[]; total: number }>(
-      `/admin/ad-hoc-put-aways?${params}`
+      `/admin/ad-hoc-put-aways?${buildAdHocPutAwayQuery({
+        page: page.value,
+        pageSize: pageSize.value,
+        supplierCode: filterSupplier.value || undefined,
+        shelfCode: filterShelf.value || undefined,
+        from: filterFrom.value || undefined,
+        to: filterTo.value || undefined,
+        q: filterKeyword.value || undefined,
+      })}`
     );
     rows.value = result.rows;
     total.value = result.total;
@@ -113,6 +119,17 @@ async function loadFilterOptions() {
 // changes reset to page 1 (watcher performs the single reload).
 const { resetPageAndLoad } = usePaginationReload(pagination, load);
 
+// Debounced keyword search resets to page 1 (same wiring as
+// scan-part-exceptions; the pagination watcher performs the reload).
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
+watch(filterKeyword, () => {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => resetPageAndLoad(), 300);
+});
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer);
+});
+
 // Export ALL batches matching the current filters (server ignores paging) as
 // an xlsx download — backend GET /admin/ad-hoc-put-aways/export.
 async function exportExcel() {
@@ -120,11 +137,17 @@ async function exportExcel() {
   exporting.value = true;
   error.value = "";
   try {
-    const params = new URLSearchParams();
-    if (filterSupplier.value) params.set("supplierCode", filterSupplier.value);
-    if (filterShelf.value) params.set("shelfCode", filterShelf.value);
-    if (filterFrom.value) params.set("from", filterFrom.value);
-    if (filterTo.value) params.set("to", filterTo.value);
+    const params = buildAdHocPutAwayQuery({
+      page: 1,
+      pageSize: 1,
+      supplierCode: filterSupplier.value || undefined,
+      shelfCode: filterShelf.value || undefined,
+      from: filterFrom.value || undefined,
+      to: filterTo.value || undefined,
+      q: filterKeyword.value || undefined,
+    });
+    params.delete("page");
+    params.delete("pageSize");
     const token = localStorage.getItem("admin_token");
     const res = await fetch(`${apiBaseUrl}/admin/ad-hoc-put-aways/export?${params}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
@@ -168,18 +191,74 @@ async function deleteBatch(row: any) {
   }
 }
 
-// ---- SSE refresh: any import/delete from any console re-renders the list --
+// ---- shelf move (owner request 2026-12-23) --------------------------------
+// Move a whole batch to another shelf: the backend reverses the batch's
+// stock at the old shelf and re-credits it on the target (merged lots
+// included). Lots with picking reservations are blocked by the backend
+// (409 lot_has_allocations).
+const moveShelfDialog = ref<{ row: any; shelfCode: string } | null>(null);
+const moveShelfBusy = ref(false);
+const moveShelfError = ref("");
+const moveShelfDismiss = useOverlayDismiss(() => {
+  moveShelfDialog.value = null;
+  moveShelfError.value = "";
+});
+
+function openMoveShelf(row: any) {
+  moveShelfDialog.value = { row, shelfCode: "" };
+  moveShelfError.value = "";
+}
+
+// Target options exclude the batch's current shelf.
+const moveShelfOptions = computed(() =>
+  shelfOptions.value.filter((s) => s.value !== moveShelfDialog.value?.row.shelfCode)
+);
+
+/** Map a failed maintenance-op response body to a friendly message. */
+function opErrorMessage(e: any, blockedKey: string): string {
+  const msg = `${e?.message ?? e}`;
+  if (msg.includes("lot_has_allocations")) return t(blockedKey);
+  if (msg.includes("batch_modified")) return t("admin.pages.adHocPutAways.batchModified");
+  if (msg.includes("item_credit_not_found")) return t("admin.pages.adHocPutAways.itemEditGone");
+  return msg;
+}
+
+async function confirmMoveShelf() {
+  const dialog = moveShelfDialog.value;
+  if (!dialog || moveShelfBusy.value || !dialog.shelfCode) return;
+  moveShelfBusy.value = true;
+  moveShelfError.value = "";
+  try {
+    await api.post(`/admin/ad-hoc-put-aways/${dialog.row.id}/move-shelf`, {
+      targetShelfCode: dialog.shelfCode,
+      expectedLastUpdate: dialog.row.lastUpdateDate,
+    });
+    moveShelfDialog.value = null;
+    await load();
+  } catch (e: any) {
+    moveShelfError.value = `${t("admin.pages.adHocPutAways.moveShelfFailed")}: ${opErrorMessage(e, "admin.pages.adHocPutAways.moveShelfBlocked")}`;
+  } finally {
+    moveShelfBusy.value = false;
+  }
+}
+
+// ---- SSE refresh: any import/delete/move/item edit from any console reloads
 const { subscribe } = useAdminEvents();
-let unsubDeleted: (() => void) | undefined;
-let unsubImported: (() => void) | undefined;
+const unsubFns: Array<() => void> = [];
 onMounted(() => {
   const reload = () => load();
-  unsubDeleted = subscribe("ad_hoc_put_away.deleted", reload);
-  unsubImported = subscribe("ad_hoc_put_away.imported", reload);
+  for (const type of [
+    "ad_hoc_put_away.deleted",
+    "ad_hoc_put_away.imported",
+    "ad_hoc_put_away.shelf_moved",
+    "ad_hoc_put_away.item_removed",
+    "ad_hoc_put_away.item_updated",
+  ]) {
+    unsubFns.push(subscribe(type, reload));
+  }
 });
 onBeforeUnmount(() => {
-  unsubDeleted?.();
-  unsubImported?.();
+  unsubFns.forEach((fn) => fn());
 });
 
 // ---- import ---------------------------------------------------------------
@@ -229,6 +308,12 @@ async function runImport() {
 
     <!-- Filters -->
     <div class="filters">
+      <input
+        v-model="filterKeyword"
+        type="search"
+        class="keyword-search"
+        :placeholder="$t('admin.pages.adHocPutAways.searchPlaceholder')"
+      />
       <SearchableSelect
         v-model="filterSupplier"
         :options="supplierOptions"
@@ -321,8 +406,15 @@ async function runImport() {
       </template>
       <template #cell-actions="{ row }">
         <button
+          class="btn btn-sm"
+          :disabled="moveShelfBusy || deletingId === row.id"
+          @click="openMoveShelf(row)"
+        >
+          {{ $t("admin.pages.adHocPutAways.moveShelf") }}
+        </button>
+        <button
           class="btn btn-danger btn-sm"
-          :disabled="deletingId === row.id"
+          :disabled="deletingId === row.id || moveShelfBusy"
           @click="deleteBatch(row)"
         >
           {{ deletingId === row.id ? $t("admin.pages.adHocPutAways.deleting") : $t("admin.pages.adHocPutAways.delete") }}
@@ -332,10 +424,54 @@ async function runImport() {
         <Pager v-model:page="page" v-model:page-size="pageSize" :total="total" />
       </template>
     </DataTable>
+
+    <!-- Move-shelf dialog: pick the target shelf, backend reverses + re-applies -->
+    <div
+      v-if="moveShelfDialog"
+      class="overlay"
+      @mousedown="moveShelfDismiss.onMousedown"
+      @click="moveShelfDismiss.onClick"
+    >
+      <div class="dialog">
+        <button type="button" class="dialog-close" @click="moveShelfDialog = null" aria-label="Close">&times;</button>
+        <h2>{{ $t("admin.pages.adHocPutAways.moveShelfTitle", { id: String(moveShelfDialog.row.id).slice(0, 8) }) }}</h2>
+        <div v-if="moveShelfError" class="error-banner">{{ moveShelfError }}</div>
+        <div class="form-row">
+          <label>{{ $t("admin.pages.adHocPutAways.moveShelfFrom") }}</label>
+          <span class="move-from">{{ moveShelfDialog.row.shelfCode }}</span>
+        </div>
+        <div class="form-row">
+          <label for="adhoc-move-shelf">{{ $t("admin.pages.adHocPutAways.moveShelfNew") }}</label>
+          <SearchableSelect
+            v-model="moveShelfDialog.shelfCode"
+            :options="moveShelfOptions"
+            all-label=""
+            :aria-label="$t('admin.pages.adHocPutAways.moveShelfNew')"
+            :multiple="false"
+          />
+        </div>
+        <p class="hint">{{ $t("admin.pages.adHocPutAways.moveShelfHint") }}</p>
+        <div class="dialog-actions">
+          <button class="btn" @click="moveShelfDialog = null">
+            {{ $t("admin.common.cancel") }}
+          </button>
+          <button class="btn btn-primary" :disabled="moveShelfBusy || !moveShelfDialog.shelfCode" @click="confirmMoveShelf">
+            {{ moveShelfBusy ? $t("admin.common.saving") : $t("admin.pages.adHocPutAways.moveShelfGo") }}
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.keyword-search {
+  min-width: 15rem;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: 0.8125rem;
+}
 .filters {
   display: flex;
   gap: 0.75rem;
@@ -401,5 +537,60 @@ async function runImport() {
 .btn-sm {
   padding: 0.25rem 0.5rem;
   font-size: 0.75rem;
+}
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+.dialog {
+  background: var(--surface, #fff);
+  border-radius: var(--radius, 0.5rem);
+  padding: 1.25rem;
+  min-width: 22rem;
+  max-width: 90vw;
+  position: relative;
+}
+.dialog-close {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.75rem;
+  border: 0;
+  background: transparent;
+  font-size: 1.25rem;
+  cursor: pointer;
+  color: var(--muted-foreground, #64748b);
+}
+.dialog h2 {
+  font-size: 1rem;
+  margin: 0 0 0.75rem;
+}
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+  font-size: 0.8125rem;
+}
+.move-from {
+  font-weight: 600;
+}
+.hint {
+  font-size: 0.75rem;
+  color: var(--muted-foreground, #64748b);
+  margin: 0.25rem 0 0.75rem;
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.btn-primary {
+  background: var(--primary, #1d4ed8);
+  color: #fff;
 }
 </style>

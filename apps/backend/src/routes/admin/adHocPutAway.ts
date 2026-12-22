@@ -9,6 +9,12 @@ import {
 } from "../../db/adhocPutaway.js";
 import { deleteAdHocPutAwayBatch } from "../../db/adhocDelete.js";
 import {
+  moveAdHocPutAwayShelf,
+  deleteAdHocPutAwayItem,
+  updateAdHocPutAwayItem,
+  type AdHocUpdateItemFields,
+} from "../../db/adhocAdminEdit.js";
+import {
   importAdHocPutAwayRows,
   parseImportSheet,
 } from "../../db/adhocImport.js";
@@ -20,16 +26,18 @@ export const adHocPutAwayRoute = new Hono();
 
 /** Shared filter query params for the list + export endpoints.
  *  Supplier filter accepts both `supplierCode` (what the admin page sends,
- *  BUG-049) and the canonical `brand`. */
+ *  BUG-049) and the canonical `brand`. `q` is the keyword search
+ *  (shelf_code or any item jsonb field — owner request 2026-12-23). */
 function filterParams(c: {
   req: { query(name: string): string | undefined };
-}): { supplierCode?: string; shelfCode?: string; from?: string; to?: string } {
+}): { supplierCode?: string; shelfCode?: string; from?: string; to?: string; q?: string } {
   const supplier = c.req.query("supplierCode")?.trim() || c.req.query("brand")?.trim() || undefined;
   return {
     supplierCode: supplier,
     shelfCode: c.req.query("shelfCode")?.trim() || undefined,
     from: c.req.query("from")?.trim() || undefined,
     to: c.req.query("to")?.trim() || undefined,
+    q: c.req.query("q")?.trim() || undefined,
   };
 }
 
@@ -53,7 +61,7 @@ const EXPORT_COLUMNS: { header: string; key: keyof AdHocPutAwayExportRow | "draw
 ];
 
 // List ad-hoc put-away batches with optional filters.
-// Query params: page, pageSize, supplierCode, shelfCode, from, to
+// Query params: page, pageSize, supplierCode, shelfCode, from, to, q
 adHocPutAwayRoute.get("/", async (c) => {
   const page = Math.max(1, Number(c.req.query("page")) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(c.req.query("pageSize")) || 20));
@@ -98,6 +106,76 @@ adHocPutAwayRoute.get("/export", async (c) => {
 adHocPutAwayRoute.delete("/:id", async (c) => {
   const id = c.req.param("id");
   return c.json(await deleteAdHocPutAwayBatch(db, { id, actorId: actorFrom(c).id }));
+});
+
+// Move a whole batch to another shelf (owner request 2026-12-23): reverse &
+// re-apply the batch's stock at the target shelf (creditLotTx merges into
+// existing same-identity lots there); the batch row's shelf_code follows.
+// Body: { targetShelfCode, expectedLastUpdate? } — the lastUpdateDate the
+// page saw; a mismatch → 409 batch_modified. A lot with picking/transfer
+// reservations blocks the move (409 lot_has_allocations:<lotId>).
+adHocPutAwayRoute.post("/:id/move-shelf", async (c) => {
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  return c.json(
+    await moveAdHocPutAwayShelf(db, {
+      id,
+      targetShelfCode: String(body?.targetShelfCode ?? ""),
+      expectedLastUpdate: body?.expectedLastUpdate,
+      actorId: actorFrom(c).id,
+    })
+  );
+});
+
+// Delete ONE item of a batch (owner request 2026-12-23): reverse that item's
+// credit, drop it from the items jsonb (totalQty/itemCount follow); the rest
+// of the batch is untouched.
+adHocPutAwayRoute.delete("/:id/items/:itemIndex", async (c) => {
+  const id = c.req.param("id");
+  const itemIndex = Number(c.req.param("itemIndex"));
+  if (!Number.isInteger(itemIndex) || itemIndex < 0) {
+    throw new HTTPException(400, { message: "item_index_invalid" });
+  }
+  const body = await c.req.json().catch(() => ({}));
+  return c.json(
+    await deleteAdHocPutAwayItem(db, {
+      id,
+      itemIndex,
+      expectedLastUpdate: (body?.expectedLastUpdate ?? c.req.query("expectedLastUpdate")) || undefined,
+      actorId: actorFrom(c).id,
+    })
+  );
+});
+
+// Edit ONE item of a batch (owner request 2026-12-23): reverse the item's
+// credit, re-apply the new values (new lot identity when dateCode/lotCode/
+// coo/cow change; qty re-credits). Body:
+// { fields: { qty?, dateCode?, lotCode?, coo?, cow? }, expectedLastUpdate? }.
+// part/wcl identity and the org/sub pair never change.
+adHocPutAwayRoute.patch("/:id/items/:itemIndex", async (c) => {
+  const id = c.req.param("id");
+  const itemIndex = Number(c.req.param("itemIndex"));
+  if (!Number.isInteger(itemIndex) || itemIndex < 0) {
+    throw new HTTPException(400, { message: "item_index_invalid" });
+  }
+  const body = await c.req.json().catch(() => ({}));
+  const raw = (body?.fields ?? {}) as Record<string, unknown>;
+  const fields: AdHocUpdateItemFields = {};
+  if (raw.qty !== undefined) fields.qty = Number(raw.qty);
+  for (const key of ["dateCode", "lotCode", "coo", "cow"] as const) {
+    if (raw[key] !== undefined) {
+      fields[key] = raw[key] === null ? null : String(raw[key]);
+    }
+  }
+  return c.json(
+    await updateAdHocPutAwayItem(db, {
+      id,
+      itemIndex,
+      fields,
+      expectedLastUpdate: body?.expectedLastUpdate,
+      actorId: actorFrom(c).id,
+    })
+  );
 });
 
 // Import the inventory-import template xlsx (owner request 2026-12-18):
