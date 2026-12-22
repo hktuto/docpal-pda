@@ -1,110 +1,54 @@
-// internalTransferSort — client-side column sorting for the internal-transfer
-// detail page's item table (pure client transform over the detail payload;
-// no backend change). Covers the default payload order, the click cycle,
-// numeric vs locale-aware comparison and the never-sortable columns.
+// internalTransferSort — server-side column sort params for the
+// internal-transfer detail page's item table (owner 2026-12-23). The DB
+// collation and a JS localeCompare can disagree on ordering, so the sort
+// rides on the detail fetch (?sort=&dir=) instead of a client comparison —
+// no client-side comparator anymore. Covers the param/URL building, the
+// click cycle and the never-sortable columns.
 import { describe, expect, it } from "vitest";
-import type { InternalTransferItemRow } from "~/utils/flowApi";
 import {
-  TRANSFER_SORTABLE_KEYS,
+  TRANSFER_ITEM_SORT_KEYS,
   isTransferSortableKey,
+  internalTransferSortQuery,
   nextTransferSortDir,
-  sortInternalTransferItems,
 } from "~/utils/internalTransferSort";
 
-function item(overrides: Partial<InternalTransferItemRow>): InternalTransferItemRow {
-  return {
-    id: "item-1",
-    partNo: "PART-A",
-    wclItemNo: "WCL-A",
-    qty: 10,
-    pickedQty: 0,
-    allocatedQty: 0,
-    promisedQty: 0,
-    promisedOrders: null,
-    status: "pending",
-    poNo: null,
-    lineId: 1,
-    lineNumber: 1,
-    additionalData: null,
-    allocations: [],
-    createdDate: "2026-12-23T00:00:00.000Z",
-    lastUpdateDate: "2026-12-23T00:00:00.000Z",
-    ...overrides,
-  };
-}
-
 describe("nextTransferSortDir", () => {
-  it("cycles asc → desc → payload order", () => {
+  it("cycles asc → desc → payload default", () => {
     expect(nextTransferSortDir(null)).toBe("asc");
     expect(nextTransferSortDir("asc")).toBe("desc");
     expect(nextTransferSortDir("desc")).toBeNull();
   });
 });
 
-describe("sortInternalTransferItems", () => {
-  it("returns the payload order untouched with no active sort", () => {
-    const rows = [
-      item({ id: "a", partNo: "ZZZ", lineNumber: 9 }),
-      item({ id: "b", partNo: "AAA", lineNumber: null }),
-    ];
-    expect(sortInternalTransferItems(rows, null, "asc")).toBe(rows);
+describe("internalTransferSortQuery", () => {
+  it("no sort → no query string (payload default order)", () => {
+    expect(internalTransferSortQuery(null, "asc")).toBe("");
+    expect(internalTransferSortQuery(null, "desc")).toBe("");
   });
 
-  it("sorts text columns asc then desc (partNo)", () => {
-    const rows = [
-      item({ id: "a", partNo: "KOA-2" }),
-      item({ id: "b", partNo: "abc-1" }),
-      item({ id: "c", partNo: "KOA-10" }),
-    ];
-    // locale-aware, case-insensitive, numeric-aware: abc-1 < KOA-2 < KOA-10
-    expect(sortInternalTransferItems(rows, "partNo", "asc").map((r) => r.id)).toEqual(["b", "a", "c"]);
-    expect(sortInternalTransferItems(rows, "partNo", "desc").map((r) => r.id)).toEqual(["c", "a", "b"]);
+  it("rides sort+dir on the detail fetch, first click = asc", () => {
+    expect(internalTransferSortQuery("partNo", "asc")).toBe("?sort=partNo&dir=asc");
+    expect(internalTransferSortQuery("partNo", "desc")).toBe("?sort=partNo&dir=desc");
+    expect(internalTransferSortQuery("qty", "asc")).toBe("?sort=qty&dir=asc");
   });
 
-  it("compares numeric columns by value, not lexicographically", () => {
-    const rows = [
-      item({ id: "big", qty: 790000 }),
-      item({ id: "small", qty: 20000 }),
-      item({ id: "mid", qty: 100000 }),
-    ];
-    // String comparison would order "100000" < "20000" < "790000".
-    expect(sortInternalTransferItems(rows, "qty", "asc").map((r) => r.id)).toEqual(["small", "mid", "big"]);
-    expect(sortInternalTransferItems(rows, "qty", "desc").map((r) => r.id)).toEqual(["big", "mid", "small"]);
+  it("every whitelisted key builds a valid param pair (numeric vs text is the backend's concern)", () => {
+    for (const key of TRANSFER_ITEM_SORT_KEYS) {
+      expect(internalTransferSortQuery(key, "desc")).toBe(`?sort=${key}&dir=desc`);
+    }
   });
 
-  it("sorts the line column numerically and keeps empty line numbers last", () => {
-    const rows = [
-      item({ id: "n2", lineNumber: 2 }),
-      item({ id: "n10", lineNumber: 10 }),
-      item({ id: "n1", lineNumber: 1 }),
-      item({ id: "blank", lineNumber: null }),
-    ];
-    expect(sortInternalTransferItems(rows, "lineNumber", "asc").map((r) => r.id)).toEqual(["n1", "n2", "n10", "blank"]);
-    // NULLS LAST in both directions, like the backend's default order.
-    expect(sortInternalTransferItems(rows, "lineNumber", "desc").map((r) => r.id)).toEqual(["n10", "n2", "n1", "blank"]);
-  });
-
-  it("sorts status and poNo text with empty poNo last", () => {
-    const rows = [
-      item({ id: "p", status: "picked", poNo: "PO-2" }),
-      item({ id: "q", status: "pending", poNo: "PO-1" }),
-      item({ id: "r", status: "picked", poNo: null }),
-    ];
-    expect(sortInternalTransferItems(rows, "status", "asc").map((r) => r.id)).toEqual(["q", "p", "r"]);
-    expect(sortInternalTransferItems(rows, "poNo", "asc").map((r) => r.id)).toEqual(["q", "p", "r"]);
-  });
-
-  it("does not mutate the source rows", () => {
-    const rows = [item({ id: "b", partNo: "B" }), item({ id: "a", partNo: "A" })];
-    const sorted = sortInternalTransferItems(rows, "partNo", "asc");
-    expect(rows.map((r) => r.id)).toEqual(["b", "a"]);
-    expect(sorted.map((r) => r.id)).toEqual(["a", "b"]);
+  it("never allows the allocations or actions columns", () => {
+    expect(isTransferSortableKey("allocations")).toBe(false);
+    expect(isTransferSortableKey("actions")).toBe(false);
+    expect(isTransferSortableKey("")).toBe(false);
+    expect(internalTransferSortQuery("allocations" as never, "asc")).toBe("");
   });
 });
 
-describe("isTransferSortableKey", () => {
-  it("covers the eight sortable columns in table order", () => {
-    expect(TRANSFER_SORTABLE_KEYS).toEqual([
+describe("TRANSFER_ITEM_SORT_KEYS", () => {
+  it("covers the eight sortable columns in table order (matches the backend whitelist)", () => {
+    expect(TRANSFER_ITEM_SORT_KEYS).toEqual([
       "lineNumber",
       "partNo",
       "wclItemNo",
@@ -114,11 +58,5 @@ describe("isTransferSortableKey", () => {
       "status",
       "poNo",
     ]);
-  });
-
-  it("never allows the allocations or actions columns", () => {
-    expect(isTransferSortableKey("allocations")).toBe(false);
-    expect(isTransferSortableKey("actions")).toBe(false);
-    expect(isTransferSortableKey("")).toBe(false);
   });
 });

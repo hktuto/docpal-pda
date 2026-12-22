@@ -2207,10 +2207,21 @@ export function useFlowApi() {
       const suffix = q.toString() ? `?${q.toString()}` : "";
       return api.get<{ rows: InternalTransferOrderRow[]; total: number }>(`/admin/internal-transfer-orders${suffix}`);
     },
-    getInternalTransferOrder: (id: string) =>
-      api.get<{ order: InternalTransferOrderDetailRow; items: InternalTransferItemRow[] }>(
-        `/admin/internal-transfer-orders/${encodeURIComponent(id)}`
-      ),
+    // `params` — detail items-table ?sort=&dir= (owner 2026-12-23): the
+    // column sort rides on the fetch so the DB collation orders the rows
+    // (same move as the picking-list ?sort= override); absent → payload
+    // default order.
+    getInternalTransferOrder: (id: string, params?: { sort?: string; dir?: "asc" | "desc" }) => {
+      const q = new URLSearchParams();
+      if (params?.sort) {
+        q.set("sort", params.sort);
+        q.set("dir", params.dir ?? "asc");
+      }
+      const suffix = q.toString() ? `?${q.toString()}` : "";
+      return api.get<{ order: InternalTransferOrderDetailRow; items: InternalTransferItemRow[] }>(
+        `/admin/internal-transfer-orders/${encodeURIComponent(id)}${suffix}`
+      );
+    },
     // Internal transfer stage-1 mutations (spec
     // 2026-11-10-internal-transfer-admin-allocate-design.md): per-order
     // Re-allocate (from_-partition scoped), manual pin add/remove.

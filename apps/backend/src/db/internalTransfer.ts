@@ -62,10 +62,54 @@ export async function listInternalTransferOrders(
 
 /** One order + its item lines (each embedding its allocation rows) + the
  *  assigned delegated picking order summary. Returns null when the id is
- *  unknown. */
+ *  unknown.
+ *
+ *  `sort` — admin detail items-table ?sort=&dir= (owner 2026-12-23): the
+ *  client-side JS sort disagreed with the DB collation, so the column sort
+ *  moved server-side (same pattern as the picking-list ?sort= override).
+ *  Keys are whitelisted (routes/admin sort param helper 400s the rest);
+ *  text columns sort on the DB collation, numbers on the numeric value;
+ *  NULLS LAST in both directions, matching the default order. Absent →
+ *  the payload default `line_number NULLS LAST, part_no`. */
+export const TRANSFER_ITEM_SORT_KEYS = [
+  "lineNumber",
+  "partNo",
+  "wclItemNo",
+  "qty",
+  "pickedQty",
+  "allocatedQty",
+  "status",
+  "poNo",
+] as const;
+export type TransferItemSortKey = (typeof TRANSFER_ITEM_SORT_KEYS)[number];
+
+export interface TransferItemSort {
+  key: TransferItemSortKey;
+  dir: "asc" | "desc";
+}
+
+function transferItemSortExpr(sort: TransferItemSort) {
+  // Explicit NULLS LAST on desc too (Postgres defaults desc to NULLS FIRST).
+  const dirSql = sort.dir === "desc" ? sql`DESC NULLS LAST` : sql`ASC NULLS LAST`;
+  // Same tiebreak shape as the default order: line → part → id.
+  const tiebreak = sql`internal_transfer_items.line_number NULLS LAST, internal_transfer_items.part_no, internal_transfer_items.id`;
+  const col = {
+    lineNumber: sql`internal_transfer_items.line_number`,
+    partNo: sql`internal_transfer_items.part_no`,
+    wclItemNo: sql`internal_transfer_items.wcl_item_no`,
+    qty: sql`internal_transfer_items.qty`,
+    pickedQty: sql`internal_transfer_items.picked_qty`,
+    allocatedQty: sql`internal_transfer_items.allocated_qty`,
+    status: sql`internal_transfer_items.status`,
+    poNo: sql`internal_transfer_items.po_no`,
+  }[sort.key];
+  return sql`ORDER BY ${col} ${dirSql}, ${tiebreak}`;
+}
+
 export async function getInternalTransferOrder(
   db: DbOrTx,
-  id: string
+  id: string,
+  sort?: TransferItemSort
 ): Promise<{ order: Record<string, unknown>; items: unknown[]; packages: unknown[] } | null> {
   const order = await queryGet<Record<string, unknown>>(
     db,
@@ -112,7 +156,7 @@ export async function getInternalTransferOrder(
           GROUP BY a.internal_transfer_item_id
         ) prm ON prm.iti_id = internal_transfer_items.id
         WHERE transfer_order_id = ${id}
-        ORDER BY line_number NULLS LAST, part_no`
+        ${sort ? transferItemSortExpr(sort) : sql`ORDER BY line_number NULLS LAST, part_no`}`
   );
   // Allocation rows shaped like the picking detail's (lot / receiving embeds
   // + outdated flag) so the admin items table reuses the same

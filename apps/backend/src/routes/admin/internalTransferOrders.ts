@@ -1,7 +1,13 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { db } from "../../db.js";
-import { listInternalTransferOrders, getInternalTransferOrder } from "../../db/internalTransfer.js";
+import {
+  listInternalTransferOrders,
+  getInternalTransferOrder,
+  TRANSFER_ITEM_SORT_KEYS,
+  type TransferItemSort,
+} from "../../db/internalTransfer.js";
 import {
   allocateForInternalTransferOrder,
   addManualInternalTransferAllocation,
@@ -39,8 +45,35 @@ adminInternalTransferRoute.get("/internal-transfer-orders", async (c) => {
   );
 });
 
+/** ?sort=&dir= detail items-table order override (owner 2026-12-23): the
+ *  admin page's column sort rides on the detail fetch — a client-side JS
+ *  sort disagreed with the DB collation (same move as the picking-list
+ *  ?sort=, 843c61f7). Absent → the payload default order. Unknown keys →
+ *  400 (the frontend only sends whitelisted ids); dir without sort is
+ *  still validated so a typo surfaces instead of being silently ignored. */
+function detailSortParam(c: Context): TransferItemSort | undefined {
+  const raw = c.req.query("sort");
+  if (raw === undefined || raw === "") {
+    const orphan = c.req.query("dir");
+    if (orphan !== undefined && orphan !== "" && orphan !== "asc" && orphan !== "desc") {
+      throw new HTTPException(400, { message: `invalid dir "${orphan}" — use asc | desc` });
+    }
+    return undefined;
+  }
+  if (!(TRANSFER_ITEM_SORT_KEYS as readonly string[]).includes(raw)) {
+    throw new HTTPException(400, {
+      message: `invalid sort "${raw}" — use ${TRANSFER_ITEM_SORT_KEYS.join(" | ")}`,
+    });
+  }
+  const dirRaw = c.req.query("dir");
+  if (dirRaw !== undefined && dirRaw !== "" && dirRaw !== "asc" && dirRaw !== "desc") {
+    throw new HTTPException(400, { message: `invalid dir "${dirRaw}" — use asc | desc` });
+  }
+  return { key: raw as TransferItemSort["key"], dir: dirRaw === "desc" ? "desc" : "asc" };
+}
+
 adminInternalTransferRoute.get("/internal-transfer-orders/:id", async (c) => {
-  const detail = await getInternalTransferOrder(db, c.req.param("id"));
+  const detail = await getInternalTransferOrder(db, c.req.param("id"), detailSortParam(c));
   return detail ? c.json(detail, 200) : c.json({ error: "internal transfer order not found" }, 404);
 });
 

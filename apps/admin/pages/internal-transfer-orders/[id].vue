@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { InternalTransferAllocationRow, InternalTransferItemRow, InternalTransferOrderDetailRow } from "~/utils/flowApi";
 import type { TransferItemSortKey, TransferSortDir } from "~/utils/internalTransferSort";
-import { isTransferSortableKey, nextTransferSortDir, sortInternalTransferItems } from "~/utils/internalTransferSort";
+import { isTransferSortableKey, internalTransferSortQuery, nextTransferSortDir } from "~/utils/internalTransferSort";
 import TransferAllocateModal from "~/components/internal-transfer-orders/TransferAllocateModal.vue";
 
 // Detail view of one upstream-synced internal transfer order + its item
@@ -18,11 +18,21 @@ const items = ref<InternalTransferItemRow[]>([]);
 const loading = ref(true);
 const error = ref("");
 
+// Items-table column sort — server-side (owner 2026-12-23): the DB
+// collation orders the rows via ?sort=&dir= on the detail fetch (a JS
+// localeCompare disagreed with the DB). Click cycle asc → desc → payload
+// default; the sort keys match the backend whitelist exactly.
+const sortKey = ref<TransferItemSortKey | null>(null);
+const sortDir = ref<TransferSortDir>("asc");
+
 async function load() {
   loading.value = true;
   error.value = "";
   try {
-    const res = await flow.getInternalTransferOrder(String(route.params.id));
+    const res = await flow.getInternalTransferOrder(String(route.params.id), {
+      sort: sortKey.value ?? undefined,
+      dir: sortDir.value,
+    });
     order.value = res.order;
     items.value = res.items;
   } catch (e: any) {
@@ -32,6 +42,25 @@ async function load() {
   } finally {
     loading.value = false;
   }
+}
+
+async function toggleSort(key: string) {
+  if (!isTransferSortableKey(key)) return;
+  if (sortKey.value === key) {
+    const next = nextTransferSortDir(sortDir.value);
+    sortKey.value = next === null ? null : key;
+    sortDir.value = next ?? "asc";
+  } else {
+    sortKey.value = key;
+    sortDir.value = "asc";
+  }
+  await load();
+}
+
+/** th aria-sort value; omitted entirely for unsorted columns. */
+function ariaSort(key: string): "ascending" | "descending" | undefined {
+  if (sortKey.value !== key) return undefined;
+  return sortDir.value === "asc" ? "ascending" : "descending";
 }
 
 onMounted(load);
@@ -52,31 +81,6 @@ function describeError(e: any): string {
     // not JSON — fall through
   }
   return e?.message ?? String(e);
-}
-
-// --- client-side item-table sorting (detail payload is already fully ---
-// --- ordered server-side; sorting is a pure client transform) ---
-
-const sortKey = ref<TransferItemSortKey | null>(null);
-const sortDir = ref<TransferSortDir>("asc");
-const sortedItems = computed(() => sortInternalTransferItems(items.value, sortKey.value, sortDir.value));
-
-function toggleSort(key: string) {
-  if (!isTransferSortableKey(key)) return;
-  if (sortKey.value === key) {
-    const next = nextTransferSortDir(sortDir.value);
-    sortKey.value = next === null ? null : key;
-    sortDir.value = next ?? "asc";
-  } else {
-    sortKey.value = key;
-    sortDir.value = "asc";
-  }
-}
-
-/** th aria-sort value; omitted entirely for unsorted columns. */
-function ariaSort(key: string): "ascending" | "descending" | undefined {
-  if (sortKey.value !== key) return undefined;
-  return sortDir.value === "asc" ? "ascending" : "descending";
 }
 
 // --- Re-allocate (order-scoped wipe/rebuild from the from_ partition) ---
@@ -264,7 +268,7 @@ function allocationSource(a: InternalTransferAllocationRow): string {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="item in sortedItems" :key="item.id">
+            <tr v-for="item in items" :key="item.id">
               <td>{{ item.lineNumber ?? "—" }}</td>
               <td>{{ item.partNo }}</td>
               <td>{{ item.wclItemNo ?? "—" }}</td>
