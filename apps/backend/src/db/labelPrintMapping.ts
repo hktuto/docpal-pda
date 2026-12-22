@@ -46,7 +46,7 @@ import type { UserScopeEntry } from "./user-scope.js";
 
 export interface CatalogField {
   name: string;
-  group: "order" | "item" | "package" | "enriched" | "engine";
+  group: "order" | "item" | "package" | "enriched" | "engine" | "custom";
   description: string;
 }
 
@@ -76,6 +76,12 @@ export const FIELD_CATALOG: CatalogField[] = [
   { name: "page", group: "engine", description: "1-based page (appended by the engine when not mapped)" },
   { name: "total", group: "engine", description: "Row total (appended by the engine when not mapped)" },
   { name: "show_tail_box", group: "engine", description: "Tail-box flag (appended by the engine when not mapped)" },
+  // Custom Print Label flow (owner 2026-12-23): rules with label_type
+  // custom_inner / custom_outer render from uploaded CSV/TXT rows. Their
+  // columns are file-specific, so any field NOT in this catalog resolves
+  // from the CSV row by header name — pick this entry as the reminder and
+  // type the real column name (e.g. [物料號], [LOTNO]).
+  { name: "csv_col", group: "custom", description: "CSV column (custom print label rules) — reference an uploaded file's column header name directly, e.g. [物料號] or [LOTNO]" },
 ];
 
 const CATALOG_NAMES = new Set(FIELD_CATALOG.map((f) => f.name));
@@ -122,7 +128,10 @@ export function tokenizeExpression(expr: string): (ExprToken | string)[] {
     if (close < 0) throw new Error(`unclosed "[" (position ${open})`);
     const inner = expr.slice(open + 1, close).trim();
     if (inner === "") throw new Error(`empty bracket (position ${open})`);
-    const m = inner.match(/^([a-zA-Z0-9_]+)(?:\(([^\(\)]*)\))?$/);
+    // Field names may carry CJK + dash (Custom Print Label CSV column
+    // headers are referenced directly, e.g. [物料號], [PART-NO]); ASCII
+    // alnum + underscore covers the catalog names.
+    const m = inner.match(/^([a-zA-Z0-9_\u4e00-\u9fff-]+)(?:\(([^\(\)]*)\))?$/);
     if (!m) throw new Error(`invalid expression "${inner}" (expected [field] or [field(transform)])`);
     const field = m[1];
     let transform: string | null = null;
@@ -192,8 +201,14 @@ function validateSeqToken(param: string, args: { value: string; literal: boolean
 }
 
 /** Save-time validation (D7): every param value must be a string expression
- *  referencing catalog fields / known transforms with correct arity. */
-export function validatePrintParams(printParams: unknown): PrintParamsValidation {
+ *  referencing catalog fields / known transforms with correct arity.
+ *  `opts.customFields` widens the known-field set with the caller's extra
+ *  names (the Custom Print Label flow passes the uploaded file's CSV column
+ *  headers — no catalog entry can enumerate a file that does not exist yet). */
+export function validatePrintParams(
+  printParams: unknown,
+  opts: { customFields?: Iterable<string>; allowAnyField?: boolean } = {}
+): PrintParamsValidation {
   const errors: string[] = [];
   if (printParams === null || printParams === undefined) return { ok: true, errors };
   if (typeof printParams !== "object" || Array.isArray(printParams)) {
@@ -209,7 +224,15 @@ export function validatePrintParams(printParams: unknown): PrintParamsValidation
       ? Object.keys(rawLookups as Record<string, unknown>)
       : []
   );
-  const isKnownField = (field: string): boolean => CATALOG_NAMES.has(field) || virtualNames.has(field);
+  const customFields = new Set(opts.customFields ?? []);
+  const isKnownField = (field: string): boolean =>
+    CATALOG_NAMES.has(field) ||
+    virtualNames.has(field) ||
+    customFields.has(field) ||
+    // Custom Print Label rules (custom_inner / custom_outer) reference the
+    // uploaded file's CSV column headers — any field name is accepted at
+    // save time and checked against the real header at generate time.
+    opts.allowAnyField === true;
   for (const [param, expr] of entries) {
     // Reserved config key: virtual-field lookup definitions (label_mapping
     // tables) — an object, not an expression; validated by shape below.
@@ -596,8 +619,9 @@ const RESERVED_CHUNK_KEY = "chunkBy";
 /** seq_counters keys referenced by a mapping's `[seq(counter:<key>)]`
  *  tokens (the optional zero-pad arg is render-only and not needed here).
  *  Tokenize errors bubble up — the same uncaught syntax failure the render
- *  loop would raise. */
-function collectSeqCounterKeys(printParams: Record<string, string>): Set<string> {
+ *  loop would raise. Exported for the custom-label CSV engine (same counter
+ *  infra, owner 2026-12-23). */
+export function collectSeqCounterKeys(printParams: Record<string, string>): Set<string> {
   const keys = new Set<string>();
   for (const expr of Object.values(printParams)) {
     for (const token of tokenizeExpression(expr)) {

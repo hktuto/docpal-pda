@@ -150,13 +150,44 @@ CRUD over the `label_print_rules` table; `conditions` is a JSON object
 |---|---|---|
 | `GET /admin/label-print-rules` | — → `[rule]` | sorted `priority` asc, then `created_date` asc |
 | `GET /admin/label-print-rules/:id` | — → rule / 404 | |
-| `POST /admin/label-print-rules` | `{name, labelType, conditions, printTemplateId, priority?, active?, remark?, verifyConfig?}` → rule | `labelType` ∈ `carton|item_box|item`; `priority` default 100, `active` default true; `verifyConfig` (spec `docs/superpowers/specs/2026-12-04-label-verify-template-decode-design.md`) = `{fields: [{key, role?}], template, codeField?, codeType?}` (role omitted = the builtin role named by key, `custom` = display-only; template references only listed fields, needs ≥1 identity field; `codeType` ∈ `qr|code128`) — absent/null = legacy raw-exact-match pairing; invalid → 400 `verify_config_invalid` |
+| `POST /admin/label-print-rules` | `{name, labelType, conditions, printTemplateId, priority?, active?, remark?, verifyConfig?}` → rule | `labelType` ∈ `carton|item_box|item|custom_inner|custom_outer` (custom_* = the Custom Print Label upload flow — render from CSV rows, never matched to picking orders; their `print_params` may reference the uploaded CSV column headers, checked against the real header at generate); `priority` default 100, `active` default true; `verifyConfig` (spec `docs/superpowers/specs/2026-12-04-label-verify-template-decode-design.md`) = `{fields: [{key, role?}], template, codeField?, codeType?}` (role omitted = the builtin role named by key, `custom` = display-only; template references only listed fields, needs ≥1 identity field; `codeType` ∈ `qr|code128`) — absent/null = legacy raw-exact-match pairing; invalid → 400 `verify_config_invalid` |
 | `PATCH /admin/label-print-rules/:id` | partial rule → rule / 404 | used by the admin Activate/Deactivate row action (`{active}`); `verifyConfig` normalizes like create |
 | `DELETE /admin/label-print-rules/:id` | — → `{deleted: 1}` / 404 | |
 | `POST /admin/label-print-rules/test-match` | `{conditions, keyword?, limit?}` → `{rows: [{id, orderNo, poNo, customerCode, orgId, subInventoryCode, pickingOrderType, status}], total}` | evaluates DRAFT conditions against `picking_orders` for the edit-page match preview (`testLabelPrintRuleMatch` in `src/db/labelPrint.ts`); `keyword` ILIKEs `order_no`/`po_no`; rows ordered by `priority_seq`, `limit` default 50 cap 200, `total` = count of all matches; `supplier` condition = EXISTS over `picking_items` JOIN `parts` on `wcl_item_no` (ANY item's brand matches); 400 on invalid conditions |
-| `POST /admin/label-print-rules/validate-params` | `{printParams}` → `{ok, errors}` | mapping-grammar validation (spec `docs/superpowers/specs/2026-12-02-label-print-field-mapping-design.md`) |
+| `POST /admin/label-print-rules/validate-params` | `{printParams, labelType?}` → `{ok, errors}` | mapping-grammar validation (spec `docs/superpowers/specs/2026-12-02-label-print-field-mapping-design.md`); custom_* drafts accept CSV column fields |
 | `POST /admin/label-print-rules/preview-params` | `{printParams, chunkBy?, labelType, orderId}` → `{rows}` | rendered mapping rows against a real order |
 | `POST /admin/label-print-rules/validate-verify` | `{verifyConfig, sample?}` → `{ok, errors, parsed}` | verify-template grammar + field/format validation always; with `sample`, the trial parse returns the parsed per-field values (the「貼樣本試 parse」preview; parse failure → `ok: false` + errors) |
+
+### Admin: custom print label (engine flow)
+
+Owner 2026-12-23 — the admin uploads a TXT/CSV label file and runs the parsed
+rows through picked `label_print_rules` (label_type `custom_inner` 內箱 /
+`custom_outer` 外箱; engine rules need a usable `print_params` mapping whose
+expressions reference the uploaded file's column headers, e.g. `[物料號]`).
+One CSV row = one row context, chunked by the per-part MPQ (non-divisible →
+400 with part+mpq+qty, no fractional tail label); serials come from
+`[seq(counter:<key>,pad)]` (seq_counters; weekly reset matches the legacy
+`custom_label_weekly_serial` semantics). Archive payload v2
+(`{version:2, header, rows, overrides, inner, outer}`) stores the chunked
+cell-edit contexts + rendered rows + serial blocks; legacy
+`{smalllabel, boxLabels}` records reprint hardcoded (`a4-lwxy-3-4`/`rohs-7`),
+never migrated. A4 grid pagination reads
+`GET /print/a4-template-runtime/:templateId` (slotCount, cached
+backend-side; label-canvas = one flat row per page). Engine:
+`src/db/customLabelEngine.ts` (reuses renderExpression / transforms /
+lookups / seq infra from `labelPrintMapping.ts`); spec
+`docs/superpowers/specs/2026-12-23-custom-label-engine-flow-design.md`.
+
+| Endpoint | Body → Response | Note |
+|---|---|---|
+| `POST /admin/custom-label-prints/generate` | `{header, rows, innerRuleId, outerRuleId?, overrides?, filename?}` → `{payload(v2), orderNos, labelCount, serialStart}` | runs the rows through the engine (rule must be active + internal + custom_* + usable mapping; unknown CSV field → 400 `print_params_invalid` naming the field; MPQ errors → 400 `{error: mpq_missing|mpq_not_divisible|qty_invalid, detail:{part,row,qty,mpq?}}`) |
+| `POST /admin/custom-label-prints/mpq-lookup` | `{partKeys}` → `{results:[{partKey, mpq, moq}]}` | parts-master prefill for the confirm dialog |
+| `POST /admin/custom-label-prints/resolve` | `{orderNos, contentHash}` → `{mode: reuse|conflict|new, record?}` | same-hash reuse first, then any order_no overlap → conflict (newest blocking record) |
+| `POST /admin/custom-label-prints` | `{orderNos, contentHash, payload, serialStart, labelCount, filename?}` → 201 created / 200 reuse / 409 `order_already_printed {record}` | archive before the first print job (legacy and v2 payloads both accepted verbatim) |
+| `GET /admin/custom-label-prints` | — → `[summary]` | no payload column; v2 rows carry the picked rule/template ids |
+| `GET /admin/custom-label-prints/:id` | — → record | full record incl. payload (reprint) |
+| `PUT /admin/custom-label-prints/:id/rows` | `{rows}` → record | cell-level edit (v2 only; legacy → 409 `legacy_payload_not_editable`): re-renders both sides — same row count keeps every serial, a grown count appends fresh serial blocks per counter key, a shrunk count leaves tail serials unused; last-write update |
+| `DELETE /admin/custom-label-prints/:id` | — → `{ok}` | releases the order_no lock |
 
 ### Admin: inventory labels
 

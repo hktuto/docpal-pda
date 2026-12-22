@@ -136,3 +136,48 @@ export async function renderPreview(payload: {
     READ_TIMEOUT_MS,
   );
 }
+
+export interface A4TemplateRuntime {
+  /** A4 grid slots per sheet; null = not an a4-canvas template (label-canvas
+   *  single-slot labels have no runtime entry — one row per page). */
+  slotCount: number | null;
+  /** Associated label template (upstream runtime field) when present. */
+  labelTemplateId?: string | null;
+}
+
+// A4 templates are static — cache the runtime lookup (owner 2026-12-23:
+// the custom-label A4 grid pagination reads slotCount per template).
+const runtimeCache = new Map<string, A4TemplateRuntime>();
+const cachedAt = new Map<string, number>();
+const RUNTIME_CACHE_TTL_MS = 10 * 60_000;
+
+/** GET /api/v1/a4-templates/{templateId}/runtime — A4 grid slotCount for the
+ *  client-side pagination. Upstream failure / non-a4 template →
+ *  {slotCount: null} (never 502 — the client falls back to its default). */
+export async function a4TemplateRuntime(templateId: string): Promise<A4TemplateRuntime> {
+  const cached = runtimeCache.get(templateId);
+  if (cached && Date.now() - (cachedAt.get(templateId) ?? 0) < RUNTIME_CACHE_TTL_MS) return cached;
+  let result: A4TemplateRuntime;
+  try {
+    const data = await callPrintService(
+      `/api/v1/a4-templates/${encodeURIComponent(templateId)}/runtime`,
+      {},
+      READ_TIMEOUT_MS,
+    );
+    const raw = data as { slotCount?: unknown; labelTemplate?: unknown };
+    const slot = Number(raw?.slotCount);
+    const labelTemplateId =
+      raw?.labelTemplate && typeof raw.labelTemplate === "object" && "id" in (raw.labelTemplate as object)
+        ? String((raw.labelTemplate as { id?: unknown }).id ?? "") || null
+        : null;
+    result = { slotCount: Number.isFinite(slot) && slot > 0 ? slot : null, labelTemplateId };
+  } catch {
+    // Not an A4 template (or the service is down) — the client treats this
+    // as label-canvas single-slot pagination; the short TTL keeps a
+    // transient outage from sticking for the whole cache lifetime.
+    result = { slotCount: null };
+  }
+  runtimeCache.set(templateId, result);
+  cachedAt.set(templateId, Date.now());
+  return result;
+}

@@ -146,7 +146,7 @@ async function downloadScanExcel() {
     )];
     if (wclKeys.length > 0) {
       try {
-        const results = await lookupCustItemNumbers(wclKeys.map((wclItemNo) => ({ "單號": order.value!.orderNo, 物料號: wclItemNo })));
+        const results = await lookupCustItemNumbers(wclKeys.map((wclItemNo) => ({ orderNo: order.value!.orderNo, wclItemNo })));
         aoaInput.custItemByWcl = Object.fromEntries(
           results.map((r) => [r.wclItemNo, { custItemNumber: r.custItemNumber, moq: r.moq }])
         );

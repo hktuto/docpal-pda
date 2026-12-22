@@ -3,11 +3,11 @@ tags: [dev-guide-zh, flow]
 aliases: [自訂列印標籤, Custom Print Label]
 ---
 
-# 自訂列印標籤 Custom Print Label(交接中,未實作)
+# 自訂列印標籤 Custom Print Label
 
-**現況:只有佔位頁。** 頁面能選 CSV、顯示檔名/大小,沒有解析、沒有組裝、沒有列印。後端**沒有任何改動**——現有泛用代理 `POST /print/dynamic` 已夠用,不需要新後端路由(見 §3)。
+> **2026-12-23 已改行 label print rule engine(config 驅動)。** 以下 2026-11 交接稿的「未實作/建議做法」段落只作歷史參考;現行做法:上傳 TXT/CSV(UTF-8/GB18030 自動偵測、tab/逗號自動判)→ 確認對話揀 內箱/外箱 `label_print_rules`(`custom_inner`/`custom_outer`,`print_params` 直接引用 CSV 欄名)+ 每款 part 揀 MPQ(parts master 預填)→ `POST /admin/custom-label-prints/generate` 由 engine 拆行/取號(`[seq(counter:…)]`)→ 打印/PDF(A4 分頁按 `GET /print/a4-template-runtime` slotCount)。存底 payload v2 支援歷史頁 cell 級編輯後再輸出(加行補新 serial,舊 serial 唔失效);舊 `{smalllabel, boxLabels}` 紀錄照 hardcoded 路徑重印。spec:`docs/superpowers/specs/2026-12-23-custom-label-engine-flow-design.md`。
 
-給接手的開發者:先寫 spec + plan(`docs/superpowers/specs/`、`plans/`,見 AGENTS.md §Feature workflow),再動手。
+**2026-11 交接稿(歷史):** 當時只有佔位頁,建議走泛用代理 `POST /print/dynamic`;實作最終改為 engine 方案(見上)。
 
 ## 0. 需求素材(已複製入 repo,原檔是 email 附件會消失)
 

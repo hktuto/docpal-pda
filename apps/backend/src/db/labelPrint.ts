@@ -213,6 +213,10 @@ export async function resolveLabelPrintRulesForOrder(
              verify_config AS "verifyConfig"
       FROM label_print_rules
       WHERE active
+        -- custom_inner / custom_outer belong to the admin Custom Print Label
+        -- upload flow (owner 2026-12-23) — they render from CSV rows, never
+        -- from picking orders; exclude them from the order-side resolution.
+        AND label_type NOT LIKE 'custom_%'
       ORDER BY priority ASC, created_date ASC
     `
   );
