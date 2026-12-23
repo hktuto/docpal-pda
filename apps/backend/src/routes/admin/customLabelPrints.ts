@@ -157,7 +157,7 @@ adminCustomLabelPrintsRoute.post("/generate", async (c) => {
     const result = await buildCustomLabelPayload(db, { header, rows, inner, outer, overrides });
     return c.json({ ...result, filename }, 200);
   } catch (e) {
-    if (e instanceof HTTPException && e.status === 400 && /^(mpq_missing|mpq_not_divisible|qty_invalid):/.test(e.message)) {
+    if (e instanceof HTTPException && e.status === 400 && /^(mpq_missing|mpq_not_divisible|qty_invalid|item_sequence_missing):/.test(e.message)) {
       const sep = e.message.indexOf(":");
       return c.json(
         { error: e.message.slice(0, sep), detail: JSON.parse(e.message.slice(sep + 1).trim()) },

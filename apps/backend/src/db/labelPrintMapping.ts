@@ -242,6 +242,14 @@ export function validatePrintParams(
       errors.push(...validateLabelLookups(expr).map((e) => `${param}: ${e}`));
       continue;
     }
+    // Reserved config key: the custom-label row-chunking mode — a plain
+    // enum string, not an expression.
+    if (param === RESERVED_CHUNK_MODE_KEY) {
+      if (expr !== "mpq" && expr !== "box") {
+        errors.push(`${param}: must be "mpq" or "box"`);
+      }
+      continue;
+    }
     if (typeof expr !== "string") {
       errors.push(`${param}: expression must be a string`);
       continue;
@@ -678,6 +686,14 @@ function finalizeRows(
  *  off per print run — D3. */
 const RESERVED_CHUNK_KEY = "chunkBy";
 
+/** Reserved mapping key a rule uses to declare its ROW-CHUNKING mode for
+ *  the Custom Print Label engine (owner 2026-12-23): "mpq" = per-part MPQ
+ *  chunking (inner-box default), "box" = box grouping over the CSV
+ *  物品序列 column (outer-box). NOT a printable param — stripped from the
+ *  rendered rows in both the custom engine and the picking engine, and
+ *  shape-checked at save time by validatePrintParams. */
+export const RESERVED_CHUNK_MODE_KEY = "chunkMode";
+
 /** seq_counters keys referenced by a mapping's `[seq(counter:<key>)]`
  *  tokens (the optional zero-pad arg is render-only and not needed here).
  *  Tokenize errors bubble up — the same uncaught syntax failure the render
@@ -715,6 +731,9 @@ export async function buildMappedLabelPrintParams(
       : null;
   const printParams: Record<string, string> = { ...rawParams };
   delete printParams[RESERVED_CHUNK_KEY];
+  // Custom-label reserved key — unknown to the picking engine; never let it
+  // leak into the rendered params (owner 2026-12-23 per-side chunking).
+  delete printParams[RESERVED_CHUNK_MODE_KEY];
   // Reserved config key: virtual-field lookups against label_mapping rows
   // (owner 2026-12-08). Resolved into row values after the contexts build.
   const lookups = parseLabelLookups(rawParams);

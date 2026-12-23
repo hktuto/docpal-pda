@@ -60,7 +60,7 @@ const deriveBroken = ref("");
 const qrParamOptions = computed(() =>
   form.printParams
     .map((r) => r.param.trim())
-    .filter((p) => p !== "" && p !== "chunkBy")
+    .filter((p) => p !== "" && p !== "chunkBy" && p !== "chunkMode")
 );
 
 function draftPrintParams(): Record<string, string> | null {
