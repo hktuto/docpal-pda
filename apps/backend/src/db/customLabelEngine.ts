@@ -254,6 +254,7 @@ function chunkRows(
       ...row,
       qty: String(mpq),
       [PART_KEY_FIELD]: partKey,
+      order_no: orderNoOfRow(row),
       part_no: e?.partNo ?? "",
       brand: e?.brand ?? "",
       moq: e?.moq != null ? String(e.moq) : "",

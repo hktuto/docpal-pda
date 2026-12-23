@@ -29,6 +29,7 @@ const ROWS = [
 
 const INNER_PARAMS = {
   inv_no: "[單號]",
+  order_no_shared: "[order_no]",
   part: "[物料號]",
   lot: "[LOTNO]",
   lot_upper: "[LOTNO(upper)]",
@@ -165,10 +166,12 @@ test("generate: CSV resolve + MPQ chunking + serial block + transforms + engine 
   assert.deepEqual(payload.inner.serials, [{ key: COUNTER_KEY, blocks: [{ start: 1, count: 11 }] }]);
 
   // CSV columns resolve verbatim; qty is the chunk qty; part_no enriched.
+  // order_no (shared name) renders the 單號 value — same as [單號].
   assert.deepEqual(
     { ...payload.inner.rendered[0], page: undefined, total: undefined, show_tail_box: undefined },
-    { inv_no: "HK2612-0901", part: P1, lot: "L1", lot_upper: "L1", part_no: "PN-1", qty: "500", reel: "71279000001", page: undefined, total: undefined, show_tail_box: undefined }
+    { inv_no: "HK2612-0901", order_no_shared: "HK2612-0901", part: P1, lot: "L1", lot_upper: "L1", part_no: "PN-1", qty: "500", reel: "71279000001", page: undefined, total: undefined, show_tail_box: undefined }
   );
+  assert.equal(payload.inner.rendered[0].order_no_shared, payload.inner.rendered[0].inv_no);
   // Serial per chunked row, zero-padded 6.
   assert.equal(payload.inner.rendered[10].reel, "71279000011");
   // Outer rule: engine page/total appended.
