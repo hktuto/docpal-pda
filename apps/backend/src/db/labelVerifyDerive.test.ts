@@ -87,6 +87,10 @@ test("derive: non-invertible structures are rejected with a named error", () => 
   const seq = deriveVerifyTemplateFromExpression("[seq(run)];[part_no]");
   assert.equal(seq.ok, false);
   assert.match(seq.error, /seq/);
+  // slice cuts characters away — no inverse parse; same rejection.
+  const slice = deriveVerifyTemplateFromExpression("[slice(cus_item_no,-3)]");
+  assert.equal(slice.ok, false);
+  assert.match(slice.error, /slice/);
   // Persistent counter scopes are engine counters too — same rejection.
   const counter = deriveVerifyTemplateFromExpression("[seq(counter:changda_daily_serial,3)];[part_no]");
   assert.equal(counter.ok, false);

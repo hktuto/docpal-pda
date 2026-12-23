@@ -117,6 +117,47 @@ test("renderExpression: substitution, literals, transforms, seq counters, unknow
   );
 });
 
+test("validatePrintParams: slice helper — field + integer start/end, space tolerant", () => {
+  assert.deepEqual(
+    validatePrintParams({
+      a: "[slice(cus_item_no,-3)]",
+      b: "[slice(cus_item_no, -3)]",
+      c: "[slice(wcl_item_no,2)]",
+      d: "[slice(cus_item_no,0,5)]",
+      e: "SN-[slice(cus_item_no,-3)]-END",
+    }),
+    { ok: true, errors: [] }
+  );
+  assert.ok(validatePrintParams({ a: "[slice(cus_item_no)]" }).errors[0].includes("needs a field + integer start"));
+  assert.ok(validatePrintParams({ a: "[slice(cus_item_no,-3,abc)]" }).errors[0].includes("must be integers"));
+  assert.ok(validatePrintParams({ a: "[slice(cus_item_no,-3,1,2)]" }).errors[0].includes("needs a field + integer start"));
+  assert.ok(validatePrintParams({ a: "[slice(nope,-3)]" }).errors[0].includes('unknown field "nope"'));
+});
+
+test("renderExpression: slice helper — JS String.prototype.slice semantics", () => {
+  const row = { values: { cus_item_no: "ABC-12345", wcl_item_no: "W", empty: "" } };
+  // Negative index counts from the tail.
+  assert.equal(renderExpression("[slice(cus_item_no,-3)]", row, () => "1"), "345");
+  // Positive start cuts to the end.
+  assert.equal(renderExpression("[slice(cus_item_no,2)]", row, () => "1"), "C-12345");
+  // Explicit end index.
+  assert.equal(renderExpression("[slice(cus_item_no,0,3)]", row, () => "1"), "ABC");
+  // Whitespace after the comma is tolerated.
+  assert.equal(renderExpression("[slice(cus_item_no, -3)]", row, () => "1"), "345");
+  // Negative start past the head clamps to the whole value (JS semantics).
+  assert.equal(renderExpression("[slice(wcl_item_no,-3)]", row, () => "1"), "W");
+  // Start beyond the length → "" (JS semantics, never throws).
+  assert.equal(renderExpression("[slice(wcl_item_no,2)]", row, () => "1"), "");
+  // Empty value → "".
+  assert.equal(renderExpression("[slice(empty,-3)]", row, () => "1"), "");
+  // Embedded in a larger expression.
+  assert.equal(renderExpression("SN-[slice(cus_item_no,-3)]-X", row, () => "1"), "SN-345-X");
+  // Unknown field inside slice → hard 400 (D7).
+  assert.throws(() => renderExpression("[slice(nope,-3)]", row, () => "1"), (e: unknown) =>
+    e instanceof HTTPException && e.message.includes("nope")
+  );
+});
+
 test("validatePrintParams: date pattern offset args — integers accepted, everything else rejected", () => {
   assert.deepEqual(
     validatePrintParams({

@@ -125,6 +125,11 @@ test("validateLabelLookups: shape, catalog names and collisions", () => {
   assert.ok(
     validateLabelLookups({ qty: { table: "t", from: "part_no" } }).some((e) => e.includes("collides"))
   );
+  // …nor an engine helper name (seq/pipejoin/slice — [slice(...)] is a
+  // helper token, never a field reference).
+  assert.ok(
+    validateLabelLookups({ slice: { table: "t", from: "part_no" } }).some((e) => e.includes("engine helper"))
+  );
   assert.ok(validateLabelLookups([]).length > 0);
 });
 

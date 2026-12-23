@@ -84,6 +84,12 @@ export function deriveVerifyTemplateFromExpression(expr: string): DeriveResult {
         error: "[seq(...)] is not derivable — engine counters have no stable expected value; switch this rule to a manual template",
       };
     }
+    if (field === "slice") {
+      return {
+        ok: false,
+        error: "[slice(...)] is not derivable — a substring cut has no inverse a template parse could restore; switch this rule to a manual template",
+      };
+    }
     if (seen.has(field)) {
       return { ok: false, error: `field [${field}] appears twice — template field keys must be unique` };
     }

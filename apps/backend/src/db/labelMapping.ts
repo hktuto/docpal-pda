@@ -22,6 +22,12 @@ import { CATALOG_FIELD_NAMES } from "./labelPrintMapping.js";
 
 export const RESERVED_LOOKUPS_KEY = "lookups";
 
+/** Engine helper names — expression tokens shaped `[name(...)]` are
+ *  interpreted as helpers, never as field references, so a virtual field
+ *  may not shadow them (a `lookups` entry named `slice` would be
+ *  unreachable). */
+const RESERVED_HELPER_FIELD_NAMES = new Set(["seq", "pipejoin", "slice"]);
+
 /** Direct lookup expression form: a whole param expression of "@table"
  *  resolves the param straight from that label_mapping table (key from the
  *  table's key_fields). The simple path for the common one-param-one-table
@@ -190,6 +196,10 @@ export function validateLabelLookups(lookups: unknown): string[] {
     }
     if (CATALOG_FIELD_NAMES.has(virtual)) {
       errors.push(`lookups.${virtual}: name collides with a catalog field`);
+      continue;
+    }
+    if (RESERVED_HELPER_FIELD_NAMES.has(virtual)) {
+      errors.push(`lookups.${virtual}: name collides with an engine helper (seq/pipejoin/slice)`);
       continue;
     }
     if (typeof def !== "object" || def === null || Array.isArray(def)) {

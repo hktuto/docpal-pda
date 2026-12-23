@@ -108,11 +108,13 @@ export interface ExprToken {
   args: { value: string; literal: boolean }[];
 }
 
-/** "[field]" / "[field(transform)]" / "[pipejoin('#',field,'lit',…)]" tokens
- *  plus the literal text between them. Unknown syntax throws (validated at
- *  save time). Paren contents are interpreted per field: `seq` takes a scope
- *  name, `pipejoin` takes a quoted separator + quoted literals / field
- *  names, every other field takes a transform name (no args). */
+/** "[field]" / "[field(transform)]" / "[pipejoin('#',field,'lit',…)]" /
+ *  "[slice(field,start[,end])]" tokens plus the literal text between them.
+ *  Unknown syntax throws (validated at save time). Paren contents are
+ *  interpreted per field: `seq` takes a scope name, `pipejoin` takes a
+ *  quoted separator + quoted literals / field names, `slice` takes a field
+ *  name + integer indices, every other field takes a transform name (no
+ *  args). */
 export function tokenizeExpression(expr: string): (ExprToken | string)[] {
   const out: (ExprToken | string)[] = [];
   let literal = "";
@@ -145,7 +147,7 @@ export function tokenizeExpression(expr: string): (ExprToken | string)[] {
           }
           return { value: t, literal: false };
         });
-      } else if (field === "seq") {
+      } else if (field === "seq" || field === "slice") {
         args = m[2].split(",").map((t) => ({ value: t.trim(), literal: false }));
       } else {
         transform = m[2].trim();
@@ -273,7 +275,7 @@ export function validatePrintParams(
         errors.push(...validateSeqToken(param, args));
         continue;
       }
-      if (field !== "pipejoin" && !isKnownField(field)) errors.push(`${param}: unknown field "${field}"`);
+      if (field !== "pipejoin" && field !== "slice" && !isKnownField(field)) errors.push(`${param}: unknown field "${field}"`);
       if (field === "pipejoin") {
         // [pipejoin('#',field,'lit',…)] — quoted first arg = the separator;
         // remaining args are field names or quoted literals, joined skipping
@@ -285,6 +287,21 @@ export function validatePrintParams(
           if (!a.literal && !isKnownField(a.value)) {
             errors.push(`${param}: pipejoin: unknown field "${a.value}"`);
           }
+        }
+        continue;
+      }
+      if (field === "slice") {
+        // [slice(field,start[,end])] — JS String.prototype.slice over a
+        // field's value (negative indices count from the tail). The first
+        // arg is a field name (catalog / virtual / custom), the remaining
+        // one or two args are integer indices; whitespace after the commas
+        // is trimmed by the tokenizer.
+        if (args.length < 2 || args.length > 3) {
+          errors.push(`${param}: [slice(...)] needs a field + integer start (optionally end) — [slice(field,-3)] / [slice(field,2,5)]`);
+        } else if (!isKnownField(args[0].value)) {
+          errors.push(`${param}: slice: unknown field "${args[0].value}"`);
+        } else if (!/^[+-]?\d+$/.test(args[1].value) || (args.length === 3 && !/^[+-]?\d+$/.test(args[2].value))) {
+          errors.push(`${param}: [slice(...)] start/end must be integers (negative counts from the tail)`);
         }
         continue;
       }
@@ -390,6 +407,19 @@ export function renderExpression(
         if (v !== "") parts.push(v);
       }
       out += parts.join(token.args[0].value);
+    }
+    else if (token.field === "slice") {
+      // [slice(field,start[,end])] — JS String.prototype.slice semantics:
+      // negative indices count from the tail; an empty value or an index
+      // past the string length renders "" (never throws).
+      const [fieldArg, startArg, endArg] = token.args;
+      if (!(fieldArg.value in row.values)) {
+        throw new HTTPException(400, { message: `print_params_unknown_field: ${fieldArg.value}` });
+      }
+      const v = row.values[fieldArg.value];
+      const start = Number(startArg.value);
+      const end = endArg ? Number(endArg.value) : undefined;
+      out += end === undefined ? v.slice(start) : v.slice(start, end);
     }
     else {
       if (!(token.field in row.values)) {
