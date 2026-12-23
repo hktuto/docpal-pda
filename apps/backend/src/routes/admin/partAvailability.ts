@@ -38,8 +38,8 @@ import { deliveryDateText } from "../../db/dates.js";
 // `transferItemId` params: the context is then resolved server-side per item
 // via the engine's transfer conversion (resolveDemandLocation — a tn line
 // searches its from_subinventory source partition, not the order's destination
-// pair; transferFromScope — an internal transfer order searches its
-// tn-converted source partition, not the synced foreign from_ pair) and echoed
+// pair; transferFromScope — an internal transfer order searches its raw from_
+// pair, share-group widened) and echoed
 // back as `context` for the dialog's highlight/display.
 
 interface StockRow {
@@ -177,8 +177,9 @@ async function resolvePickingItemContext(pickingItemIds: string[]): Promise<Loca
 
 // Same server-side context resolution for internal transfer items — the
 // dialog passes transferItemId and the order's from_ pair goes through
-// transferFromScope (tn conversion), so the highlighted rows are exactly the
-// rows allocateForInternalTransferOrder can source.
+// transferFromScope (the raw pair, share-group widened; foreign offices
+// without their own rule group keep the tn conversion), so the highlighted
+// rows are exactly the rows allocateForInternalTransferOrder can source.
 async function resolveTransferItemContext(transferItemIds: string[]): Promise<LocationMatchContext | null> {
   if (transferItemIds.length === 0) return null;
   const rows = await queryAll<{
@@ -195,7 +196,7 @@ async function resolveTransferItemContext(transferItemIds: string[]): Promise<Lo
         WHERE ${inArray(sql`i.id`, transferItemIds)}`
   );
   if (rows.length === 0) return null;
-  const scopes = await Promise.all(rows.map((r) => transferFromScope(db, r)));
+  const scopes = rows.map((r) => transferFromScope(r));
   const first = scopes[0];
   const same = scopes.every(
     (s) => s.orgId === first.orgId && s.subInventoryCode === first.subInventoryCode

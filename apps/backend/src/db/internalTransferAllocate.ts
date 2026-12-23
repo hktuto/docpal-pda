@@ -7,13 +7,13 @@ import { internalTransferAllocations, inventoryTransactions } from "./schema/ind
 import { emitEvent } from "./events.js";
 import { now } from "./now.js";
 import { allowDockStock } from "../config.js";
-import { matchSubInventoryRule } from "./receiving.js";
 import { receivingSubInventoryRules } from "../config.js";
 import { logTransition, recomputeLot } from "./picking.js";
 import {
   loadLotSources,
   workLockExpiry,
   resolveFromSubinventoryLocation,
+  resolveDemandLocation,
   refreshAllocationStatus,
   resolveTransferSupplyPair,
   transferSupplyPairMatches,
@@ -29,12 +29,12 @@ import { archiveAllocationDeletes } from "./allocationHistory.js";
 // An internal transfer order is a DEMAND exactly like a picking order: admin
 // presses per-order Re-allocate, sources are restricted to the order's from_
 // (org_id, sub_inventory_code) pair (share-group widened, NULL pair =
-// org-agnostic — the same rule as the picking engine). The pair goes through
-// the tn conversion first (transferFromScope — from_subinventory → Org rule,
-// spec 2026-09-03): upstream syncs foreign ERP offices as from_org_id
-// (e.g. 143/STORE1 while the stock physically sits in another org's
-// partition), so a group listing the code re-scopes to that group's org with
-// the sub resolved by the receiving rules; already-local pairs stay raw.
+// org-agnostic — the same rule as the picking engine). The pair resolves via
+// transferFromScope: the order's OWN raw synced from_ pair (owner rule
+// 2026-12-23 — the source never looks at order_no/po_no receiving rules),
+// except for foreign ERP offices whose stock intentionally lives in another
+// org's partition, which keep the tn conversion (from_subinventory → Org
+// rule, spec 2026-09-03) without the po_no-based sub resolution.
 //
 // Mirrors allocateAll/allocateForPickingOrder's wipe/rebuild mechanics on
 // purpose — keep them in sync when the allocation rules change (same note as
@@ -68,52 +68,43 @@ export interface TransferAllocateResult {
   durationMs: number;
 }
 
-/** Source scope for a transfer order's stock/dock lookups — tn parity (spec
- *  2026-09-03-picking-from-subinventory-orgs, resolveDemandLocation on the
- *  picking side). Upstream syncs the ERP office into from_org_id, which is
- *  often NOT the local partition holding the stock (e.g. 143/STORE1 while
- *  stock sits in org 2's STORE1): when a pickingFromSubinventoryOrgs group
- *  lists from_sub_inventory_code AND its org differs from the synced one,
- *  re-scope to that group's org with the sub resolved by the receiving rules
- *  over the order's own order_no / additional_data po_no. An already-local
- *  pair (group org == from_org_id, e.g. HK's own 2/STORE1) stays raw — the
- *  order's pair is physically correct there.
- *
- *  Sub-inventory codes are not unique across ERP offices (STORE1 exists
- *  under orgs 2, 140, 143, 7), so the code-only tn lookup mis-scopes orders
- *  synced from an office that has its OWN receiving-rule group — HK stock
- *  follows the item's office (confirm-arrival stamps per org), so such an
- *  order must stay in its own partition: sub resolved by that office's
- *  rules (validated against org_info, the "DEFAULT" sentinel falls back to
- *  the raw code), org unchanged. Offices with no rule group keep the tn
- *  conversion. Spec 2026-12-02-transfer-scope-multi-store1-design.md.
+/** Source scope for a transfer order's stock/dock lookups. Owner rule
+ *  (2026-12-23, MC2612-0024 incident): the source scope IS the order's own
+ *  raw synced from_ pair — the ERP office where the goods sit — never
+ *  re-derived from order_no / additional_data po_no receiving rules. Stock
+ *  matching is widened by sub_inventory_share_members (the source queries
+ *  and the availability dialog all widen), so a raw sub reaches its group
+ *  siblings' stock too. Two exceptions keep older behavior:
+ *  - An office whose from_org_id has its OWN receivingSubInventoryRules
+ *    group keeps the raw pair untouched (spec
+ *    2026-12-02-transfer-scope-multi-store1-design.md: 143/STORE1, 140/*,
+ *    2/STORE1 orders stay in their own partition). The former rule-based
+ *    sub re-resolution here mis-scoped MC2612-0024 — order_no matched no
+ *    pattern, the group default STORE1 won, and the 140/HUAWEI lot was
+ *    hidden.
+ *  - An office with NO own group keeps the tn conversion (spec 2026-09-03:
+ *    pickingFromSubinventoryOrgs keyed on the code — foreign offices'
+ *    stock intentionally lives in another org's partition, e.g.
+ *    7/SZHK2 → 143/STORE1), but resolves the sub with ruleRef = null:
+ *    the converted org's rule group default applies (with the raw-code
+ *    fallback when the group has no default), never a po_no pattern match
+ *    — same owner rule, the source does not read po_no.
+ *  Sync (no DB access): the org_info validation of the old resolved sub is
+ *  gone — raw pairs are never validated, an invalid pair simply matches
+ *  nothing and is surfaced to the admin.
  *  Used by the allocation engine, the PDA scanned-shelf fallback, and the
  *  admin availability dialog. */
-export async function transferFromScope(
-  dbOrTx: DbOrTx,
-  order: {
-    fromOrgId: number | null;
-    fromSubInventoryCode: string | null;
-    orderNo?: string | null;
-    poNo?: string | null;
-  }
-): Promise<{ orgId: number | null; subInventoryCode: string | null }> {
+export function transferFromScope(order: {
+  fromOrgId: number | null;
+  fromSubInventoryCode: string | null;
+}): { orgId: number | null; subInventoryCode: string | null } {
   const raw = { orgId: order.fromOrgId, subInventoryCode: order.fromSubInventoryCode };
-  if (order.fromOrgId == null) return raw;
-  const ruleRef = order.orderNo?.trim() || order.poNo?.trim() || null;
-  const ownGroup = receivingSubInventoryRules().find((g) => g.orgIds.includes(order.fromOrgId!));
-  if (ownGroup) {
-    const sub = matchSubInventoryRule(order.fromOrgId, ruleRef, receivingSubInventoryRules()) ?? order.fromSubInventoryCode;
-    const valid =
-      sub != null &&
-      (await queryGet(
-        dbOrTx,
-        sql`SELECT 1 FROM org_info WHERE org_id = ${order.fromOrgId} AND upper(secondary_inventory_name) = upper(${sub})`
-      )) != null;
-    return valid ? { orgId: order.fromOrgId, subInventoryCode: sub } : raw;
-  }
-  const converted = resolveFromSubinventoryLocation(order.fromSubInventoryCode, ruleRef);
-  if (!converted || converted.orgId === order.fromOrgId) {
+  const fromOrgId = order.fromOrgId;
+  if (fromOrgId == null) return raw;
+  const ownGroup = receivingSubInventoryRules().find((g) => g.orgIds.includes(fromOrgId));
+  if (ownGroup) return raw;
+  const converted = resolveFromSubinventoryLocation(order.fromSubInventoryCode, null);
+  if (!converted || converted.orgId === fromOrgId) {
     return raw;
   }
   return converted;
@@ -462,14 +453,15 @@ export async function allocateForInternalTransferOrder(db: AppDb, transferOrderI
     }
     lotDelta.clear();
 
-    const from = await transferFromScope(tx, order);
+    const from = transferFromScope(order);
     const lotUsed = new Map<string, number>();
     const recvUsed = new Map<string, number>();
 
     for (const d of demands) {
       // Synthesized picking DemandRow carrying the transfer's resolved source
-      // scope (transferFromScope — the tn conversion, foreign from_org_id →
-      // this warehouse's partition when the rules list the code).
+      // scope (transferFromScope — the order's raw from_ pair, share-group
+      // widened; foreign offices without their own rule group keep the tn
+      // conversion).
       const lotDemand: DemandRow = {
         pickingItemId: d.transferItemId,
         partNo: d.partNo,
@@ -1085,7 +1077,11 @@ export interface PickablePickingOrderRow {
  * qty still uncovered after existing promises, part match identical to the
  * supply tier (`pi.part_no = iti.part_no OR pi.part_no = iti.wcl_item_no`),
  * and the transfer's resolved supply pair matching the picking demand pair
- * (share members widened — transferSupplyPairMatches). `q` filters by
+ * (share members widened — transferSupplyPairMatches). The demand pair is
+ * resolved per PICKING ITEM exactly like the allocation engine
+ * (resolveDemandLocation): a tn line's raw order pair is the DESTINATION, so
+ * matching the raw pair would never link it (HK 2026-12-23: supply pair
+ * (143, STORE1) vs raw tn demand (14, GZSZ)). `q` filters by
  * picking order no / po_no. 404 transfer_item_not_found.
  */
 export async function listPickablePickingOrders(
@@ -1119,6 +1115,8 @@ export async function listPickablePickingOrders(
                po.sub_inventory_code AS "subInventoryCode",
                pi.id AS "pickingItemId", pi.line_number AS "lineNumber",
                pi.additional_data ->> 'po_no' AS "poNo",
+               pi.additional_data ->> 'order_no' AS "itemOrderNo",
+               pi.additional_data ->> 'from_subinventory' AS "fromSubinventory",
                (pi.qty - COALESCE(pkg.qty, 0)) AS "openQty",
                COALESCE(prm.qty, 0) AS "promisedQty"
         FROM picking_items pi
@@ -1146,14 +1144,29 @@ export async function listPickablePickingOrders(
     sql`SELECT org_id AS "orgId", code, share_group AS "shareGroup" FROM sub_inventory_share_members`
   );
   return rows
-    .filter((r) =>
-      transferSupplyPairMatches(
+    .filter((r) => {
+      // Same demand-side rule the allocation engine applies to tn lines —
+      // the raw order pair is the destination, the item's from_subinventory
+      // names the source partition the transfer feeds.
+      const demand = resolveDemandLocation({
+        pickingItemId: r.pickingItemId as string,
+        partNo: item.partNo,
+        openQty: r.openQty as number,
+        customerCode: null,
+        orgId: r.orgId as number | null,
+        subInventoryCode: r.subInventoryCode as string | null,
+        orderNo: (r.itemOrderNo as string | null) ?? null,
+        itemPoNo: (r.poNo as string | null) ?? null,
+        orderPoNo: null,
+        fromSubinventory: (r.fromSubinventory as string | null) ?? null,
+      });
+      return transferSupplyPairMatches(
         shareMembers,
-        { orgId: r.orgId as number | null, subInventoryCode: r.subInventoryCode as string | null },
+        { orgId: demand.orgId, subInventoryCode: demand.subInventoryCode },
         pair.orgId,
         pair.subInventoryCode
-      )
-    )
+      );
+    })
     .map((r) => ({
       pickingOrderId: r.pickingOrderId as string,
       pickingOrderNo: r.pickingOrderNo as string,

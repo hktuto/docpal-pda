@@ -402,7 +402,7 @@ export async function resolveAllocationRowSource(
       // Physical truth wins: resolve the part's lot at the scanned source,
       // scoped exactly like the transfer allocator's from-side partition.
       const reservedShelf = lot.shelfCode;
-      const fromScope = await transferFromScope(tx, order);
+      const fromScope = transferFromScope(order);
       lot = await queryGet<LotSourceRow>(
         tx,
         sql`SELECT il.id, il.total_qty AS "totalQty", il.shelf_code AS "shelfCode", il.box_id AS "boxId",

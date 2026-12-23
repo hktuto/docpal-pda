@@ -672,9 +672,9 @@ test("source scope: a foreign from_org_id converts via the from_subinventory →
 
 test("source scope: a pair already at the rule's own org stays raw (local orders unaffected)", async () => {
   // (2, STORE1) is HK's own partition and STORE1 is listed under the org-2
-  // group — org 2 has its own receiving-rule group, but its default stamp
-  // "DEFAULT" has no org_info row, so it falls back to the raw synced code
-  // (STORE1). Local synced orders keep working with zero config care.
+  // group — org 2 has its own receiving-rule group, so the order keeps its
+  // raw synced pair unconditionally (the old code resolved the group's
+  // "DEFAULT" sentinel first and only fell back via the org_info check).
   _setPickingFromSubinventoryOrgsForTests([{ orgId: 2, fromSubinventories: ["STORE1"] }]);
   _setReceivingSubInventoryRulesForTests([{ orgIds: [2], patterns: [], default: "DEFAULT" }]);
   try {
@@ -692,6 +692,93 @@ test("source scope: a pair already at the rule's own org stays raw (local orders
 
 // --- negative-qty auto-close (spec
 // 2026-11-17-internal-transfer-negative-qty-autoclose-design.md) -------------
+
+test("source scope: own-group orders keep the RAW from pair — order_no/po_no never re-resolve the sub (MC2612-0024)", async () => {
+  // Owner rule 2026-12-23: an order whose from_org has its own rule group
+  // keeps the raw synced pair — no matchSubInventoryRule over order_no/po_no.
+  // Live HK order MC2612-0024 synced (140, HUAWEI): order_no matched no
+  // pattern, the group default STORE1 won, and the 140/HUAWEI lot (200k) was
+  // hidden. Here the po_no pattern even points at ZTE — it must be ignored.
+  _setReceivingSubInventoryRulesForTests([
+    { orgIds: [140], patterns: [{ poNoPattern: "*ZTE", subInventoryCode: "ZTE" }], default: "STORE1" },
+  ]);
+  try {
+    const hwLot = randomUUID();
+    await client.db.execute(sql`
+      INSERT INTO inventory_lots (id, part_no, org_id, sub_inventory_code, date_code, total_qty, allocated_qty, created_date, last_update_date)
+      VALUES (${hwLot}, 'RK73H1JTTD1002F', 140, 'HUAWEI', '0326', 400, 0, now(), now())`);
+    const transferId = await insertTransfer("MC2612-0024", { fromOrgId: 140, fromSub: "HUAWEI" });
+    await client.db.execute(sql`
+      UPDATE internal_transfer_orders SET additional_data = '{"po_no":"329066863#ZTE"}'::jsonb WHERE id = ${transferId}`);
+    const itemId = await insertTransferItem(transferId, "RK73H1JTTD1002F", 300);
+
+    const res = await allocateForInternalTransferOrder(client.db, transferId);
+    assert.equal(res.allocationsCreated, 1);
+    const rows = await client.db.execute(sql`
+      SELECT inventory_lot_id AS lot FROM internal_transfer_allocations WHERE transfer_item_id = ${itemId}`);
+    assert.equal((rows[0] as any).lot, hwLot); // raw pair (140, HUAWEI), NOT the default/pattern sub
+  } finally {
+    _resetFlowConfigForTests();
+  }
+});
+
+test("source scope: own-group raw pair still reaches sibling stock via share members", async () => {
+  // The raw pair is exact-matched first, widened by
+  // sub_inventory_share_members — the physical stock often sits at a sibling
+  // sub (the widening is what replaces the old po_no re-resolution).
+  _setReceivingSubInventoryRulesForTests([
+    { orgIds: [140], patterns: [], default: "STORE1" },
+  ]);
+  const zteLot = randomUUID();
+  try {
+    await client.db.execute(sql`
+      INSERT INTO sub_inventory_share_members (id, org_id, code, share_group, created_date, last_update_date)
+      VALUES ('SM-T-HUAWEI', 140, 'HUAWEI', 'HUAWEI', now(), now()),
+             ('SM-T-HWCAR', 140, 'HUAWEI-CAR', 'HUAWEI', now(), now())`);
+    await client.db.execute(sql`
+      INSERT INTO inventory_lots (id, part_no, org_id, sub_inventory_code, date_code, total_qty, allocated_qty, created_date, last_update_date)
+      VALUES (${zteLot}, 'RK73H1JTTD1002F', 140, 'HUAWEI-CAR', '0326', 400, 0, now(), now())`);
+    const transferId = await insertTransfer("ITO-SHARE", { fromOrgId: 140, fromSub: "HUAWEI" });
+    const itemId = await insertTransferItem(transferId, "RK73H1JTTD1002F", 300);
+
+    const res = await allocateForInternalTransferOrder(client.db, transferId);
+    assert.equal(res.allocationsCreated, 1);
+    const rows = await client.db.execute(sql`
+      SELECT inventory_lot_id AS lot FROM internal_transfer_allocations WHERE transfer_item_id = ${itemId}`);
+    assert.equal((rows[0] as any).lot, zteLot);
+  } finally {
+    _resetFlowConfigForTests();
+  }
+});
+
+test("source scope: the tn conversion (no own rule group) ignores the order's po_no too", async () => {
+  // Owner rule 2026-12-23: ruleRef = null in the non-own-group branch — the
+  // converted org's rule group DEFAULT applies (raw-code fallback), never a
+  // po_no pattern. With the old ruleRef the pattern below would scope the
+  // order to (143, SZHK2) and miss the STORE1 stock.
+  _setPickingFromSubinventoryOrgsForTests([{ orgId: 143, fromSubinventories: ["SZHK2"] }]);
+  _setReceivingSubInventoryRulesForTests([
+    { orgIds: [143], patterns: [{ poNoPattern: "319*", subInventoryCode: "SZHK2" }], default: "STORE1" },
+  ]);
+  try {
+    const srcLot = randomUUID();
+    await client.db.execute(sql`
+      INSERT INTO inventory_lots (id, part_no, org_id, sub_inventory_code, date_code, total_qty, allocated_qty, created_date, last_update_date)
+      VALUES (${srcLot}, 'RK73H1JTTD1002F', 143, 'STORE1', '0326', 400, 0, now(), now())`);
+    const transferId = await insertTransfer("ITO-TN-NOPO", { fromOrgId: 7, fromSub: "SZHK2" });
+    await client.db.execute(sql`
+      UPDATE internal_transfer_orders SET additional_data = '{"po_no":"319000"}'::jsonb WHERE id = ${transferId}`);
+    const itemId = await insertTransferItem(transferId, "RK73H1JTTD1002F", 300);
+
+    const res = await allocateForInternalTransferOrder(client.db, transferId);
+    assert.equal(res.allocationsCreated, 1);
+    const rows = await client.db.execute(sql`
+      SELECT inventory_lot_id AS lot FROM internal_transfer_allocations WHERE transfer_item_id = ${itemId}`);
+    assert.equal((rows[0] as any).lot, srcLot); // group default STORE1 — the po pattern was ignored
+  } finally {
+    _resetFlowConfigForTests();
+  }
+});
 
 test("source scope: an office with its own rule group keeps its OWN partition even when another org lists the same sub code", async () => {
   // STORE1 exists under several orgs (2, 140, 143, 7) — the code-only tn
@@ -818,6 +905,33 @@ test("promise link: pickable-orders search filters by pair, part, open status + 
   assert.deepEqual(await listPickablePickingOrders(client.db, transferId, item, "nothing"), []);
 
   await rejects(() => listPickablePickingOrders(client.db, transferId, randomUUID()), "transfer_item_not_found");
+});
+
+test("promise link: a tn picking order matches via its resolveDemandLocation pair, not the raw destination pair", async () => {
+  // HK 2026-12-23: transfer to (143, '') resolves supply pair (143, STORE1)
+  // (org-143 rule default); the linked tn picking order's RAW pair is the
+  // destination (14, GZSZ) — matching the raw pair hid the order from the
+  // link dialog. The dialog must resolve the item's demand pair exactly like
+  // the engine (from_subinventory GZHK2 → group org 143 → rule default
+  // STORE1).
+  const transferId = await insertTransfer("ITO-P-TN", { toOrgId: 143, toSub: null });
+  const item = await insertTransferItem(transferId, PART, 1000, "329066863#NCEZY");
+  _setPickingFromSubinventoryOrgsForTests([{ orgId: 143, fromSubinventories: ["GZHK2"] }]);
+  _setReceivingSubInventoryRulesForTests([{ orgIds: [143], patterns: [], default: "STORE1" }]);
+  try {
+    const tn = await insertPickingOrder("TN-TN", 14, PART, 400, "pending", "GZSZ");
+    await client.db.execute(sql`
+      UPDATE picking_items SET additional_data = '{"from_subinventory":"GZHK2","po_no":"329066863#NCEZY"}'::jsonb
+      WHERE id = ${tn.itemId}`);
+    // control: same raw destination pair but NO from_subinventory — the raw
+    // pair never matches the supply pair, so it stays hidden
+    await insertPickingOrder("TN-RAW", 14, PART, 400, "pending", "GZSZ");
+
+    const rows = await listPickablePickingOrders(client.db, transferId, item);
+    assert.deepEqual(rows.map((r) => r.pickingOrderNo), ["TN-TN"]);
+  } finally {
+    _resetFlowConfigForTests();
+  }
 });
 
 test("promise link: partial promises to two picking orders, caps, unlink restores", async () => {

@@ -1,0 +1,14 @@
+{
+  "id": "BUG-078",
+  "dateFound": "2026-12-23",
+  "functionId": "ADM-040",
+  "description": "HK internal transfer order `MC2612-0024`（01MAG7W1VZM330WR8ZP8E0Y222，item RK73H1JTTD 3652F，qty 75,000）availability 搵唔到庫存：lot 實際喺 (140, HUAWEI)（200,000 available），但 `transferFromScope` own-group branch 用 order_no `MC2612-0024` 落 org-140 `receivingSubInventoryRules` → 唔中任何 pattern → 跌 group default STORE1 → org_info 有 (140, STORE1) 通過驗證 → source scope 變 (140, STORE1)，140/HUAWEI lot `matched:false` 被隱藏、reallocate 撥唔到。根因係 source scope 用 order_no/po_no 做 rule 轉換——對有自己 rule group 嘅 org（140/143/220），上游同步嘅 raw from pair 先係貨物理位置，pattern 冇覆蓋嘅單（MC/DN 開頭、無 po）全部中招（HK 20+ 張在途同型單）。同場發現 link dialog（transfer item 揀可承諾嘅 picking order）用 picking order RAW pair 對 supply pair——tn 揀貨單 raw pair 係目的地（GZ-26120141：14/GZSZ vs supply pair 143/STORE1）永遠 match 唔上。",
+  "reproSteps": "1. HK 開 transfer order from (140, HUAWEI)、order_no 無 pattern 對應（如 MC2612-0024）。2. Admin transfer detail → Re-allocate 或 availability modal：140/HUAWEI lot 顯示 matched=false（隱藏），reallocate 全部撥唔到。3. Transfer item link dialog 搜可承諾 picking order：linked tn 揀貨單（raw pair ≠ resolved source pair）唔出現。",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "dev",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fixed 2026-12-23 per owner rule（source 唔睇 po_no）：transferFromScope own-group branch 直接用 raw from pair（無 rule 重解析、無 org_info 驗證，函數轉 sync）；非 own-group tn branch 保留 conversion 但 ruleRef=null（converted org 嘅 rule default／raw code fallback，唔行 po pattern）；listPickablePickingOrders 改用引擎同一條 resolveDemandLocation 解 demand pair 先至 transferSupplyPairMatches。part-availability context / engine 已對齊（live 驗證 context=(143, STORE1) 同 supply pair match）。手工解法記錄：臨時 flow-config 精確 pattern MC2612-0024→HUAWEI + reallocate（Pal 2026-12-23，config 已還原）。測試 internalTransferAllocate.test.ts：raw pair 勝過 default＋po pattern、raw pair 經 share members 到 sibling stock、tn branch 忽略 po_no、link dialog tn pair。留意：140/THNE2（MC2610-0011）raw sub 無 share group membership，要 owner 確認加 (140, THNE2) 入 MCE share group 先搵返 (140, STORE1) 存貨（config fix，唔係 code）。"
+}
