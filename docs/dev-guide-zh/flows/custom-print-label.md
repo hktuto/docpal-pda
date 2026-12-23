@@ -6,6 +6,8 @@ aliases: [自訂列印標籤, Custom Print Label]
 # 自訂列印標籤 Custom Print Label
 
 > **2026-12-23 已改行 label print rule engine(config 驅動)。** 以下 2026-11 交接稿的「未實作/建議做法」段落只作歷史參考;現行做法:上傳 TXT/CSV(UTF-8/GB18030 自動偵測、tab/逗號自動判)→ 確認對話揀 內箱/外箱 `label_print_rules`(`custom_inner`/`custom_outer`,`print_params` 直接引用 CSV 欄名)+ 每款 part 揀 MPQ(parts master 預填)→ `POST /admin/custom-label-prints/generate` 由 engine 拆行/取號(`[seq(counter:…)]`)→ 打印/PDF(A4 分頁按 `GET /print/a4-template-runtime` slotCount)。存底 payload v2 支援歷史頁 cell 級編輯後再輸出(加行補新 serial,舊 serial 唔失效);舊 `{smalllabel, boxLabels}` 紀錄照 hardcoded 路徑重印。spec:`docs/superpowers/specs/2026-12-23-custom-label-engine-flow-design.md`。
+>
+> **2026-12-23 起 per-side chunking:**每個 rule 喺 `print_params` 用 reserved key **`chunkMode`** 聲明自己嘅拆行模式(預設 `mpq`,後向兼容):內箱 rule 照 MPQ chunking;外箱 rule 可以揀 **`box`**——用 CSV「物品序列」欄偵測箱邊界(值＝`1` 就開新箱,照上傳次序),每個(**箱 × 物料號 × lot_code**)組合＝一張外箱 label(`[qty]`＝組內數量總和,其它欄取該組第一行;同 part+lot 非相鄰同箱合併)。CSV 冇「物品序列」欄就 400 `item_sequence_missing`。serial 每邊各自計(每張外箱 label 食一個號);存底 payload v2 另存 `sourceRows`(原始上傳行),cell 編輯只影響內箱面,box 外箱面照 `sourceRows` 重新分組不變;generate 回應加 `outerLabelCount`(存底紀錄 `label_count` 仍係內箱張數,免 migration)。spec:`docs/superpowers/specs/2026-12-23-custom-label-per-side-chunking-design.md`。
 
 **2026-11 交接稿(歷史):** 當時只有佔位頁,建議走泛用代理 `POST /print/dynamic`;實作最終改為 engine 方案(見上)。
 

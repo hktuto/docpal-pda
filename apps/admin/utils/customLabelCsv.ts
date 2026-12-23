@@ -242,7 +242,7 @@ export interface CustomLabelMpqLookupRow {
  *  detail: {part, row, qty, mpq?}}; the admin shows it in the operator's
  *  language (三語 i18n). */
 export interface CustomLabelRowErrorBody {
-  error: "mpq_missing" | "mpq_not_divisible" | "qty_invalid";
+  error: "mpq_missing" | "mpq_not_divisible" | "qty_invalid" | "item_sequence_missing";
   detail: { part: string; row: number; qty: number; mpq?: number };
 }
 

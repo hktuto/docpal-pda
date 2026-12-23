@@ -1786,7 +1786,8 @@ export default {
         reuseNotice: "Reusing the archived batch ({date}) — reprints keep the same REEL NO／QR serials, no new numbers are reserved.",
         mpqNotDivisibleError: "Row {row}: part {part} has qty {qty}, not divisible by MPQ {mpq} — adjust the MPQ in the table above; no fractional label is printed.",
         mpqMissingError: "Row {row}: part {part} (qty {qty}) has no MPQ — enter one in the MPQ table above.",
-        qtyInvalidError: "Row {row}: part {part} has an invalid qty ({qty}) — it must be a positive number."
+        qtyInvalidError: "Row {row}: part {part} has an invalid qty ({qty}) — it must be a positive number.",
+        itemSequenceMissingError: "The outer rule uses box grouping mode but the CSV has no 物品序列 (Item Sequence) column — add the column or pick an MPQ-chunking rule instead."
       },
       customLabelPrints: {
         title: "Print Batches",

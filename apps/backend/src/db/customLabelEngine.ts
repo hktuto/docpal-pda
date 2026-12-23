@@ -21,6 +21,7 @@ import {
   collectSeqCounterKeys,
   extractMpq,
   tokenizeExpression,
+  RESERVED_CHUNK_MODE_KEY,
   type ExprToken,
 } from "./labelPrintMapping.js";
 import { extractMoq, lookupCustItems } from "./custItemLookup.js";
@@ -33,6 +34,15 @@ import type { AppDb } from "../db.js";
 export const CUSTOM_LABEL_ORDER_COL = "單號";
 export const CUSTOM_LABEL_PART_COL = "物料號";
 export const CUSTOM_LABEL_QTY_COL = "數量";
+/** Box-boundary column for `chunkMode: "box"` (outer-box rules): a row
+ *  whose 物品序列 value is exactly "1" starts a new box (owner example
+ *  2026-12-23; the admin parser canon-izes the English "Item Sequence"
+ *  header to this name). */
+export const CUSTOM_LABEL_ITEM_SEQ_COL = "物品序列";
+/** Lot column for box grouping — the admin parser canon-izes LOTNO to this
+ *  shared rule-expression name (owner 2026-12-23); a file without it groups
+ *  every part under lot "". */
+export const CUSTOM_LABEL_LOT_COL = "lot_code";
 
 /** Row-context field name for the CSV 物料號 — same convention as the
  *  picking engine (wcl_item_no is the business key). */
@@ -43,7 +53,11 @@ const PART_KEY_FIELD = "wcl_item_no";
 // show part + mpq + qty in the operator's language (i18n client-side).
 // ---------------------------------------------------------------------------
 
-export type CustomLabelErrorCode = "mpq_missing" | "mpq_not_divisible" | "qty_invalid";
+export type CustomLabelErrorCode =
+  | "mpq_missing"
+  | "mpq_not_divisible"
+  | "qty_invalid"
+  | "item_sequence_missing";
 
 export interface CustomLabelErrorDetail {
   /** 物料號 of the offending row. */
@@ -95,6 +109,16 @@ export interface CustomLabelGenerateInput {
   overrides?: CustomLabelOverride[];
 }
 
+/** Row-chunking mode a rule declares via the reserved print_params key
+ *  `chunkMode` (owner 2026-12-23): "mpq" = per-part MPQ chunking (inner-box
+ *  default), "box" = box grouping over the 物品序列 column. Each side
+ *  (內箱 / 外箱) chunks by its OWN rule's mode — no global option. */
+export type CustomLabelChunkMode = "mpq" | "box";
+
+function chunkModeOf(printParams: Record<string, string>): CustomLabelChunkMode {
+  return printParams[RESERVED_CHUNK_MODE_KEY] === "box" ? "box" : "mpq";
+}
+
 /** One persisted seq_counters reservation: serial blocks concatenated in
  *  row order. Row i draws the i-th number across blocks (first block covers
  *  rows 0..count-1; edits that add rows append further blocks). */
@@ -119,9 +143,15 @@ export interface CustomLabelPayloadV2 {
   version: 2;
   /** Upload header (canonical Chinese keys after parser normalization). */
   header: string[];
-  /** Chunked row contexts — one per printed label, the cell-edit surface.
-   *  CSV columns verbatim + the enriched engine fields. */
+  /** 內箱-side row contexts (the rule's chunked surface) — one per printed
+   *  inner label, the cell-edit surface. CSV columns verbatim + the
+   *  enriched engine fields. */
   rows: Record<string, string>[];
+  /** The ORIGINAL uploaded rows (pre-chunking). A box-mode outer side
+   *  re-derives its groupings from these at every re-render, so the
+   *  cell-edit surface never redefines the physical boxes. Optional only
+   *  for v2 payloads archived before per-side chunking (2026-12-23). */
+  sourceRows?: Record<string, string>[];
   /** MPQ overrides applied at generate time (re-render keeps them). */
   overrides: CustomLabelOverride[];
   inner: CustomLabelSide | null;
@@ -144,6 +174,10 @@ export interface CustomLabelGenerateResult {
    *  the first inner serial (0 when the inner rule reserves none). */
   labelCount: number;
   serialStart: number;
+  /** 外箱-side label count (0 without an outer rule) — shown beside
+   *  labelCount in the generate response; the archived record keeps
+   *  label_count = inner count (no migration). */
+  outerLabelCount: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -268,6 +302,77 @@ function chunkRows(
   return { contexts };
 }
 
+// Box grouping (chunkMode "box", owner decision 2026-12-23): the 物品序列
+// column detects box boundaries — a row whose value is exactly "1" starts a
+// new box (rows stay in upload order; the first rows before any "1" open an
+// implicit first box). Within one box, every (物料號 × lot_code)
+// combination = ONE outer label: [qty] = the group's quantity sum, every
+// other field value = the group's FIRST row. Two different parts/lots in a
+// box → two labels; the same part+lot split across two boxes → two labels.
+// Non-adjacent rows of the same part+lot inside one box merge (combination
+// semantics, first-appearance order). No MPQ divisibility here — box labels
+// carry the summed quantity, so overrides are irrelevant for box sides.
+// A box-mode file without the 物品序列 column fails loudly
+// (item_sequence_missing) instead of silently degrading.
+function boxGroupRows(
+  input: { header: string[]; rows: Record<string, string>[] },
+  enrichment: Map<string, Enrichment>
+): { contexts: Record<string, string>[] } {
+  if (!input.header.includes(CUSTOM_LABEL_ITEM_SEQ_COL)) {
+    throw new CustomLabelRowError("item_sequence_missing", { part: "", row: 0, qty: 0 });
+  }
+  const contexts: Record<string, string>[] = [];
+  interface BoxGroup {
+    first: Record<string, string>;
+    partKey: string;
+    lotCode: string;
+    qty: number;
+  }
+  let boxGroups: Map<string, BoxGroup> | null = null;
+  const flushBox = () => {
+    if (!boxGroups) return;
+    for (const g of boxGroups.values()) {
+      const e = enrichment.get(`${orderNoOfRow(g.first)}|${g.partKey}`);
+      contexts.push({
+        ...g.first,
+        qty: String(g.qty),
+        [PART_KEY_FIELD]: g.partKey,
+        order_no: orderNoOfRow(g.first),
+        part_no: e?.partNo ?? "",
+        brand: e?.brand ?? "",
+        moq: e?.moq != null ? String(e.moq) : "",
+        mpq: e?.mpq != null ? String(e.mpq) : "",
+        cus_item_no: e?.cusItemNo ?? "",
+        delivery_date: e?.deliveryDate ?? "",
+        print_date: new Date().toISOString().slice(0, 10),
+      });
+    }
+    boxGroups = null;
+  };
+  for (const [i, row] of input.rows.entries()) {
+    const rowNum = i + 1;
+    const partKey = partKeyOfRow(row);
+    const qty = Math.trunc(Number(row[CUSTOM_LABEL_QTY_COL] ?? "0"));
+    if (!Number.isFinite(qty) || qty <= 0) {
+      throw new CustomLabelRowError("qty_invalid", { part: partKey, qty: Number(row[CUSTOM_LABEL_QTY_COL] ?? 0) || 0, row: rowNum });
+    }
+    if (String(row[CUSTOM_LABEL_ITEM_SEQ_COL] ?? "").trim() === "1" || !boxGroups) {
+      flushBox();
+      boxGroups = new Map();
+    }
+    const lotCode = (row[CUSTOM_LABEL_LOT_COL] ?? "").trim();
+    const gkey = `${partKey}|${lotCode}`;
+    const group = boxGroups.get(gkey);
+    if (group) {
+      group.qty += qty;
+    } else {
+      boxGroups.set(gkey, { first: row, partKey, lotCode, qty });
+    }
+  }
+  flushBox();
+  return { contexts };
+}
+
 // ---------------------------------------------------------------------------
 // Rendering (shared by generate + edit re-render).
 // ---------------------------------------------------------------------------
@@ -327,7 +432,10 @@ async function renderSide(
 
   const engineCounterFields = new Set(["page", "total", "show_tail_box"]);
   const referenced = new Set<string>();
-  for (const expr of Object.values(side.printParams)) {
+  const mappingEntries = Object.entries(side.printParams).filter(
+    ([param]) => param !== RESERVED_CHUNK_MODE_KEY
+  );
+  for (const [, expr] of mappingEntries) {
     for (const token of collectTokens(expr)) {
       if (engineCounterFields.has(token)) referenced.add(token);
     }
@@ -352,7 +460,7 @@ async function renderSide(
       return String(runCounter);
     };
     const params: Record<string, unknown> = {};
-    for (const [param, expr] of Object.entries(side.printParams)) {
+    for (const [param, expr] of mappingEntries) {
       params[param] = renderExpression(expr, { values: rowValues, exactDate: null }, seq);
     }
     // Engine-appended page/total/show_tail_box when the mapping did NOT name
@@ -409,10 +517,20 @@ export async function buildCustomLabelPayload(
   if (input.outer) validateCustomLabelPrintParams(input.outer.printParams, input.header);
 
   const enrichment = await enrichRows(db, input.rows);
-  const { contexts } = chunkRows(input, enrichment);
+  // Per-side chunking (owner 2026-12-23): each side chunks by its OWN
+  // rule's `chunkMode` — 內箱 default "mpq"; an 外箱 box rule ("box")
+  // groups (box × 物料號 × lot_code) combinations off the upload order.
+  const innerMode = chunkModeOf(input.inner.printParams);
+  const { contexts: innerContexts } =
+    innerMode === "box" ? boxGroupRows(input, enrichment) : chunkRows(input, enrichment);
+  let outerContexts: Record<string, string>[] = [];
+  if (input.outer) {
+    const outerMode = chunkModeOf(input.outer.printParams);
+    outerContexts = outerMode === "box" ? boxGroupRows(input, enrichment).contexts : innerContexts;
+  }
 
-  const inner = await renderSide(db, input.inner, contexts);
-  const outer = input.outer ? await renderSide(db, input.outer, contexts) : null;
+  const inner = await renderSide(db, input.inner, innerContexts);
+  const outer = input.outer ? await renderSide(db, input.outer, outerContexts) : null;
 
   const orderNos = [...new Set(input.rows.map(orderNoOfRow).filter(Boolean))];
   const firstInnerSerial = inner.serials[0]?.blocks[0]?.start ?? 0;
@@ -420,22 +538,30 @@ export async function buildCustomLabelPayload(
     payload: {
       version: 2,
       header: input.header,
-      rows: contexts,
+      rows: innerContexts,
+      sourceRows: input.rows,
       overrides: input.overrides ?? [],
       inner,
       outer,
     },
     orderNos,
     labelCount: inner.rendered.length,
+    outerLabelCount: outer?.rendered.length ?? 0,
     serialStart: firstInnerSerial,
   };
 }
 
-/** Edit path: re-render both sides from edited row contexts. Same row count
- *  keeps every serial; a grown row count appends a fresh block per counter
- *  key (old serials stay live); a shrunk count just leaves tail serials
- *  unused. Also re-resolves MPQ overrides? No — chunking already happened;
- *  edits change cell values only (owner decision: MPQ is fixed at generate). */
+/** Edit path: re-render both sides. Same row count keeps every serial; a
+ *  grown row count appends a fresh block per counter key (old serials stay
+ *  live); a shrunk count just leaves tail serials unused — per SIDE:
+ *  the edited rows are the 內箱 (mpq-mode) context surface; a box-mode
+ *  外箱 re-derives its groups from payload.sourceRows instead (the cell
+ *  edit surface never redefines the physical boxes — outer serials simply
+ *  roll over unchanged). Pre-2026-12-23 v2 payloads without sourceRows
+ *  keep the old shared-context behavior (outer renders from the edited
+ *  rows). Also re-resolves MPQ overrides? No — chunking already happened;
+ *  edits change cell values only (owner decision: MPQ is fixed at
+ *  generate). */
 export async function rerenderCustomLabelPayload(
   db: AppDb,
   payload: CustomLabelPayloadV2,
@@ -447,9 +573,15 @@ export async function rerenderCustomLabelPayload(
   const inner = payload.inner
     ? await renderSide(db, payload.inner, rows, payload.inner.serials)
     : null;
-  const outer = payload.outer
-    ? await renderSide(db, payload.outer, rows, payload.outer.serials)
-    : null;
+  let outer: CustomLabelSide | null = null;
+  if (payload.outer) {
+    let outerContexts = rows;
+    if (chunkModeOf(payload.outer.printParams) === "box" && payload.sourceRows) {
+      const enrichment = await enrichRows(db, payload.sourceRows);
+      outerContexts = boxGroupRows({ header: payload.header, rows: payload.sourceRows }, enrichment).contexts;
+    }
+    outer = await renderSide(db, payload.outer, outerContexts, payload.outer.serials);
+  }
   return { ...payload, rows, inner, outer };
 }
 
