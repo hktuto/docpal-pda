@@ -114,6 +114,14 @@ export function docpalCnPdfWorkflowId(): string | undefined {
   return process.env.DOCPAL_CN_PDF_WORKFLOW_ID?.trim() || docpalCnExcelWorkflowId();
 }
 
+/** DocPal workflow definition id for the CN GIT confirm (收貨完成 → DocPal
+ *  人手核對; owner decision 2026-12-23). Unset = the feature is silently off
+ *  — finalize/confirm never kick, never record a workflow error, and only log
+ *  one debug line. */
+export function docpalCnGitConfigWorkflowId(): string | undefined {
+  return process.env.DOCPAL_CN_GIT_CONFIG_WORKFLOW_ID?.trim() || undefined;
+}
+
 /** Env kill-switch for the CN receiving workflow-status cron (RECEIVING_CN_SYNC=off). */
 export function receivingCnSyncDisabled(): boolean {
   return process.env.RECEIVING_CN_SYNC === "off";

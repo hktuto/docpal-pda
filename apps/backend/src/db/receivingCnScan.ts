@@ -14,6 +14,7 @@ import { partsMasterByWcl } from "./partsMaster.js";
 import { missingRequiredFields, requiredFieldsConflict, requiredFieldsForBrands, type RequiredField } from "./requiredFields.js";
 import { bumpCnScanRevision, lockCnScanningOrder } from "./cnScanConcurrency.js";
 import { businessDateText } from "./dates.js";
+import { kickCnGitConfirm } from "./receivingCnGitConfirm.js";
 
 // CN receiving scan (收貨掃描): every operator shares the existing order. All
 // mutations serialize on its row; additive scans recalculate after the lock,
@@ -942,6 +943,15 @@ export async function finalizeCnScanTask(
       },
     });
     return lockedOrder;
+  });
+  // CN GIT confirm (owner decision 2026-12-23): fire-and-forget AFTER the tx
+  // (no network call inside the tx). A DocPal failure lands on a failed
+  // receiving_cn_workflows row and never blocks the finalize.
+  void kickCnGitConfirm(db, {
+    batchNo: order.batchNo,
+    actorId: actor.id,
+    actorUsername: actor.username,
+    trigger: "scan_finalize",
   });
   return { id: order.id, batchNo: order.batchNo, putAwayTaskId: taskId, revision: finalizedRevision };
 }
