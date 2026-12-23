@@ -1751,6 +1751,7 @@ export default {
         rowCountError: "Row {line}: {actual} cells but the header has {expected} — row skipped.",
         emptyError: "The file has no data rows.",
         missingColumnsError: "Missing required column(s): {columns}. The header must use the Chinese or English export names.",
+        duplicateCanonicalError: "Two header columns map to the same canonical name \"{canonical}\" ({columns}) — fix the file's header and re-upload.",
         rulesTitle: "Label rules",
         innerRule: "Inner-box rule (small labels)",
         innerRulePlaceholder: "Select the inner rule…",

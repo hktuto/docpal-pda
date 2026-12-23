@@ -1748,6 +1748,7 @@ export default {
         rowCountError: "第 {line} 行：{actual} 個欄位，表頭有 {expected} 個 — 已跳過此行。",
         emptyError: "檔案沒有資料列。",
         missingColumnsError: "缺少必需欄位：{columns}。表頭需使用中文或英文匯出欄名。",
+        duplicateCanonicalError: "表頭有兩個欄位對應到同一個欄名「{canonical}」（{columns}）— 請修正檔案表頭後重新上傳。",
         rulesTitle: "標籤規則",
         innerRule: "內箱 rule（小標籤）",
         innerRulePlaceholder: "揀選內箱 rule…",

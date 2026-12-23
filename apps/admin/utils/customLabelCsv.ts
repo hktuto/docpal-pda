@@ -18,12 +18,18 @@
  *  reference these plus any other header column by name. */
 export const REQUIRED_LABEL_COLUMNS = ["單號", "物料號", "數量"] as const;
 
-/** English export header name → canonical Chinese key. LOTNO and DATECODE
- *  spelled the same in both languages, but exports case them variably, so
- *  they alias to themselves. "Quanity" is a tolerated typo seen for
- *  "Quantity" in some exports. Keys are matched case-insensitively (see the
- *  lookup in buildResult), so "invoice", "INVOICE", "LABEL I" etc. all hit
- *  the same alias. */
+/** English export header name → canonical key. "Quanity" is a tolerated typo
+ *  seen for "Quantity" in some exports. Keys are matched case-insensitively
+ *  (see the lookup in buildResult), so "invoice", "INVOICE", "LABEL I" etc.
+ *  all hit the same alias.
+ *
+ *  Owner 2026-12-23: kyokuto-style kyokuto headers canon-ize to the shared
+ *  rule-expression names (same names as the picking catalog), so rules can
+ *  reference them without remembering the CSV spelling: LOTNO → lot_code,
+ *  DATECODE_2 → date_code (case-insensitive: "DateCode_2" etc. all hit).
+ *  DATECODE (no _2) is NOT mapped and stays verbatim. A header whose columns
+ *  canon-ize to the same canonical name fails loudly instead of silently
+ *  keeping the first (see "duplicate_canonical" in buildResult). */
 const HEADER_ALIASES: Record<string, string> = {
   invoice: "單號",
   "part number": "物料號",
@@ -31,8 +37,9 @@ const HEADER_ALIASES: Record<string, string> = {
   quanity: "數量",
   "item sequence": "物品序列",
   "label i": "標籤一",
-  lotno: "LOTNO",
+  lotno: "lot_code",
   datecode: "DATECODE",
+  datecode_2: "date_code",
 };
 
 export interface CustomLabelCsvError {
@@ -41,11 +48,16 @@ export interface CustomLabelCsvError {
   /** "column_count" = cell count ≠ header count, row skipped. "empty" = file
    *  has no data rows. "missing_columns" = required label columns absent from
    *  the header (neither Chinese nor English name matched). */
-  kind: "column_count" | "empty" | "missing_columns";
+  kind: "column_count" | "empty" | "missing_columns" | "duplicate_canonical";
   expected?: number;
   actual?: number;
   /** Canonical names of the required columns missing from the header. */
   missing?: string[];
+  /** "duplicate_canonical": the canonical key two or more header columns
+   *  canon-ized to (e.g. two columns both becoming date_code). */
+  canonical?: string;
+  /** Raw header names of the colliding columns, in column order. */
+  duplicates?: string[];
 }
 
 export interface CustomLabelCsvResult {
@@ -341,20 +353,37 @@ function buildResult(allRecords: { cells: string[]; line: number }[]): CustomLab
   }
 
   // Header → column index. English names are normalized to their canonical
-  // Chinese key first; empty names (trailing comma) and duplicate names
-  // (first wins) are dropped from the mapping.
+  // key first; empty names (trailing comma) are dropped from the mapping.
+  // Two header columns canon-izing to the same canonical name (including two
+  // spellings of the same alias, e.g. "datecode_2" + "DateCode_2") are a
+  // loud duplicate_canonical error — the first keeps the mapping (rows stay
+  // shape-valid) but the upload must not silently ride on one column.
   const headerCells = records[0].cells;
   const header: string[] = [];
   const indexByName = new Map<string, number>();
+  const firstRawByName = new Map<string, string>();
+  const collisions = new Map<string, string[]>();
   headerCells.forEach((raw, i) => {
-    const name = HEADER_ALIASES[raw.trim().toLowerCase()] ?? raw.trim();
-    if (!name || indexByName.has(name)) return;
+    const trimmed = raw.trim();
+    const name = HEADER_ALIASES[trimmed.toLowerCase()] ?? trimmed;
+    if (!name) return;
+    const first = firstRawByName.get(name);
+    if (first !== undefined) {
+      const cols = collisions.get(name) ?? [first];
+      cols.push(trimmed);
+      collisions.set(name, cols);
+      return;
+    }
+    firstRawByName.set(name, trimmed);
     indexByName.set(name, i);
     header.push(name);
   });
 
   const rows: Record<string, string>[] = [];
   const errors: CustomLabelCsvError[] = [];
+  for (const [canonical, cols] of collisions) {
+    errors.push({ line: 0, kind: "duplicate_canonical", canonical, duplicates: cols });
+  }
   for (const rec of records.slice(1)) {
     if (rec.cells.length < headerCells.length) {
       errors.push({

@@ -1748,6 +1748,7 @@ export default {
         rowCountError: "第 {line} 行：{actual} 个字段，表头有 {expected} 个 — 已跳过此行。",
         emptyError: "文件没有数据行。",
         missingColumnsError: "缺少必需字段：{columns}。表头需使用中文或英文导出列名。",
+        duplicateCanonicalError: "表头有两个字段对应到同一栏名「{canonical}」（{columns}）— 请修正文件表头后重新上传。",
         rulesTitle: "标签规则",
         innerRule: "内箱 rule（小标签）",
         innerRulePlaceholder: "选择内箱 rule…",

@@ -26,9 +26,11 @@ UTF-8 **帶 BOM**、逗號分隔、37 欄、表頭中文,**一行 = 一條掃描
 | `物料號` | `KOA+SG73P2ATTD 4701F` | 供應商 MPN,含 `KOA+`/`KOA/` 前綴及空格 |
 | `數量` | `25000` | → Qty / [MOQ] |
 | `物品序列` / `箱序列` | `1` / `1 of 1` | 序號 |
-| `LOTNO` | `1907Q031` | → Lot / [LOT_NO] |
-| `DATECODE` | `20260907` | YYYYMMDD,→ DC / [DATE_CODE] |
-| `DATECODE_2` | `2637` | KOA 週碼 |
+| `LOTNO` | `1907Q031` | → canon 化做 **`lot_code`**（2026-12-23 起，同 picking rule catalog 同名，rule 直接寫 `[lot_code]`） |
+| `DATECODE` | `20260907` | YYYYMMDD，**唔 canon 化**，照 verbatim 保留 `DATECODE` |
+| `DATECODE_2` | `2637` | KOA 週碼，→ canon 化做 **`date_code`**（大小寫不敏感：`DateCode_2` 都命中） |
+
+表頭 canon 化衝突：若一個表頭內兩個欄位 canon 化做同一個 canonical 名（例如 `LOTNO`＋`LotNo` 兩欄、或 `datecode_2`＋`DateCode_2`），解析會報 `duplicate_canonical` 錯誤並列出撞名嘅欄位，唔會靜默取第一個；生成被鎖住直至修正檔案表頭。
 | `標籤一` | `0;HK2610-0450;1;1;2;KOA+…;853;20;;1153;MADE IN CHINA;` | 掃到的內部標籤原始字串(分號分隔) |
 | `標籤二` | `:SG73P2ATTD4701F::253:X:1907Q031:S613:KOA+…::::` | 掃到的供應商 QR 原始字串 |
 | `CUST_LOTNO`/`CUST_DATECODE`/`CustAttribute_4~7`/`Attribute_04~14` | (多為空) | 掃客戶標籤時才拆出的欄位 |

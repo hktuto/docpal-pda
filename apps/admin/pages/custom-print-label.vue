@@ -54,12 +54,21 @@ function errorText(e: CustomLabelCsvError): string {
   if (e.kind === "empty") return t("admin.pages.customPrintLabel.emptyError");
   if (e.kind === "missing_columns")
     return t("admin.pages.customPrintLabel.missingColumnsError", { columns: (e.missing ?? []).join(", ") });
+  if (e.kind === "duplicate_canonical")
+    return t("admin.pages.customPrintLabel.duplicateCanonicalError", {
+      canonical: e.canonical,
+      columns: (e.duplicates ?? []).join(", "),
+    });
   return t("admin.pages.customPrintLabel.rowCountError", {
     line: e.line,
     actual: e.actual,
     expected: e.expected,
   });
 }
+
+/** Collision on a canon-ized header name (duplicate_canonical) is fatal:
+ *  generate is blocked until the file's header is fixed. */
+const duplicateCanonical = computed(() => errors.value.some((e) => e.kind === "duplicate_canonical"));
 
 function cancel() {
   header.value = [];
@@ -308,7 +317,7 @@ function applyPayload(record: CustomLabelPrintRecord) {
 }
 
 async function confirm() {
-  if (preparing.value || rows.value.length === 0) return;
+  if (preparing.value || rows.value.length === 0 || duplicateCanonical.value) return;
   preparing.value = true;
   confirmError.value = "";
   mpqError.value = null;
@@ -633,7 +642,7 @@ onMounted(loadRules);
         <button
           type="button"
           class="btn btn-small btn-primary"
-          :disabled="preparing || rows.length === 0 || (reuseRecord ? false : !mpqReady)"
+          :disabled="preparing || duplicateCanonical || rows.length === 0 || (reuseRecord ? false : !mpqReady)"
           @click="confirm"
         >
           {{ preparing ? t("admin.pages.customPrintLabel.preparing") : t("admin.pages.customPrintLabel.confirm") }}

@@ -33,12 +33,56 @@ describe("parseCustomLabelCsv", () => {
       單號: "HK2610-0450",
       物料號: "KOA+SG73P2ATTD 4701F",
       數量: "25000",
-      LOTNO: "1907Q031",
+      lot_code: "1907Q031",
       DATECODE: "20260907",
     });
     // The raw scanned label string (quoted commas would break a naive split)
     // stays one field.
     expect(res.rows[0]["標籤二"]).toContain(":SG73P2ATTD4701F:");
+  });
+
+  // Owner 2026-12-23: kyokuto headers canon-ize to the shared rule-expression
+  // names — LOTNO → lot_code, DATECODE_2 → date_code (case-insensitive);
+  // DATECODE (no _2) stays verbatim. No collision in the real fixture: it
+  // carries both DATECODE and DATECODE_2 side by side.
+  it("canon-izes LOTNO → lot_code and DATECODE_2 → date_code, keeping DATECODE verbatim", () => {
+    const res = parseCustomLabelCsv(
+      "單號,物料號,數量,LOTNO,DATECODE,DATECODE_2\nA1,P1,100,L1,DC1,DC2\n"
+    );
+    expect(res.errors).toEqual([]);
+    expect(res.header).toContain("lot_code");
+    expect(res.header).toContain("DATECODE");
+    expect(res.header).toContain("date_code");
+    expect(res.rows[0]).toMatchObject({ lot_code: "L1", DATECODE: "DC1", date_code: "DC2" });
+  });
+
+  it("matches the new aliases case-insensitively (DateCode_2, LotNo)", () => {
+    const res = parseCustomLabelCsv(
+      "單號,物料號,數量,LotNo,DateCode_2\nA1,P1,100,L1,DC2\n"
+    );
+    expect(res.errors).toEqual([]);
+    expect(res.rows[0]).toMatchObject({ lot_code: "L1", date_code: "DC2" });
+  });
+
+  it("reports duplicate_canonical when two columns canon-ize to the same key", () => {
+    const res = parseCustomLabelCsv(
+      "單號,物料號,數量,LOTNO,LotNo\nA1,P1,100,L1,L2\n"
+    );
+    expect(res.errors).toEqual([
+      { line: 0, kind: "duplicate_canonical", canonical: "lot_code", duplicates: ["LOTNO", "LotNo"] },
+    ]);
+    // Rows stay shape-valid (first column keeps the mapping) — the page
+    // blocks generate on the error instead.
+    expect(res.rows[0]).toMatchObject({ lot_code: "L1" });
+  });
+
+  it("reports duplicate_canonical across alias spellings of date_code", () => {
+    const res = parseCustomLabelCsv(
+      "單號,物料號,數量,DATECODE_2,DateCode_2\nA1,P1,100,D1,D2\n"
+    );
+    expect(res.errors).toEqual([
+      { line: 0, kind: "duplicate_canonical", canonical: "date_code", duplicates: ["DATECODE_2", "DateCode_2"] },
+    ]);
   });
 
   it("keeps quoted commas and escaped quotes in one field", () => {
@@ -115,7 +159,7 @@ describe("parseCustomLabelCsv", () => {
       單號: "HK2610-0450",
       物料號: "KOA+SG73P2ATTD 4701F",
       數量: "25000",
-      LOTNO: "1907Q031",
+      lot_code: "1907Q031",
       DATECODE: "20260907",
     });
     // Same parse result as the Chinese fixture for the canonical keys.
@@ -135,10 +179,18 @@ describe("parseCustomLabelCsv", () => {
 
   it("matches English aliases case-insensitively", () => {
     const res = parseCustomLabelCsv(
-      "INVOICE,part number,QUANTITY,item sequence,LABEL I,lotno,datecode\nA1,P1,100,1,lbl,L1,DC1\n"
+      "INVOICE,part number,QUANTITY,item sequence,LABEL I,lotno,datecode,datecode_2\nA1,P1,100,1,lbl,L1,DC1,DC2\n"
     );
     expect(res.errors).toEqual([]);
-    expect(res.rows[0]).toMatchObject({ 單號: "A1", 物料號: "P1", 數量: "100", 標籤一: "lbl" });
+    expect(res.rows[0]).toMatchObject({
+      單號: "A1",
+      物料號: "P1",
+      數量: "100",
+      標籤一: "lbl",
+      lot_code: "L1",
+      DATECODE: "DC1",
+      date_code: "DC2",
+    });
   });
 
   it("reports exactly which required columns are missing when neither language matches", () => {
