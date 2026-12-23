@@ -17,7 +17,11 @@ import type {
   TaskAssignmentFlow,
 } from "~/utils/flowApi";
 import type { AdminColumnDef } from "~/composables/useAdminTable";
-import { attachOrderScanRecord, latestArchivedOnly } from "~/utils/pickingItemsDisplay";
+import {
+  attachOrderScanRecord,
+  latestArchivedOnly,
+  pickingAllocationShortfall,
+} from "~/utils/pickingItemsDisplay";
 import type { SearchableSelectOption } from "~/components/SearchableSelect.vue";
 
 const props = defineProps<{
@@ -664,6 +668,19 @@ const confirmingAllocation = ref(false);
 
 async function confirmAllocation() {
   if (confirmingAllocation.value) return;
+  // Owner request 2026-12-23: block the shortcut when any open item still has
+  // an allocation shortfall — the error banner points at Re-allocate or the
+  // status-override dialog. The override endpoint itself stays permissive
+  // (it is the design escape hatch; receiving's confirm-picking-allocations
+  // also calls it), so this guard is the button shortcut only.
+  const shortfall = pickingAllocationShortfall(props.order.items ?? []);
+  if (shortfall.qty > 0) {
+    error.value = t("admin.pages.pickingOrders.confirmAllocationShortfall", {
+      count: shortfall.itemCount,
+      qty: shortfall.qty,
+    });
+    return;
+  }
   confirmingAllocation.value = true;
   error.value = "";
   try {

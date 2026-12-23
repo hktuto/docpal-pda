@@ -820,6 +820,7 @@ export default {
         overrideStatus: "Override status",
         overrideStatusSelected: "Set status ({n})",
         confirmAllocation: "Confirm allocation",
+        confirmAllocationShortfall: "{count} item(s) not fully allocated — {qty} unit(s) short. Use Re-allocate to top up the allocations, or Status override to force it through.",
         itemStatus: {
           created: "Created",
           pending: "Pending",

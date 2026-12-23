@@ -819,6 +819,7 @@ export default {
         overrideStatus: "覆盖状态",
         overrideStatusSelected: "设置状态（{n}）",
         confirmAllocation: "确认分配",
+        confirmAllocationShortfall: "有 {count} 项尚未完成分配，共缺 {qty} 件 — 请先用「重新分配」补足分配，或用「覆写状态」强制继续。",
         itemStatus: {
           created: "已创建",
           pending: "待处理",

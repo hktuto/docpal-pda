@@ -3,6 +3,32 @@
 // PickingFinishedView (read-only detail table at picking_finished).
 import type { PickingItemRow, PickingOrderDetail } from "~/utils/flowApi";
 
+/** Confirm-allocation guard (owner request 2026-12-23): sums the allocation
+ *  shortfall across the order's open item lines — allocated_qty (the live
+ *  allocation bookkeeping column) vs qty per item. Cancelled lines are
+ *  skipped, over-allocated lines don't offset shortfalls (each line must
+ *  stand on its own). Returns zeroes when every open line is fully
+ *  allocated. Consumed by OrderDetailView's confirmAllocation shortcut; the
+ *  status-override endpoint itself stays permissive (escape hatch). */
+export function pickingAllocationShortfall(items: PickingItemRow[]): {
+  /** Open item lines with allocatedQty < qty. */
+  itemCount: number;
+  /** Total missing units across those lines. */
+  qty: number;
+} {
+  let itemCount = 0;
+  let qty = 0;
+  for (const i of items) {
+    if (i.status === "cancelled") continue;
+    const short = i.qty - i.allocatedQty;
+    if (short > 0) {
+      itemCount++;
+      qty += short;
+    }
+  }
+  return { itemCount, qty };
+}
+
 type ScanRecordRow = NonNullable<PickingOrderDetail["orderScanRecord"]>[number];
 
 /** Part-key normalization for scan-record ↔ item matching: the bare part no
