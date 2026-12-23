@@ -1,0 +1,14 @@
+{
+  "id": "CR-105",
+  "dateRaised": "2026-12-23",
+  "raisedBy": "Sean",
+  "app": "Backend",
+  "functionId": "",
+  "feature": "CN GIT confirm (收貨確認): when a CN order finishes receiving — the PDA receiving-scan finalize OR the admin 確認收貨 confirm — the backend automatically kicks a dedicated DocPal workflow (DOCPAL_CN_GIT_CONFIG_WORKFLOW_ID; unset = feature silently off) for the user to hand-verify the batch. The kick sends the batch data (excel_result_data, one entry per invoice: receivedOffice/supplier/receiptNo/invoiceNo/receivedDate + items with partNo kept raw incl. the TE AMP wrapper, qty=received_qty, cartonNo=ctn_no, orderNo=发货項 jsonb→packing-list no, office=sub_inventory_code, poNo, scan remark) plus a freshly rendered 收貨確認及付款通知書 .xlsx (backend copy of the admin buildCnReceivingExportAoa layout, rendered with exceljs) uploaded as file_list_info. batch_no = the order's existing CN 編號; org_id = the order's own org; creator triple = the finalize/confirm actor. DocPal failures never block the receiving flow — they land on a failed receiving_cn_workflows row (phase 'git_confirm') which the status cron completes verbatim on DocPal terminal-completed (no verify/finalize machinery). Idempotent: an active git_confirm kick suppresses re-kicks; admin reset cancels the batch's active kick so a re-finalize re-kicks.",
+  "owner": "dev",
+  "priority": "Must have",
+  "reason": "Owner decision 2026-12-23 (three rules: both confirm paths trigger; DocPal failure must not block receiving; batch_no uses the order's existing CN number).",
+  "status": "Delivered",
+  "targetDate": "",
+  "remarks": "Owner still to fill DOCPAL_CN_GIT_CONFIG_WORKFLOW_ID in .env per instance. No migration (phase/status columns already accommodate 'git_confirm'). Verification: receivingCnGitConfirm.test.ts 8/8 (unset-silent, finalize kick + payload mapping, admin confirm kick, idempotency, failure non-blocking + error row + attachment cleanup, reset cancel, cron guard, xlsx shape); existing targeted suites receivingCnSync + admin/receivingCn 65/65, receivingCn + orderReset + config 65/65, requiredFlows/devReceivingCn/putawayRecords 20/20; backend tsc clean."
+}

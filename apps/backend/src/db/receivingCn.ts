@@ -24,6 +24,8 @@ import { docpalCnExcelWorkflowId, docpalCnPdfWorkflowId, putAwayConfig, receivin
 import { computeItemShelfSuggestions } from "./putaway.js";
 import { bumpCnScanRevision, lockCnOrderRow } from "./cnScanConcurrency.js";
 import { businessDateText } from "./dates.js";
+import { kickCnGitConfirm } from "./receivingCnGitConfirm.js";
+import { cancelActiveCnGitConfirmsTx } from "./receivingCnGitConfirm.js";
 
 // ---------------------------------------------------------------------------
 // Customer receiving (CN) upload domain (spec
@@ -1860,6 +1862,16 @@ export async function confirmCnOrder(
       data: { receivingOrderCnId: order.id, batchNo, source: "admin_confirm" },
     });
   });
+  // CN GIT confirm (owner decision 2026-12-23): fire-and-forget AFTER the tx
+  // — a DocPal failure is recorded on a failed receiving_cn_workflows row and
+  // never blocks the admin confirm.
+  void kickCnGitConfirm(db, {
+    batchNo,
+    actorId: actor.id,
+    actorUsername: actor.username,
+    trigger: "admin_confirm",
+  });
+
   return { id: order.id, batchNo, putAwayTaskId: null };
 }
 
@@ -1929,6 +1941,10 @@ export async function resetCnOrder(
           WHERE id = ${order.id}`
     );
     const revision = await bumpCnScanRevision(tx, order.id, at);
+    // CN GIT confirm: the reset withdraws the confirmed data — cancel any
+    // active git_confirm workflow for this batch so a later re-finalize
+    // re-kicks instead of being deduped away (owner decision 2026-12-23).
+    await cancelActiveCnGitConfirmsTx(tx, batchNo, actor.id, at);
     await tx.insert(transactionLogs).values({
       id: newId(),
       entityType: "receiving_order_cn",
@@ -2451,6 +2467,35 @@ export async function completeCnWorkflowForDirectOrder(db: AppDb, workflowRow: C
       type: "receiving_cn.completed",
       topics: ["/admin/receiving-cn"],
       data: { workflowId: workflowRow.id, directPutAway: true },
+    });
+  });
+}
+
+/** Cron path for a git_confirm workflow reaching terminal-completed: just
+ *  complete the tracking row — NO verify/finalize/remote-pull machinery (the
+ *  GIT confirm is a notification to DocPal, not an upload awaiting a synced
+ *  order). Audit log + SSE so the tracking list reloads. */
+export async function completeCnGitConfirmWorkflow(db: AppDb, workflowRow: CnWorkflowRow): Promise<void> {
+  const at = now();
+  await db.transaction(async (tx) => {
+    await tx
+      .update(receivingCnWorkflows)
+      .set({ status: "completed", error: null, lastUpdateDate: at })
+      .where(sql`id = ${workflowRow.id} AND status = 'workflow_running'`);
+    await tx.insert(transactionLogs).values({
+      id: newId(),
+      entityType: "receiving_cn_workflow",
+      entityId: workflowRow.id,
+      fromState: workflowRow.status,
+      toState: "completed",
+      actorId: null,
+      metadata: { gitConfirm: true },
+      createdDate: at,
+    });
+    await emitEvent(tx, {
+      type: "receiving_cn.completed",
+      topics: ["/admin/receiving-cn"],
+      data: { workflowId: workflowRow.id, gitConfirm: true },
     });
   });
 }
