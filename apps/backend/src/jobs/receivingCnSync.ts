@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import type { AppDb } from "../db.js";
 import { queryAll } from "../db/query.js";
 import {
+  completeCnGitConfirmWorkflow,
   completeCnWorkflowForDirectOrder,
   cnOrderDirectlyPutAway,
   finalizeCnOrder,
@@ -81,6 +82,13 @@ export async function runReceivingCnSyncOnce(db: AppDb): Promise<void> {
         continue;
       }
       if (terminal === "completed") {
+        // GIT confirm rows (owner decision 2026-12-23): a completed kick is
+        // just completed — the batch was already received locally, so NO
+        // verify/finalize/remote-pull machinery runs for this phase.
+        if (row.phase === "git_confirm") {
+          await completeCnGitConfirmWorkflow(db, row);
+          continue;
+        }
         // Opt-in direct remote pull (REMOTE_CN_DB_URL): copy the CN trio for
         // this batch from the upstream DB. With the admin-verify gate, a
         // pulled/created order parks the workflow in `verify` — an admin
