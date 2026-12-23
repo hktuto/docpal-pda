@@ -34,11 +34,19 @@ import type { AppDb } from "../db.js";
 export const CUSTOM_LABEL_ORDER_COL = "單號";
 export const CUSTOM_LABEL_PART_COL = "物料號";
 export const CUSTOM_LABEL_QTY_COL = "數量";
-/** Box-boundary column for `chunkMode: "box"` (outer-box rules): a row
- *  whose 物品序列 value is exactly "1" starts a new box (owner example
- *  2026-12-23; the admin parser canon-izes the English "Item Sequence"
- *  header to this name). */
+/** In-box sort column for `chunkMode: "box"` (outer-box rules): 物品序列
+ *  counts items per ORDER (owner revision 2026-12-23 — it does NOT reset
+ *  per box), so it is used only to order rows inside a box after sorting by
+ *  (單號 → 箱序號 → 物品序列); box boundaries come from the 箱序列 column.
+ *  The admin parser canon-izes the English "Item Sequence" header to this
+ *  name. */
 export const CUSTOM_LABEL_ITEM_SEQ_COL = "物品序列";
+/** Box-boundary column for `chunkMode: "box"` (outer-box rules), owner
+ *  revision 2026-12-23: format "N of M" (e.g. "1 of 2" — case-insensitive
+ *  `of`, a bare "N" also accepted); N = the box index within the order. A
+ *  (單號, N) change after sorting opens a new box. The admin parser
+ *  canon-izes the English "Box Sequence" header to this name. */
+export const CUSTOM_LABEL_BOX_SEQ_COL = "箱序列";
 /** Lot column for box grouping — the admin parser canon-izes LOTNO to this
  *  shared rule-expression name (owner 2026-12-23); a file without it groups
  *  every part under lot "". */
@@ -57,7 +65,9 @@ export type CustomLabelErrorCode =
   | "mpq_missing"
   | "mpq_not_divisible"
   | "qty_invalid"
-  | "item_sequence_missing";
+  | "item_sequence_missing"
+  | "box_sequence_missing"
+  | "box_sequence_invalid";
 
 export interface CustomLabelErrorDetail {
   /** 物料號 of the offending row. */
@@ -302,18 +312,40 @@ function chunkRows(
   return { contexts };
 }
 
-// Box grouping (chunkMode "box", owner decision 2026-12-23): the 物品序列
-// column detects box boundaries — a row whose value is exactly "1" starts a
-// new box (rows stay in upload order; the first rows before any "1" open an
-// implicit first box). Within one box, every (物料號 × lot_code)
-// combination = ONE outer label: [qty] = the group's quantity sum, every
-// other field value = the group's FIRST row. Two different parts/lots in a
-// box → two labels; the same part+lot split across two boxes → two labels.
-// Non-adjacent rows of the same part+lot inside one box merge (combination
-// semantics, first-appearance order). No MPQ divisibility here — box labels
-// carry the summed quantity, so overrides are irrelevant for box sides.
-// A box-mode file without the 物品序列 column fails loudly
-// (item_sequence_missing) instead of silently degrading.
+// Box grouping (chunkMode "box", owner revision 2026-12-23): box boundaries
+// come from the **箱序列** column ("N of M", e.g. "1 of 2"), NOT from
+// 物品序列 = 1 — 物品序列 counts items per ORDER, so an order spanning
+// several boxes never resets to 1 and the old detection broke on it. Rows
+// are SORTED first — (單號 → 箱序號 → 物品序列), 箱序號 and 物品序列
+// numerically, stable ties keep upload order — then a new box opens
+// whenever the (單號, 箱序號) pair changes. 物品序列's role is in-box
+// ordering only. Grouping key = (單號 × 箱序號 × 物料號 × lot_code) — the
+// same box index under a different order never merges. Within one box,
+// every (物料號 × lot_code) combination = ONE outer label: [qty] = the
+// group's quantity sum, every other field value = the group's FIRST row.
+// Sorting makes same part+lot rows inside a box adjacent, so non-adjacent
+// upload rows of one box still merge. No MPQ divisibility here — box labels
+// carry the summed quantity, so overrides are irrelevant for box sides. A
+// box-mode file without the 物品序列 column fails loudly
+// (item_sequence_missing), without 箱序列 → box_sequence_missing; a
+// 箱序列 value that parses as neither "N of M" nor a bare N →
+// box_sequence_invalid.
+
+/** "2 of 3" → { boxNo: 2, total: 3 }; a bare "2" → { boxNo: 2, total: null }.
+ *  Case-insensitive `of`, whitespace tolerated; null when unparseable. */
+function parseBoxSeq(raw: string): { boxNo: number; total: number | null } | null {
+  const m = raw.trim().match(/^(\d+)\s*(?:of\s*(\d+))?$/i);
+  if (!m) return null;
+  return { boxNo: Number(m[1]), total: m[2] != null ? Number(m[2]) : null };
+}
+
+/** Numeric 物品序列 for sorting; unparseable values sort last (never a
+ *  hard error — the column's only role is in-box ordering). */
+function itemSeqOf(row: Record<string, string>): number {
+  const n = Number(String(row[CUSTOM_LABEL_ITEM_SEQ_COL] ?? "").trim());
+  return Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
+}
+
 function boxGroupRows(
   input: { header: string[]; rows: Record<string, string>[] },
   enrichment: Map<string, Enrichment>
@@ -321,34 +353,11 @@ function boxGroupRows(
   if (!input.header.includes(CUSTOM_LABEL_ITEM_SEQ_COL)) {
     throw new CustomLabelRowError("item_sequence_missing", { part: "", row: 0, qty: 0 });
   }
-  const contexts: Record<string, string>[] = [];
-  interface BoxGroup {
-    first: Record<string, string>;
-    partKey: string;
-    lotCode: string;
-    qty: number;
+  if (!input.header.includes(CUSTOM_LABEL_BOX_SEQ_COL)) {
+    throw new CustomLabelRowError("box_sequence_missing", { part: "", row: 0, qty: 0 });
   }
-  let boxGroups: Map<string, BoxGroup> | null = null;
-  const flushBox = () => {
-    if (!boxGroups) return;
-    for (const g of boxGroups.values()) {
-      const e = enrichment.get(`${orderNoOfRow(g.first)}|${g.partKey}`);
-      contexts.push({
-        ...g.first,
-        qty: String(g.qty),
-        [PART_KEY_FIELD]: g.partKey,
-        order_no: orderNoOfRow(g.first),
-        part_no: e?.partNo ?? "",
-        brand: e?.brand ?? "",
-        moq: e?.moq != null ? String(e.moq) : "",
-        mpq: e?.mpq != null ? String(e.mpq) : "",
-        cus_item_no: e?.cusItemNo ?? "",
-        delivery_date: e?.deliveryDate ?? "",
-        print_date: new Date().toISOString().slice(0, 10),
-      });
-    }
-    boxGroups = null;
-  };
+  // Validate rows in UPLOAD order first — error rows report their original
+  // 1-based index, not the post-sort position.
   for (const [i, row] of input.rows.entries()) {
     const rowNum = i + 1;
     const partKey = partKeyOfRow(row);
@@ -356,20 +365,67 @@ function boxGroupRows(
     if (!Number.isFinite(qty) || qty <= 0) {
       throw new CustomLabelRowError("qty_invalid", { part: partKey, qty: Number(row[CUSTOM_LABEL_QTY_COL] ?? 0) || 0, row: rowNum });
     }
-    if (String(row[CUSTOM_LABEL_ITEM_SEQ_COL] ?? "").trim() === "1" || !boxGroups) {
-      flushBox();
-      boxGroups = new Map();
+    if (!parseBoxSeq(String(row[CUSTOM_LABEL_BOX_SEQ_COL] ?? ""))) {
+      throw new CustomLabelRowError("box_sequence_invalid", { part: partKey, qty, row: rowNum });
     }
+  }
+  const sorted = input.rows
+    .map((row, i) => ({ row, i }))
+    .sort((a, b) => {
+      const oa = orderNoOfRow(a.row);
+      const ob = orderNoOfRow(b.row);
+      if (oa !== ob) return oa < ob ? -1 : 1;
+      const ba = parseBoxSeq(String(a.row[CUSTOM_LABEL_BOX_SEQ_COL] ?? ""))?.boxNo ?? Number.MAX_SAFE_INTEGER;
+      const bb = parseBoxSeq(String(b.row[CUSTOM_LABEL_BOX_SEQ_COL] ?? ""))?.boxNo ?? Number.MAX_SAFE_INTEGER;
+      if (ba !== bb) return ba - bb;
+      const sa = itemSeqOf(a.row);
+      const sb = itemSeqOf(b.row);
+      if (sa !== sb) return sa - sb;
+      return a.i - b.i;
+    })
+    .map((e) => e.row);
+
+  const contexts: Record<string, string>[] = [];
+  interface BoxGroup {
+    first: Record<string, string>;
+    partKey: string;
+    lotCode: string;
+    qty: number;
+  }
+  // Grouping key includes order + box, so a single accumulation map over the
+  // sorted rows is enough — equal keys are adjacent after sorting, and
+  // insertion order = box order.
+  const groups = new Map<string, BoxGroup>();
+  for (const row of sorted) {
+    const orderNo = orderNoOfRow(row);
+    const boxNo = parseBoxSeq(String(row[CUSTOM_LABEL_BOX_SEQ_COL] ?? ""))!.boxNo;
+    const partKey = partKeyOfRow(row);
+    const qty = Math.trunc(Number(row[CUSTOM_LABEL_QTY_COL] ?? "0"));
     const lotCode = (row[CUSTOM_LABEL_LOT_COL] ?? "").trim();
-    const gkey = `${partKey}|${lotCode}`;
-    const group = boxGroups.get(gkey);
+    const gkey = `${orderNo}|${boxNo}|${partKey}|${lotCode}`;
+    const group = groups.get(gkey);
     if (group) {
       group.qty += qty;
     } else {
-      boxGroups.set(gkey, { first: row, partKey, lotCode, qty });
+      groups.set(gkey, { first: row, partKey, lotCode, qty });
     }
   }
-  flushBox();
+  for (const g of groups.values()) {
+    const e = enrichment.get(`${orderNoOfRow(g.first)}|${g.partKey}`);
+    contexts.push({
+      ...g.first,
+      qty: String(g.qty),
+      [PART_KEY_FIELD]: g.partKey,
+      order_no: orderNoOfRow(g.first),
+      part_no: e?.partNo ?? "",
+      brand: e?.brand ?? "",
+      moq: e?.moq != null ? String(e.moq) : "",
+      mpq: e?.mpq != null ? String(e.mpq) : "",
+      cus_item_no: e?.cusItemNo ?? "",
+      delivery_date: e?.deliveryDate ?? "",
+      print_date: new Date().toISOString().slice(0, 10),
+    });
+  }
   return { contexts };
 }
 
@@ -519,7 +575,8 @@ export async function buildCustomLabelPayload(
   const enrichment = await enrichRows(db, input.rows);
   // Per-side chunking (owner 2026-12-23): each side chunks by its OWN
   // rule's `chunkMode` — 內箱 default "mpq"; an 外箱 box rule ("box")
-  // groups (box × 物料號 × lot_code) combinations off the upload order.
+  // sorts (單號 → 箱序號 → 物品序列) and groups (單號 × 箱序號 ×
+  // 物料號 × lot_code) combinations off the 箱序列 column.
   const innerMode = chunkModeOf(input.inner.printParams);
   const { contexts: innerContexts } =
     innerMode === "box" ? boxGroupRows(input, enrichment) : chunkRows(input, enrichment);

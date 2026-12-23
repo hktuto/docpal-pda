@@ -1784,7 +1784,9 @@ export default {
         mpqNotDivisibleError: "第 {row} 行：part {part} 数量 {qty} 不整除 MPQ {mpq} — 请修改上面表格的 MPQ；不会打印尾数标签。",
         mpqMissingError: "第 {row} 行：part {part}（数量 {qty}）没有 MPQ — 请在上面 MPQ 表格填上。",
         qtyInvalidError: "第 {row} 行：part {part} 数量无效（{qty}）— 必须是正数。",
-        itemSequenceMissingError: "外箱规则选择了 box 分箱模式，但 CSV 没有「物品序列」栏 — 请补上该栏或改用 MPQ 分箱的规则。"
+        itemSequenceMissingError: "外箱规则选择了 box 分箱模式，但 CSV 没有「物品序列」栏 — 请补上该栏或改用 MPQ 分箱的规则。",
+        boxSequenceMissingError: "外箱规则选择了 box 分箱模式，但 CSV 没有「箱序列」栏（格式「1 of 1」）— 请补上该栏。",
+        boxSequenceInvalidError: "第 {row} 行：part {part} 的「箱序列」值不是「N of M」或数字 — 请改正（例如「1 of 2」）。"
       },
       customLabelPrints: {
         title: "打印批次存底",
