@@ -36,6 +36,7 @@ const HEADER_ALIASES: Record<string, string> = {
   quantity: "數量",
   quanity: "數量",
   "item sequence": "物品序列",
+  "box sequence": "箱序列",
   "label i": "標籤一",
   lotno: "lot_code",
   datecode: "DATECODE",
@@ -242,7 +243,13 @@ export interface CustomLabelMpqLookupRow {
  *  detail: {part, row, qty, mpq?}}; the admin shows it in the operator's
  *  language (三語 i18n). */
 export interface CustomLabelRowErrorBody {
-  error: "mpq_missing" | "mpq_not_divisible" | "qty_invalid" | "item_sequence_missing";
+  error:
+    | "mpq_missing"
+    | "mpq_not_divisible"
+    | "qty_invalid"
+    | "item_sequence_missing"
+    | "box_sequence_missing"
+    | "box_sequence_invalid";
   detail: { part: string; row: number; qty: number; mpq?: number };
 }
 
@@ -252,7 +259,7 @@ export function parseCustomLabelRowError(err: unknown): CustomLabelRowErrorBody 
     if (
       body &&
       typeof body === "object" &&
-      (body.error === "mpq_missing" || body.error === "mpq_not_divisible" || body.error === "qty_invalid") &&
+      (body.error === "mpq_missing" || body.error === "mpq_not_divisible" || body.error === "qty_invalid" || body.error === "item_sequence_missing" || body.error === "box_sequence_missing" || body.error === "box_sequence_invalid") &&
       body.detail &&
       typeof body.detail.part === "string"
     ) {

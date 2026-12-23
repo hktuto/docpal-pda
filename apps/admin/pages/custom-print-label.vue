@@ -573,6 +573,12 @@ onMounted(loadRules);
         <template v-else-if="mpqError.code === 'item_sequence_missing'">
           {{ t("admin.pages.customPrintLabel.itemSequenceMissingError") }}
         </template>
+        <template v-else-if="mpqError.code === 'box_sequence_missing'">
+          {{ t("admin.pages.customPrintLabel.boxSequenceMissingError") }}
+        </template>
+        <template v-else-if="mpqError.code === 'box_sequence_invalid'">
+          {{ t("admin.pages.customPrintLabel.boxSequenceInvalidError", { row: mpqError.row, part: mpqError.part }) }}
+        </template>
         <template v-else>
           {{ t("admin.pages.customPrintLabel.qtyInvalidError", { part: mpqError.part, qty: mpqError.qty }) }}
         </template>

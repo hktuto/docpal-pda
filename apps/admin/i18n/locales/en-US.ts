@@ -1787,7 +1787,9 @@ export default {
         mpqNotDivisibleError: "Row {row}: part {part} has qty {qty}, not divisible by MPQ {mpq} — adjust the MPQ in the table above; no fractional label is printed.",
         mpqMissingError: "Row {row}: part {part} (qty {qty}) has no MPQ — enter one in the MPQ table above.",
         qtyInvalidError: "Row {row}: part {part} has an invalid qty ({qty}) — it must be a positive number.",
-        itemSequenceMissingError: "The outer rule uses box grouping mode but the CSV has no 物品序列 (Item Sequence) column — add the column or pick an MPQ-chunking rule instead."
+        itemSequenceMissingError: "The outer rule uses box grouping mode but the CSV has no 物品序列 (Item Sequence) column — add the column or pick an MPQ-chunking rule instead.",
+        boxSequenceMissingError: "The outer rule uses box grouping mode but the CSV has no 箱序列 (Box Sequence) column (format \"1 of 1\") — add the column.",
+        boxSequenceInvalidError: "Row {row}: part {part} has a 箱序列 (Box Sequence) value that is neither \"N of M\" nor a plain number — fix it (e.g. \"1 of 2\")."
       },
       customLabelPrints: {
         title: "Print Batches",

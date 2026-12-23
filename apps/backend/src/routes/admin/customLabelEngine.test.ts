@@ -348,18 +348,23 @@ test("serial weekly reset: an old anchor resets the counter to 1 on the next gen
 
 // ---- per-side chunking (owner 2026-12-23): outer rule chunkMode "box" ----
 
-// Owner-confirmed scenario: 物品序列 = 1 opens a new box; within a box
-// every (物料號 × lot_code) combination = one outer label ([qty] = the
-// group's quantity sum, other fields from the group's first row), and the
-// same part+lot reappearing non-adjacently INSIDE one box still merges.
-const BOX_HEADER = ["單號", "物料號", "數量", "物品序列", "LOTNO"];
+// Owner revision 2026-12-23: box boundaries come from the **箱序列**
+// column ("N of M"), NOT 物品序列 = 1 — 物品序列 counts items per ORDER
+// (continuous across boxes within one order), so rows are sorted
+// (單號 → 箱序號 → 物品序列, numeric) and a (單號, 箱序號) change opens a
+// new box. Upload below is deliberately out of order (box2 + order 0902
+// rows first) to prove the sort. Grouping key = (單號 × 箱序號 ×
+// 物料號 × lot_code) — the same box index under a different order never
+// merges.
+const BOX_HEADER = ["單號", "物料號", "數量", "物品序列", "箱序列", "LOTNO"];
 const BOX_ROWS = [
-  { 單號: "HK2612-0901", 物料號: P1, 數量: "4000", 物品序列: "1", LOTNO: "L1" }, // box1 P1|L1 4000
-  { 單號: "HK2612-0901", 物料號: P1, 數量: "2000", 物品序列: "2", LOTNO: "L1" }, // box1 P1|L1 6000
-  { 單號: "HK2612-0901", 物料號: P2, 數量: "1500", 物品序列: "3", LOTNO: "L2" }, // box1 P2|L2 1500
-  { 單號: "HK2612-0901", 物料號: P1, 數量: "1000", 物品序列: "4", LOTNO: "L1" }, // box1 P1|L1 7000 (merge)
-  { 單號: "HK2612-0901", 物料號: P1, 數量: "1000", 物品序列: "1", LOTNO: "L2" }, // box2 P1|L2 1000
-  { 單號: "HK2612-0901", 物料號: P1, 數量: "500", 物品序列: "2", LOTNO: "L2" }, // box2 P1|L2 1500
+  { 單號: "HK2612-0902", 物料號: P1, 數量: "3000", 物品序列: "1", 箱序列: "1 of 1", LOTNO: "L1" }, // 0902 box1 P1|L1 3000 (same box index as 0901's box1 — never merges)
+  { 單號: "HK2612-0901", 物料號: P1, 數量: "1000", 物品序列: "5", 箱序列: "2 of 2", LOTNO: "L2" }, // 0901 box2 P1|L2 1000
+  { 單號: "HK2612-0901", 物料號: P1, 數量: "4000", 物品序列: "1", 箱序列: "1 of 2", LOTNO: "L1" }, // 0901 box1 P1|L1 4000
+  { 單號: "HK2612-0901", 物料號: P1, 數量: "500", 物品序列: "6", 箱序列: "2 of 2", LOTNO: "L2" }, // 0901 box2 P1|L2 1500
+  { 單號: "HK2612-0901", 物料號: P2, 數量: "1500", 物品序列: "3", 箱序列: "1 of 2", LOTNO: "L2" }, // 0901 box1 P2|L2 1500
+  { 單號: "HK2612-0901", 物料號: P1, 數量: "2000", 物品序列: "2", 箱序列: "1 of 2", LOTNO: "L1" }, // 0901 box1 P1|L1 6000
+  { 單號: "HK2612-0901", 物料號: P1, 數量: "1000", 物品序列: "4", 箱序列: "1 of 2", LOTNO: "L1" }, // 0901 box1 P1|L1 7000 (merge; 物品序列 1..6 continuous across boxes)
 ];
 
 const BOX_OUTER_PARAMS = {
@@ -406,7 +411,7 @@ test("rule CRUD: chunkMode box accepted; bad chunkMode rejected", async () => {
   assert.match(String(bad.body?.message ?? bad.body), /chunkMode/);
 });
 
-test("generate: outer box mode groups (box × part × lot), qty summed, serial per outer label; inner stays MPQ", async () => {
+test("generate: outer box mode sorts (單號 → 箱序號 → 物品序列), groups (order × box × part × lot), qty summed, serial per outer label; inner stays MPQ", async () => {
   // Rows are seeded, never auto-created (unknown keys 404) — reset to 0.
   await client.db.execute(
     sql`INSERT INTO seq_counters (id, key, value, reset_schedule)
@@ -424,20 +429,22 @@ test("generate: outer box mode groups (box × part × lot), qty summed, serial p
   });
   assert.equal(res.status, 200, JSON.stringify(res.body));
   const { payload, labelCount, outerLabelCount } = res.body;
-  // Inner: MPQ chunks unchanged (P1 4000→8, 2000→4, 1000→2, 1000→2, 500→1; P2 1500→6).
-  assert.equal(payload.rows.length, 23);
-  assert.equal(labelCount, 23);
+  // Inner: MPQ chunks unchanged (P1 0901 4000→8, 2000→4, 1000→2, 1000→2, 500→1; P2 1500→6; P1 0902 3000→6).
+  assert.equal(payload.rows.length, 29);
+  assert.equal(labelCount, 29);
   assert.deepEqual(payload.sourceRows, BOX_ROWS);
-  // Outer: 3 labels — box1 P1|L1 7000 (non-adjacent merge), box1 P2|L2 1500, box2 P1|L2 1500.
-  assert.equal(outerLabelCount, 3);
-  assert.equal(payload.outer.rendered.length, 3);
+  // Outer: 4 labels — 0901 box1 P1|L1 7000 (non-adjacent merge), 0901 box1
+  // P2|L2 1500, 0901 box2 P1|L2 1500, 0902 box1 P1|L1 3000 (same box index,
+  // different order → separate label).
+  assert.equal(outerLabelCount, 4);
+  assert.equal(payload.outer.rendered.length, 4);
   assert.deepEqual(payload.outer.rendered[0], {
     inv: "HK2612-0901",
     part: P1,
     lot: "L1",
     qty: "7000",
     page: "1",
-    total: "3",
+    total: "4",
     box: "OUT0001",
     show_tail_box: true,
   });
@@ -448,10 +455,14 @@ test("generate: outer box mode groups (box × part × lot), qty summed, serial p
     { ...payload.outer.rendered[2], page: undefined, total: undefined, show_tail_box: undefined },
     { inv: "HK2612-0901", part: P1, lot: "L2", qty: "1500", page: undefined, total: undefined, show_tail_box: undefined, box: "OUT0003" }
   );
+  assert.deepEqual(
+    { ...payload.outer.rendered[3], page: undefined, total: undefined, show_tail_box: undefined },
+    { inv: "HK2612-0902", part: P1, lot: "L1", qty: "3000", page: undefined, total: undefined, show_tail_box: undefined, box: "OUT0004" }
+  );
   // One serial per outer label, its own counter block; inner keeps its own.
-  assert.deepEqual(payload.outer.serials, [{ key: "kyokuto_box_serial", blocks: [{ start: 1, count: 3 }] }]);
-  assert.deepEqual(payload.inner.serials, [{ key: COUNTER_KEY, blocks: [{ start: res.body.serialStart, count: 23 }] }]);
-  assert.equal(await boxSerialValue(), 3);
+  assert.deepEqual(payload.outer.serials, [{ key: "kyokuto_box_serial", blocks: [{ start: 1, count: 4 }] }]);
+  assert.deepEqual(payload.inner.serials, [{ key: COUNTER_KEY, blocks: [{ start: res.body.serialStart, count: 29 }] }]);
+  assert.equal(await boxSerialValue(), 4);
   // The chunkMode reserved key never leaks into the rendered params.
   assert.ok(!("chunkMode" in payload.outer.rendered[0]));
   assert.equal(payload.outer.printParams.chunkMode, "box");
@@ -469,6 +480,37 @@ test("generate: outer box mode without the 物品序列 column → 400 item_sequ
   assert.equal(res.status, 400);
   assert.equal(res.body.error, "item_sequence_missing");
   assert.deepEqual(res.body.detail, { part: "", row: 0, qty: 0 });
+});
+
+test("generate: outer box mode without the 箱序列 column → 400 box_sequence_missing", async () => {
+  const innerId = await createRule("custom_inner", "a4-lwxy-3-4", INNER_PARAMS);
+  const outerId = await createBoxOuterRule();
+  const res = await call("POST", "/admin/custom-label-prints/generate", {
+    header: [...BOX_HEADER.filter((h) => h !== "箱序列")], // 物品序列 present, 箱序列 absent
+    rows: BOX_ROWS.map((r) => {
+      const { 箱序列: _drop, ...rest } = r;
+      return rest;
+    }),
+    innerRuleId: innerId,
+    outerRuleId: outerId,
+  });
+  assert.equal(res.status, 400);
+  assert.equal(res.body.error, "box_sequence_missing");
+  assert.deepEqual(res.body.detail, { part: "", row: 0, qty: 0 });
+});
+
+test("generate: box mode rejects a 箱序列 value that parses as neither N of M nor a bare number → 400 box_sequence_invalid", async () => {
+  const innerId = await createRule("custom_inner", "a4-lwxy-3-4", INNER_PARAMS);
+  const outerId = await createBoxOuterRule();
+  const res = await call("POST", "/admin/custom-label-prints/generate", {
+    header: BOX_HEADER,
+    rows: [{ 單號: "HK2612-0901", 物料號: P1, 數量: "4000", 物品序列: "1", 箱序列: "BOX-2", LOTNO: "L1" }],
+    innerRuleId: innerId,
+    outerRuleId: outerId,
+  });
+  assert.equal(res.status, 400);
+  assert.equal(res.body.error, "box_sequence_invalid");
+  assert.deepEqual(res.body.detail, { part: P1, row: 1, qty: 4000 });
 });
 
 test("row edit with box outer: inner serials follow the edit; outer re-derives from sourceRows untouched", async () => {
@@ -500,7 +542,7 @@ test("row edit with box outer: inner serials follow the edit; outer re-derives f
   assert.equal(same.status, 200, JSON.stringify(same.body));
   assert.equal(same.body.payload.inner.rendered[0].lot, "L9");
   assert.deepEqual(same.body.payload.outer.rendered, outerBefore);
-  assert.deepEqual(same.body.payload.outer.serials, [{ key: "kyokuto_box_serial", blocks: [{ start: outerStart, count: 3 }] }]);
+  assert.deepEqual(same.body.payload.outer.serials, [{ key: "kyokuto_box_serial", blocks: [{ start: outerStart, count: 4 }] }]);
   assert.equal(await boxSerialValue(), before);
 
   // Inner grown by one row: a fresh INNER serial block appends; the outer
@@ -509,7 +551,7 @@ test("row edit with box outer: inner serials follow the edit; outer re-derives f
   const grownRes = await call("PUT", `/admin/custom-label-prints/${id}/rows`, { rows: grown });
   assert.equal(grownRes.status, 200);
   assert.equal(grownRes.body.payload.inner.serials[0].blocks.length, 2);
-  assert.equal(grownRes.body.payload.outer.rendered.length, 3);
-  assert.deepEqual(grownRes.body.payload.outer.serials, [{ key: "kyokuto_box_serial", blocks: [{ start: outerStart, count: 3 }] }]);
+  assert.equal(grownRes.body.payload.outer.rendered.length, 4);
+  assert.deepEqual(grownRes.body.payload.outer.serials, [{ key: "kyokuto_box_serial", blocks: [{ start: outerStart, count: 4 }] }]);
   assert.equal(await boxSerialValue(), before);
 });

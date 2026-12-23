@@ -31,13 +31,30 @@ print_params: { ..., "chunkMode": "box" }   // 外箱 box grouping
   stored on the side's `printParams` so the archive/edit path can read the
   mode back.
 
-## Box grouping (`chunkMode: "box"`)
+## Box grouping (`chunkMode: "box"`) — owner revision 2026-12-23
 
-The CSV **物品序列** column detects box boundaries — a row whose value is
-exactly `"1"` opens a new box; other rows continue the current box (rows
-stay in upload order; the rows before any `"1"` open an implicit first
-box). The admin parser already canon-izes the English header
-`Item Sequence` → `物品序列`.
+**Revision (owner 2026-12-23, same day): box boundaries come from the
+**箱序列** column, NOT 物品序列 = 1.** 物品序列 counts items per ORDER —
+an order spanning several boxes never resets to 1, so the original
+"物品序列 = 1 opens a box" detection broke on multi-box orders. New
+semantics:
+
+1. **Sort first.** Rows are sorted by (單號 → 箱序號 → 物品序列). 箱序號 =
+   the front number parsed from the 箱序列 column (format `"N of M"`, e.g.
+   `"1 of 2"`; case-insensitive `of`, a bare `"N"` also accepted); 箱序號
+   and 物品序列 sort numerically. 單號 is the outermost key because
+   物品序列 resets per order — without it rows could interleave across
+   orders. Stable ties keep upload order.
+2. **Box boundaries.** After sorting, a (單號, 箱序號) change opens a new
+   box. 物品序列's role is in-box ordering only — it never detects boxes.
+   The grouping key is **(單號 × 箱序號 × 物料號 × lot_code)** — the same
+   box index under a different order never merges.
+3. Everything else unchanged: qty = the group's quantity sum, other fields
+   from the group's first row, and the sort makes same part+lot rows of a
+   box adjacent so previously non-adjacent uploads still merge.
+
+The admin parser canon-izes the English headers `Item Sequence` →
+`物品序列` and `Box Sequence` → `箱序列`.
 
 Within one box, every **(物料號 × lot_code)** combination = ONE outer
 label (lot via the canon-ized `lot_code` column — `LOTNO` is mapped by the
@@ -46,38 +63,49 @@ parser; a file without it groups under lot `""`):
 - `[qty]` = the group's **quantity sum** (each row's 數量 must be a
   positive number, else 400 `qty_invalid` with `{part, qty, row}`).
 - Every other field value = the group's **first row** (單號 included).
-- Non-adjacent rows of the same part+lot inside one box merge
-  (combination semantics, first-appearance order).
 - Two different parts/lots in one box → two labels; the same part+lot
   split across two boxes → two labels.
 - Enriched fields (`part_no`, `brand`, `moq`, `mpq`, `cus_item_no`,
   `delivery_date`, `print_date`) resolve from the first row's
   (單號, 物料號) chain as usual; `mpq` is informational (not the qty).
-- A box-mode file **without the 物品序列 column fails loudly** — 400
-  `item_sequence_missing` (structured `{error, detail:{part:"",row:0,qty:0}}`
-  body; i18n key `itemSequenceMissingError` 三語) instead of silently
-  printing one label per row.
+- Required columns (box mode): **both 物品序列 AND 箱序列**. Missing
+  物品序列 → 400 `item_sequence_missing`; missing 箱序列 → 400
+  `box_sequence_missing` (structured `{error, detail:{part:"",row:0,qty:0}}`
+  body; i18n keys `itemSequenceMissingError` / `boxSequenceMissingError`
+  三語). A 箱序列 value that parses as neither `"N of M"` nor a bare
+  number → 400 `box_sequence_invalid` with `{part, qty, row}` (upload-row
+  index, pre-sort) instead of silently mis-grouping.
 
-## Owner-confirmed example (6 rows, 2 boxes)
+## Owner-confirmed example (7 rows, 3 boxes, 2 orders, upload out of order)
 
-| 單號 | 物料號 | 數量 | 物品序列 | LOTNO |
-|---|---|---|---|---|
-| HK2612-0901 | P1 | 4000 | 1 | L1 |
-| HK2612-0901 | P1 | 2000 | 2 | L1 |
-| HK2612-0901 | P2 | 1500 | 3 | L2 |
-| HK2612-0901 | P1 | 1000 | 4 | L1 |
-| HK2612-0901 | P1 | 1000 | **1** | L2 |
-| HK2612-0901 | P1 | 500 | 2 | L2 |
+One order spans two boxes with 物品序列 **continuous across boxes**
+(per-order reset — the case that broke the old detection); a second order
+reuses the same box index and must NOT merge. Rows are listed in upload
+order (deliberately shuffled):
 
-→ 物品序列=1 at rows 1 and 5 ⇒ box 1 = rows 1–4, box 2 = rows 5–6.
+| 單號 | 物料號 | 數量 | 物品序列 | 箱序列 | LOTNO |
+|---|---|---|---|---|---|
+| HK2612-0902 | P1 | 3000 | 1 | 1 of 1 | L1 |
+| HK2612-0901 | P1 | 1000 | 5 | 2 of 2 | L2 |
+| HK2612-0901 | P1 | 4000 | 1 | 1 of 2 | L1 |
+| HK2612-0901 | P1 | 500 | 6 | 2 of 2 | L2 |
+| HK2612-0901 | P2 | 1500 | 3 | 1 of 2 | L2 |
+| HK2612-0901 | P1 | 2000 | 2 | 1 of 2 | L1 |
+| HK2612-0901 | P1 | 1000 | 4 | 1 of 2 | L1 |
+
+After sorting (單號 → 箱序號 → 物品序列): order 0901 box 1 = the 4000,
+2000, 1500, 1000 rows (物品序列 1,2,3,4); 0901 box 2 = the 1000, 500 rows
+(物品序列 5,6 — continuous, no reset); order 0902 box 1 = the 3000 row.
 Outer labels (box mode, MPQ ignored):
 
-1. P1 / L1 — qty **7000** (rows 1+2+4: non-adjacent merge inside box 1)
-2. P2 / L2 — qty **1500** (row 3)
-3. P1 / L2 — qty **1500** (rows 5+6, box 2)
+1. 0901 — P1 / L1 — qty **7000** (non-adjacent merge inside box 1)
+2. 0901 — P2 / L2 — qty **1500**
+3. 0901 — P1 / L2 — qty **1500** (box 2)
+4. 0902 — P1 / L1 — qty **3000** (same box index as 0901's box 1 —
+   separate label because the grouping key includes 單號)
 
-Inner labels (mpq mode, MPQ 500/250): 8+4+2+2+1 (P1) + 6 (P2) = **23**
-chunks — the inner side is untouched.
+Inner labels (mpq mode, MPQ 500/250): 8+4+2+2+1 (P1 0901) + 6 (P2) + 6
+(P1 0902) = **29** chunks — the inner side is untouched.
 
 ## Serials, archive and cell edits
 
@@ -109,20 +137,29 @@ chunks — the inner side is untouched.
   and shape-checks it; `buildMappedLabelPrintParams` strips it from the
   picking engine's rendered params.
 - `apps/backend/src/db/customLabelEngine.ts`: `chunkModeOf`, `boxGroupRows`
-  (sync, over a shared `enrichRows` map), per-side contexts in
-  `buildCustomLabelPayload` (inner mpq → `chunkRows`; outer box →
-  `boxGroupRows`, outer mpq → the inner contexts as before), `sourceRows`
-  in the payload, per-side re-render in `rerenderCustomLabelPayload`,
-  `outerLabelCount` on the generate result, new error code
-  `item_sequence_missing`, `renderSide` skips the reserved key when
+  (owner revision: upload-order validation pass → sort (單號 → 箱序號 →
+  物品序列, `parseBoxSeq` for `"N of M"`) → group by (單號 × 箱序號 ×
+  物料號 × lot_code); sync, over a shared `enrichRows` map), per-side
+  contexts in `buildCustomLabelPayload` (inner mpq → `chunkRows`; outer
+  box → `boxGroupRows`, outer mpq → the inner contexts as before),
+  `sourceRows` in the payload, per-side re-render in
+  `rerenderCustomLabelPayload` (same sort+group path as generate),
+  `outerLabelCount` on the generate result, error codes
+  `item_sequence_missing` / `box_sequence_missing` /
+  `box_sequence_invalid`, `renderSide` skips the reserved key when
   rendering.
 - `apps/backend/src/routes/admin/customLabelPrints.ts`: the /generate
-  structured-error mapping includes `item_sequence_missing`.
-- Admin: `utils/customLabelCsv.ts` parse union + page error banner +
-  i18n `itemSequenceMissingError` (zh-HK / zh-CN / en-US); rule editor
+  structured-error mapping includes the three codes above.
+- Admin: `utils/customLabelCsv.ts` parse union + `Box Sequence` →
+  `箱序列` header alias + page error banner + i18n
+  `itemSequenceMissingError` / `boxSequenceMissingError` /
+  `boxSequenceInvalidError` (zh-HK / zh-CN / en-US); rule editor
   excludes `chunkMode` from the QR-param dropdown.
 - Tests: `src/routes/admin/customLabelEngine.test.ts` — box grouping
-  (owner example incl. non-adjacent merge), serial-per-outer-label with a
-  dedicated counter, missing-column 400, edit-path outer stability, and
-  chunkMode save validation. `labelPrintMapping.test.ts` /
+  (owner example incl. continuous 物品序列 across boxes, out-of-order
+  upload, non-adjacent merge, cross-order same box index kept separate),
+  serial-per-outer-label with a dedicated counter, missing-column 400s
+  (`item_sequence_missing` / `box_sequence_missing`),
+  `box_sequence_invalid` 400, edit-path outer stability, and chunkMode
+  save validation. `labelPrintMapping.test.ts` /
   `labelMapping.test.ts` / `labelPrintRules.test.ts` stay green.
