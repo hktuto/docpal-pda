@@ -25,7 +25,7 @@ import {
 import { extractMoq, lookupCustItems } from "./custItemLookup.js";
 import { nextSeqValues } from "./sequences.js";
 import type { AppDb } from "../db.js";
-import { dateCodeRank, toWeekConventionDateCode } from "./dateCode.js";
+import { dateCodeRank, dateToDateCode, toWeekConventionDateCode } from "./dateCode.js";
 import { dateCodeWeekConvention } from "../config.js";
 import {
   printablePackages,
@@ -360,6 +360,38 @@ const TRANSFORMS: Record<string, (value: string) => string> = {
   // "YYYY-MM-DD" → "YYYYMMDD" (e.g. the gd-rfdl-01 IQC date stamp); other
   // values pass through.
   yyyymmdd: (v) => (/^\d{4}-\d{2}-\d{2}/.test(v) ? v.replaceAll("-", "") : v),
+  // Date-ish value → YYWW week code (owner 2026-12-23, kyokuto custom label):
+  // "YYYY-MM-DD" row values (delivery_date), compact "YYYYMMDD", or an
+  // already-4-digit week code. Reuses the bare [date_code] render path —
+  // dateToDateCode (ISO anchor) then toWeekConventionDateCode with the
+  // warehouse's week convention (sunday renumbering included, no separate
+  // week math); exactDate is not passed (delivery_date is not scan truth).
+  // Non-date values pass through (yymmdd convention — never throws).
+  yyww: (v) => {
+    const iso = /^\d{4}-\d{2}-\d{2}/.test(v)
+      ? v.slice(0, 10)
+      : /^\d{8}$/.test(v)
+        ? `${v.slice(0, 4)}-${v.slice(4, 6)}-${v.slice(6, 8)}`
+        : null;
+    if (iso) {
+      const d = new Date(Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))));
+      // Calendar round-trip: reject rolled-over shapes (20261340 …).
+      if (
+        Number.isNaN(d.getTime()) ||
+        d.getUTCMonth() !== Number(iso.slice(5, 7)) - 1 ||
+        d.getUTCDate() !== Number(iso.slice(8, 10))
+      ) {
+        return v;
+      }
+      return toWeekConventionDateCode(dateToDateCode(d), { convention: dateCodeWeekConvention() }) ?? v;
+    }
+    // A 4-digit week code (rank parses — canonical YYWW or label-shape):
+    // same render path as the untransformed [date_code].
+    if (dateCodeRank(v) !== null) {
+      return toWeekConventionDateCode(v, { convention: dateCodeWeekConvention() }) ?? v;
+    }
+    return v;
+  },
 };
 
 /** Per-row value context: every catalog field resolved to a printable string.

@@ -80,6 +80,27 @@ test("derive: offset round trip — the printed value parses back and un-shifts 
   assert.equal(dateCodeCompareKey(parsed.parsed.values.date_code), dateCodeCompareKey("2648"));
 });
 
+test("derive: yyww transform maps to the verify yyww format", () => {
+  const r = deriveVerifyTemplateFromExpression("31071[delivery_date(yyww)]-[cus_item_no]");
+  assert.ok(r.ok);
+  assert.equal(r.derived.template, "31071[delivery_date(yyww)]-[cus_item_no]");
+  assert.deepEqual(r.derived.fields, [
+    { key: "delivery_date", role: "custom" },
+    { key: "cus_item_no" },
+  ]);
+  // The derived template passes the standard verify validation (yyww is a
+  // known FORMAT_PATTERNS entry).
+  assert.deepEqual(validateVerifyConfig({ ...r.derived }), { ok: true, errors: [] });
+  // The printed value parses back under the derived template and compares
+  // through dateCodeCompareKey (week code vs exact date reconcile).
+  const tokens = tokenizeVerifyTemplate(r.derived.template);
+  const parsed = parseLabelWithTemplate(tokens, "310712649-CUST-1");
+  assert.ok(parsed.ok);
+  assert.equal(parsed.parsed.values.delivery_date, "2649");
+  assert.equal(parsed.parsed.values.cus_item_no, "CUST-1");
+  assert.equal(dateCodeCompareKey(parsed.parsed.values.delivery_date), dateCodeCompareKey("2649"));
+});
+
 test("derive: non-invertible structures are rejected with a named error", () => {
   const pipe = deriveVerifyTemplateFromExpression("[pipejoin('#',cus_item_no,'P',lot_code,qty)]");
   assert.equal(pipe.ok, false);

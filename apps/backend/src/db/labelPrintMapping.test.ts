@@ -221,6 +221,62 @@ test("renderExpression: Sunday convention renders the bare [date_code], transfor
   }
 });
 
+test("renderExpression: yyww transform — dates render as YYWW week codes", () => {
+  const row = {
+    values: {
+      delivery_date: "2026-12-02",
+      date_code: "2640",
+      lot_code: "LOT-1",
+      cus_item_no: "1234567890",
+      empty: "",
+    },
+  };
+  // ISO convention (storage default): 2026-12-02 → ISO week 49 → "2649".
+  assert.equal(renderExpression("[delivery_date(yyww)]", row, () => "1"), "2649");
+  // Compact "YYYYMMDD" input → same week code.
+  assert.equal(renderExpression("[delivery_date(yyww)]", { values: { delivery_date: "20261202" } }, () => "1"), "2649");
+  // An already-4-digit week code (rank parses) rides the same
+  // toWeekConventionDateCode path as the bare [date_code] — ISO passthrough.
+  assert.equal(renderExpression("[date_code(yyww)]", row, () => "1"), "2640");
+  // Non-date values pass through (yymmdd convention — never throws).
+  assert.equal(renderExpression("[lot_code(yyww)]", row, () => "1"), "LOT-1");
+  assert.equal(renderExpression("[empty(yyww)]", row, () => "1"), "");
+  // Rolled-over date-ish shapes are not dates — passthrough.
+  assert.equal(renderExpression("[delivery_date(yyww)]", { values: { delivery_date: "20261340" } }, () => "1"), "20261340");
+  // Embedded between slice/seq segments (kyokuto use case shape).
+  assert.equal(
+    renderExpression("31071[delivery_date(yyww)][slice(cus_item_no,-3)][seq(run)]", row, () => "7"),
+    "3107126498907"
+  );
+});
+
+test("validatePrintParams: yyww named transform accepted on any date-ish field", () => {
+  assert.deepEqual(
+    validatePrintParams({ a: "[delivery_date(yyww)]", b: "[date_code(yyww)]", c: "31071[delivery_date(yyww)]" }),
+    { ok: true, errors: [] }
+  );
+  // Still a no-argument transform.
+  assert.ok(validatePrintParams({ a: "[delivery_date(yyww,7)]" }).errors[0].includes("takes no argument"));
+});
+
+test("renderExpression: yyww follows the sunday week convention like the bare [date_code]", () => {
+  // 2026-01-01 anchors to ISO week 1 of 2026; its Monday anchor sits in the
+  // Sunday week 53 of 2025 — a real renumber vector.
+  const row = { values: { delivery_date: "2026-01-01", date_code: "2601" } };
+  // ISO baseline: both the date and the 4-digit code render "2601".
+  assert.equal(renderExpression("[delivery_date(yyww)]", row, () => "1"), "2601");
+  assert.equal(renderExpression("[date_code(yyww)]", row, () => "1"), "2601");
+  _setDateCodeWeekConventionForTests("sunday");
+  try {
+    // The transform (unlike the bare [date_code] render) never passes an
+    // exactDate — the Monday anchor renumbers the same way for both inputs.
+    assert.equal(renderExpression("[delivery_date(yyww)]", row, () => "1"), "2553");
+    assert.equal(renderExpression("[date_code(yyww)]", row, () => "1"), "2553");
+  } finally {
+    _setDateCodeWeekConventionForTests("iso");
+  }
+});
+
 test("parseMpq: K multiplier, plain digits, no match", () => {
   assert.equal(parseMpq("CHIP.RES 0603 MPQ=14K/BOX MOQ=28000"), 14000);
   assert.equal(parseMpq("MPQ=500"), 500);

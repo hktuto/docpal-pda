@@ -37,6 +37,9 @@ export const TRANSFORM_TO_FORMAT: Record<string, string> = {
   yyyymmdd: "yyyymmdd",
   slashDate: "slashDate",
   upper: "upper",
+  // YYWW week-code render (owner 2026-12-23) — the verify FORMAT_PATTERNS
+  // yyww entry + dateCodeCompareKey already cover the shape and compare.
+  yyww: "yyww",
 };
 
 export interface DerivedVerifyTemplate {
