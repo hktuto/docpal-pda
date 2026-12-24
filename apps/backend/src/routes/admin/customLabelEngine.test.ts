@@ -112,6 +112,13 @@ before(async () => {
     .values([
       { id: "part-engine-1", brand: "BVS", partNo: "PN-1", wclItemNo: P1, mpq: "500" },
       { id: "part-engine-2", brand: "BVS", partNo: "PN-2", wclItemNo: P2, mpq: "250" },
+      // Key-resolution cases (owner revision 2026-12-23): the CSV 物料號 may
+      // be a part_no, a double-hit (wcl vs part_no priority), or differ from
+      // the stored form only by case/spaces (normalized fallback tier).
+      { id: "part-engine-3", brand: "NEX", partNo: "PN-3", wclItemNo: "CUSTOM-ENGINE-W3", mpq: "125" },
+      { id: "part-engine-4", brand: "DUP", partNo: "PN-DUP", wclItemNo: "CUSTOM-ENGINE-DUP", mpq: "111" },
+      { id: "part-engine-5", brand: "DUPB", partNo: "CUSTOM-ENGINE-DUP", wclItemNo: "CUSTOM-ENGINE-DUPW", mpq: "333" },
+      { id: "part-engine-6", brand: "NORM", partNo: "PN NORM", wclItemNo: "CUSTOM-ENGINE-NORM", mpq: "500" },
     ])
     .onConflictDoNothing();
   await resetCounter(0, null);
@@ -344,6 +351,81 @@ test("serial weekly reset: an old anchor resets the counter to 1 on the next gen
   assert.equal(res.body.serialStart, 1);
   assert.equal(res.body.payload.inner.rendered[0].reel, "71279000001");
   assert.equal(await counterValue(), 1);
+});
+
+// ---- part-key resolution (owner revision 2026-12-23): the CSV 物料號 ----
+// may be a wcl_item_no OR a part_no; wcl wins a double hit; a normalized
+// (upper + space-strip) fallback engages ONLY when the exact tier misses.
+
+test("part-key resolution: a part_no key resolves the mpq + enriched part_no; mpq-lookup agrees", async () => {
+  // mpq-lookup endpoint (confirm-dialog prefill).
+  const lookup = await call("POST", "/admin/custom-label-prints/mpq-lookup", {
+    partKeys: ["PN-3", P1], // existing wcl key P1 unchanged in the same batch
+  });
+  assert.equal(lookup.status, 200);
+  assert.deepEqual(lookup.body.results, [
+    { partKey: "PN-3", mpq: 125, moq: null },
+    { partKey: P1, mpq: 500, moq: null },
+  ]);
+
+  // Generate: the 物料號 is the MPN, not the wcl key — parts master found.
+  const innerId = await createRule("custom_inner", "a4-lwxy-3-4", INNER_PARAMS);
+  const res = await call("POST", "/admin/custom-label-prints/generate", {
+    header: HEADER,
+    rows: [{ 單號: "HK2612-0903", 物料號: "PN-3", 數量: "250", LOTNO: "L3" }],
+    innerRuleId: innerId,
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.labelCount, 2); // 250 / mpq 125
+  assert.equal(res.body.payload.rows[0].qty, "125");
+  // Enriched part_no follows the matched master row (item ④ of the brief).
+  assert.equal(res.body.payload.rows[0].part_no, "PN-3");
+  assert.equal(res.body.payload.rows[0].brand, "NEX");
+});
+
+test("part-key resolution: a key hitting both wcl_item_no and part_no rows → the wcl row wins", async () => {
+  // CUSTOM-ENGINE-DUP exists as a wcl_item_no (mpq 111, part_no PN-DUP) AND
+  // as another row's part_no (mpq 333, wcl CUSTOM-ENGINE-DUPW). Exact-wcl
+  // tier ① wins: 111 — if the part_no tier or the normalized fallback had
+  // fired, chunking would show 333.
+  const lookup = await call("POST", "/admin/custom-label-prints/mpq-lookup", {
+    partKeys: ["CUSTOM-ENGINE-DUP"],
+  });
+  assert.deepEqual(lookup.body.results, [{ partKey: "CUSTOM-ENGINE-DUP", mpq: 111, moq: null }]);
+
+  const innerId = await createRule("custom_inner", "a4-lwxy-3-4", INNER_PARAMS);
+  const res = await call("POST", "/admin/custom-label-prints/generate", {
+    header: HEADER,
+    rows: [{ 單號: "HK2612-0904", 物料號: "CUSTOM-ENGINE-DUP", 數量: "222", LOTNO: "L4" }],
+    innerRuleId: innerId,
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.labelCount, 2); // 222 / wcl row mpq 111
+  assert.equal(res.body.payload.rows[0].qty, "111");
+  assert.equal(res.body.payload.rows[0].part_no, "PN-DUP"); // the wcl row's MPN
+});
+
+test("part-key resolution: normalized fallback (upper + space strip) only on an exact miss", async () => {
+  // Stored part_no "PN NORM"; the CSV key differs only by case → the exact
+  // tier misses, the normalized tier (upper(replace(x,' ',''))) hits.
+  const lookup = await call("POST", "/admin/custom-label-prints/mpq-lookup", {
+    partKeys: ["pn norm"],
+  });
+  assert.deepEqual(lookup.body.results, [{ partKey: "pn norm", mpq: 500, moq: null }]);
+
+  const innerId = await createRule("custom_inner", "a4-lwxy-3-4", INNER_PARAMS);
+  const res = await call("POST", "/admin/custom-label-prints/generate", {
+    header: HEADER,
+    rows: [{ 單號: "HK2612-0905", 物料號: "pn norm", 數量: "1000", LOTNO: "L5" }],
+    innerRuleId: innerId,
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.labelCount, 2); // 1000 / fallback mpq 500
+  assert.equal(res.body.payload.rows[0].part_no, "PN NORM");
+  // The fallback never re-decides exact hits: the double-hit key above
+  // (exact-wcl mpq 111 vs normalized part_no 333) already generated 111 in
+  // the previous test — a fallback that hijacked exact hits would have
+  // produced 333 there instead.
 });
 
 // ---- per-side chunking (owner 2026-12-23): outer rule chunkMode "box" ----

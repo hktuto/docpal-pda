@@ -211,6 +211,105 @@ interface Enrichment {
   deliveryDate: string;
 }
 
+interface PartRow {
+  id: string;
+  wclItemNo: string;
+  partNo: string | null;
+  brand: string | null;
+  moq: string | number | null;
+  mpq: string | number | null;
+  description: string | null;
+}
+
+const PART_ROW_COLUMNS = sql`id, wcl_item_no AS "wclItemNo", part_no AS "partNo", brand, moq, mpq, description`;
+
+/** Normalized key mirror of the picking brand-subquery pattern
+ *  (upper(replace(x, ' ', ''))): case + literal-space differences are
+ *  tolerated on the FALLBACK tier only. */
+function normPartKey(key: string): string {
+  return key.toUpperCase().replace(/ /g, "");
+}
+
+/** One master row per CSV 物料號 (owner revision 2026-12-23): the key may be
+ *  a wcl_item_no OR a part_no. Resolution tiers, strictest first:
+ *  ① exact (trim) wcl_item_no match — today's behavior, unchanged;
+ *  ② exact part_no match (the CSV 物料號 is sometimes the MPN);
+ *  ③ ONLY on a full exact miss: normalized fallback (upper + space strip,
+ *  the picking brand-subquery replace pattern) over both columns —
+ *  exact hits are never re-decided by it. Inside every tier the wcl column
+ *  wins over part_no (avoids ambiguity when the same key exists as both);
+ *  duplicates of one column pick the lowest id (the partsMasterByWcl
+ *  convention). */
+async function resolvePartsByKeys(
+  db: DbOrTx,
+  keys: string[]
+): Promise<Map<string, PartRow>> {
+  const unique = [...new Set(keys.map((k) => k.trim()).filter(Boolean))];
+  const out = new Map<string, PartRow>();
+  if (unique.length === 0) return out;
+  const keySet = new Set(unique);
+  const keyList = sql.join(unique.map((k) => sql`${k}`), sql`, `);
+
+  // Exact tier: one scan over both columns; classify each row by which
+  // column actually carries a key (lowest id wins a duplicate column).
+  const exactRows = await queryAll<PartRow>(
+    db,
+    sql`SELECT ${PART_ROW_COLUMNS}
+        FROM parts
+        WHERE wcl_item_no IN (${keyList}) OR part_no IN (${keyList})`
+  );
+  const exactWcl = new Map<string, PartRow>();
+  const exactPartNo = new Map<string, PartRow>();
+  for (const row of exactRows) {
+    if (row.wclItemNo && keySet.has(row.wclItemNo)) {
+      const prev = exactWcl.get(row.wclItemNo);
+      if (!prev || row.id < prev.id) exactWcl.set(row.wclItemNo, row);
+    }
+    if (row.partNo && keySet.has(row.partNo)) {
+      const prev = exactPartNo.get(row.partNo);
+      if (!prev || row.id < prev.id) exactPartNo.set(row.partNo, row);
+    }
+  }
+
+  // Normalized fallback tier — only the keys the exact tier missed.
+  const missed = unique.filter((k) => !exactWcl.has(k) && !exactPartNo.has(k));
+  let normWcl = new Map<string, PartRow>();
+  let normPartNo = new Map<string, PartRow>();
+  if (missed.length > 0) {
+    const normList = sql.join([...new Set(missed.map(normPartKey))].map((k) => sql`${k}`), sql`, `);
+    const normRows = await queryAll<PartRow>(
+      db,
+      sql`SELECT ${PART_ROW_COLUMNS}
+          FROM parts
+          WHERE upper(replace(wcl_item_no, ' ', '')) IN (${normList})
+             OR upper(replace(part_no, ' ', '')) IN (${normList})`
+    );
+    const normSet = new Set(missed.map(normPartKey));
+    for (const row of normRows) {
+      const wclNorm = row.wclItemNo ? normPartKey(row.wclItemNo) : null;
+      if (wclNorm && normSet.has(wclNorm)) {
+        const prev = normWcl.get(wclNorm);
+        if (!prev || row.id < prev.id) normWcl.set(wclNorm, row);
+      }
+      const pnNorm = row.partNo ? normPartKey(row.partNo) : null;
+      if (pnNorm && normSet.has(pnNorm)) {
+        const prev = normPartNo.get(pnNorm);
+        if (!prev || row.id < prev.id) normPartNo.set(pnNorm, row);
+      }
+    }
+  }
+
+  for (const key of unique) {
+    const row =
+      exactWcl.get(key) ??
+      exactPartNo.get(key) ??
+      normWcl.get(normPartKey(key)) ??
+      normPartNo.get(normPartKey(key));
+    if (row) out.set(key, row);
+  }
+  return out;
+}
+
 /** Batched enrichment over the distinct (單號, 物料號) pairs — same chains
  *  as the picking engine: parts master for part_no/brand/MOQ/MPQ,
  *  lookupCustItems for cus_item_no + the order's delivery date. */
@@ -228,23 +327,10 @@ async function enrichRows(
   const out = new Map<string, Enrichment>();
   if (pairs.size === 0) return out;
 
-  const partKeys = [...new Set([...pairs.values()].map((p) => p.partKey))];
-  const partRows = await queryAll<{
-    wclItemNo: string;
-    partNo: string | null;
-    brand: string | null;
-    moq: string | number | null;
-    mpq: string | number | null;
-    description: string | null;
-  }>(
+  const partByPartKey = await resolvePartsByKeys(
     db,
-    sql`SELECT DISTINCT ON (wcl_item_no)
-               wcl_item_no AS "wclItemNo", part_no AS "partNo", brand, moq, mpq, description
-        FROM parts
-        WHERE wcl_item_no IN (${sql.join(partKeys.map((k) => sql`${k}`), sql`, `)})
-        ORDER BY wcl_item_no, id`
+    [...new Set([...pairs.values()].map((p) => p.partKey))]
   );
-  const partByWcl = new Map(partRows.map((r) => [r.wclItemNo, r]));
 
   const custResults = await lookupCustItems(
     db,
@@ -253,7 +339,7 @@ async function enrichRows(
   const custByKey = new Map(custResults.map((r) => [`${r.orderNo}|${r.wclItemNo}`, r]));
 
   for (const [key, { orderNo, partKey }] of pairs) {
-    const part = partByWcl.get(partKey);
+    const part = partByPartKey.get(partKey);
     const cust = custByKey.get(key);
     out.set(key, {
       partNo: part?.partNo ?? cust?.partNo ?? "",
@@ -653,21 +739,16 @@ export interface CustomLabelMpqLookupRow {
   moq: number | null;
 }
 
+/** Confirm-dialog MPQ prefill (每款 part 揀 MPQ — parts master wins, the user
+ *  edits before generate). Same key resolution as the engine enrichment:
+ *  the CSV 物料號 may be a wcl_item_no OR a part_no (wcl priority on a
+ *  double hit — resolvePartsByKeys). */
 export async function lookupCustomLabelMpq(
   db: DbOrTx,
   partKeys: string[]
 ): Promise<CustomLabelMpqLookupRow[]> {
   const unique = [...new Set(partKeys.map((k) => k.trim()).filter(Boolean))];
-  if (unique.length === 0) return [];
-  const rows = await queryAll<{ wclItemNo: string; mpq: string | number | null; moq: string | number | null }>(
-    db,
-    sql`SELECT DISTINCT ON (wcl_item_no)
-               wcl_item_no AS "wclItemNo", mpq, moq
-        FROM parts
-        WHERE wcl_item_no IN (${sql.join(unique.map((k) => sql`${k}`), sql`, `)})
-        ORDER BY wcl_item_no, id`
-  );
-  const byKey = new Map(rows.map((r) => [r.wclItemNo, r]));
+  const byKey = await resolvePartsByKeys(db, unique);
   return unique.map((partKey) => {
     const row = byKey.get(partKey);
     return {
