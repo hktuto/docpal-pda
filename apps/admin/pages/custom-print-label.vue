@@ -1,12 +1,15 @@
 <script setup lang="ts">
-// Custom Print Label — upload → confirm → generate → print (owner 2026-12-23).
-// Upload a .txt/.csv (UTF-8 or GB18030 auto-detected; tab/comma delimiter
-// auto-sniffed), pick the 內箱 + 外箱 label_print_rules (engine rules,
-// label_type custom_inner / custom_outer), adjust each part's MPQ (prefilled
-// from the parts master), then POST /admin/custom-label-prints/generate runs
-// the rows through the rule engine: one CSV row = one row context, MPQ
-// chunking (non-divisible → hard error, no fractional tail label), serials
-// from [seq(counter:custom_label_weekly_serial,pad)]. The built payload v2
+// Custom Print Label — upload → confirm → generate → print (owner 2026-12-23,
+// Excel restored 2026-12-30). Upload a .txt/.csv (UTF-8 or GB18030
+// auto-detected; tab/comma delimiter auto-sniffed) or an Excel workbook
+// (.xls incl. legacy BIFF/code-page-950, or .xlsx — SheetJS reader,
+// standard-order header fallback), pick the 內箱 + 外箱 label_print_rules
+// (engine rules, label_type custom_inner / custom_outer), adjust each part's
+// MPQ (prefilled from the parts master), then POST
+// /admin/custom-label-prints/generate runs the rows through the rule engine:
+// one row = one row context, MPQ chunking (non-divisible → hard error, no
+// fractional tail label), serials from
+// [seq(counter:custom_label_weekly_serial,pad)]. The built payload v2
 // archives before the first print job; printing pages the rendered rows by
 // the template's A4 slotCount (print-service runtime API, cached).
 import {
@@ -26,6 +29,7 @@ import {
   type CustomLabelPrintRecord,
   type CustomLabelPrintSummary,
 } from "~/utils/customLabelCsv";
+import { isCustomLabelExcelFile, readCustomLabelWorkbook } from "~/utils/customLabelExcel";
 import {
   a4TemplateRuntime,
   downloadPdf,
@@ -116,11 +120,29 @@ async function onFile(e: Event) {
   if (!file) return;
   parsed.value = true;
   try {
-    // Excel is gone — .txt/.csv only; encoding (UTF-8 → GB18030) and the
-    // delimiter (tab = txt, comma = csv, sniffed) resolve client-side.
-    const { text, encoding } = await readLabelFileText(file);
-    fileEncoding.value = encoding;
-    const res = parseCustomLabelCsv(text, detectLabelDelimiter(file.name, text));
+    let res;
+    if (isCustomLabelExcelFile(file.name)) {
+      // Owner 2026-12-30: Excel is back — the upstream tool exports BIFF .xls
+      // (code page 950) the users receive as-is; .xlsx rides the same reader.
+      // SheetJS decodes the workbook; the rows then run through the same
+      // buildCustomLabelResult pipeline (name match → standard-order
+      // fallback). Serial 掃描時間/相關日期 cells render as dd/MM/yyyy text.
+      try {
+        res = await readCustomLabelWorkbook(await file.arrayBuffer());
+      } catch (err) {
+        throw new Error(
+          t("admin.pages.customPrintLabel.excelParseError", {
+            detail: err instanceof Error ? err.message : String(err),
+          })
+        );
+      }
+    } else {
+      // .txt/.csv: encoding (UTF-8 → GB18030) and the delimiter (tab = txt,
+      // comma = csv, sniffed) resolve client-side.
+      const { text, encoding } = await readLabelFileText(file);
+      fileEncoding.value = encoding;
+      res = parseCustomLabelCsv(text, detectLabelDelimiter(file.name, text));
+    }
     header.value = res.header;
     rows.value = res.rows;
     errors.value = res.errors;
@@ -512,7 +534,7 @@ onMounted(loadRules);
       <p>{{ t("admin.pages.customPrintLabel.description") }}</p>
       <div class="form-row">
         <label for="custom-label-csv">{{ t("admin.pages.customPrintLabel.chooseFile") }}</label>
-        <input id="custom-label-csv" ref="inputEl" type="file" accept=".csv,.txt,text/csv,text/plain" @change="onFile" />
+        <input id="custom-label-csv" ref="inputEl" type="file" accept=".csv,.txt,.xls,.xlsx,text/csv,text/plain,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" @change="onFile" />
         <p v-if="fileName" class="hint">
           {{ t("admin.pages.customPrintLabel.selected", { name: fileName, size: sizeLabel }) }}
         </p>

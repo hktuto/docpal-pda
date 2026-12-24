@@ -1743,8 +1743,8 @@ export default {
       },
       customPrintLabel: {
         title: "Custom Print Label",
-        description: "Upload a TXT or CSV file of label data (encoding auto-detected: UTF-8 first, GB18030 fallback; delimiter auto-sniffed). The parsed rows run through the picked label print rules (engine) with per-part MPQ chunking.",
-        chooseFile: "TXT / CSV file",
+        description: "Upload a TXT, CSV or Excel file of label data (TXT/CSV: encoding auto-detected — UTF-8 first, GB18030 fallback; delimiter auto-sniffed; Excel: legacy BIFF .xls and .xlsx both supported — headers whose names differ from the standard export but share its column order are matched by position). The parsed rows run through the picked label print rules (engine) with per-part MPQ chunking.",
+        chooseFile: "TXT / CSV / XLS / XLSX file",
         selected: "Selected: {name} ({size})",
         encoding: "encoding: {encoding}",
         parsed: "Parsed {count} label row(s).",
@@ -1753,6 +1753,7 @@ export default {
         emptyError: "The file has no data rows.",
         missingColumnsError: "Missing required column(s): {columns}. The header must use the Chinese or English export names.",
         duplicateCanonicalError: "Two header columns map to the same canonical name \"{canonical}\" ({columns}) — fix the file's header and re-upload.",
+        excelParseError: "Failed to parse the Excel file: {detail}",
         rulesTitle: "Label rules",
         innerRule: "Inner-box rule (small labels)",
         innerRulePlaceholder: "Select the inner rule…",

@@ -1740,8 +1740,8 @@ export default {
       },
       customPrintLabel: {
         title: "自訂列印標籤",
-        description: "上傳 TXT 或 CSV 標籤資料檔（自動偵測編碼：先 UTF-8，後備 GB18030；分隔符自動判斷）。解析後的資料經揀選嘅標籤列印規則（engine）處理，並按每款 part 嘅 MPQ 拆行。",
-        chooseFile: "TXT / CSV 檔案",
+        description: "上傳 TXT、CSV 或 Excel 標籤資料檔（TXT/CSV 自動偵測編碼：先 UTF-8，後備 GB18030；分隔符自動判斷；Excel 支援舊式 BIFF .xls 及 .xlsx，欄名同標準匯出唔同但次序一樣會按欄序對位）。解析後的資料經揀選嘅標籤列印規則（engine）處理，並按每款 part 嘅 MPQ 拆行。",
+        chooseFile: "TXT / CSV / XLS / XLSX 檔案",
         selected: "已選擇：{name}（{size}）",
         encoding: "編碼：{encoding}",
         parsed: "已解析 {count} 列標籤資料。",
@@ -1750,6 +1750,7 @@ export default {
         emptyError: "檔案沒有資料列。",
         missingColumnsError: "缺少必需欄位：{columns}。表頭需使用中文或英文匯出欄名。",
         duplicateCanonicalError: "表頭有兩個欄位對應到同一個欄名「{canonical}」（{columns}）— 請修正檔案表頭後重新上傳。",
+        excelParseError: "Excel 檔解析失敗：{detail}",
         rulesTitle: "標籤規則",
         innerRule: "內箱 rule（小標籤）",
         innerRulePlaceholder: "揀選內箱 rule…",
