@@ -69,6 +69,22 @@ export interface CustomLabelCsvResult {
   errors: CustomLabelCsvError[];
 }
 
+/** Whether the freshly parsed upload qualifies for the MPQ prefill lookup
+ *  (owner revision 2026-12-23): header + rows present and no FATAL error
+ *  (duplicate_canonical blocks generate). Non-fatal column_count rows are
+ *  fine — the good rows still drive the confirm table; a lookup over the
+ *  parsed keys is attempted, and its own catch leaves the inputs empty for
+ *  the operator to fill by hand. */
+export function shouldPrefillMpq(
+  parsed: Pick<CustomLabelCsvResult, "header" | "rows" | "errors">
+): boolean {
+  return (
+    parsed.header.length > 0 &&
+    parsed.rows.length > 0 &&
+    !parsed.errors.some((e) => e.kind === "duplicate_canonical")
+  );
+}
+
 /** Split text into records of cells. State machine, so quoted separators,
  *  escaped quotes ("" → ") and newlines inside quotes all stay in one field.
  *  `sep` is the field delimiter ("," for csv, "\t" for txt — see

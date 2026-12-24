@@ -8,6 +8,7 @@ import {
   chunkRows,
   isCustomLabelPayloadV2,
   parseCustomLabelRowError,
+  shouldPrefillMpq,
   REQUIRED_LABEL_COLUMNS,
   extractOrderNos,
   hashCustomLabelRows,
@@ -306,5 +307,39 @@ describe("decodeLabelFileBytes (encoding detection)", () => {
   it("pure ASCII decodes as utf-8 (ASCII is a GB18030 subset)", () => {
     const ascii = te.encode("INVOICE,PART NUMBER\nA1,P1\n");
     expect(decodeLabelFileBytes(ascii.buffer as ArrayBuffer).encoding).toBe("utf-8");
+  });
+});
+
+// MPQ prefill trigger (owner revision 2026-12-23): the upload handler must
+// call the /mpq-lookup prefill after a parse success — header/rows present,
+// no fatal duplicate_canonical. Non-fatal column_count rows are fine (the
+// good rows still drive the confirm table); the lookup's own catch leaves
+// the inputs empty for the operator to fill by hand.
+describe("shouldPrefillMpq", () => {
+  it("true for a clean parse", () => {
+    const res = parseCustomLabelCsv("單號,物料號,數量\nHK1,P1,100\n");
+    expect(shouldPrefillMpq(res)).toBe(true);
+  });
+
+  it("false with a fatal duplicate_canonical error (generate blocked)", () => {
+    // Two columns canon-izing to the same canonical key (LOTNO + lot_code
+    // → lot_code): a loud fatal error even though rows stay shape-valid.
+    const res = parseCustomLabelCsv("單號,物料號,數量,LOTNO,lot_code\nHK1,P1,100,L1,L1\n");
+    expect(res.errors.some((e) => e.kind === "duplicate_canonical")).toBe(true);
+    expect(res.rows.length).toBe(1);
+    expect(shouldPrefillMpq(res)).toBe(false);
+  });
+
+  it("true with non-fatal column_count errors alongside good rows", () => {
+    const res = parseCustomLabelCsv("單號,物料號,數量\nHK1\nHK2,P2,200\n");
+    expect(res.errors.some((e) => e.kind === "column_count")).toBe(true);
+    expect(res.rows.length).toBe(1);
+    expect(shouldPrefillMpq(res)).toBe(true);
+  });
+
+  it("false when there are no rows (empty file)", () => {
+    const res = parseCustomLabelCsv("單號,物料號,數量\n");
+    expect(res.rows.length).toBe(0);
+    expect(shouldPrefillMpq(res)).toBe(false);
   });
 });
