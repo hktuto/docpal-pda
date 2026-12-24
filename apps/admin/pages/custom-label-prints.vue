@@ -21,6 +21,7 @@ import {
 } from "~/utils/customLabelCsv";
 import {
   a4TemplateRuntime,
+  buildCustomLabelPrintParams,
   downloadPdf,
   listPrinters,
   parsePrinterKey,
@@ -236,18 +237,7 @@ const dlg = useOverlayDismiss(closeReprint);
 const rangeTargets: ("small" | "box")[] = ["small", "box"];
 
 function buildPrintParams(templateId: string, params: Record<string, unknown>[], isBox: boolean) {
-  const printParams: Record<string, unknown> = {
-    templateId,
-    printingParams: params,
-  };
-  if (!isBox) {
-    const printer = selectedPrinter.value;
-    printParams.serviceId = printer?.serviceId;
-    printParams.deviceKey = printer?.deviceKey;
-  } else {
-    printParams.orientation = "landscape";
-  }
-  return printParams;
+  return buildCustomLabelPrintParams(templateId, params, isBox, currentIsV2.value, selectedPrinter.value);
 }
 
 async function reprint(target: "small" | "box") {

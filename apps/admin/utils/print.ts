@@ -469,6 +469,33 @@ export function parsePrinterKey(key: string): { serviceId: string; deviceKey: st
   return { serviceId: key.slice(0, i), deviceKey: key.slice(i + 1) };
 }
 
+/** Build the POST /print/dynamic params for one archived custom-label side.
+ *  Small (inner) sides ride the picked printer; box sides print without a
+ *  device and only LEGACY box payloads force landscape — the old rohs-7
+ *  box template is a landscape sheet. v2 payloads follow the normal
+ *  custom-print-label flow: no orientation (service default portrait,
+ *  template defines its own layout) — owner 2026-12-23 field report:
+ *  v2 box reprints came out sideways from the hardcoded landscape. */
+export function buildCustomLabelPrintParams(
+  templateId: string,
+  params: Record<string, unknown>[],
+  isBox: boolean,
+  isV2Payload: boolean,
+  printer?: { serviceId: string; deviceKey: string } | null
+): Record<string, unknown> {
+  const printParams: Record<string, unknown> = {
+    templateId,
+    printingParams: params,
+  };
+  if (!isBox) {
+    printParams.serviceId = printer?.serviceId;
+    printParams.deviceKey = printer?.deviceKey;
+  } else if (!isV2Payload) {
+    printParams.orientation = "landscape";
+  }
+  return printParams;
+}
+
 /** POST /print/files (multipart upload). Returns the created job. */
 export async function printFile(file: Blob, filename: string, opts: PrintFileOptions): Promise<PrintJob> {
   const form = new FormData();
