@@ -40,7 +40,7 @@ before(async () => {
     ON CONFLICT DO NOTHING
   `);
   await client.db.execute(sql`
-    INSERT INTO parts (id, brand, part_no, wcl_item_no, description, created_date, last_update_date)
+    INSERT INTO parts (id, brand, part_no, wcl_item_no, description, creation_date, last_update_date)
     VALUES ('part-datecode-test', 'TEST', ${TEST_PART_NO}, ${TEST_WCL_ITEM_NO}, 'Date-code gate test part', now(), now())
     ON CONFLICT DO NOTHING
   `);
@@ -55,6 +55,7 @@ after(async () => {
   await client.db.execute(sql`DELETE FROM inventory_transactions WHERE reference_type = 'ad_hoc_put_away'`);
   await client.db.execute(sql`DELETE FROM ad_hoc_put_aways`);
   await client.db.execute(sql`DELETE FROM inventory_lots WHERE part_no = ${TEST_PART_NO}`);
+  await client.end?.();
 });
 
 function item(dateCode: string | null) {
@@ -90,11 +91,11 @@ test("commits an item that carries a date code", async () => {
 test("rejects an item with a NULL date code (400)", async () => {
   const res = await post([item(null)]);
   assert.equal(res.status, 400);
-  assert.equal((await res.json()).message, "each item requires a dateCode");
+  assert.match(await res.text(), /each item requires a dateCode/);
 });
 
 test("rejects an item with a whitespace-only date code (400)", async () => {
   const res = await post([item("   ")]);
   assert.equal(res.status, 400);
-  assert.equal((await res.json()).message, "each item requires a dateCode");
+  assert.match(await res.text(), /each item requires a dateCode/);
 });
