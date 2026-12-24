@@ -1020,6 +1020,9 @@ export default {
     drawnoFallbackBanner: "Scan the part name barcode (drawing no {drawingNo})",
     drawnoLearned: "Recorded the part mapping for drawing no {drawingNo}",
     drawnoFallbackCancel: "Exit the part name scan mode",
+    missingDateCodeTitle: "Missing date code",
+    missingDateCodeHint: "{count} item(s) below have no date code — fill in every one to continue",
+    missingDateCodeConfirm: "Fill & submit",
   },
   shelfExchange: {
     stepSource: "Scan the source shelf QR code",

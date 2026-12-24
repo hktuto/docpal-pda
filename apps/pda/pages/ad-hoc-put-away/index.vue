@@ -268,6 +268,19 @@
       @cancel="adhocMissingFields = null"
     />
 
+    <!-- Blocking date-code supplement (owner 2026-12-31): a commit with
+         items that carry NO date code (scanned label without a date
+         segment, manual entry left blank) is parked here — one input per
+         missing item; confirm stamps the codes and retries the commit. -->
+    <MissingDateCodeDialog
+      v-if="missingDateCodeItems"
+      :items="missingDateCodeItems"
+      :format="dateCodeFormat"
+      :applying="committing"
+      @confirm="onMissingDateCodeConfirm"
+      @cancel="missingDateCodeItems = null"
+    />
+
     <!-- NCC drawno fallback prompt (owner 2026-12-16 fix): the same
          ScanBlockDialog look, but it does NOT pause hardware intake —
          while it is open the next scan (gun or camera) dismisses the
@@ -293,7 +306,7 @@ import { useBrandSymbologyScope, brandWhitelistUnion } from "~/composables/useSc
 import { useErrorMessage } from "~/composables/errorMessage";
 import { parseAndIdentify, type OcrParseResult } from "~/utils/parseOcrScan";
 import { decodeLabel } from "~/utils/labelDecode";
-import { resolveBatchDateCode } from "~/utils/adHocPutAwayDateCode";
+import { resolveBatchDateCode, itemsMissingDateCode } from "~/utils/adHocPutAwayDateCode";
 import { buildReelIdentity } from "~/utils/reelIdentity";
 import { cnSerialGuardKey } from "~/utils/cnSerialGuard";
 import {
@@ -309,6 +322,7 @@ import ScanFab from "~/components/ScanFab.vue";
 import ManualEntryModal from "~/components/ManualEntryModal.vue";
 import ScanBlockDialog from "~/components/ScanBlockDialog.vue";
 import RequiredFieldsDialog from "~/components/RequiredFieldsDialog.vue";
+import MissingDateCodeDialog from "~/components/MissingDateCodeDialog.vue";
 import { requiredFieldsForBrands, missingRequiredFields, missingFieldsFromError } from "~/utils/requiredFields";
 import type { AdHocPutAwayItem, Shelf } from "~/services/types";
 
@@ -936,6 +950,17 @@ async function confirmCommit() {
     return;
   }
 
+  // Date-code gate (owner 2026-12-31): EVERY item must carry a date code
+  // before the batch commits — scanned labels without a date segment and
+  // manual entries left blank are collected into the supplement dialog;
+  // confirm stamps the codes and retries. Runs before the brand
+  // required-fields gate (which only covers configured brands).
+  const missingDate = itemsMissingDateCode(items.value);
+  if (missingDate.length > 0) {
+    missingDateCodeItems.value = missingDate;
+    return;
+  }
+
   // Brand required-fields pre-gate (spec 2026-12-17-brand-required-fields):
   // the locked batch brand's required fields — any item with an empty
   // effective value parks the commit in the supplement dialog; confirm
@@ -991,6 +1016,17 @@ async function confirmCommit() {
 }
 
 const adhocMissingFields = ref<string[] | null>(null);
+
+// Items parked for the missing-date-code supplement dialog (owner
+// 2026-12-31) — the page pre-filter (itemsMissingDateCode) guarantees at
+// least one entry while the ref is set.
+const missingDateCodeItems = ref<AdHocPutAwayItem[] | null>(null);
+
+async function onMissingDateCodeConfirm(entries: Array<{ item: AdHocPutAwayItem; code: string }>) {
+  missingDateCodeItems.value = null;
+  for (const { item, code } of entries) item.dateCode = code;
+  await confirmCommit();
+}
 
 async function onAdhocMissingFieldsConfirm(values: { dateCode: string; coo: string; cow: string; lotCode: string }) {
   adhocMissingFields.value = null;

@@ -84,6 +84,12 @@ adHocPutAwayRoute.post("/ad-hoc-put-away", async (c) => {
     if (!item.subInventoryCode) {
       throw new HTTPException(400, { message: "each item requires subInventoryCode" });
     }
+    // Date-code gate (owner 2026-12-31): every committed item must carry a
+    // date code — the PDA pre-gates with the supplement dialog; this is the
+    // anti-bypass guard (whitespace-only counts as missing).
+    if (!item.dateCode || !String(item.dateCode).trim()) {
+      throw new HTTPException(400, { message: "each item requires a dateCode" });
+    }
   }
 
   try {

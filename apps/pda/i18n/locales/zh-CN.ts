@@ -1019,6 +1019,9 @@ export default {
     drawnoFallbackBanner: "请扫描零件名称条码（图纸编号 {drawingNo}）",
     drawnoLearned: "已记录图纸编号 {drawingNo} 的零件对应",
     drawnoFallbackCancel: "退出零件名称扫描模式",
+    missingDateCodeTitle: "缺少日期代码",
+    missingDateCodeHint: "以下 {count} 项没有日期代码——请逐项补齐后才可提交",
+    missingDateCodeConfirm: "补齐并提交",
   },
   shelfExchange: {
     stepSource: "扫描源货架二维码",

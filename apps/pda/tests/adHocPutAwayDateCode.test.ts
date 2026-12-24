@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolveBatchDateCode } from "~/utils/adHocPutAwayDateCode";
+import { resolveBatchDateCode, itemsMissingDateCode } from "~/utils/adHocPutAwayDateCode";
 
 // Date-code staging rules (BUG fix 2026-12-09, tightened 2026-12-09 — owner
 // decision: no date-code default on ANY path). A scanned KOA QR without a
@@ -37,5 +37,27 @@ describe("resolveBatchDateCode (batch + per-item inline date input → label-for
   it("an empty input clears (code null, ok)", () => {
     expect(resolveBatchDateCode("", "wwyy")).toEqual({ ok: true, code: null });
     expect(resolveBatchDateCode("   ", "wwyy")).toEqual({ ok: true, code: null });
+  });
+});
+
+// Commit gate helper (owner 2026-12-31): the page pre-filters the staged
+// batch into the MissingDateCodeDialog — every item whose dateCode is NULL
+// or whitespace-only. Covers both intake paths that stage an empty code:
+// a scanned label without a date segment (decode NULL) and a manual entry
+// left blank (payload.dateCode || null).
+describe("itemsMissingDateCode (commit gate pre-filter)", () => {
+  const item = (dateCode: string | null) => ({ dateCode });
+
+  it("collects items with a NULL or whitespace-only date code", () => {
+    const items = [item("2640"), item(null), item("   ")];
+    expect(itemsMissingDateCode(items)).toEqual([items[1], items[2]]);
+  });
+
+  it("passes a fully-stamped batch through untouched", () => {
+    expect(itemsMissingDateCode([item("2640"), item("5026")])).toEqual([]);
+  });
+
+  it("treats an empty list as nothing missing", () => {
+    expect(itemsMissingDateCode([])).toEqual([]);
   });
 });

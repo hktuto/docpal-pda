@@ -29,3 +29,12 @@ export function resolveBatchDateCode(raw: string, format: DateCodeFormat): Batch
   if (result.status === "invalid") return { ok: false };
   return { ok: true, code: result.status === "converted" ? result.code : value };
 }
+
+// Commit gate (owner 2026-12-31): every staged item must carry a date code
+// before the ad-hoc batch can commit — a scanned label without a date
+// segment and a manual entry left blank both stage NULL, and the
+// supplement dialog collects one code per missing item. Whitespace-only
+// values count as missing too (the commit canonicalizes server-side).
+export function itemsMissingDateCode<T extends { dateCode?: string | null }>(items: readonly T[]): T[] {
+  return items.filter((i) => !i.dateCode || i.dateCode.trim() === "");
+}

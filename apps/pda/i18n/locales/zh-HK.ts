@@ -1019,6 +1019,9 @@ export default {
     drawnoFallbackBanner: "請掃描零件名稱條碼（圖紙編號 {drawingNo}）",
     drawnoLearned: "已記錄圖紙編號 {drawingNo} 嘅零件對應",
     drawnoFallbackCancel: "退出零件名稱掃描模式",
+    missingDateCodeTitle: "缺少日期代碼",
+    missingDateCodeHint: "以下 {count} 項沒有日期代碼——請逐項補齊後才可提交",
+    missingDateCodeConfirm: "補齊並提交",
   },
   shelfExchange: {
     stepSource: "掃描源貨架二維碼",
