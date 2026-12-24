@@ -3,6 +3,7 @@ import {
   chunkRows,
   parsePageBound,
   slicePageRange,
+  validatePageRange,
   type CustomLabelPayloadV2,
 } from "~/utils/customLabelCsv";
 import zhHKRaw from "../i18n/locales/zh-HK";
@@ -72,6 +73,48 @@ describe("slicePageRange", () => {
     const src = [...PAGES];
     slicePageRange(src, 2, 4);
     expect(src).toEqual(PAGES);
+  });
+
+  it("validates against the REAL total — 1..1 on 7 pages is fine (empty-array regression)", () => {
+    // The old rangeError passed an empty array into the checker, so any
+    // non-empty end reported endMax even when the real total allowed it.
+    const res = slicePageRange(PAGES, 1, 1);
+    expect(res.error).toBeNull();
+    expect(res.pages.map((p) => p.page)).toEqual([1]);
+  });
+
+  it("empty page set never errors — callers handle empty output themselves", () => {
+    expect(slicePageRange([], null, null)).toEqual({ pages: [], error: null });
+    expect(slicePageRange([], 2, 5)).toEqual({ pages: [], error: null });
+  });
+});
+
+describe("validatePageRange (real total)", () => {
+  it("prefilled full range 1..total is valid", () => {
+    expect(validatePageRange(1, 7, 7)).toBeNull();
+    expect(validatePageRange(1, 1, 1)).toBeNull();
+    expect(validatePageRange(1, 5, 7)).toBeNull();
+    expect(validatePageRange(2, 4, 7)).toBeNull();
+  });
+
+  it("boundary violations with the real total", () => {
+    expect(validatePageRange(0, 3, 7)).toBe("startMin");
+    expect(validatePageRange(3, 8, 7)).toBe("endMax");
+    expect(validatePageRange(4, 3, 7)).toBe("order");
+    expect(validatePageRange(9, 9, 7)).toBe("endMax");
+  });
+
+  it("total 0 is never an error (blank or explicit bounds alike)", () => {
+    expect(validatePageRange(null, null, 0)).toBeNull();
+    expect(validatePageRange(1, 1, 0)).toBeNull();
+    expect(validatePageRange(2, 5, 0)).toBeNull();
+  });
+
+  it("open bounds follow the closed one", () => {
+    expect(validatePageRange(5, null, 7)).toBeNull();
+    expect(validatePageRange(null, 2, 7)).toBeNull();
+    expect(validatePageRange(8, null, 7)).toBe("order"); // open end = total, start beyond it
+    expect(validatePageRange(0, null, 7)).toBe("startMin");
   });
 });
 
