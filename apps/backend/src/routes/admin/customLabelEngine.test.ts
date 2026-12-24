@@ -637,3 +637,104 @@ test("row edit with box outer: inner serials follow the edit; outer re-derives f
   assert.deepEqual(grownRes.body.payload.outer.serials, [{ key: "kyokuto_box_serial", blocks: [{ start: outerStart, count: 4 }] }]);
   assert.equal(await boxSerialValue(), before);
 });
+
+// Owner 2026-12-30: the admin can now upload the upstream Excel export
+// (.xls/.xlsx — see apps/admin utils/customLabelExcel.ts). The parsed rows
+// arrive here in the same {header, rows} shape as the CSV path, with the
+// canonical header names the standard export carries (name aliases +
+// standard-order fallback client-side). This test runs a sample-shaped
+// batch (20261230_WCLITNBTEMP01.xls shape: 36-column header, 50000-qty
+// reels, "N of M" box sequence, serial dates as text) through /generate to
+// confirm the engine resolves the new-format columns.
+const XLS_SAMPLE_HEADER = [
+  "掃描時間", "單號", "物料號", "Drawing Number", "數量", "物品序列", "箱序列",
+  "CUST_LOTNO", "CUST_DATECODE", "CUST_DATECODE_2",
+  "CustAttribute_4", "CustAttribute_5", "CustAttribute_6", "CustAttribute_7",
+  "lot_code", "DATECODE", "date_code",
+  "Attribute_04", "Attribute_05", "Attribute_06", "Attribute_07", "Attribute_08",
+  "Attribute_09", "Attribute_10", "Attribute_11", "Attribute_12", "Attribute_13", "Attribute_14",
+  "標籤一", "標籤二", "標籤三", "相關日期", "流程", "類別", "Site_Code", "Voided",
+];
+
+const XLS_SAMPLE_PART = "KOA+RK73H1ETTP 1002F";
+
+function xlsSampleRow(seq: number): Record<string, string> {
+  const row: Record<string, string> = {};
+  for (const name of XLS_SAMPLE_HEADER) row[name] = "";
+  row["掃描時間"] = "24/12/2026 08:44:39";
+  row["單號"] = "ME2612-0273";
+  row["物料號"] = XLS_SAMPLE_PART;
+  row["數量"] = "50000";
+  row["物品序列"] = String(seq);
+  row["箱序列"] = "4 of 10";
+  row["lot_code"] = "2116H201";
+  row["DATECODE"] = "20261116";
+  row["date_code"] = "2647";
+  row["Attribute_13"] = "2116H201";
+  row["標籤一"] = "0;ME2612-0273;4;10;1;KOA+RK73H1ETTP 1002F;65;Made In China;";
+  row["標籤二"] = ":RK73H1ETTP1002F::54:X:2116H201:S617:KOA+RK73H1ETTP 1002F::::";
+  row["相關日期"] = "30/12/2026 08:33:51";
+  row["流程"] = "貨倉_實貨KOA";
+  row["類別"] = "TESTING";
+  row["Site_Code"] = "WHHK";
+  return row;
+}
+
+test("generate: the upstream Excel export shape (36-column sample header) runs through the engine", async () => {
+  await client.db.insert(parts).values([
+    { id: "part-engine-xls", brand: "BVS", partNo: "PN-XLS", wclItemNo: XLS_SAMPLE_PART, mpq: "5000" },
+  ]);
+  const innerId = await createRule("custom_inner", "a4-lwxy-3-4", {
+    inv: "[單號]",
+    part: "[物料號]",
+    box: "[箱序列]",
+    lot: "[lot_code]",
+    dc: "[date_code]",
+    cust: "[CUST_DATECODE]",
+    scanned: "[掃描時間]",
+    label2: "[標籤二]",
+    attr: "[Attribute_13]",
+    qty: "[qty]",
+    reel: "71279[seq(counter:custom_label_weekly_serial,6)]",
+  });
+  await resetCounter(0, null);
+  const rows = [xlsSampleRow(39), xlsSampleRow(40)];
+  const res = await call("POST", "/admin/custom-label-prints/generate", {
+    header: XLS_SAMPLE_HEADER,
+    rows,
+    innerRuleId: innerId,
+    filename: "20261230_WCLITNBTEMP01.xls",
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const { payload, orderNos, labelCount, serialStart } = res.body;
+  assert.deepEqual(orderNos, ["ME2612-0273"]);
+  assert.equal(labelCount, 20); // 2 rows × 50000/5000 = 10 chunks each
+  assert.equal(serialStart, 1);
+  assert.equal(payload.version, 2);
+  assert.deepEqual(payload.header, XLS_SAMPLE_HEADER);
+  assert.equal(payload.rows.length, 20);
+  // Sample-format columns resolve verbatim; qty is the chunk qty. page/total/
+  // show_tail_box are appended by the a4-lwxy-3-4 template engine.
+  assert.deepEqual(
+    { ...payload.inner.rendered[0], page: undefined, total: undefined, show_tail_box: undefined },
+    {
+      inv: "ME2612-0273",
+      part: XLS_SAMPLE_PART,
+      box: "4 of 10",
+      lot: "2116H201",
+      dc: "2647",
+      cust: "",
+      scanned: "24/12/2026 08:44:39",
+      label2: ":RK73H1ETTP1002F::54:X:2116H201:S617:KOA+RK73H1ETTP 1002F::::",
+      attr: "2116H201",
+      qty: "5000",
+      reel: "71279000001",
+      page: undefined,
+      total: undefined,
+      show_tail_box: undefined,
+    }
+  );
+  assert.equal(payload.inner.rendered[0].total, "20");
+  assert.equal(payload.inner.rendered[19].reel, "71279000020");
+  assert.equal(await counterValue(), 20);
+});

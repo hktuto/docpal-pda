@@ -1740,8 +1740,8 @@ export default {
       },
       customPrintLabel: {
         title: "自定义打印标签",
-        description: "上传 TXT 或 CSV 标签资料文件（自动检测编码：先 UTF-8，后备 GB18030；分隔符自动判断）。解析后的数据经所选标签打印规则（engine）处理，并按每个 part 的 MPQ 拆行。",
-        chooseFile: "TXT / CSV 文件",
+        description: "上传 TXT、CSV 或 Excel 标签资料文件（TXT/CSV 自动检测编码：先 UTF-8，后备 GB18030；分隔符自动判断；Excel 支持旧式 BIFF .xls 及 .xlsx，栏名同标准导出不同但次序一样会按栏序对位）。解析后的数据经所选标签打印规则（engine）处理，并按每个 part 的 MPQ 拆行。",
+        chooseFile: "TXT / CSV / XLS / XLSX 文件",
         selected: "已选择：{name}（{size}）",
         encoding: "编码：{encoding}",
         parsed: "已解析 {count} 行标签资料。",
@@ -1750,6 +1750,7 @@ export default {
         emptyError: "文件没有数据行。",
         missingColumnsError: "缺少必需字段：{columns}。表头需使用中文或英文导出列名。",
         duplicateCanonicalError: "表头有两个字段对应到同一栏名「{canonical}」（{columns}）— 请修正文件表头后重新上传。",
+        excelParseError: "Excel 文件解析失败：{detail}",
         rulesTitle: "标签规则",
         innerRule: "内箱 rule（小标签）",
         innerRulePlaceholder: "选择内箱 rule…",

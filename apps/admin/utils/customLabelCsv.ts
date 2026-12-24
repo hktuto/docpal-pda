@@ -7,9 +7,18 @@
 // names; files are single-language (one export format per file), per-column
 // aliasing is just the mechanism, not a mixing contract.
 //
-// Owner 2026-12-23: Excel is gone — uploads are .txt/.csv only, with
-// client-side encoding detection (UTF-8 with/without BOM first, GB18030
-// fallback covering GBK/Big5) and auto delimiter (tab = txt, comma = csv).
+// Owner 2026-12-23: uploads are .txt/.csv with client-side encoding detection
+// (UTF-8 with/without BOM first, GB18030 fallback covering GBK/Big5) and auto
+// delimiter (tab = txt, comma = csv).
+// Owner 2026-12-30: Excel is back — the upstream tool exports old-style .xls
+// (BIFF, code page 950) that users receive as-is. Excel workbooks are read
+// via SheetJS (utils/customLabelExcel.ts — exceljs cannot read BIFF .xls)
+// and feed the SAME buildCustomLabelResult pipeline below, with two Excel
+// specific options: unmatched header columns fall back to the standard
+// export column order (the upstream format's header names differ but the
+// column order is identical), and 1900-system Excel serial numbers in the
+// date columns are rendered as the same dd/MM/yyyy HH:mm:ss text the
+// standard CSV export carries.
 // The parsed rows run through the backend label_print_rules engine
 // (POST /admin/custom-label-prints/generate) instead of the retired
 // hardcoded converters.
@@ -38,10 +47,105 @@ const HEADER_ALIASES: Record<string, string> = {
   "item sequence": "物品序列",
   "box sequence": "箱序列",
   "label i": "標籤一",
+  "label ii": "標籤二",
+  "label iii": "標籤三",
+  "scanned date": "掃描時間",
+  "record date": "相關日期",
+  "flow name": "流程",
+  "record type": "類別",
   lotno: "lot_code",
   datecode: "DATECODE",
   datecode_2: "date_code",
 };
+
+/** The standard label export column order — the canonical names in the exact
+ *  order the standard .csv/.txt export writes them (see the real sample
+ *  docs/custom-print-label-example/20261023_PC1.csv). The owner's upstream
+ *  Excel format (2026-12-30 sample 20261230_WCLITNBTEMP01.xls) carries the
+ *  SAME column order under different English names, so after name/alias
+ *  matching, columns that missed can fall back to the standard column at the
+ *  same position (positional option — used by the Excel path only; the CSV
+ *  path stays name-keyed, per its own contract). New columns that exist only
+ *  in the upstream format (Drawing Number, CUST_*, Attribute_*, Site_Code,
+ *  Voided…) are part of the standard order too, so rules can reference them
+ *  by the same names in both formats. */
+export const STANDARD_EXPORT_ORDER = [
+  "掃描時間",
+  "單號",
+  "物料號",
+  "Drawing Number",
+  "數量",
+  "物品序列",
+  "箱序列",
+  "CUST_LOTNO",
+  "CUST_DATECODE",
+  "CUST_DATECODE_2",
+  "CustAttribute_4",
+  "CustAttribute_5",
+  "CustAttribute_6",
+  "CustAttribute_7",
+  "LOTNO",
+  "DATECODE",
+  "DATECODE_2",
+  "Attribute_04",
+  "Attribute_05",
+  "Attribute_06",
+  "Attribute_07",
+  "Attribute_08",
+  "Attribute_09",
+  "Attribute_10",
+  "Attribute_11",
+  "Attribute_12",
+  "Attribute_13",
+  "Attribute_14",
+  "標籤一",
+  "標籤二",
+  "標籤三",
+  "相關日期",
+  "流程",
+  "類別",
+  "Site_Code",
+  "Voided",
+] as const;
+
+/** Columns holding a scan/record timestamp. In Excel files these arrive as
+ *  1900-system serial numbers (e.g. 46380.36…) — with the excelSerialDates
+ *  option they render as the same "dd/MM/yyyy HH:mm:ss" text the standard
+ *  CSV export carries, so rules behave identically across both formats. */
+const EXCEL_DATE_COLUMNS = new Set<string>(["掃描時間", "相關日期"]);
+
+const EXCEL_EPOCH_UTC_MS = Date.UTC(1899, 11, 30);
+
+/** 1900-system Excel serial → "dd/MM/yyyy HH:mm:ss" (UTC arithmetic — the
+ *  serial is a naive timestamp, no timezone attached). Only plausible
+ *  scan-date serials convert: ≥ 61 (past Excel's fake 1900-02-29 window) and
+ *  below the 9999-12-31 ceiling; anything else returns null and the raw
+ *  number passes through verbatim, so a numeric cell never crashes the
+ *  parse. */
+export function excelSerialToText(serial: number): string | null {
+  if (!Number.isFinite(serial) || serial < 61 || serial >= 2958466) return null;
+  const totalSec = Math.round(serial * 86400);
+  const days = Math.floor(totalSec / 86400);
+  const secsOfDay = totalSec - days * 86400;
+  const d = new Date(EXCEL_EPOCH_UTC_MS + days * 86400000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return (
+    `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}/${d.getUTCFullYear()} ` +
+    `${p(Math.floor(secsOfDay / 3600))}:${p(Math.floor(secsOfDay / 60) % 60)}:${p(secsOfDay % 60)}`
+  );
+}
+
+/** Excel grid cells → row strings: null → "", numbers → decimal text, and
+ *  serial numbers in the date columns → readable timestamp text (above). */
+function excelCellToString(cell: unknown, isDateColumn: boolean): string {
+  if (cell == null) return "";
+  if (typeof cell === "string") return cell.trim();
+  if (typeof cell === "number" && isDateColumn) {
+    const text = excelSerialToText(cell);
+    if (text) return text;
+  }
+  return String(cell).trim();
+}
 
 export interface CustomLabelCsvError {
   /** 1-based physical line of the offending record (blank lines skipped); 0 for file-level errors. */
@@ -353,7 +457,7 @@ export function detectLabelDelimiter(fileName: string, text: string): "\t" | ","
 
 export function parseCustomLabelCsv(text: string, sep: "\t" | "," = ","): CustomLabelCsvResult {
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // BOM would poison the first header name
-  return buildResult(splitRecords(text, sep));
+  return buildCustomLabelResult(splitRecords(text, sep));
 }
 
 /** A4 grid pagination helper: chunk flat rows into pages of `slotCount`
@@ -427,40 +531,93 @@ export function parsePageBound(value: string | number | null | undefined): numbe
   return Number.isFinite(n) ? Math.trunc(n) : null;
 }
 
-/** Shared pipeline: header normalization → rows keyed by header name →
- *  required-column gate. Used by the CSV text parser (CSV and TXT alike). */
-function buildResult(allRecords: { cells: string[]; line: number }[]): CustomLabelCsvResult {
-  const records = allRecords.filter((r) => r.cells.some((c) => c.trim() !== ""));
-  if (records.length === 0) {
-    return { header: [], rows: [], errors: [{ line: 0, kind: "empty" }] };
-  }
+/** Options for buildCustomLabelResult. */
+export interface BuildCustomLabelOptions {
+  /** Unmatched header columns fall back to the standard export column at the
+   *  same position (owner's Excel format: header names differ, column order
+   *  is identical). A column that already matched by name/alias is never
+   *  remapped, and a standard slot already claimed by another column is not
+   *  taken — the column keeps its raw name instead. */
+  positional?: boolean;
+  /** Excel files: numeric cells in 掃描時間/相關日期 are 1900-system serial
+   *  numbers — render them as the CSV export's "dd/MM/yyyy HH:mm:ss" text. */
+  excelSerialDates?: boolean;
+}
 
-  // Header → column index. English names are normalized to their canonical
-  // key first; empty names (trailing comma) are dropped from the mapping.
-  // Two header columns canon-izing to the same canonical name (including two
-  // spellings of the same alias, e.g. "datecode_2" + "DateCode_2") are a
-  // loud duplicate_canonical error — the first keeps the mapping (rows stay
-  // shape-valid) but the upload must not silently ride on one column.
-  const headerCells = records[0].cells;
+/** Shared pipeline: header normalization (name aliases, optional positional
+ *  fallback) → rows keyed by header name → required-column gate. Used by the
+ *  CSV text parser (CSV and TXT alike) and by the Excel workbook reader
+ *  (utils/customLabelExcel.ts), whose cells may still be numbers/nulls from
+ *  the sheet grid. */
+export function buildCustomLabelResult(
+  allRecords: { cells: unknown[]; line: number }[],
+  opts: BuildCustomLabelOptions = {}
+): CustomLabelCsvResult {
+  // Excel grids carry null/number cells — stringify first (date columns per
+  // the option), then run the exact same blank-filter/header/row machinery
+  // as the CSV path.
+  const blankRecord = (r: { cells: unknown[] }) => !r.cells.some((c) => String(c ?? "").trim() !== "");
+  const firstLine = allRecords.find((r) => !blankRecord(r))?.line ?? 0;
+  const headerCells = (allRecords.find((r) => !blankRecord(r))?.cells ?? []).map((c) =>
+    String(c ?? "").trim()
+  );
+
+  // Header → column index, in two passes so the positional fallback never
+  // double-registers a column. Pass A: columns that match an alias. Pass B:
+  // the rest — raw names, or (positional mode) the standard export column at
+  // the same position when the raw name missed and the slot is free. Empty
+  // names (trailing comma) are dropped from the mapping. Two columns ending
+  // on the same final name (two alias spellings, or an alias + a raw name)
+  // are a loud duplicate_canonical error — the first keeps the mapping (rows
+  // stay shape-valid) but the upload must not silently ride on one column.
   const header: string[] = [];
   const indexByName = new Map<string, number>();
   const firstRawByName = new Map<string, string>();
   const collisions = new Map<string, string[]>();
-  headerCells.forEach((raw, i) => {
-    const trimmed = raw.trim();
-    const name = HEADER_ALIASES[trimmed.toLowerCase()] ?? trimmed;
-    if (!name) return;
+  const register = (raw: string, i: number, name: string) => {
     const first = firstRawByName.get(name);
     if (first !== undefined) {
       const cols = collisions.get(name) ?? [first];
-      cols.push(trimmed);
+      cols.push(raw);
       collisions.set(name, cols);
       return;
     }
-    firstRawByName.set(name, trimmed);
+    firstRawByName.set(name, raw);
     indexByName.set(name, i);
     header.push(name);
+  };
+  headerCells.forEach((raw, i) => {
+    const alias = HEADER_ALIASES[raw.toLowerCase()];
+    if (alias !== undefined) register(raw, i, alias);
   });
+  headerCells.forEach((raw, i) => {
+    if (!raw || HEADER_ALIASES[raw.toLowerCase()] !== undefined) return;
+    const std = STANDARD_EXPORT_ORDER[i];
+    // The adopted standard name goes through the same alias canon-ization as
+    // a name match (LOTNO → lot_code, DATECODE_2 → date_code…), so rules
+    // reference identical names in the CSV and Excel paths.
+    const stdName = std === undefined ? undefined : HEADER_ALIASES[std.toLowerCase()] ?? std;
+    const name =
+      opts.positional && stdName !== undefined && stdName !== raw && !indexByName.has(stdName)
+        ? stdName
+        : raw;
+    register(raw, i, name);
+  });
+  // Preview order = the file's own column order (positional additions may
+  // have been registered after earlier name matches).
+  header.sort((a, b) => indexByName.get(a)! - indexByName.get(b)!);
+
+  // Date columns for the Excel serial conversion (canonical names resolved
+  // above).
+  const dateColumns = opts.excelSerialDates
+    ? new Set([...indexByName.entries()].filter(([name]) => EXCEL_DATE_COLUMNS.has(name)).map(([, i]) => i))
+    : new Set<number>();
+  const records = allRecords
+    .filter((r) => !blankRecord(r) || r.line === firstLine)
+    .map((r) => ({
+      cells: r.cells.map((c, i) => excelCellToString(c, dateColumns.has(i))),
+      line: r.line,
+    }));
 
   const rows: Record<string, string>[] = [];
   const errors: CustomLabelCsvError[] = [];
