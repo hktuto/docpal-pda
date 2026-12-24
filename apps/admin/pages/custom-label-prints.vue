@@ -13,8 +13,11 @@
 import {
   chunkRows,
   isCustomLabelPayloadV2,
+  parsePageBound,
+  slicePageRange,
   type CustomLabelPrintRecord,
   type CustomLabelPrintSummary,
+  type PageRangeError,
 } from "~/utils/customLabelCsv";
 import {
   a4TemplateRuntime,
@@ -101,6 +104,53 @@ const donePages = ref(0);
 const printTarget = ref<"small" | "box">("small");
 const downloadTarget = ref<"small" | "box">("small");
 
+// Reprint page range (owner 2026-12-23): 1-based inclusive [start, end]
+// per target, empty input = open bound (all pages). Output-subset only —
+// stored payload / serials / rows are untouched.
+const pageRange = ref<{ small: { start: string; end: string }; box: { start: string; end: string } }>({
+  small: { start: "", end: "" },
+  box: { start: "", end: "" },
+});
+const totalPages = ref<{ small: number; box: number }>({ small: 0, box: 0 });
+
+const RANGE_ERROR_KEYS: Record<PageRangeError, string> = {
+  startMin: "admin.pages.customLabelPrints.pageRangeError.startMin",
+  endMax: "admin.pages.customLabelPrints.pageRangeError.endMax",
+  order: "admin.pages.customLabelPrints.pageRangeError.order",
+};
+
+/** Inline error for one target's range, or null when the range is valid
+ *  (empty bounds = full range). Empty output (0 total pages) is already
+ *  covered by the disabled buttons. */
+function rangeError(target: "small" | "box"): string | null {
+  const total = totalPages.value[target];
+  if (total === 0) return null;
+  const { start, end } = pageRange.value[target];
+  const s = parsePageBound(start);
+  const e = parsePageBound(end);
+  const { error } = slicePageRange([], s, e);
+  if (!error) return null;
+  return error === "endMax"
+    ? t(RANGE_ERROR_KEYS[error], { total })
+    : t(RANGE_ERROR_KEYS[error]);
+}
+
+function hasRangeError(target: "small" | "box"): boolean {
+  return rangeError(target) !== null;
+}
+
+/** Apply the target's range after pagesFor: sliced pages for print/PDF
+ *  output, or null when the range is invalid (caller shows the inline
+ *  error and aborts). */
+function applyPageRange(
+  pages: Record<string, unknown>[],
+  target: "small" | "box"
+): Record<string, unknown>[] | null {
+  if (hasRangeError(target)) return null;
+  const { start, end } = pageRange.value[target];
+  return slicePageRange(pages, parsePageBound(start), parsePageBound(end)).pages;
+}
+
 const selectedPrinter = computed(() => parsePrinterKey(printerName.value.trim()));
 
 interface SideView {
@@ -154,10 +204,19 @@ async function openReprint(r: CustomLabelPrintSummary) {
   printError.value = "";
   printDone.value = false;
   current.value = null;
+  pageRange.value = { small: { start: "", end: "" }, box: { start: "", end: "" } };
+  totalPages.value = { small: 0, box: 0 };
   showReprint.value = true;
   printerName.value = localStorage.getItem(CUSTOM_LABEL_PRINTER_KEY) ?? "";
   try {
     current.value = await useApi().get<CustomLabelPrintRecord>(`/admin/custom-label-prints/${r.id}`);
+    for (const target of ["small", "box"] as const) {
+      try {
+        totalPages.value[target] = (await pagesFor(target)).length;
+      } catch {
+        totalPages.value[target] = 0;
+      }
+    }
     try {
       printers.value = await listPrinters();
     } catch {
@@ -174,6 +233,7 @@ function closeReprint() {
   showReprint.value = false;
 }
 const dlg = useOverlayDismiss(closeReprint);
+const rangeTargets: ("small" | "box")[] = ["small", "box"];
 
 function buildPrintParams(templateId: string, params: Record<string, unknown>[], isBox: boolean) {
   const printParams: Record<string, unknown> = {
@@ -199,9 +259,11 @@ async function reprint(target: "small" | "box") {
   printDone.value = false;
   try {
     const side = target === "small" ? sides.value.small : sides.value.box;
-    const params = await pagesFor(target);
-    if (params.length === 0 || !side) {
-      printError.value = t("admin.pages.customPrintLabel.nothingToPrint");
+    const allPages = await pagesFor(target);
+    const params = applyPageRange(allPages, target);
+    if (params === null || params.length === 0 || !side) {
+      printError.value =
+        params === null ? rangeError(target) : t("admin.pages.customPrintLabel.nothingToPrint");
       return;
     }
     const printParams = buildPrintParams(side.templateId, params, isBox);
@@ -226,11 +288,13 @@ async function download(target: "small" | "box") {
   if (!current.value || downloading.value || printing.value) return;
   const side = target === "small" ? sides.value.small : sides.value.box;
   if (!side || side.rows.length === 0) return;
+  const allPages = await pagesFor(target);
+  const params = applyPageRange(allPages, target);
+  if (params === null || params.length === 0) return;
   downloading.value = true;
   downloadTarget.value = target;
   printError.value = "";
   try {
-    const params = await pagesFor(target);
     const { blob, filename } = await downloadPdf({
       templateId: side.templateId,
       printingParams: params,
@@ -423,6 +487,30 @@ async function saveEdit() {
           />
         </div>
 
+        <div v-for="target in rangeTargets" :key="target" class="range-row">
+          <span class="range-label">{{ target === 'small' ? t("admin.pages.customLabelPrints.rangeInner") : t("admin.pages.customLabelPrints.rangeOuter") }}</span>
+          <span>{{ t("admin.pages.customLabelPrints.pageRangeFrom") }}</span>
+          <input
+            :id="`clh-range-${target}-start`"
+            v-model="pageRange[target].start"
+            type="number"
+            min="1"
+            class="range-input"
+          />
+          <span>{{ t("admin.pages.customLabelPrints.pageRangeMid") }}</span>
+          <input
+            v-model="pageRange[target].end"
+            type="number"
+            min="1"
+            class="range-input"
+            :aria-label="t('admin.pages.customLabelPrints.pageRangeFrom')"
+          />
+          <span>{{ t("admin.pages.customLabelPrints.pageRangeEnd") }}</span>
+          <span class="range-total">{{ t("admin.pages.customLabelPrints.pageRangeTotal", { total: totalPages[target] }) }}</span>
+        </div>
+        <div v-if="rangeError('small')" class="error-banner">{{ rangeError('small') }}</div>
+        <div v-if="rangeError('box')" class="error-banner">{{ rangeError('box') }}</div>
+
         <div v-if="printError" class="error-banner">{{ printError }}</div>
         <div v-if="printDone" class="success-banner">
           {{ t("admin.pages.customPrintLabel.printSuccess", { count: doneCount, pages: donePages }) }}
@@ -434,28 +522,28 @@ async function saveEdit() {
           </button>
           <button
             class="btn"
-            :disabled="!current || downloading || printing || !sides.small || sides.small.rows.length === 0"
+            :disabled="!current || downloading || printing || !sides.small || sides.small.rows.length === 0 || hasRangeError('small')"
             @click="download('small')"
           >
             {{ downloading && downloadTarget === 'small' ? t("admin.pages.customPrintLabel.downloading") : t("admin.pages.customPrintLabel.downloadInner") }}
           </button>
           <button
             class="btn"
-            :disabled="!current || downloading || printing || !sides.box || sides.box.rows.length === 0"
+            :disabled="!current || downloading || printing || !sides.box || sides.box.rows.length === 0 || hasRangeError('box')"
             @click="download('box')"
           >
             {{ downloading && downloadTarget === 'box' ? t("admin.pages.customPrintLabel.downloading") : t("admin.pages.customPrintLabel.downloadOuter") }}
           </button>
           <button
             class="btn btn-primary"
-            :disabled="!selectedPrinter || !current || printing || downloading || !sides.box || sides.box.rows.length === 0"
+            :disabled="!selectedPrinter || !current || printing || downloading || !sides.box || sides.box.rows.length === 0 || hasRangeError('box')"
             @click="reprint('box')"
           >
             {{ printing && printTarget === 'box' ? t("admin.pages.customPrintLabel.printing", { progress }) : t("admin.pages.customPrintLabel.printOuter", { n: sides.box?.rows.length ?? 0 }) }}
           </button>
           <button
             class="btn btn-primary"
-            :disabled="!selectedPrinter || !current || printing || downloading || !sides.small || sides.small.rows.length === 0"
+            :disabled="!selectedPrinter || !current || printing || downloading || !sides.small || sides.small.rows.length === 0 || hasRangeError('small')"
             @click="reprint('small')"
           >
             {{ printing && printTarget === 'small' ? t("admin.pages.customPrintLabel.printing", { progress }) : t("admin.print.print") }}
@@ -544,5 +632,23 @@ async function saveEdit() {
 .edit-input {
   width: 100%;
   min-width: 6rem;
+}
+.range-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.4rem;
+}
+.range-label {
+  min-width: 5.5rem;
+  font-weight: 600;
+}
+.range-input {
+  width: 5rem;
+}
+.range-total {
+  color: var(--text-muted, rgba(127, 127, 127, 0.9));
+  font-size: 0.9em;
 }
 </style>

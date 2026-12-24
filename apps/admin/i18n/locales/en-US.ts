@@ -1818,7 +1818,18 @@ export default {
         deleted: "Deleted.",
         reprintTitle: "Reprint archived batch",
         reprintSummary: "Archived: {labels} inner label(s) and {boxes} outer label(s) — all with the original serials.",
-        reprintHint: "Reprinting reuses the archived payload: the same serials reprint as-is, no new ones are reserved."
+        reprintHint: "Reprinting reuses the archived payload: the same serials reprint as-is, no new ones are reserved.",
+        rangeInner: "Inner labels",
+        rangeOuter: "Outer labels",
+        pageRangeFrom: "From page",
+        pageRangeMid: "to",
+        pageRangeEnd: "",
+        pageRangeTotal: "{total} page(s) total — leave both blank to print all pages.",
+        pageRangeError: {
+          startMin: "Start page must be 1 or greater.",
+          endMax: "End page cannot exceed the total page count ({total}).",
+          order: "Start page cannot be greater than end page.",
+        },
       },
       labelMapping: {
         title: "Label Mapping",

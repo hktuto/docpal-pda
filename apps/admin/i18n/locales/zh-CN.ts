@@ -1815,7 +1815,18 @@ export default {
         deleted: "已删除。",
         reprintTitle: "重新打印存底批次",
         reprintSummary: "存底：{labels} 张内箱标签及 {boxes} 张外箱标签 — 全部沿用原有 serial。",
-        reprintHint: "重新打印沿用存底数据：同一组 serial 照原样重印，不会再取新号码。"
+        reprintHint: "重新打印沿用存底数据：同一组 serial 照原样重印，不会再取新号码。",
+        rangeInner: "内箱标签",
+        rangeOuter: "外箱标签",
+        pageRangeFrom: "从第",
+        pageRangeMid: "页到第",
+        pageRangeEnd: "页",
+        pageRangeTotal: "共 {total} 页 — 两边留空即打印全部页。",
+        pageRangeError: {
+          startMin: "起始页至少为 1。",
+          endMax: "结束页不能超过总页数（{total}）。",
+          order: "起始页不能大于结束页。",
+        },
       },
       labelMapping: {
         title: "标签对照表",
