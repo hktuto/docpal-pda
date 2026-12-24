@@ -367,6 +367,48 @@ export function chunkRows<T>(rows: T[], slotCount: number): T[][] {
   return pages;
 }
 
+/** Reprint page-range error kinds (1-based, inclusive, both ends
+ *  optional = full range). Rendered per kind via i18n — see
+ *  admin.pages.customLabelPrints.pageRangeError.* in all three locales. */
+export type PageRangeError = "startMin" | "endMax" | "order";
+
+export interface PageRangeResult<T> {
+  pages: T[];
+  error: PageRangeError | null;
+}
+
+/** Slice the 1-based inclusive page range [start, end] out of `pages` —
+ *  pure output-subset selection for archived-batch reprints (serials and
+ *  stored payloads never change). null/undefined end = that bound opens
+ *  (1 .. total). Boundary violations (start < 1, end > total,
+ *  start > end) return an empty page set plus the error kind so the
+ *  caller can render an inline message; no clamping — the owner picked
+ *  explicit errors over silent clamping. */
+export function slicePageRange<T>(
+  pages: T[],
+  start: number | null | undefined,
+  end: number | null | undefined
+): PageRangeResult<T> {
+  const total = pages.length;
+  const s = start == null ? 1 : Math.trunc(start);
+  const e = end == null ? total : Math.trunc(end);
+  if (s < 1) return { pages: [], error: "startMin" };
+  if (e > total) return { pages: [], error: "endMax" };
+  if (s > e) return { pages: [], error: "order" };
+  return { pages: pages.slice(s - 1, e), error: null };
+}
+
+/** Parse a number-input value (string | number | null from Vue) into a
+ *  range bound: empty/blank/NaN → null (open bound), otherwise the
+ *  integer value. */
+export function parsePageBound(value: string | number | null | undefined): number | null {
+  if (value == null) return null;
+  const s = String(value).trim();
+  if (s === "") return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? Math.trunc(n) : null;
+}
+
 /** Shared pipeline: header normalization → rows keyed by header name →
  *  required-column gate. Used by the CSV text parser (CSV and TXT alike). */
 function buildResult(allRecords: { cells: string[]; line: number }[]): CustomLabelCsvResult {
