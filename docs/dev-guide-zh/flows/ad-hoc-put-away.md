@@ -38,7 +38,7 @@ flowchart TD
 - lot 键 = part + shelf + 批次字段 + org/子库,**不含 box_id**(与 shelf-direct 一致)。
 - 去重键 = 原始扫描串(`raw:<整串>`,OCR 退化 `serial:`);KOA 序列号跨盘复用会误杀,所以 raw 优先;删行释放键。
 - location 三层:页级默认 pair → 扫描时 stamp 到 item → 提交前补齐;per-item 覆写只进 items/lot/ledger,**审计头只取 items[0]**。
-- 提交校验逐项 400(brand/shelfCode 非空、partNo、正整数 qty、orgId、subInventoryCode)。
+- 提交校验逐项 400(brand/shelfCode 非空、partNo、正整数 qty、orgId、subInventoryCode);**dateCode 现在也必填**(owner 2026-12-31):route 400 `each item requires a dateCode`,前端提交前由 `MissingDateCodeDialog` 逐项补齐。
 
 ## 4. 关键业务决策
 

@@ -35,6 +35,14 @@
   (`seenScanKeys`, `raw:<full string>`; camera path degrades to `serial:`).
 - Commit is brand+shelf required; unknown parts 404 `part_not_found`; on
   match the master's `part_no`/`wcl_item_no` **replace** the scanned identity.
+- Commit is blocked until **every item carries a date code** (owner
+  2026-12-31): an empty staged dateCode (a scanned label without a date
+  segment / a manual entry left blank) opens
+  `components/MissingDateCodeDialog.vue` — one input per missing item,
+  values converted through `utils/adHocPutAwayDateCode.ts`
+  (`itemsMissingDateCode` pre-filter + `resolveBatchDateCode`). The route
+  guards too: `POST /ad-hoc-put-away` 400s `each item requires a dateCode`
+  (anti-bypass; `routes/adHocPutAway.test.ts`).
 - Shelf selection is scan-only (no dropdown; `SelectShelfDialog.vue` is
   unreferenced dead code). Since BUG-072, shelf scanning is an explicit
   mode: the 掃貨架 button re-enables the shelf symbologies on the decoder
