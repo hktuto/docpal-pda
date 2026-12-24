@@ -377,24 +377,42 @@ export interface PageRangeResult<T> {
   error: PageRangeError | null;
 }
 
+/** Validate a 1-based inclusive page range against the real total — the
+ *  same error semantics slicePageRange applies (startMin / endMax /
+ *  order). null bounds = open end (1 .. total). total <= 0 is never an
+ *  error: there is nothing to slice and callers handle empty output
+ *  themselves (owner 2026-12-23: the old rangeError passed an empty
+ *  array, so any non-empty end wrongly reported endMax). */
+export function validatePageRange(
+  start: number | null | undefined,
+  end: number | null | undefined,
+  total: number
+): PageRangeError | null {
+  if (total <= 0) return null;
+  const s = start == null ? 1 : Math.trunc(start);
+  const e = end == null ? total : Math.trunc(end);
+  if (s < 1) return "startMin";
+  if (e > total) return "endMax";
+  if (s > e) return "order";
+  return null;
+}
+
 /** Slice the 1-based inclusive page range [start, end] out of `pages` —
  *  pure output-subset selection for archived-batch reprints (serials and
- *  stored payloads never change). null/undefined end = that bound opens
- *  (1 .. total). Boundary violations (start < 1, end > total,
- *  start > end) return an empty page set plus the error kind so the
- *  caller can render an inline message; no clamping — the owner picked
- *  explicit errors over silent clamping. */
+ *  stored payloads never change). Validates against the REAL page total
+ *  via validatePageRange; violations return an empty page set plus the
+ *  error kind so the caller can render an inline message; no clamping —
+ *  the owner picked explicit errors over silent clamping. */
 export function slicePageRange<T>(
   pages: T[],
   start: number | null | undefined,
   end: number | null | undefined
 ): PageRangeResult<T> {
+  const error = validatePageRange(start, end, pages.length);
+  if (error) return { pages: [], error };
   const total = pages.length;
   const s = start == null ? 1 : Math.trunc(start);
   const e = end == null ? total : Math.trunc(end);
-  if (s < 1) return { pages: [], error: "startMin" };
-  if (e > total) return { pages: [], error: "endMax" };
-  if (s > e) return { pages: [], error: "order" };
   return { pages: pages.slice(s - 1, e), error: null };
 }
 

@@ -15,6 +15,7 @@ import {
   isCustomLabelPayloadV2,
   parsePageBound,
   slicePageRange,
+  validatePageRange,
   type CustomLabelPrintRecord,
   type CustomLabelPrintSummary,
   type PageRangeError,
@@ -121,15 +122,12 @@ const RANGE_ERROR_KEYS: Record<PageRangeError, string> = {
 };
 
 /** Inline error for one target's range, or null when the range is valid
- *  (empty bounds = full range). Empty output (0 total pages) is already
- *  covered by the disabled buttons. */
+ *  (empty bounds = full range; total 0 = nothing to slice, never an
+ *  error — validated against the REAL total, not an empty-array hack). */
 function rangeError(target: "small" | "box"): string | null {
   const total = totalPages.value[target];
-  if (total === 0) return null;
   const { start, end } = pageRange.value[target];
-  const s = parsePageBound(start);
-  const e = parsePageBound(end);
-  const { error } = slicePageRange([], s, e);
+  const error = validatePageRange(parsePageBound(start), parsePageBound(end), total);
   if (!error) return null;
   return error === "endMax"
     ? t(RANGE_ERROR_KEYS[error], { total })
@@ -141,15 +139,16 @@ function hasRangeError(target: "small" | "box"): boolean {
 }
 
 /** Apply the target's range after pagesFor: sliced pages for print/PDF
- *  output, or null when the range is invalid (caller shows the inline
- *  error and aborts). */
+ *  output, or null when the range is invalid against the real page count
+ *  (slicePageRange validates with pages.length via validatePageRange;
+ *  caller shows the inline error and aborts). */
 function applyPageRange(
   pages: Record<string, unknown>[],
   target: "small" | "box"
 ): Record<string, unknown>[] | null {
-  if (hasRangeError(target)) return null;
   const { start, end } = pageRange.value[target];
-  return slicePageRange(pages, parsePageBound(start), parsePageBound(end)).pages;
+  const res = slicePageRange(pages, parsePageBound(start), parsePageBound(end));
+  return res.error ? null : res.pages;
 }
 
 const selectedPrinter = computed(() => parsePrinterKey(printerName.value.trim()));
@@ -218,6 +217,18 @@ async function openReprint(r: CustomLabelPrintSummary) {
         totalPages.value[target] = 0;
       }
     }
+    // Prefill the full range (owner 2026-12-23): start 1 .. total per
+    // target; an empty page set stays blank (blank still = full range).
+    pageRange.value = {
+      small: {
+        start: totalPages.value.small > 0 ? "1" : "",
+        end: totalPages.value.small > 0 ? String(totalPages.value.small) : "",
+      },
+      box: {
+        start: totalPages.value.box > 0 ? "1" : "",
+        end: totalPages.value.box > 0 ? String(totalPages.value.box) : "",
+      },
+    };
     try {
       printers.value = await listPrinters();
     } catch {
