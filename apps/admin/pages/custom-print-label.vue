@@ -18,6 +18,7 @@ import {
   hashCustomLabelRows,
   isCustomLabelPayloadV2,
   parseCustomLabelRowError,
+  shouldPrefillMpq,
   type CustomLabelCsvError,
   type CustomLabelGenerateResult,
   type CustomLabelMpqLookupRow,
@@ -123,6 +124,10 @@ async function onFile(e: Event) {
     header.value = res.header;
     rows.value = res.rows;
     errors.value = res.errors;
+    // MPQ prefill fires on a parse success (header/rows present, no fatal
+    // duplicate_canonical); the lookup's own catch leaves the inputs empty
+    // for the operator to fill by hand.
+    if (shouldPrefillMpq(res)) await prefillMpq();
   } catch (err) {
     parseError.value = String(err);
   }
