@@ -1952,7 +1952,7 @@ export default {
         verifyRoleAuto: "自动对号（依字段名）",
         verifyAddField: "新增字段",
         verifyTemplate: "反推 template",
-        verifyTemplateLookupHint: "可用 inline 對照表 lookup token：[@表名] 或 [@表名.字段] —— 位置照字段 slot 拆值，期望值由 label_mapping 表以 package 的 wcl_item_no 对出；表查不到／key 对不上会 skipped 不挡扫描。",
+        verifyTemplateLookupHint: "可用 inline 對照表 lookup token：[@表名] 或 [@表名.字段] —— 位置照字段 slot 拆值，期望值由 label_mapping 表以 package 的 wcl_item_no 对出；表查不到／key 对不上会 skipped 不挡扫描。Lookup token 还可以做 identity（扫描值经表反查选 target；反查不中会 mismatch）——没有第二个 identity 位的 QR 可以净用 lookup。",
         verifyInsertField: "插入字段…",
         verifyCodeField: "验证扫描字段（验证码栏位）",
         verifyCodeType: "码制",

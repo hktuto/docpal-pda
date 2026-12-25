@@ -803,3 +803,109 @@ test("verify template: lookup resolution miss (unknown table / key miss / scalar
   assert.equal(bare.status, "match");
   assert.equal(bare.expected, "PLAIN-SCALAR2");
 });
+
+// ---------------------------------------------------------------------------
+// Lookup-as-identity (owner 2026-12-25): a template whose ONLY identity is
+// an inline [@table.field] token — the scan value is reverse-mapped through
+// the label_mapping table (field value → key_fields wcl/part) to select the
+// target. Reverse miss = hard mismatch (the mapping is the identity source
+// of truth); multiple wcls under one value = the existing multiple-candidate
+// selection.
+// ---------------------------------------------------------------------------
+
+test("verify template: lookup-as-identity reverse-maps the scan value to the target; miss is a hard mismatch", async () => {
+  await insertLookupMapping({ [PART]: { desc: "DESC-VALUE" } });
+  // NO identity [field] slot — the lookup token IS the identity.
+  const ruleId = await insertRule("SO-DEMO-*", {
+    fields: [{ key: "qty" }],
+    template: `X:[@${LK_TABLE}.desc];Q:[qty]`,
+  });
+  const fx = await finishedOrder();
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[0]!, "RAW-INNER-1");
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  // Reverse hit: DESC-VALUE → RK73H1JTTD1002F → the package applies.
+  const result = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `X:DESC-VALUE;Q:${PART_QTY}`,
+    productRaw: null,
+    actorId: fx.actorId,
+  });
+  assert.equal(result.packageVerified, true);
+  assert.equal(result.compared?.find((f) => f.field === `@${LK_TABLE}.desc`)?.status, "match");
+
+  // Reverse miss: the scan value is not in the table → hard mismatch with
+  // the lookup field in the diff (expected null), NOT a skip.
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[1]!, "RAW-INNER-2");
+  const err = await catchHttp(
+    verifyLabelApply(client.db, {
+      orderId: fx.orderId,
+      raw: "X:NOT-IN-TABLE;Q:1000",
+      productRaw: null,
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(err.status, 409);
+  const body = await structuredBody(err);
+  assert.equal(body.error, "label_verify_mismatch");
+  const diff = body.fields.find((f: any) => f.field === `@${LK_TABLE}.desc`);
+  assert.equal(diff.labelValue, "NOT-IN-TABLE");
+  assert.equal(diff.expected, null);
+});
+
+test("verify template: one lookup value reverse-mapping to several wcls → the first candidate with an un-applied row applies", async () => {
+  await insertLookupMapping({
+    RK73H1JTTD1002F: { desc: "SAME-VALUE" },
+    RK73H1JTTD2202F: { desc: "SAME-VALUE" },
+  });
+  const ruleId = await insertRule("SO-DEMO-*", {
+    fields: [{ key: "qty" }],
+    template: `X:[@${LK_TABLE}.desc];Q:[qty]`,
+  });
+  const fx = await finishedOrder();
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[0]!, "RAW-INNER-1");
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  const result = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `X:SAME-VALUE;Q:${PART_QTY}`,
+    productRaw: null,
+    actorId: fx.actorId,
+  });
+  assert.equal(result.packageVerified, true);
+  // Both wcls are candidates; the first with an un-applied payload row wins.
+  const applied = await queryGet<{ packageId: string }>(
+    client.db,
+    sql`SELECT package_id AS "packageId" FROM label_apply_records ORDER BY created_date DESC, id DESC LIMIT 1`
+  );
+  assert.equal(applied?.packageId, fx.packageIds[0]);
+});
+
+test("verify template: a lookup on a NON-identity-capable table contributes no identity (unparsable without another slot)", async () => {
+  // key_fields = ["lot_code"] — no wcl_item_no / part_no → forward compare
+  // only (spec choice: no DB check at save time).
+  await client.db.execute(sql`
+    INSERT INTO label_mapping (id, name, key_fields, content)
+    VALUES (${randomUUID()}, 'lk_nonid_tbl', ${JSON.stringify(["lot_code"])}::jsonb,
+            ${JSON.stringify({ "L2605A": "V-VALUE" })}::jsonb)
+  `);
+  const ruleId = await insertRule("SO-DEMO-*", {
+    fields: [{ key: "qty" }],
+    template: "X:[@lk_nonid_tbl.v]",
+  });
+  const fx = await finishedOrder();
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[0]!, "RAW-INNER-1");
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  const err = await catchHttp(
+    verifyLabelApply(client.db, {
+      orderId: fx.orderId,
+      raw: "X:V-VALUE",
+      productRaw: null,
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(err.status, 409);
+  const body = await structuredBody(err);
+  assert.equal(body.error, "label_unparsable");
+});

@@ -126,3 +126,64 @@ Either way the compare then sees an empty/null parsed slot → "skipped"
   (diff carries the expected); key miss / scalar `.field` / unknown table →
   skipped (never-block); bare `[@table]` scalar compare.
 - `labelVerifyDerive.test.ts`: admin draft validator accepts the new token.
+
+---
+
+# Part 3 — lookup-as-identity via the mapping table (owner decision 2026-12-25)
+
+The 江西昌大 QR prints `[@CHANGDA-01-desc.customer_item_no]` (mapping-table
+value) as its ONLY identity-bearing segment; the `[cus_item_no]` role compares
+against the mtl_cross_references chain — a different source. A verify template
+must therefore accept a lookup token AS the identity.
+
+## Validator
+
+- A lookup token satisfies the "at least one identity field" requirement; a
+  lookup-ONLY template is valid (the fields list stays non-empty and its
+  other rules unchanged — lookups never need a field-list entry).
+- Save-time key_fields check: NOT possible — `validateVerifyConfig` is pure
+  (no DB) and cannot see the table's `key_fields`. Runtime instead: only
+  identity-capable tables contribute identity (below); a lookup on a table
+  without `wcl_item_no`/`part_no` in key_fields contributes NO identity
+  (forward compare only), and a lookup-only template against such a table
+  409s `label_unparsable` ("no identity field parsed") at scan time.
+
+## Identity reverse-lookup (`verifyLabelApplyTemplate`)
+
+- ONE batched `loadLabelMappingContents` per run, loaded at the identity
+  step and SHARED with `compareLabelFields` (never loaded twice).
+- Per lookup token with a parsed, non-empty scan value: the table content is
+  walked and every entry whose field value equals the scan value (trim +
+  case-insensitive) contributes the identity component of its key —
+  `key_fields.indexOf("wcl_item_no")` (preferred) or `part_no` (fallback);
+  composite keys split on `"|"` and take the identity position. The result
+  may be MULTIPLE wcl/part values (the same printed value on several rows) —
+  the existing multiple-candidate selection applies (first matched candidate
+  with an un-applied payload row / remaining budget wins).
+- Priority semantics: when a builtin slot (part_no / wcl_item_no /
+  cus-resolved) supplied a working identity, a lookup reverse-miss does NOT
+  hijack the selection — the builtin identities pick the target and the
+  forward compare reports the lookup mismatch with the expected value
+  filled. Only when the lookup is the ONLY identity source does a reverse
+  MISS stay a hard failure: `label_verify_mismatch` with the lookup field in
+  the diff (`labelValue` = scan value, `expected` = null — owner semantics;
+  the mapping is the identity source of truth, this is deliberately NOT
+  never-block). An empty/absent lookup slot claims no identity.
+- `buildReelIdentity` part component: first non-empty builtin entry, else
+  the first lookup identity's scanned slot value.
+
+## Forward compare unchanged
+
+`compareLabelFields` keeps its forward join (table key_fields over the
+target's values; miss → skipped; wrong value → mismatch) — now consuming the
+shared preloaded table map.
+
+## Tests
+
+- `labelVerify.test.ts`: lookup-only template validates; a non-identity
+  field token without any lookup still requires identity.
+- `labelVerifyEngine.test.ts`: reverse hit selects the target (template with
+  NO other identity slot); reverse miss → 409 mismatch (expected null); one
+  value mapping to two wcls → first candidate with an un-applied row applies;
+  non-identity-capable table + lookup-only template → label_unparsable;
+  builtin-identity templates keep the forward-compare diff (expected filled).

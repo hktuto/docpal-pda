@@ -251,7 +251,7 @@ test("parse: a lookup token consumes its slot like a field", () => {
   assert.equal(opt.parsed.values["@lk_tbl"], null);
 });
 
-test("validate: lookup tokens need no field list entry; identity requirement still counts [field] tokens only", () => {
+test("validate: lookup tokens need no field list entry; a lookup may stand in as the identity (owner 2026-12-25)", () => {
   // Lookup token beside a proper identity field → OK without listing it.
   assert.deepEqual(
     validateVerifyConfig({
@@ -260,11 +260,17 @@ test("validate: lookup tokens need no field list entry; identity requirement sti
     }),
     { ok: true, errors: [] }
   );
-  // A template with ONLY lookup tokens is rejected — no real [field] tokens
-  // (and therefore no identity field either).
+  // A template with ONLY lookup tokens is now VALID — the lookup stands in
+  // as the identity via the table's reverse mapping (owner 2026-12-25).
   const onlyLookup = validateVerifyConfig({
-    fields: [{ key: "part_no" }],
-    template: "X:[@lk_tbl.desc]",
+    fields: [{ key: "qty" }],
+    template: "Q:[qty];X:[@lk_tbl.desc]",
   });
-  assert.ok(onlyLookup.errors.some((e) => e.includes("no [field] tokens")));
+  assert.deepEqual(onlyLookup, { ok: true, errors: [] });
+  // A field token that is NOT an identity role, with no lookup → the
+  // identity requirement still fires.
+  const noIdentity = validateVerifyConfig({ fields: [{ key: "qty" }], template: "Q:[qty]" });
+  assert.ok(noIdentity.errors.some((e) => e.includes("at least one identity field")));
+  const none = validateVerifyConfig({ fields: [{ key: "qty" }], template: "literal only" });
+  assert.ok(none.errors.some((e) => e.includes("no [field] tokens")));
 });
