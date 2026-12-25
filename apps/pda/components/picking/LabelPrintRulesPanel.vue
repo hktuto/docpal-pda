@@ -50,7 +50,7 @@
               type="checkbox"
               :disabled="!hasUsableChunk(match.ruleId)"
               :checked="chunkByOf(match.ruleId)"
-              @change="chunkBy.value[match.ruleId] = ($event.target as HTMLInputElement).checked"
+              @change="chunkBy[match.ruleId] = ($event.target as HTMLInputElement).checked"
             />
             {{ $t(chunkModeOf(match.ruleId) === 'mpq'
               ? 'picking.printLabels.chunkToggleMpq'
