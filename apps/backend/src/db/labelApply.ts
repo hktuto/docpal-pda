@@ -34,7 +34,7 @@ import {
   type VerifyConfig,
   type VerifyRole,
 } from "./labelVerify.js";
-import { loadLabelMappingContents } from "./labelMapping.js";
+import { loadLabelMappingContents, type LoadedLabelMapping } from "./labelMapping.js";
 import { effectiveDeriveConfig } from "./labelVerifyDerive.js";
 import { isUsablePrintParams } from "./labelPrintMapping.js";
 // Cyclic import (picking ⇄ labelApply) is safe: logTransition is a hoisted
@@ -384,6 +384,10 @@ async function compareLabelFields(
     /** The parsed template tokens (owner 2026-12-25): inline label_mapping
      *  lookup tokens live here, not in config.fields. */
     tokens: TemplateToken[];
+    /** Preloaded label_mapping tables — verifyLabelApplyTemplate loads ONCE
+     *  per run (the identity reverse-lookup shares the same map); absent =
+     *  load here. */
+    lookupTables?: Map<string, LoadedLabelMapping>;
     parsed: Record<string, string | null>;
     orderNo: string;
     target: VerifyCandidate;
@@ -490,7 +494,7 @@ async function compareLabelFields(
     (t): t is TemplateLookupToken => typeof t !== "string" && t.kind === "lookup"
   );
   if (lookupTokens.length > 0) {
-    const tables = await loadLabelMappingContents(tx, lookupTokens.map((t) => t.table));
+    const tables = input.lookupTables ?? (await loadLabelMappingContents(tx, lookupTokens.map((t) => t.table)));
     const targetValues: Record<string, string> = {
       wcl_item_no: target.wclItemNo ?? "",
       part_no: target.partNo ?? "",
@@ -579,30 +583,131 @@ async function verifyLabelApplyTemplate(
     cusWcl = map.get(cusRaw.trim()) ?? null;
   }
 
+  // Inline lookup tokens: ONE batched label_mapping load per run, shared by
+  // the identity reverse-lookup here and compareLabelFields below (owner
+  // 2026-12-25 lookup-as-identity).
+  const lookupTokens = tokens.filter(
+    (t): t is TemplateLookupToken => typeof t !== "string" && t.kind === "lookup"
+  );
+  const lookupTables = lookupTokens.length
+    ? await loadLabelMappingContents(tx, lookupTokens.map((t) => t.table))
+    : new Map<string, LoadedLabelMapping>();
+
+  // Identity via lookup tokens: the scanned slot's value is reverse-mapped
+  // through the table content (field value → the table's key_fields identity
+  // component). Only identity-capable key_fields count (wcl_item_no
+  // preferred, part_no fallback; composite keys use the identity component
+  // position); a table without one contributes NO identity (forward compare
+  // only — spec choice: no DB check at save time, the pure validator cannot
+  // see key_fields). Reverse MISS with a parsed value = identity
+  // unresolvable → hard label_verify_mismatch (expected null) — the mapping
+  // is the identity source of truth here, this is NOT never-block. Multiple
+  // entries mapping to the same scan value yield multiple wcl/part keys →
+  // the existing multiple-candidate selection applies.
+  const looseKey = (v: string): string => v.trim().toUpperCase();
+  const lookupIdentities: {
+    field: string;
+    role: VerifyRole;
+    scanValue: string;
+    values: string[];
+  }[] = [];
+  for (const t of lookupTokens) {
+    const scanValue = parsed[t.key];
+    if (scanValue == null || scanValue === "") continue; // optional/absent slot — no identity claim
+    const tbl = lookupTables.get(t.table);
+    const keyFields = tbl?.keyFields ?? [];
+    const wclIdx = keyFields.indexOf("wcl_item_no");
+    const partIdx = keyFields.indexOf("part_no");
+    const idIdx = wclIdx >= 0 ? wclIdx : partIdx;
+    if (idIdx < 0) continue; // not identity-capable — forward compare only
+    const role: VerifyRole = wclIdx >= 0 ? "wcl_item_no" : "part_no";
+    const values = new Set<string>();
+    for (const [key, value] of Object.entries(tbl?.content ?? {})) {
+      const entry = t.field
+        ? value !== null && typeof value === "object" && !Array.isArray(value)
+          ? (value as Record<string, unknown>)[t.field]
+          : undefined
+        : value !== null && typeof value === "object"
+          ? undefined
+          : value;
+      if (entry === undefined || entry === null) continue;
+      if (looseKey(String(entry)) !== looseKey(scanValue)) continue;
+      const comp = key.split("|")[idIdx] ?? "";
+      if (comp !== "") values.add(comp);
+    }
+    lookupIdentities.push({ field: t.key, role, scanValue, values: [...values] });
+  }
+
   const candidates = await loadVerifyCandidates(tx, input.orderId);
   const parsedKeys = [
     parsed[keysByRole.get("part_no")?.[0] ?? ""],
     parsed[keysByRole.get("wcl_item_no")?.[0] ?? ""],
     cusWcl,
+    ...lookupIdentities.flatMap((l) => l.values),
   ]
     .filter((v): v is string => !!v)
     .map(normalizePartNo);
-  if (parsedKeys.length === 0) {
+  // "No identity at all" = no builtin slot value AND no lookup slot claim
+  // (a lookup reverse-miss still counts as a claim — it must surface as a
+  // hard mismatch below, not as unparsable, owner 2026-12-25).
+  if (parsedKeys.length === 0 && lookupIdentities.length === 0) {
     throw verifyError(409, { error: "label_unparsable", message: "no identity field parsed" });
   }
-  // A candidate matches when every PROVIDED identity field agrees with its
-  // own identity (part_no ↔ partNo, wcl/cus ↔ wclItemNo).
-  const providedIdentities: { role: VerifyRole; value: string }[] = (
+  // A candidate matches when every PROVIDED identity entry agrees with the
+  // candidate's identity (part_no ↔ partNo, wcl/cus ↔ wclItemNo). Builtin
+  // entries carry one value; a lookup entry carries EVERY wcl/part the scan
+  // value reverse-maps to (OR within the entry — any of them selects the
+  // candidate). A lookup reverse-miss keeps its entry with an EMPTY value
+  // set → no candidate can match → hard mismatch below (owner semantics).
+  const identityEntries: {
+    role: VerifyRole;
+    field: string;
+    labelValue: string;
+    values: string[];
+  }[] = (
     [
-      { role: "part_no", value: parsed[keysByRole.get("part_no")?.[0] ?? ""] ?? "" },
-      { role: "wcl_item_no", value: parsed[keysByRole.get("wcl_item_no")?.[0] ?? ""] ?? "" },
-      { role: "cus_item_no", value: cusWcl ?? "" },
-    ] as { role: VerifyRole; value: string }[]
-  ).filter((e) => e.value !== "");
+      {
+        role: "part_no",
+        field: keysByRole.get("part_no")?.[0] ?? "part_no",
+        labelValue: parsed[keysByRole.get("part_no")?.[0] ?? ""] ?? "",
+      },
+      {
+        role: "wcl_item_no",
+        field: keysByRole.get("wcl_item_no")?.[0] ?? "wcl_item_no",
+        labelValue: parsed[keysByRole.get("wcl_item_no")?.[0] ?? ""] ?? "",
+      },
+      { role: "cus_item_no", field: keysByRole.get("cus_item_no")?.[0] ?? "cus_item_no", labelValue: cusWcl ?? "" },
+    ] as { role: VerifyRole; field: string; labelValue: string }[]
+  )
+    .map((e) => ({ ...e, values: e.labelValue === "" ? [] : [e.labelValue] }))
+    // Builtin slots that did not parse contribute NO identity (legacy
+    // semantics); a lookup entry is kept EVEN with an empty value set —
+    // that is the reverse-miss hard-fail marker.
+    .filter((e) => e.values.length > 0 || e.field.startsWith("@"))
+    .concat(
+      lookupIdentities.map((l) => ({
+        role: l.role,
+        field: l.field,
+        labelValue: l.scanValue,
+        values: l.values,
+      }))
+    );
+  // When a builtin slot supplied a working identity, lookup reverse-misses
+  // do NOT hijack the selection — the builtin identities pick the target
+  // and the forward compare reports the lookup mismatch with the expected
+  // value filled. Only when the lookup is the ONLY identity source does a
+  // reverse-miss stay as the hard-fail marker (empty values → no candidate
+  // → mismatch, expected null).
+  const hasBuiltinIdentity = identityEntries.some(
+    (e) => !e.field.startsWith("@") && e.values.length > 0
+  );
+  const effectiveEntries = hasBuiltinIdentity
+    ? identityEntries.filter((e) => e.values.length > 0)
+    : identityEntries;
   const matchesCandidate = (c: VerifyCandidate): boolean => {
-    for (const { role, value } of providedIdentities) {
-      const expected = role === "part_no" ? c.partNo : c.wclItemNo;
-      if (!expected || normalizePartNo(expected) !== normalizePartNo(value)) return false;
+    for (const e of effectiveEntries) {
+      const expected = e.role === "part_no" ? c.partNo : c.wclItemNo;
+      if (!expected || !e.values.some((v) => normalizePartNo(expected) === normalizePartNo(v))) return false;
     }
     return true;
   };
@@ -610,9 +715,9 @@ async function verifyLabelApplyTemplate(
   if (matched.length === 0) {
     throw verifyError(409, {
       error: "label_verify_mismatch",
-      fields: providedIdentities.map(({ role, value }) => ({
-        field: keysByRole.get(role)?.[0] ?? role,
-        labelValue: value,
+      fields: effectiveEntries.map((e) => ({
+        field: e.field,
+        labelValue: e.labelValue,
         expected: null,
       })),
     });
@@ -674,7 +779,10 @@ async function verifyLabelApplyTemplate(
       }
     }
     labelIdentity = buildReelIdentity({
-      partNo: providedIdentities[0]?.value ?? null,
+      // The scan's own part identity — first non-empty builtin entry
+      // (part_no / wcl / cus-resolved), else the first lookup identity's
+      // scanned slot value.
+      partNo: identityEntries.find((e) => e.labelValue !== "")?.labelValue ?? lookupIdentities[0]?.scanValue ?? null,
       lotCode: identityLot,
       dateCode: identityDateCode,
       serialNo: identitySerial,
@@ -775,6 +883,7 @@ async function verifyLabelApplyTemplate(
   const compared = await compareLabelFields(tx, {
     config,
     tokens,
+    lookupTables,
     parsed,
     orderNo: (await queryGet<{ orderNo: string }>(
       tx,

@@ -290,15 +290,25 @@ export function validateVerifyConfig(config: unknown): Validation {
   const fieldTokens = tokens.filter(
     (t): t is TemplateFieldToken => typeof t !== "string" && t.kind === "field"
   );
-  if (fieldTokens.length === 0) errors.push("template: no [field] tokens");
+  const lookupTokenCount = tokens.filter(
+    (t) => typeof t !== "string" && t.kind === "lookup"
+  ).length;
+  // Lookup tokens alone CAN satisfy the identity requirement (reverse-mapped
+  // through the table) — a lookup-only template is valid.
+  if (fieldTokens.length === 0 && lookupTokenCount === 0) {
+    errors.push("template: no [field] tokens");
+  }
   if (
     fieldTokens.length > 0 &&
     !fieldTokens.some((t) => {
       const f = c.fields.find((x) => x.key === t.key);
       return f && VERIFY_IDENTITY_ROLES.includes(roleOf(f) as VerifyRole);
-    })
+    }) &&
+    !tokens.some((t) => typeof t !== "string" && t.kind === "lookup")
   ) {
-    errors.push("template: at least one identity field (part_no / wcl_item_no / cus_item_no) is required");
+    errors.push(
+      "template: at least one identity field (part_no / wcl_item_no / cus_item_no) is required — an inline [@table.field] lookup token may stand in as the identity (the scan value is reverse-mapped through the table)"
+    );
   }
   if (c.codeField != null && !keys.has(c.codeField)) {
     errors.push(`codeField: "${c.codeField}" is not in the field list`);

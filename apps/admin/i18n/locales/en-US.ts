@@ -1955,7 +1955,7 @@ export default {
         verifyRoleAuto: "Auto-matched (by field name)",
         verifyAddField: "Add field",
         verifyTemplate: "Reverse-parse template",
-        verifyTemplateLookupHint: "Inline lookup-table tokens are supported: [@table] or [@table.field] — parsed like a field slot; the expected value resolves from the label_mapping table via the package's wcl_item_no. An unknown table / unmatched key is skipped, never blocks the scan.",
+        verifyTemplateLookupHint: "Inline lookup-table tokens are supported: [@table] or [@table.field] — parsed like a field slot; the expected value resolves from the label_mapping table via the package's wcl_item_no. An unknown table / unmatched key is skipped, never blocks the scan. A lookup token may also BE the identity (the scan value is reverse-mapped through the table to pick the target; a reverse miss is a mismatch) — for QRs with no second identity slot.",
         verifyInsertField: "Insert field…",
         verifyCodeField: "Verify code field",
         verifyCodeType: "Code type",
