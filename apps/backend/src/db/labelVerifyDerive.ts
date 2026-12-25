@@ -75,6 +75,12 @@ export function deriveVerifyTemplateFromExpression(expr: string): DeriveResult {
       continue;
     }
     const { field, transform } = token;
+    if (token.lookup) {
+      return {
+        ok: false,
+        error: "[@table.field] inline lookup is not derivable — a label_mapping value has no verify format; switch this rule to a manual template",
+      };
+    }
     if (field === "pipejoin") {
       return {
         ok: false,

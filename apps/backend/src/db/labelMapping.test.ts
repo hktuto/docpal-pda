@@ -19,6 +19,7 @@ import {
 import {
   validatePrintParams,
   buildMappedLabelPrintParams,
+  tokenizeExpression,
   type LabelPrintRuleMatch,
 } from "./labelPrintMapping.js";
 import { getPickingOrderDetail } from "./picking.js";
@@ -457,4 +458,104 @@ test("direct @table.field form: object value renders the entry, scalar/missing r
   // Bare @table unchanged: object value → blank.
   assert.equal(rows[0].params.plain, "");
   assert.equal(rows[0].params.qtyText, "100 PCS");
+});
+
+// ---------------------------------------------------------------------------
+// Inline lookup tokens: [@table] / [@table.field] mixed inside one
+// expression (owner request 2026-12-25, BUG-079 follow-up). The standalone
+// "@table[.field]" whole-param form and the lookups block stay compatible.
+// ---------------------------------------------------------------------------
+
+test("tokenizeExpression: inline [@table] / [@table.field] tokens parse beside [field] tokens", () => {
+  const tokens = tokenizeExpression("[@CHANGDA-01-desc.customer_item_no]$E7$[qty]");
+  // Leading empty literal is the tokenizer's pre-existing convention.
+  assert.deepEqual((tokens[1] as any).lookup, { table: "CHANGDA-01-desc", field: "customer_item_no" });
+  assert.equal(tokens[2], "$E7$");
+  assert.equal((tokens[3] as any).field, "qty");
+  // Bare [@table] (scalar form).
+  const bare = tokenizeExpression("x[@lk_tbl]y");
+  assert.deepEqual((bare[1] as any).lookup, { table: "lk_tbl", field: null });
+});
+
+test("validatePrintParams: inline [@table.field] accepted; malformed bracket rejected at save time", () => {
+  assert.deepEqual(
+    validatePrintParams({ a: "[@CHANGDA-01-desc.customer_item_no]$E7$[qty]" }),
+    { ok: true, errors: [] }
+  );
+  // Bad charset in table (dot in table name) → tokenizer throws → save error.
+  assert.ok(validatePrintParams({ a: "[@bad..x]" }).errors.length > 0);
+  // Bad charset in field (hyphen not allowed in the field part).
+  assert.ok(validatePrintParams({ a: "[@lk_tbl.bad-field]" }).errors.length > 0);
+});
+
+test("inline [@table.field] render: mixed with literals + [qty], miss/scalar/object blanks (owner 2026-12-25)", async () => {
+  const client2 = await setupTestDb();
+  const wcl = `TE-IL-${randomUUID().slice(0, 8)}`;
+  const orderId = randomUUID();
+  await client2.db.execute(sql`
+    INSERT INTO parts (id, part_no, wcl_item_no, brand, moq, description)
+    VALUES (${randomUUID()}, 'AMP-TEST-IL', ${wcl}, 'TE', 100, 'MOQ=100')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_orders (id, order_no, status, allocation_status)
+    VALUES (${orderId}, 'SO-IL-1', 'picking_finished', 'allocated')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_items (id, picking_order_id, part_no, qty, picked_qty, allocated_qty, status)
+    VALUES (${randomUUID()}, ${orderId}, 'AMP-TEST-IL', 100, 100, 100, 'picked')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO picking_packages
+      (id, picking_item_id, picking_order_id, picking_part_no, source_type, source_id, qty,
+       scanned_wcl_item_no, scanned_lot_code)
+    VALUES ('pkg-il-1', NULL, ${orderId}, ${wcl}, 'inventory_lot', ${randomUUID()}, 100, ${wcl}, 'LOT-IL')
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO label_mapping (id, name, key_fields, content)
+    VALUES (${randomUUID()}, 'lk_obj_tbl', ${JSON.stringify(["wcl_item_no"])}::jsonb, ${JSON.stringify({
+      [wcl]: { desc: "電阻 0603", alias: "R0603" },
+    })}::jsonb)
+  `);
+  await client2.db.execute(sql`
+    INSERT INTO label_mapping (id, name, key_fields, content)
+    VALUES (${randomUUID()}, 'lk_scalar_tbl', ${JSON.stringify(["wcl_item_no"])}::jsonb, ${JSON.stringify({
+      [wcl]: "plain-scalar",
+    })}::jsonb)
+  `);
+  const match: LabelPrintRuleMatch = {
+    ruleId: randomUUID(),
+    name: "mapped-inline-lookup",
+    labelType: "item",
+    printTemplateId: "mapped-inline-tpl",
+    labelSource: "internal",
+    printParams: {
+      // The owner's ask: @lookup tokens mixed inside one expression.
+      mixed: "[@lk_obj_tbl.desc]$E7$[qty]$E7-[@lk_scalar_tbl]",
+      // Missing entry on an object value → blank, literals survive.
+      miss: "[@lk_obj_tbl.no_entry]#tail",
+      // Bare inline token on a scalar table → the scalar value.
+      bareScalar: "[@lk_scalar_tbl]",
+      // Bare inline token on an object table → blank (no single shape).
+      bareObject: "[@lk_obj_tbl]",
+      // .field on a scalar value → blank (warns on console).
+      fieldOnScalar: "[@lk_scalar_tbl.desc]",
+      // Unknown table → blank (never blocks the run).
+      unknownTable: "[@no_such_table]x",
+      // Old whole-param forms unchanged.
+      direct: "@lk_obj_tbl.alias",
+      qtyText: "[qty] PCS",
+    },
+  };
+  const order = await getPickingOrderDetail(client2.db, orderId);
+  const rows = await buildMappedLabelPrintParams({ db: client2.db, order, match }, {});
+  assert.equal(rows.length, 1);
+  const p = rows[0].params;
+  assert.equal(p.mixed, `電阻 0603$E7$100$E7-plain-scalar`);
+  assert.equal(p.miss, "#tail");
+  assert.equal(p.bareScalar, "plain-scalar");
+  assert.equal(p.bareObject, "");
+  assert.equal(p.fieldOnScalar, "");
+  assert.equal(p.unknownTable, "x");
+  assert.equal(p.direct, "R0603");
+  assert.equal(p.qtyText, "100 PCS");
 });
