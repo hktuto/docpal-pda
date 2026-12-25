@@ -29,9 +29,12 @@ import {
   tokenizeVerifyTemplate,
   unshiftOffsetPatternValues,
   VERIFY_IDENTITY_ROLES,
+  type TemplateLookupToken,
+  type TemplateToken,
   type VerifyConfig,
   type VerifyRole,
 } from "./labelVerify.js";
+import { loadLabelMappingContents } from "./labelMapping.js";
 import { effectiveDeriveConfig } from "./labelVerifyDerive.js";
 import { isUsablePrintParams } from "./labelPrintMapping.js";
 // Cyclic import (picking ⇄ labelApply) is safe: logTransition is a hoisted
@@ -378,6 +381,9 @@ async function compareLabelFields(
   tx: DbOrTx,
   input: {
     config: VerifyConfig;
+    /** The parsed template tokens (owner 2026-12-25): inline label_mapping
+     *  lookup tokens live here, not in config.fields. */
+    tokens: TemplateToken[];
     parsed: Record<string, string | null>;
     orderNo: string;
     target: VerifyCandidate;
@@ -468,6 +474,61 @@ async function compareLabelFields(
   for (const f of config.fields) {
     if (roleOf(f) !== "custom") continue;
     if (parsed[f.key] != null) push(f.key, parsed[f.key], null, "skipped");
+  }
+
+  // Inline label_mapping lookup tokens (owner 2026-12-25): the scanned
+  // slot's value compares (looseEqual) against the label_mapping value for
+  // the TARGET package — the table's key_fields join over the package's
+  // identity/batch values (wcl_item_no is the common key). Resolution miss
+  // (unknown table / key not found / .field on a scalar value) →
+  // "skipped" — a mapping gap never blocks the scan (never-block
+  // convention). A parsed-but-different value IS a mismatch (same as the
+  // batch roles); an empty/absent parsed slot is skipped (nothing
+  // asserted). Not an identity role — this runs after target selection
+  // and cannot satisfy the template's identity requirement.
+  const lookupTokens = input.tokens.filter(
+    (t): t is TemplateLookupToken => typeof t !== "string" && t.kind === "lookup"
+  );
+  if (lookupTokens.length > 0) {
+    const tables = await loadLabelMappingContents(tx, lookupTokens.map((t) => t.table));
+    const targetValues: Record<string, string> = {
+      wcl_item_no: target.wclItemNo ?? "",
+      part_no: target.partNo ?? "",
+      qty: String(target.qty),
+      date_code: target.dateCode ?? "",
+      lot_code: target.lotCode ?? "",
+      coo: target.coo ?? "",
+    };
+    for (const t of lookupTokens) {
+      const labelValue = parsed[t.key] ?? null;
+      if (labelValue == null || labelValue === "") {
+        push(t.key, labelValue, null, "skipped");
+        continue;
+      }
+      const tbl = tables.get(t.table);
+      const key = tbl?.keyFields?.length
+        ? tbl.keyFields.map((f) => targetValues[f] ?? "").join("|")
+        : "";
+      const raw = tbl?.content?.[key];
+      let expected: string | null = null;
+      if (t.field !== null) {
+        // "@table.field": only object-shaped values carry entries; a
+        // scalar value — or a missing key / entry — is a resolution miss.
+        if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+          const sub = (raw as Record<string, unknown>)[t.field];
+          expected = sub === undefined || sub === null ? null : String(sub);
+        }
+      } else {
+        // Bare "[@table]": scalar values only (an object value has no
+        // single string shape).
+        expected = raw === undefined || raw === null || typeof raw === "object" ? null : String(raw);
+      }
+      if (expected === null || expected === "") {
+        push(t.key, labelValue, null, "skipped");
+        continue;
+      }
+      push(t.key, labelValue, expected, looseEqual(labelValue, expected) ? "match" : "mismatch");
+    }
   }
   return out;
 }
@@ -713,6 +774,7 @@ async function verifyLabelApplyTemplate(
 
   const compared = await compareLabelFields(tx, {
     config,
+    tokens,
     parsed,
     orderNo: (await queryGet<{ orderNo: string }>(
       tx,

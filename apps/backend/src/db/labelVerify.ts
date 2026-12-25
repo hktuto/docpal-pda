@@ -116,7 +116,27 @@ export interface TemplateFieldToken {
   optional: boolean;
 }
 
-export type TemplateToken = string | TemplateFieldToken;
+/** Inline label_mapping lookup token (owner 2026-12-25): `[@table]` /
+ *  `[@table.field]` — same charset as the print engine's direct form
+ *  (table `[a-zA-Z0-9_-]{1,64}`, field `[a-zA-Z0-9_]{1,64}`). Parsed from
+ *  the raw like any field slot; the EXPECTED value resolves at compare
+ *  time from that label_mapping table keyed by the target package's
+ *  `wcl_item_no` (key_fields join); a resolution miss is "skipped", never
+ *  a hard gate (never-block convention). Not an identity role — it cannot
+ *  satisfy the template's identity requirement or select the target. */
+export interface TemplateLookupToken {
+  kind: "lookup";
+  /** Canonical key the parsed value is stored under: "@table" or
+   *  "@table.field" — never collides with a field-list key (the field
+   *  charset is `[A-Za-z0-9_]`, no @ / .). */
+  key: string;
+  table: string;
+  /** null = bare `[@table]` (scalar values only). */
+  field: string | null;
+  optional: boolean;
+}
+
+export type TemplateToken = string | TemplateFieldToken | TemplateLookupToken;
 
 /** `[key]` / `[key(format)]` / `[key]?` tokens plus literal text between
  *  them. Unclosed brackets / empty / malformed inner text throw with the
@@ -135,6 +155,27 @@ export function tokenizeVerifyTemplate(template: string): TemplateToken[] {
     const close = template.indexOf("]", open);
     if (close < 0) throw new Error(`unclosed "[" (position ${open})`);
     const inner = template.slice(open + 1, close);
+    // Inline label_mapping lookup: `[@table]` / `[@table.field]` (owner
+    // 2026-12-25) — same charset as the print engine's direct form. The
+    // optional marker rides outside the bracket exactly like fields:
+    // `[@tbl.field]?` = a missing ANCHOR tolerates (parse → null); the
+    // COMPARE side of a lookup is never a hard gate anyway (resolution
+    // miss → "skipped"), so `?` only relaxes the parse step. A bare
+    // lookup without `?` parses strictly (missing anchor = parse
+    // failure) but still compares loosely.
+    const lm = inner.match(/^@([a-zA-Z0-9_-]{1,64})(?:\.([a-zA-Z0-9_]{1,64}))?$/);
+    // The optional marker rides OUTSIDE the bracket: `DC:[date_code]?`.
+    const optional = template[close + 1] === "?";
+    if (lm) {
+      const key = lm[2] ? `@${lm[1]}.${lm[2]}` : `@${lm[1]}`;
+      if (literal !== "") {
+        tokens.push(literal);
+        literal = "";
+      }
+      tokens.push({ kind: "lookup", key, table: lm[1], field: lm[2] ?? null, optional });
+      i = close + (optional ? 2 : 1);
+      continue;
+    }
     // Format charset: named formats ([A-Za-z0-9_]) plus generic date patterns
     // ([date_code(yyyy/mm/dd)] — see labelDatePattern.ts), including an
     // integer day-offset arg ([date_code(yyyymmdd,364)] / ,+364 / ,-7).
@@ -142,8 +183,6 @@ export function tokenizeVerifyTemplate(template: string): TemplateToken[] {
     if (!m) {
       throw new Error(`invalid field "${inner}" (expected [key] or [key(format)] at position ${open})`);
     }
-    // The optional marker rides OUTSIDE the bracket: `DC:[date_code]?`.
-    const optional = template[close + 1] === "?";
     if (literal !== "") {
       tokens.push(literal);
       literal = "";
@@ -233,6 +272,11 @@ export function validateVerifyConfig(config: unknown): Validation {
   }
   for (const token of tokens) {
     if (typeof token === "string") continue;
+    // Inline label_mapping lookup tokens (owner 2026-12-25) are
+    // self-describing: not in the field list, no format, never an
+    // identity gate — the compare resolves their expected value from the
+    // named table (miss → "skipped").
+    if (token.kind === "lookup") continue;
     if (!keys.has(token.key)) errors.push(`template: field "[${token.key}]" is not in the field list`);
     if (token.format) {
       // A date pattern's optional offset arg ("yyyymmdd,364") rides inside
@@ -243,7 +287,9 @@ export function validateVerifyConfig(config: unknown): Validation {
       }
     }
   }
-  const fieldTokens = tokens.filter((t): t is TemplateFieldToken => typeof t !== "string");
+  const fieldTokens = tokens.filter(
+    (t): t is TemplateFieldToken => typeof t !== "string" && t.kind === "field"
+  );
   if (fieldTokens.length === 0) errors.push("template: no [field] tokens");
   if (
     fieldTokens.length > 0 &&
@@ -297,8 +343,9 @@ export type ParseResult = { ok: true; parsed: ParsedLabel } | { ok: false; error
 export function parseLabelWithTemplate(tokens: TemplateToken[], raw: string): ParseResult {
   const values: Record<string, string | null> = {};
   const roles: Record<string, string> = {};
-  // Field tokens with their preceding literal (the anchor to find in the raw).
-  const steps: { token: TemplateFieldToken; anchor: string }[] = [];
+  // Field / lookup tokens with their preceding literal (the anchor to find
+  // in the raw) — both consume a slot the same way.
+  const steps: { token: TemplateFieldToken | TemplateLookupToken; anchor: string }[] = [];
   let pendingAnchor = "";
   for (const token of tokens) {
     if (typeof token === "string") {
@@ -343,7 +390,7 @@ export function parseLabelWithTemplate(tokens: TemplateToken[], raw: string): Pa
     }
     const value = raw.slice(cursor, end);
     cursor = end;
-    if (token.format && !formatMatches(token.format, value)) {
+    if (token.kind === "field" && token.format && !formatMatches(token.format, value)) {
       if (token.optional) {
         values[token.key] = null;
         roles[token.key] = token.key;
@@ -416,6 +463,8 @@ export function unshiftOffsetPatternValues(
 ): void {
   for (const token of tokens) {
     if (typeof token === "string") continue;
+    // Lookup tokens carry no format — nothing to un-shift.
+    if (token.kind === "lookup") continue;
     const shifted = token.format ? parseDatePatternWithOffset(token.format) : null;
     if (!shifted || shifted.offset === 0) continue;
     const v = values[token.key];

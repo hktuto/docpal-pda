@@ -718,3 +718,88 @@ test("product pairing: TE GS1 product raw (no delimiters) passes via the templat
   );
   assert.equal(wrong.status, 409);
 });
+
+// ---------------------------------------------------------------------------
+// Inline label_mapping lookup tokens in the verify template (owner
+// 2026-12-25): the expected value resolves from a label_mapping table keyed
+// by the target package's wcl_item_no; a resolution miss is "skipped" —
+// a mapping gap never blocks the scan.
+// ---------------------------------------------------------------------------
+
+const LK_TABLE = "lk_v_tbl";
+
+async function insertLookupMapping(content: Record<string, unknown>, name = LK_TABLE): Promise<void> {
+  await client.db.execute(sql`
+    INSERT INTO label_mapping (id, name, key_fields, content)
+    VALUES (${randomUUID()}, ${name}, ${JSON.stringify(["wcl_item_no"])}::jsonb, ${JSON.stringify(content)}::jsonb)
+  `);
+}
+
+test("verify template: inline [@table.field] compares against the label_mapping value", async () => {
+  await insertLookupMapping({ [PART]: { desc: "DESC-VALUE" }, RK73H1JTTD2202F: { desc: "DESC-VALUE" } });
+  const ruleId = await insertRule("SO-DEMO-*", { template: `P:[part_no];X:[@${LK_TABLE}.desc];Q:[qty]` });
+  const fx = await finishedOrder();
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[0]!, "RAW-INNER-1");
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  const result = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};X:DESC-VALUE;Q:${PART_QTY}`,
+    productRaw: null,
+    actorId: fx.actorId,
+  });
+  const lookup = result.compared?.find((f) => f.field === `@${LK_TABLE}.desc`);
+  assert.ok(lookup);
+  assert.equal(lookup.status, "match");
+  assert.equal(lookup.expected, "DESC-VALUE");
+  assert.equal(result.packageVerified, true);
+
+  // A DIFFERENT parsed value is a mismatch (diff carries the expected).
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[1]!, "RAW-INNER-2");
+  const err = await catchHttp(
+    verifyLabelApply(client.db, {
+      orderId: fx.orderId,
+      raw: `P:RK73H1JTTD2202F;X:WRONG;Q:1000`,
+      productRaw: null,
+      actorId: fx.actorId,
+    })
+  );
+  assert.equal(err.status, 409);
+  const body = await structuredBody(err);
+  assert.equal(body.error, "label_verify_mismatch");
+  const diff = body.fields.find((f: any) => f.field === `@${LK_TABLE}.desc`);
+  assert.equal(diff.labelValue, "WRONG");
+  assert.equal(diff.expected, "DESC-VALUE");
+});
+
+test("verify template: lookup resolution miss (unknown table / key miss / scalar .field) is skipped, never blocks", async () => {
+  // Key miss: the table only knows a different wcl_item_no.
+  await insertLookupMapping({ "SOME-OTHER-PART": { desc: "DESC-VALUE" } });
+  // Scalar value under a .field form: also a resolution miss.
+  await insertLookupMapping({ [PART]: "plain-scalar" }, "lk_scalar_v_tbl");
+  // Bare [@table] scalar form: resolves.
+  await insertLookupMapping({ [PART]: "PLAIN-SCALAR2" }, "lk_bare_v_tbl");
+  const ruleId = await insertRule("SO-DEMO-*", {
+    template: `P:[part_no];X:[@${LK_TABLE}.desc];S:[@lk_scalar_v_tbl.desc];B:[@lk_bare_v_tbl];U:[@no_such_table.desc];Q:[qty]`,
+  });
+  const fx = await finishedOrder();
+  await insertPrint(fx.orderId, ruleId, fx.packageIds[0]!, "RAW-INNER-1");
+  await finishLabeling(client.db, { pickingOrderId: fx.orderId, actorId: fx.actorId });
+
+  const result = await verifyLabelApply(client.db, {
+    orderId: fx.orderId,
+    raw: `P:${PART};X:WHATEVER;S:WHATEVER2;B:plain-scalar2;U:ANYTHING;Q:${PART_QTY}`,
+    productRaw: null,
+    actorId: fx.actorId,
+  });
+  assert.equal(result.packageVerified, true);
+  const compared = result.compared ?? [];
+  assert.equal(compared.find((f) => f.field === `@${LK_TABLE}.desc`)?.status, "skipped");
+  assert.equal(compared.find((f) => f.field === "@lk_scalar_v_tbl.desc")?.status, "skipped");
+  assert.equal(compared.find((f) => f.field === "@no_such_table.desc")?.status, "skipped");
+  // Bare lookup: scalar expected resolves and compares.
+  const bare = compared.find((f) => f.field === "@lk_bare_v_tbl");
+  assert.ok(bare);
+  assert.equal(bare.status, "match");
+  assert.equal(bare.expected, "PLAIN-SCALAR2");
+});

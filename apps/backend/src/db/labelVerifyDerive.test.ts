@@ -200,3 +200,15 @@ test("derive: generic date-pattern transforms mirror to themselves", () => {
   // The mirrored template passes the same validation as a hand-typed one.
   assert.deepEqual(validateVerifyConfig({ ...result.derived }), { ok: true, errors: [] });
 });
+
+// Admin draft validator: a manual template with inline lookup tokens passes
+// (owner 2026-12-25) — the draft path validates the same as the stored one.
+test("validateVerifyConfigDraft: manual template with inline [@table.field] tokens", () => {
+  assert.deepEqual(
+    validateVerifyConfigDraft(
+      { fields: [{ key: "part_no" }, { key: "qty" }], template: "P:[part_no];X:[@CHANGDA-01-desc.customer_item_no];Q:[qty]" },
+      { qrcode1: "P:[part_no];Q:[qty]" }
+    ),
+    { ok: true, errors: [] }
+  );
+});
