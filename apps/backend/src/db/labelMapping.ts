@@ -12,6 +12,12 @@
 // one entry via its optional `field`). A missing key renders BLANK — the
 // same convention as the cus_item_no chain (owner decision 2026-12-08:
 // never block the whole print run over one gap).
+//
+// Inline bracket form (owner request 2026-12-25): the engine grammar also
+// accepts `[@table]` / `[@table.field]` tokens MIXED inside one expression
+// — e.g. "[@CHANGDA-01-desc.customer_item_no]$E7$[qty]..." — resolved per
+// row with the same batched load + key_fields join (miss → blank). The
+// standalone whole-param form and the `lookups` block stay compatible.
 
 import { sql } from "drizzle-orm";
 import { queryAll, queryGet, type DbOrTx } from "./query.js";

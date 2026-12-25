@@ -106,6 +106,12 @@ export interface ExprToken {
   field: string;
   transform: string | null;
   args: { value: string; literal: boolean }[];
+  /** Inline label_mapping lookup token: `[@table]` (scalar value) or
+   *  `[@table.field]` (one entry of an object value, owner 2026-12-25) —
+   *  same resolution as the standalone "@table[.field]" param form, but
+   *  mixable with literals/other tokens inside one expression. `field` is
+   *  "" for lookup tokens (not a catalog field reference). */
+  lookup?: { table: string; field: string | null };
 }
 
 /** "[field]" / "[field(transform)]" / "[pipejoin('#',field,'lit',…)]" /
@@ -130,6 +136,17 @@ export function tokenizeExpression(expr: string): (ExprToken | string)[] {
     if (close < 0) throw new Error(`unclosed "[" (position ${open})`);
     const inner = expr.slice(open + 1, close).trim();
     if (inner === "") throw new Error(`empty bracket (position ${open})`);
+    // Inline label_mapping lookup: `[@table]` / `[@table.field]` — same
+    // charset as the standalone direct form (DIRECT_LOOKUP_RE). Resolved
+    // per row from the table's key_fields join; miss renders blank.
+    const lm = inner.match(/^@([a-zA-Z0-9_-]{1,64})(?:\.([a-zA-Z0-9_]{1,64}))?$/);
+    if (lm) {
+      out.push(literal);
+      out.push({ field: "", transform: null, args: [], lookup: { table: lm[1], field: lm[2] ?? null } });
+      literal = "";
+      i = close + 1;
+      continue;
+    }
     // Field names may carry CJK + dash (Custom Print Label CSV column
     // headers are referenced directly, e.g. [物料號], [PART-NO]); ASCII
     // alnum + underscore covers the catalog names.
@@ -279,6 +296,10 @@ export function validatePrintParams(
     for (const token of tokens) {
       if (typeof token === "string") continue;
       const { field, transform, args } = token;
+      // Inline label_mapping lookup ([@table] / [@table.field], owner
+      // 2026-12-25): the token's charset was already checked by the
+      // tokenizer; the render side resolves it per row (blank on miss).
+      if (token.lookup) continue;
       if (field === "seq") {
         errors.push(...validateSeqToken(param, args));
         continue;
@@ -426,6 +447,18 @@ export function renderExpression(
   for (const token of tokens) {
     if (typeof token === "string") {
       out += token;
+      continue;
+    }
+    if (token.lookup) {
+      // Inline label_mapping lookup ([@table] / [@table.field], owner
+      // 2026-12-25): the picking engine precomputes "@inline:<key>" per
+      // row; a missing entry renders blank (never-block convention). The
+      // Custom Print Label engine does not precompute lookups — inline
+      // tokens render blank there.
+      const key = token.lookup.field
+        ? `@${token.lookup.table}.${token.lookup.field}`
+        : `@${token.lookup.table}`;
+      out += row.values[`@inline:${key}`] ?? "";
       continue;
     }
     if (token.field === "seq") out += seq(token.args[0].value, token.args[1]?.value);
@@ -922,6 +955,20 @@ export async function buildMappedLabelPrintParams(
   // resolves from that table the same way (key from its key_fields) —
   // stored under a private key and emitted verbatim in the render loop.
   const directParams = new Map<string, { table: string; field: string | null }>(); // param → table[.field]
+  // Inline lookup tokens ([@table] / [@table.field], owner 2026-12-25):
+  // collected from EVERY param expression, keyed by their canonical
+  // "@table[.field]" string; resolved per row into "@inline:<key>" values
+  // that renderExpression reads back.
+  const inlineLookups = new Map<string, { table: string; field: string | null }>();
+  for (const expr of Object.values(printParams)) {
+    for (const token of tokenizeExpression(expr)) {
+      if (typeof token === "string" || !token.lookup) continue;
+      const key = token.lookup.field
+        ? `@${token.lookup.table}.${token.lookup.field}`
+        : `@${token.lookup.table}`;
+      if (!inlineLookups.has(key)) inlineLookups.set(key, token.lookup);
+    }
+  }
   // Warn-once per table when a .field param hits a scalar table value —
   // the value renders blank (never block the run) but the admin must fix
   // the table (value_fields + object content) for the form to work.
@@ -930,12 +977,13 @@ export async function buildMappedLabelPrintParams(
     const m = DIRECT_LOOKUP_RE.exec(expr.trim());
     if (m) directParams.set(param, { table: m[1], field: m[2] ?? null });
   }
-  if (lookups || directParams.size > 0) {
+  if (lookups || directParams.size > 0 || inlineLookups.size > 0) {
     const tables = await loadLabelMappingContents(
       db,
       [
         ...Object.values(lookups ?? {}).map((l) => l.table),
         ...[...directParams.values()].map((d) => d.table),
+        ...[...inlineLookups.values()].map((d) => d.table),
       ]
     );
     const keyOf = (def: LabelLookupDef, values: Record<string, string>): string => {
@@ -981,6 +1029,29 @@ export async function buildMappedLabelPrintParams(
           value = raw === undefined || raw === null || typeof raw === "object" ? "" : String(raw);
         }
         rc.values[`@direct:${param}`] = value;
+      }
+      for (const [key, inline] of inlineLookups) {
+        // Same scalar/object semantics as the standalone direct form.
+        const t = tables.get(inline.table);
+        const raw = t?.content?.[t.keyFields?.length ? t.keyFields.map((f) => rc.values[f] ?? "").join("|") : ""];
+        let value: string;
+        if (inline.field !== null) {
+          if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+            const sub = (raw as Record<string, unknown>)[inline.field];
+            value = sub === undefined || sub === null ? "" : String(sub);
+          } else {
+            if (raw !== undefined && raw !== null && !scalarFieldWarned.has(inline.table)) {
+              scalarFieldWarned.add(inline.table);
+              console.warn(
+                `[labelPrintMapping] param uses "[@${inline.table}.${inline.field}]" but the table's value is scalar — declare value_fields and store flat-object content before the .field form works; rendering blank.`
+              );
+            }
+            value = "";
+          }
+        } else {
+          value = raw === undefined || raw === null || typeof raw === "object" ? "" : String(raw);
+        }
+        rc.values[`@inline:${key}`] = value;
       }
     }
   }
