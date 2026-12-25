@@ -215,3 +215,56 @@ test("dateCodeCompareKey compacts separator-ful exact dates", () => {
   assert.equal(dateCodeCompareKey("2026.12.08"), "20261208");
   assert.equal(dateCodeCompareKey("2026/12/08"), dateCodeCompareKey("2026-12-08"));
 });
+
+// ---------------------------------------------------------------------------
+// Inline label_mapping lookup tokens (owner 2026-12-25): [@table] /
+// [@table.field] — parsed like a field slot; the expected value resolves at
+// compare time from the named table (miss → "skipped", never-block).
+// ---------------------------------------------------------------------------
+
+test("tokenize: inline lookup tokens [@table] / [@table.field], optional ? rides outside", () => {
+  const tokens = tokenizeVerifyTemplate("X:[@CHANGDA-01-desc.customer_item_no];Y:[@lk_tbl]?");
+  const lookup = tokens[1] as any;
+  assert.equal(lookup.kind, "lookup");
+  assert.equal(lookup.key, "@CHANGDA-01-desc.customer_item_no");
+  assert.equal(lookup.table, "CHANGDA-01-desc");
+  assert.equal(lookup.field, "customer_item_no");
+  assert.equal(lookup.optional, false);
+  const bare = tokens[3] as any;
+  assert.equal(bare.kind, "lookup");
+  assert.equal(bare.key, "@lk_tbl");
+  assert.equal(bare.field, null);
+  assert.equal(bare.optional, true);
+  // Malformed inner keeps the tokenizer throw (save-time error).
+  assert.throws(() => tokenizeVerifyTemplate("[@bad..x]"), /invalid field/);
+  assert.throws(() => tokenizeVerifyTemplate("[@tbl.bad-field]"), /invalid field/);
+});
+
+test("parse: a lookup token consumes its slot like a field", () => {
+  const tokens = tokenizeVerifyTemplate("P:[part_no];X:[@lk_tbl.desc];Q:[qty]");
+  const result = parseLabelWithTemplate(tokens, "P:RK73B;X:電阻 0603;Q:1000");
+  assert.ok(result.ok);
+  assert.equal(result.parsed.values["@lk_tbl.desc"], "電阻 0603");
+  // Optional lookup with the anchor missing → null (never an error).
+  const opt = parseLabelWithTemplate(tokenizeVerifyTemplate("P:[part_no];X:[@lk_tbl]?"), "P:RK73B");
+  assert.ok(opt.ok);
+  assert.equal(opt.parsed.values["@lk_tbl"], null);
+});
+
+test("validate: lookup tokens need no field list entry; identity requirement still counts [field] tokens only", () => {
+  // Lookup token beside a proper identity field → OK without listing it.
+  assert.deepEqual(
+    validateVerifyConfig({
+      fields: [{ key: "part_no" }],
+      template: "P:[part_no];X:[@lk_tbl.desc]",
+    }),
+    { ok: true, errors: [] }
+  );
+  // A template with ONLY lookup tokens is rejected — no real [field] tokens
+  // (and therefore no identity field either).
+  const onlyLookup = validateVerifyConfig({
+    fields: [{ key: "part_no" }],
+    template: "X:[@lk_tbl.desc]",
+  });
+  assert.ok(onlyLookup.errors.some((e) => e.includes("no [field] tokens")));
+});

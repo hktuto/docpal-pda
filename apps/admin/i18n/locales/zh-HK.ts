@@ -1952,6 +1952,7 @@ export default {
         verifyRoleAuto: "自動對號（依欄位名）",
         verifyAddField: "新增字段",
         verifyTemplate: "反推 template",
+        verifyTemplateLookupHint: "可以用 inline 對照表 lookup token：[@表名] 或 [@表名.欄位] —— 位置照字段 slot 拆值，期望值由 label_mapping 表以 package 嘅 wcl_item_no 對出；表查唔到／key 對唔上會 skipped 唔擋掃描。",
         verifyInsertField: "插入字段…",
         verifyCodeField: "驗證掃描字段（驗證碼欄位）",
         verifyCodeType: "碼制",

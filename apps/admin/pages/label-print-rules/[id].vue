@@ -867,6 +867,7 @@ async function previewMapping() {
             <div class="form-row">
               <label for="lpr-verify-template">{{ $t("admin.pages.labelPrintRules.verifyTemplate") }}</label>
               <input id="lpr-verify-template" v-model="form.verifyTemplate" type="text" />
+              <p class="hint">{{ $t("admin.pages.labelPrintRules.verifyTemplateLookupHint") }}</p>
               <div style="margin-top: 0.25rem">
                 <select
                   class="mapping-row__picker"
