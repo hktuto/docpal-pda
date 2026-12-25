@@ -474,6 +474,34 @@ test("chunkBy='mpq': no usable MPQ → no rows for that part (override supplies 
   assert.ok(fixed.every((r) => r.params.qty === "5000 PCS/箱"));
 });
 
+test("chunk toggle OFF (chunkBy='plain') prints plain per-package rows even when the rule stores chunkBy:'mpq' (BUG-079)", async () => {
+  // The 2026-12-04 spec: "ON sends that mode, OFF prints one label per
+  // package". The PDA sends chunkBy:"plain" for OFF so the explicit off
+  // beats the rule's stored chunkBy default (older clients that omit
+  // chunkBy keep the stored default).
+  const orderId = await moqWorld("SO-MAPPED-9", "TE-TEST-MPQPLAIN", [14000, 14000]);
+  await client.db.execute(
+    sql`UPDATE parts SET mpq = 7000 WHERE wcl_item_no = 'TE-TEST-MPQPLAIN'`
+  );
+  const order = await getPickingOrderDetail(client.db, orderId);
+  const stored = mappedMatch({ ...BASIC_MAPPING, chunkBy: "mpq" });
+  // Stored default applies when the request sends nothing (legacy clients).
+  const defaulted = await buildMappedLabelPrintParams(
+    { db: client.db, order, match: stored },
+    {}
+  );
+  assert.equal(defaulted.length, 4);
+  // Explicit OFF → one label per package (2 rows), qty = the package qty,
+  // mpq field = the resolved master MPQ.
+  const plain = await buildMappedLabelPrintParams(
+    { db: client.db, order, match: stored },
+    { chunkBy: "plain" }
+  );
+  assert.equal(plain.length, 2);
+  assert.ok(plain.every((r) => r.params.qty === "14000 PCS/箱"));
+  assert.ok(plain.every((r) => r.params.mpq === "7000"));
+});
+
 test("mapped carton rule: one row per box; mixed boxes leave part fields empty", async () => {
   const orderId = await moqWorld("SO-MAPPED-5", "TE-TEST-MAPPEDC", [14000, 14000]);
   await client.db.execute(sql`

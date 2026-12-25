@@ -1,0 +1,14 @@
+{
+  "id": "BUG-079",
+  "dateFound": "2026-12-25",
+  "functionId": "PDA-016",
+  "description": "PDA /label-printing mapped-rule MPQ override 唔生效（現場 SZ live GZ2612-0297，江西昌大 rule）：operator 喺 mapped-rule editor 改 MPQ，打印出嚟仲係舊值。Master code path 經 targeted tests 驗證係通（chunkBy=mpq＋MPQ override 會改 chunk count／[qty] render——既有 2026-12-04 tests 已覆蓋）。實際成因有兩層：(1) rule 層面 silently 唔用 override——江西昌大 mapping 無存 chunkBy（PDA 預設 MOQ 切件模式），MOQ 模式下 MPQ edit 對 chunk 數量冇作用（2026-12-09 設計：MOQ 永遠 master 唔 override），而個 MPQ 輸入欄喺 MOQ 模式照樣可以改——operator 以為改咗有用，其實被 silently 唔用；且該 rule 嘅 mapping 根本冇 map 「mpq」參數，plain 模式下 override 值都唔會出現喺標籤。(2) 真 master bug：chunk toggle OFF 被 silently 唔用——spec 2026-12-04 講明「OFF prints one label per package」，但 PDA toggle OFF 唔送 chunkBy（adapter 只喺 truthy 先送），route 將缺值變 null，buildMappedLabelPrintParams `opts.chunkBy || chunkDefault` 跌返 rule 存底嘅 chunkBy（gd-rfdl-01 存 mpq）→ 照樣切件。另一環境落差：SZ live（192.168.6.99）label_print_rules.print_params／parts.mpq 已有（post 12-04 migration）；5.116 dev 機 warehouse_sz DB 亦有，但同機 warehouse_backend（舊 dev DB）無呢兩欄——指住舊 DB 嘅 backend 係 pre-2026-12-02 code，mapped editor 連 printParams 都唔會有。",
+  "reproSteps": "1. 開一張 mapped rule 無存 chunkBy（如江西昌大）或存 chunkBy=moq 嘅單。2. PDA print panel 展開 editor，改某 part 嘅 MPQ。3. MOQ 模式下 label count 唔變（用 master MOQ 計），照 print——打印出嚟唔按新 MPQ。(2b.) 對存 chunkBy=mpq 嘅 rule（gd-rfdl-01）：將 chunk toggle 掣 OFF 再 print——標籤照舊按 MPQ 切件，唔係 spec 承諾嘅每件一張。",
+  "severity": "Major",
+  "status": "Ready for retest",
+  "retestResult": "",
+  "owner": "dev",
+  "closedDate": "",
+  "tester": "",
+  "remarks": "Fixed 2026-12-25（worktree peaceful-mendel）。(1) Toggle-OFF：print request 新增 chunkBy:\"plain\"（PDA panel toggle OFF 時明確送 \"plain\"；route 兩處 label-print／auto-labeling-job validation 接受；buildMappedLabelPrintParams explicit \"plain\" 壓過 rule 存底 chunkBy default；缺值仍保持舊 default，舊 client 唔受影響）——spec 2026-12-04「OFF prints one label per package」而家真係成立。(2) MOQ 模式 MPQ 欄 disable＋hint（mpqMoqModeHint i18n 三語），話俾 operator 知 MPQ 只喺 MPQ 切件模式生效。Targeted test：labelPrintMapping.test.ts「chunk toggle OFF (chunkBy='plain') prints plain per-package rows even when the rule stores chunkBy:'mpq' (BUG-079)」＋既有 mpq/override tests 全綠；backend tsc 無 error。Deployed 驗證：SZ live 9 張 print（GZ2612-0297，江西昌大，3×5000 plain rows）同「plain 模式冇 MPQ 概念」一致，唔係 backend 計錯；dev 5.116 機兩個 DB 版本差異記錄喺 description。留意 owner 手尾：SZ live backend／PDA 要先 deploy 至有 \"plain\" 行為；無存 chunkBy 嘅 rule 要 MPQ 切件需 admin 改 print_params.chunkBy=mpq。"
+}

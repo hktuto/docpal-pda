@@ -709,6 +709,7 @@ export default {
       chunkToggleMpq: "按 MPQ 切件（每夠一個最小包裝出一張）",
       chunkNoMoqHint: "此規則無可用 MOQ。",
       chunkNoMpqHint: "無可用 MPQ——輸入 MPQ 後可用。",
+      mpqMoqModeHint: "MPQ 只喺「按 MPQ 切件」模式下生效——此規則按 MOQ 切件，改 MPQ 唔會影響標籤。",
       mappingQty: "共 {qty} 件"
     },
     itemsSection: {

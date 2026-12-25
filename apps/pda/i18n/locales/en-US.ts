@@ -710,6 +710,7 @@ export default {
       chunkToggleMpq: "Chunk by MPQ (one label per minimum package)",
       chunkNoMoqHint: "No usable MOQ for this rule.",
       chunkNoMpqHint: "No usable MPQ — enter one to enable.",
+      mpqMoqModeHint: "MPQ only applies in MPQ-chunk mode — this rule chunks by MOQ, so MPQ edits don't affect the labels.",
       mappingQty: "{qty} pcs total"
     },
     itemsSection: {
