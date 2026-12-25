@@ -683,7 +683,8 @@ function finalizeRows(
  *  "mpq"; the migration of the gd-rfdl-01 converter wrote "moq" to match
  *  the converter's always-chunk behavior, later switched to "mpq" by the
  *  2026-12-04 最小包裝 decision). The operator can still flip the toggle
- *  off per print run — D3. */
+ *  off per print run — D3; the PDA sends chunkBy:"plain" for OFF so the
+ *  explicit off beats the rule's stored default (absent = legacy default). */
 const RESERVED_CHUNK_KEY = "chunkBy";
 
 /** Reserved mapping key a rule uses to declare its ROW-CHUNKING mode for
@@ -748,7 +749,12 @@ export async function buildMappedLabelPrintParams(
       message: "print_params_invalid: [seq(counter:…)] needs a database-backed print run",
     });
   }
-  const effectiveChunkBy = opts.chunkBy || chunkDefault;
+  // "plain" = the PDA chunk toggle is explicitly OFF (spec 2026-12-04: OFF
+  // prints one label per package) — it beats the rule's stored chunkBy
+  // default; absent/null keeps the legacy stored default.
+  const effectiveChunkBy = opts.chunkBy === "plain"
+    ? null
+    : opts.chunkBy || chunkDefault;
   const entries = await printablePackages(db, order);
   const keys = entries.map((e) => partKeyOf(e.item));
   const enrichment = await enrichPartContexts(db, order, keys);

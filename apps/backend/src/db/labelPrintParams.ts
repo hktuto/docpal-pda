@@ -26,7 +26,10 @@ export interface LabelPrintContext {
   order: PickingOrderDetail;
   match: LabelPrintRuleMatch;
   /** Print-time chunk mode (D3): "moq" = cross-package MOQ chunking for
-   *  item/item_box rows of mapped rules; absent = one row per package. */
+   *  item/item_box rows of mapped rules; absent = one row per package.
+   *  "plain" = the PDA chunk toggle is explicitly OFF — one row per package
+   *  even when the rule's stored print_params."chunkBy" would default the
+   *  toggle ON (spec 2026-12-04: OFF prints one label per package). */
   chunkBy?: string | null;
   /** Print-time MOQ/MPQ overrides per part key (D5) — used by mapped rules. */
   overrides?: MappedPrintOverride[];

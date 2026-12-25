@@ -185,7 +185,9 @@ pickingRoute.post("/picking-orders/:id/label-print", async (c) => {
   if (Boolean(body.serviceId) !== Boolean(body.deviceKey)) {
     throw new HTTPException(400, { message: "printer_incomplete" });
   }
-  if (body.chunkBy !== undefined && body.chunkBy !== null && body.chunkBy !== "moq" && body.chunkBy !== "mpq") {
+  // "plain" = the PDA chunk toggle is explicitly OFF (spec 2026-12-04) —
+  // one label per package, overriding the rule's stored chunkBy default.
+  if (body.chunkBy !== undefined && body.chunkBy !== null && body.chunkBy !== "plain" && body.chunkBy !== "moq" && body.chunkBy !== "mpq") {
     throw new HTTPException(400, { message: "chunk_by_invalid" });
   }
   const overrides = (body.overrides ?? []).map((o) => ({
@@ -224,7 +226,9 @@ pickingRoute.post("/picking-orders/:id/label-print", async (c) => {
 pickingRoute.post("/picking-orders/:id/auto-labeling-job", async (c) => {
   const body = await readJson<{ ruleId?: string; chunkBy?: string; overrides?: { partKey?: string; moq?: number; mpq?: number }[] }>(c);
   if (!body.ruleId) throw new HTTPException(400, { message: "rule_id_required" });
-  if (body.chunkBy !== undefined && body.chunkBy !== null && body.chunkBy !== "moq" && body.chunkBy !== "mpq") {
+  // "plain" = the PDA chunk toggle is explicitly OFF (spec 2026-12-04) —
+  // one label per package, overriding the rule's stored chunkBy default.
+  if (body.chunkBy !== undefined && body.chunkBy !== null && body.chunkBy !== "plain" && body.chunkBy !== "moq" && body.chunkBy !== "mpq") {
     throw new HTTPException(400, { message: "chunk_by_invalid" });
   }
   const overrides = (body.overrides ?? []).map((o) => ({

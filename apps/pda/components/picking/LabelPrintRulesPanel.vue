@@ -61,6 +61,9 @@
               ? 'picking.printLabels.chunkNoMpqHint'
               : 'picking.printLabels.chunkNoMoqHint') }}
           </p>
+          <p v-if="chunkByOf(match.ruleId) && chunkModeOf(match.ruleId) === 'moq'" class="mapping-hint">
+            {{ $t('picking.printLabels.mpqMoqModeHint') }}
+          </p>
           <div
             v-for="part in partsOf(match.ruleId)"
             :key="part.partKey"
@@ -77,6 +80,7 @@
                   type="number"
                   inputmode="numeric"
                   min="0"
+                  :disabled="chunkByOf(match.ruleId) && chunkModeOf(match.ruleId) === 'moq'"
                   v-model.number="editOf(match.ruleId, part.partKey).mpq"
                   :placeholder="part.mpq != null ? String(part.mpq) : '—'"
                 />
@@ -335,7 +339,7 @@ async function printMatch(match: LabelPrintRuleMatch): Promise<void> {
   rowStates.value = { ...rowStates.value, [match.ruleId]: "printing" };
   try {
     const mappedOpts = isMapped(match)
-      ? { chunkBy: chunkByOf(match.ruleId) ? chunkModeOf(match.ruleId) : undefined, overrides: overridesFor(match.ruleId) }
+      ? { chunkBy: chunkByOf(match.ruleId) ? chunkModeOf(match.ruleId) : "plain", overrides: overridesFor(match.ruleId) }
       : undefined;
     if (match.labelSource === "auto_machine") {
       // Auto labeling machine (spec 2026-11-12): no print-service call — the

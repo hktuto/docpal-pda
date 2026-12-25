@@ -37,12 +37,17 @@
   whose match carries `printParams` (the admin 對照表 mapping) expand a
   per-part review inside the shared print panel — qty / MOQ / MPQ per part
   from `GET /picking-orders/:id/label-print-preview` (lazy on first expand,
-  master-resolved values), editable MOQ/MPQ cells, and the print-time
+  master-resolved values), editable MPQ cells (disabled + a hint in MOQ
+  chunk mode — MPQ only affects the print under chunkBy:"mpq"), and the
+  print-time
   「按 MOQ/MPQ 切件」 chunk toggle (mode follows the rule's stored
   `print_params.chunkBy` — `"moq"` legacy / `"mpq"` 最小包裝 since
   2026-12-04; disabled + hint when no usable value; chunked counts computed
   client-side and re-validated server-side at print). Print
-  sends `chunkBy` + per-part `overrides` (only values differing from the
+  sends `chunkBy` (toggle ON → the rule's mode, OFF → explicit `"plain"`
+  = one label per package, overriding the rule's stored chunkBy default —
+  BUG-079 fix; absent/omitted `chunkBy` keeps the legacy stored default for
+  older clients) + per-part `overrides` (only values differing from the
   master); the corrected values land in the `label_prints` payload, which the
   labeling apply pairing + pack credit consume — never written back to
   `parts`. Same editor body on the picking-finish prompt and the labeling
